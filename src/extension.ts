@@ -1,26 +1,56 @@
-// The module 'vscode' contains the VS Code extensibility API
-// Import the module and reference it with the alias vscode in your code below
 import * as vscode from 'vscode';
+import * as path from 'path';
 
-// This method is called when your extension is activated
-// Your extension is activated the very first time the command is executed
 export function activate(context: vscode.ExtensionContext) {
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.showChart', async () => {
+            const panel = vscode.window.createWebviewPanel(
+                'uPlotChart',
+                'uPlot Chart',
+                vscode.ViewColumn.One,
+                {
+                    enableScripts: true
+                }
+            );
 
-	// Use the console to output diagnostic information (console.log) and errors (console.error)
-	// This line of code will only be executed once when your extension is activated
-	console.log('Congratulations, your extension "vsplotter" is now active!');
+            const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
+                path.join(context.extensionPath, 'media')));
 
-	// The command has been defined in the package.json file
-	// Now provide the implementation of the command with registerCommand
-	// The commandId parameter must match the command field in package.json
-	const disposable = vscode.commands.registerCommand('vsplotter.helloWorld', () => {
-		// The code you place here will be executed every time your command is executed
-		// Display a message box to the user
-		vscode.window.showInformationMessage('Hello World from vsplotter!');
-	});
-
-	context.subscriptions.push(disposable);
+            panel.webview.html = getWebviewContent(mediaUri);
+        })
+    );
 }
 
-// This method is called when your extension is deactivated
+function getWebviewContent(mediaUri: vscode.Uri) {
+    return `
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Chart Webview</title>
+        <link rel="stylesheet" href="${mediaUri}/uPlot.min.css">
+    <style>
+       #chart {
+            width: 800px;
+            height: 400px;
+        }
+        body {
+            background-color: #000; /* Dark background for high contrast */
+            color: #fff; /* Light text color for contrast */
+            margin: 0;
+            padding: 0;
+            font-family: Arial, sans-serif;
+        }
+    </style>
+    </head>
+    <body>
+        <div id="chart"></div>
+        <script src="${mediaUri}/uPlot.min.js"></script>
+        <script src="${mediaUri}/uPlot.wrapper.js"></script>
+    </body>
+    </html>
+    `;
+}
+
 export function deactivate() {}

@@ -14,8 +14,8 @@
   "contributes": {
     "commands": [
       {
-        "command": "vsplotter.helloWorld",
-        "title": "Hello World"
+        "command": "vsplotter.showChart",
+        "title": "VSPlotter: Show Chart"
       }
     ]
   },
