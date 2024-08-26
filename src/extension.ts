@@ -1,6 +1,135 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 
+const uPlot = require('../lib/uPlot.min.js');
+
+type PlotData = {
+    [key: string] : string[] | number[];
+};
+
+type PlotOptions = {
+    title: string,
+    id: string,
+    width: number,
+    height: number,
+    scales: {
+        x: { time: boolean },
+        y: { auto: boolean }
+    },
+    series: {
+            label: string,
+            stroke?: string, /* Line color */
+            fill?: string /* Area fill color */
+    }[],
+    axes: {
+            stroke: string, /* Axis line color */
+            grid: { stroke: string }, /* Grid color */
+            ticks: { stroke: string, font: string } /* Tick marks and labels color */
+    }[],
+    legend?: {
+        show: boolean,
+        position: string, // top, bottom, left, right
+        labels: { color: string }
+    },
+};
+
+type PlotSettings = {
+    x: string;
+    y: string[];
+    opts?: PlotOptions;
+};
+
+type SeriesColor = [ string, string ]; // Line color name, Fill rgba
+
+const DEFAULT_COLORS: SeriesColor[] = [
+    ['Blue', 'rgba(0, 0, 255, 0.2)'],
+    ['Red', 'rgba(255, 0, 0, 0.2)'],
+    ['Green', 'rgba(0, 128, 0, 0.2)'],
+    ['Purple', 'rgba(128, 0, 128, 0.2)'],
+    ['Orange', 'rgba(255, 165, 0, 0.2)'],
+    ['Maroon', 'rgba(128, 0, 0, 0.2)'],
+    ['Aqua', 'rgba(0, 255, 255, 0.2)'],
+    ['Lime', 'rgba(0, 255, 0, 0.2)'],
+    ['White', 'rgba(255, 255, 255, 0.2)'],
+    ['Olive', 'rgba(128, 128, 0, 0.2)'],
+    ['Fuchsia', 'rgba(255, 0, 255, 0.2)'],
+    ['Navy', 'rgba(0, 0, 128, 0.2)'],
+    ['Silver', 'rgba(192, 192, 192, 0.2)'],
+    ['Teal', 'rgba(0, 128, 128, 0.2)'],
+    ['Yellow', 'rgba(255, 255, 0, 0.2)'],
+    ['Cyan', 'rgba(0, 255, 255, 0.2)'],
+    ['Magenta', 'rgba(255, 0, 255, 0.2)'],
+    ['Indigo', 'rgba(75, 0, 130, 0.2)'],
+    ['Turquoise', 'rgba(64, 224, 208, 0.2)'],
+    ['Violet', 'rgba(238, 130, 238, 0.2)']
+  ];
+
+// Create a default options object from the given settings
+function defaultPlotOptions(title : string, x : string, y : string[]) : PlotOptions { return  {
+    title: title,
+    id: 'chart',
+    width: 800,
+    height: 400,
+    scales: {
+        x: { time: false },
+        y: { auto: true },
+    },
+    series: [{label: x}].concat(y.map((name, index) => {
+        const colorIndex = index % DEFAULT_COLORS.length;
+        return {
+            label: name,
+            stroke: DEFAULT_COLORS[colorIndex][0],
+            fill: DEFAULT_COLORS[colorIndex][1]
+        };
+    })),
+    axes: new Array(y.length).fill({
+        stroke: '#fff',
+        grid: { stroke: '#333' },
+        ticks: { stroke: '#fff', font: '12px Arial' },
+    }),
+    legend: {
+        show: true,
+        position: 'top',
+        labels: {
+            color: '#fff'
+        }
+    }
+};
+}
+
+function createPlot(data : PlotData, settings : PlotSettings) {
+    const opts = settings.opts || defaultPlotOptions("New Chart", settings.x, settings.y);
+    const uPlotData = [data[settings.x]].concat(settings.y.map(key => data[key]));
+    window.addEventListener('load', () => {
+        new uPlot(opts, uPlotData, document.getElementById(opts.id));
+    });
+}
+
+// function parseCSV(csvText: string, hasHeader: boolean = true): CsvRow[] {
+//     const lines = csvText.trim().split('\n');
+    
+//     // Handle headers
+//     const headers: string[] = hasHeader ? lines.shift()!.split(',').map(header => header.trim()) : [];
+    
+//     return lines.map(line => {
+//         const values = line.split(',').map(value => value.trim());
+        
+//         if (hasHeader) {
+//             // Create an object with header keys
+//             return headers.reduce<CsvRow>((obj, header, index) => {
+//                 obj[header] = values[index] || ''; // Handle missing values
+//                 return obj;
+//             }, {});
+//         } else {
+//             // Create an object with numerical keys
+//             return values.reduce<CsvRow>((obj, value, index) => {
+//                 obj[index.toString()] = value;
+//                 return obj;
+//             }, {});
+//         }
+//     });
+// }
+
 export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.showChart', async () => {
@@ -13,15 +142,14 @@ export function activate(context: vscode.ExtensionContext) {
                 }
             );
 
-            const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
-                path.join(context.extensionPath, 'media')));
-
-            panel.webview.html = getWebviewContent(mediaUri);
+            const extensionRoot = panel.webview.asWebviewUri(
+                vscode.Uri.file(context.extensionPath));
+            panel.webview.html = getWebviewContent(extensionRoot);
         })
     );
 }
 
-function getWebviewContent(mediaUri: vscode.Uri) {
+function getWebviewContent(extensionRoot: vscode.Uri) {
     return `
     <!DOCTYPE html>
     <html lang="en">
@@ -29,7 +157,7 @@ function getWebviewContent(mediaUri: vscode.Uri) {
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <title>Chart Webview</title>
-        <link rel="stylesheet" href="${mediaUri}/uPlot.min.css">
+        <link rel="stylesheet" href="${extensionRoot}/lib/uPlot.min.css">
     <style>
        #chart {
             width: 800px;
@@ -46,8 +174,8 @@ function getWebviewContent(mediaUri: vscode.Uri) {
     </head>
     <body>
         <div id="chart"></div>
-        <script src="${mediaUri}/uPlot.min.js"></script>
-        <script src="${mediaUri}/uPlot.wrapper.js"></script>
+        <script src="${extensionRoot}/lib/uPlot.min.js"></script>
+        <script src="${extensionRoot}/media/uPlot.example.js"></script>
     </body>
     </html>
     `;
