@@ -1,11 +1,18 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
+import * as fs from 'fs';
 
 const uPlot = require('../lib/uPlot.min.js');
 
-type PlotData = {
-    [key: string] : string[] | number[];
+// Local data storage format
+type PlotFileData = {
+    [key: string] : (string | number)[];
 };
+
+// Expected uPlot Format
+type PlotPoint = number | null;
+type PlotSeriesData = PlotPoint[];
+type PlotData = PlotSeriesData[];
 
 type PlotOptions = {
     title: string,
@@ -94,41 +101,96 @@ function defaultPlotOptions(title : string, x : string, y : string[]) : PlotOpti
             color: '#fff'
         }
     }
-};
+    };
 }
 
-function createPlot(data : PlotData, settings : PlotSettings) {
+// Convert a single value to a point for plotting
+function convertToPoint(strOrNumber : string | number) : PlotPoint {
+    let value = Number(strOrNumber) || null;
+    return value;
+}
+
+// Convert local file data into series data
+function createPlotData(fileData : PlotFileData, settings : PlotSettings) : PlotData {
+    let data : PlotData = [];
+    
+    if (fileData.keys.includes(settings.x)) {
+        data.push(fileData[settings.x].map(str => convertToPoint(str)));
+        settings.y.forEach(name => {
+            if (fileData.keys.includes(name)) {
+                data.push(fileData[name].map(str => convertToPoint(str)));
+            }
+            else {
+                console.error(`Invalid Plot Settings, "${name}" not found in data`);
+            }
+        });
+    }
+    else {
+        console.error(`Invalid Plot Settings, "${settings.x}" not found in data`);
+    }
+    return data;
+} 
+
+// Read a file asynchronously
+function readFile(filePath : string) : string {
+    let fileData : string = "";
+    fs.readFile(filePath, 'utf8', (err, data) => {
+        if (err) {
+            console.error("Error reading file:", err);
+        }
+        fileData = data;
+        return;
+    });
+    return fileData;
+} 
+
+// Parse CSV Content into local file data
+function parseCSV(filePath: string): PlotFileData {
+  
+  // Read the file content
+  const result: PlotFileData = {};
+  const csvContent: string = fs.readFileSync(filePath, "utf8");
+  const lines: string[] = csvContent.split("\n");
+  
+  // Return early if no data is available
+  if (lines.length < 2) {
+    return result;
+  }
+
+  // Extract headers from the first line
+  const headers = lines[0].split(",").map((header) => header.trim());
+  headers.forEach((header) => {
+    result[header] = [];
+  });
+
+  // Iterate through each line after the header
+  for (let i = 1; i < lines.length; i++) {
+    const columns: string[] = lines[i].split(",").map((value) => value.trim());
+
+    // Add each value to the corresponding column array
+    if (columns.length === headers.length) {
+        headers.forEach((header, index) => {
+            result[header].push(columns[index]);
+        });
+    }
+    else {
+        console.error(`Skipping invalid row ${i}`);
+    }
+  }
+
+  return result;
+}
+
+// Helper function to create a uPlot object
+function createPlot( filenameOrData : string | PlotFileData, settings : PlotSettings) {
+    const fileData : PlotFileData = (typeof filenameOrData === 'string') ? 
+        parseCSV(filenameOrData) : filenameOrData;
     const opts = settings.opts || defaultPlotOptions("New Chart", settings.x, settings.y);
-    const uPlotData = [data[settings.x]].concat(settings.y.map(key => data[key]));
+    const data : PlotData = createPlotData(fileData, settings);
     window.addEventListener('load', () => {
-        new uPlot(opts, uPlotData, document.getElementById(opts.id));
+        new uPlot(opts, data, document.getElementById(opts.id));
     });
 }
-
-// function parseCSV(csvText: string, hasHeader: boolean = true): CsvRow[] {
-//     const lines = csvText.trim().split('\n');
-    
-//     // Handle headers
-//     const headers: string[] = hasHeader ? lines.shift()!.split(',').map(header => header.trim()) : [];
-    
-//     return lines.map(line => {
-//         const values = line.split(',').map(value => value.trim());
-        
-//         if (hasHeader) {
-//             // Create an object with header keys
-//             return headers.reduce<CsvRow>((obj, header, index) => {
-//                 obj[header] = values[index] || ''; // Handle missing values
-//                 return obj;
-//             }, {});
-//         } else {
-//             // Create an object with numerical keys
-//             return values.reduce<CsvRow>((obj, value, index) => {
-//                 obj[index.toString()] = value;
-//                 return obj;
-//             }, {});
-//         }
-//     });
-// }
 
 export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
