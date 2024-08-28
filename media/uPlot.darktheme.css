@@ -1,0 +1,67 @@
+/* Dark Theme for uPlot */
+
+body {
+    background-color: #1e1e1e;
+    color: #d4d4d4;
+    font-family: Arial, sans-serif;
+    margin: 0;
+    padding: 0;
+}
+
+.hidden {
+    display: none;
+}
+
+.box {
+    width: 100px;
+    height: 100px;
+    margin: 5px; /* Add 20px spacing around all sides */
+}
+
+.uplot {
+    background-color: #1e1e1e;
+    color: #d4d4d4;
+}
+
+.uplot .uplot-title {
+    color: #d4d4d4;
+    font-size: 14px;
+}
+
+.uplot .uplot-legend {
+    background-color: #252526;
+    color: #d4d4d4;
+    border: 1px solid #3e3e3e;
+}
+
+.uplot .uplot-legend th,
+.uplot .uplot-legend td {
+    color: #d4d4d4;
+}
+
+.uplot .uplot-legend .series {
+    color: #d4d4d4;
+}
+
+.uplot .uplot-axis-label {
+    color: #d4d4d4;
+    font-size: 12px;
+}
+
+.uplot .uplot-axis-line,
+.uplot .uplot-grid-line {
+    stroke: #3e3e3e;
+}
+
+.uplot .uplot-axis-tick {
+    stroke: #d4d4d4;
+}
+
+.uplot .uplot-line {
+    stroke-width: 2;
+}
+
+.uplot .uplot-point {
+    fill: #d4d4d4;
+    stroke: #d4d4d4;
+}
