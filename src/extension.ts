@@ -22,6 +22,8 @@ export function activate(context: vscode.ExtensionContext) {
             const sampleDataUri = panel.webview.asWebviewUri(vscode.Uri.file(
                 path.join(mediaUri, 'sampledata.csv'))).toString();
 
+            vscode.window.showInformationMessage("VSCode: " + uplot.isVsCodeEnvironment());
+
             // Handle messages sent from the webview
             panel.webview.onDidReceiveMessage(message => {
                 switch (message.command) {
@@ -62,6 +64,7 @@ function getWebviewContent(mediaUri: string) { return `
     </form>
     <div id="chart"></div>
     <script src="${mediaUri}/uPlot.wrapper.js"></script>
+    <script>setupDocument();</script>
 </body>
 </html>`;
 };

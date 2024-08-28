@@ -1,11 +1,8 @@
 // uplot-example.js
 
 // ============================================
-//            FUNCTIONS / GLOBALS
+//          PUBLIC FUNCTIONS / CONSTANTS
 // ============================================
-// Globals
-let CHART = null;
-let CHART_DATA = {};
 
 // Default colors for series
 const DEFAULT_COLORS = [
@@ -171,18 +168,21 @@ function readAndParseCSV(filename) {
 function createPlot(fileData, settings) {
     const opts = settings.opts || defaultPlotOptions(settings.y.join(', '), settings.x, settings.y);
     const data = createPlotData(fileData, settings);
+    const chart = new uPlot(opts, data, document.getElementById(opts.id));
+
+    // Delete the previous chart if it exists and store the new chart in a static variable
+    if (typeof createPlot.currentChart !== 'undefined') {
+        createPlot.currentChart.chart.destroy();
+    }
+    createPlot.currentChart = {
+        chart: chart,
+        data: fileData
+    };
 
     // Update global data and UI
-    CHART_DATA = fileData;
-    initUI(Object.keys(CHART_DATA));
-    if (CHART) {
-        CHART.destroy();
-    }
-    
-    // Create the chart
-    CHART = new uPlot(opts, data, document.getElementById(opts.id));
+    initUI(Object.keys(fileData), settings.x, settings.y[0]);
 
-    return CHART;
+    return chart;
 }
 
 // Helper function to create a uPlot object with the first column selected
@@ -190,6 +190,10 @@ function createDefaultPlot(fileData) {
     const keys = Object.keys(fileData);
     return createPlot(fileData, { x: keys[0], y: [keys[0]] });
 }
+
+// ============================================
+//              PRIVATE FUNCTIONS
+// ============================================
 
 // Function to populate the dropdown
 function populateDropdown(dropdown, options) {
@@ -206,12 +210,15 @@ function populateDropdown(dropdown, options) {
 }
 
 // Initialize display
-function initUI(column_names) {
+function initUI(column_names, x, y) {
     const xselect = document.getElementById('xselect');
     const yselect = document.getElementById('yselect');
 
     populateDropdown(xselect, column_names);
     populateDropdown(yselect, column_names);
+
+    xselect.selectedIndex = column_names.indexOf(x);
+    yselect.selectedIndex = column_names.indexOf(y);
 
     // Show the plot options
     showElement('chartOptions');
@@ -231,7 +238,7 @@ function updateChart(event) {
         data[key] = value;
     });
 
-    createPlot(CHART_DATA, { x: data['xselect'], y: [data['yselect']]});
+    createPlot(createPlot.currentChart.data, { x: data['xselect'], y: [data['yselect']]});
 }
 
 // Function to handle incoming messages from VSCode extension
@@ -256,28 +263,30 @@ function handleVSCodeMessage(message) {
 //                    MAIN
 // ============================================
 
-// Attach event listener to the form
-document.getElementById('chartOptions').addEventListener('submit', updateChart);
+// Initialize the current page
+function setupDocument() {
+    document.getElementById('chartOptions').addEventListener('submit', updateChart);
 
-if (isVsCodeEnvironment()) {
-    console.log("Running in VSCode extension");
-    const vscode = acquireVsCodeApi();
+    if (isVsCodeEnvironment()) {
+        console.log("Running in VSCode extension");
+        const vscode = acquireVsCodeApi();
 
-    // Listen for messages from the extension
-    window.addEventListener('message', event => {
-        const message = event.data; // The JSON data
-        handleVSCodeMessage(message);
-    });
+        // Listen for messages from the extension
+        window.addEventListener('message', event => {
+            const message = event.data; // The JSON data
+            handleVSCodeMessage(message);
+        });
 
-    vscode.postMessage({ command: 'initComplete' });
-} else {
-    console.log("Running in a local environment");
+        vscode.postMessage({ command: 'initComplete' });
+    } else {
+        console.log("Running in a local environment");
 
-    // Show the file browser
-    showElement('browse');
+        // Show the file browser
+        showElement('browse');
 
-    // Read the file from a file input
-    document.getElementById('fileInput').addEventListener('change', function(event) {
-        readAndParseCSV(event.target.files[0]);
-    });
+        // Read the file from a file input
+        document.getElementById('fileInput').addEventListener('change', function(event) {
+            readAndParseCSV(event.target.files[0]);
+        });
+    }
 }

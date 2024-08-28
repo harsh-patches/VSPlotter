@@ -7,6 +7,10 @@
 			"dom",
 			"ES2022"
 		],
+		"paths": {
+			"uplot" : ["../media/uPlot.wrapper.js"]
+		},
+		"typeRoots": ["./node_modules/@types", "./types"],
 		"sourceMap": true,
 		"rootDir": "src",
 		"strict": true   /* enable all strict type-checking options */

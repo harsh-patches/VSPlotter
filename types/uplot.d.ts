@@ -2,16 +2,16 @@
 declare module 'uplot' {
 
   // Local data storage format
-  type PlotFileData = {
+  export type PlotFileData = {
       [key: string] : (string | number)[];
   };
 
   // Expected uPlot Format
-  type PlotPoint = number | null;
-  type PlotSeriesData = PlotPoint[];
-  type PlotData = PlotSeriesData[];
+  export type PlotPoint = number | null;
+  export type PlotSeriesData = PlotPoint[];
+  export type PlotData = PlotSeriesData[];
 
-  type PlotOptions = {
+  export type PlotOptions = {
       title: string,
       id: string,
       width: number,
@@ -37,17 +37,20 @@ declare module 'uplot' {
       },
   };
 
-  type PlotSettings = {
+  export type PlotSettings = {
       x: string;
       y: string[];
       opts?: PlotOptions;
   };
 
-  type PlotInfo = {
+  export type PlotInfo = {
       id : string,
       data : PlotData;
       opts : PlotOptions;
   };
 
-  type SeriesColor = [ string, string ]; // Line color name, Fill rgba
+  export type SeriesColor = [ string, string ]; // Line color name, Fill rgba
+
+  // Function declarations
+  export function isVsCodeEnvironment() : boolean;
 }
