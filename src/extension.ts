@@ -46,6 +46,12 @@ type PlotSettings = {
     opts?: PlotOptions;
 };
 
+type PlotInfo = {
+    id : string,
+    data : PlotData;
+    opts : PlotOptions;
+};
+
 type SeriesColor = [ string, string ]; // Line color name, Fill rgba
 
 const DEFAULT_COLORS: SeriesColor[] = [
@@ -89,7 +95,7 @@ function defaultPlotOptions(title : string, x : string, y : string[]) : PlotOpti
             fill: DEFAULT_COLORS[colorIndex][1]
         };
     })),
-    axes: new Array(y.length).fill({
+    axes: new Array(y.length + 1).fill({
         stroke: '#fff',
         grid: { stroke: '#333' },
         ticks: { stroke: '#fff', font: '12px Arial' },
@@ -113,11 +119,12 @@ function convertToPoint(strOrNumber : string | number) : PlotPoint {
 // Convert local file data into series data
 function createPlotData(fileData : PlotFileData, settings : PlotSettings) : PlotData {
     let data : PlotData = [];
+    const keys : string[] = Object.keys(fileData);
     
-    if (fileData.keys.includes(settings.x)) {
+    if (keys.includes(settings.x)) {
         data.push(fileData[settings.x].map(str => convertToPoint(str)));
         settings.y.forEach(name => {
-            if (fileData.keys.includes(name)) {
+            if (keys.includes(name)) {
                 data.push(fileData[name].map(str => convertToPoint(str)));
             }
             else {
@@ -182,14 +189,16 @@ function parseCSV(filePath: string): PlotFileData {
 }
 
 // Helper function to create a uPlot object
-function createPlot( filenameOrData : string | PlotFileData, settings : PlotSettings) {
+function createPlot( filenameOrData : string | PlotFileData, settings : PlotSettings) : PlotInfo {
     const fileData : PlotFileData = (typeof filenameOrData === 'string') ? 
         parseCSV(filenameOrData) : filenameOrData;
-    const opts = settings.opts || defaultPlotOptions("New Chart", settings.x, settings.y);
+    const options = defaultPlotOptions(settings.y.join(', '), settings.x, settings.y);
     const data : PlotData = createPlotData(fileData, settings);
-    window.addEventListener('load', () => {
-        new uPlot(opts, data, document.getElementById(opts.id));
-    });
+    return { 
+        id : 'chart',
+        data : data,
+        opts : options
+    };
 }
 
 export function activate(context: vscode.ExtensionContext) {
@@ -203,6 +212,23 @@ export function activate(context: vscode.ExtensionContext) {
                     enableScripts: true
                 }
             );
+
+            // Handle messages sent from the webview
+            panel.webview.onDidReceiveMessage(message => {
+                switch (message.command) {
+                    case 'readData':
+                        vscode.window.showInformationMessage("READING DATA NOW");
+                        // Read the data from the file and create the plot
+                        const plot = createPlot(path.join(context.extensionPath, 'media', 'sampledata.csv'), {
+                            x: 'X',
+                            y: ['Sin(x)']
+                        });
+
+                        // Send processed data back to webview
+                        panel.webview.postMessage({ command : 'showPlot', data : plot });
+                    break;
+                }
+            });
 
             const extensionRoot = panel.webview.asWebviewUri(
                 vscode.Uri.file(context.extensionPath));
@@ -236,8 +262,25 @@ function getWebviewContent(extensionRoot: vscode.Uri) {
     </head>
     <body>
         <div id="chart"></div>
+        <h1>Hello from Webview</h1>
+        <script>
+            const vscode = acquireVsCodeApi();
+            window.addEventListener('load', () => {
+                vscode.postMessage({ command: 'readData', data: 'sampledata.csv' });
+            });
+            window.addEventListener('message', event => {
+                const message = event.data;
+                if (message.command === 'showPlot') {
+                    const opts = event.data.opts;
+                    const data = event.data.data;
+                    console.log(opts);
+                    console.log(data);
+                    const plot = new uPlot(opts, data, document.getElementById(data.id));
+                }
+            });
+        </script>
         <script src="${extensionRoot}/lib/uPlot.min.js"></script>
-        <script src="${extensionRoot}/media/uPlot.example.js"></script>
+        <script src="${extensionRoot}/media/uPlot.wrapper.js"></script>
     </body>
     </html>
     `;
