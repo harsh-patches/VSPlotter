@@ -1,36 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
-
-function parseCSV(filename: string): Promise<{ [key: string]: number[] }> {
-    return new Promise((resolve, reject) => {
-        fs.readFile(filename, 'utf8', (err, data) => {
-            if (err) {
-                reject(err);
-                return;
-            }
-
-            const lines = data.split('\n');
-            const headers = lines[0].split(',').map(header => header.trim());
-            const result: { [key: string]: number[] } = {};
-
-            headers.forEach(header => {
-                result[header] = [];
-            });
-
-            for (let i = 1; i < lines.length; i++) {
-                const values = lines[i].split(',');
-                if (values.length === headers.length) {
-                    headers.forEach((header, index) => {
-                        result[header].push(Number(values[index]));
-                    });
-                }
-            }
-
-            resolve(result);
-        });
-    });
-}
+import { parseCSV, enumerateData } from './vsplotter';
 
 export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
@@ -58,10 +29,7 @@ export function activate(context: vscode.ExtensionContext) {
                         vscode.window.showInformationMessage("Loading sample data");
                         try {
                             const csvData = await parseCSV(path.join(context.extensionPath, 'media', 'sampledata.csv'));
-                            const plotData = {
-                                data: csvData,
-                                settings: { x: 'X', y: ['Sin(x)'] }
-                            };
+                            const plotData = { data: enumerateData(csvData).data, settings: { x: 'X', y: ['Sin(x)'] } };
                             panel.webview.postMessage({ command: 'createPlot', data: plotData });
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
