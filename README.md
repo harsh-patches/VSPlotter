@@ -1,71 +1,56 @@
-# vsplotter README
+# VSPlotter
 
-This is the README for your extension "vsplotter". After writing up a brief description, we recommend including the following sections.
+VSPlotter is a lightweight, high-performance plotting extension for Visual Studio Code. It allows you to quickly create and visualize plots from CSV files directly within your VS Code environment.
 
 ## Features
 
-Describe specific features of your extension including screenshots of your extension in action. Image paths are relative to this README file.
+- Create plots from CSV files within VS Code
+- Lightweight and high-performance plotting using the uPlot API
+- Interactive selection of x-axis and y-axis columns
+- Support for multiple y-axis columns against a single x-axis
+- Automatic handling of non-numeric data with optional enum label generation
+- Seamless integration with VS Code's interface
 
-For example if there is an image subfolder under your extension project workspace:
+## Quick Start
 
-\!\[feature X\]\(images/feature-x.png\)
+1. Open a CSV file in VS Code
+2. Run the command `VSPlotter: Create Plot from Active CSV File`
+3. Select your x-axis and y-axis columns
+4. View your plot in a new VS Code tab
 
-> Tip: Many popular extensions utilize animations. This is an excellent way to show off your extension! We recommend short, focused animations that are easy to follow.
+## Commands
+
+- `VSPlotter: Show Sample Chart`: Displays a sample chart to demonstrate the extension's capabilities
+- `VSPlotter: Create Plot from Active CSV File`: Creates a plot from the currently active CSV file
+
+## Performance
+
+VSPlotter is built on top of the [uPlot](https://github.com/leeoniya/uPlot) charting library, known for its exceptional performance and small footprint. This ensures that VSPlotter can handle large datasets with ease, providing a smooth and responsive plotting experience even for complex visualizations.
 
 ## Requirements
 
-If you have any requirements or dependencies, add a section describing those and how to install and configure them.
-
-## Extension Settings
-
-Include if your extension adds any VS Code settings through the `contributes.configuration` extension point.
-
-For example:
-
-This extension contributes the following settings:
-
-* `myExtension.enable`: Enable/disable this extension.
-* `myExtension.thing`: Set to `blah` to do something.
+- Visual Studio Code v1.60.0 or higher
 
 ## Known Issues
 
-Calling out known issues can help limit users opening duplicate issues against your extension.
+- Axis labels for enums not yet supported
 
 ## Release Notes
 
-Users appreciate release notes as you update your extension.
+See the [CHANGELOG](CHANGELOG.md) for details on each release.
 
-### 1.0.0
+## Acknowledgements
 
-Initial release of ...
+VSPlotter is powered by [uPlot](https://github.com/leeoniya/uPlot), a fast, tiny chart for time series, lines, areas, ohlc & bars.
 
-### 1.0.1
+## Contributing
 
-Fixed issue #.
+Contributions are welcome! Please feel free to submit a Pull Request.
 
-### 1.1.0
+## License
 
-Added features X, Y, and Z.
+This project is licensed under the MIT License - see the [LICENSE](LICENSE.md) file for details.
 
 ---
 
-## Following extension guidelines
-
-Ensure that you've read through the extensions guidelines and follow the best practices for creating your extension.
-
-* [Extension Guidelines](https://code.visualstudio.com/api/references/extension-guidelines)
-
-## Working with Markdown
-
-You can author your README using Visual Studio Code. Here are some useful editor keyboard shortcuts:
-
-* Split the editor (`Cmd+\` on macOS or `Ctrl+\` on Windows and Linux).
-* Toggle preview (`Shift+Cmd+V` on macOS or `Shift+Ctrl+V` on Windows and Linux).
-* Press `Ctrl+Space` (Windows, Linux, macOS) to see a list of Markdown snippets.
-
-## For more information
-
-* [Visual Studio Code's Markdown Support](http://code.visualstudio.com/docs/languages/markdown)
-* [Markdown Syntax Reference](https://help.github.com/articles/markdown-basics/)
-
-**Enjoy!**
+**Enjoy plotting with VSPlotter!**
