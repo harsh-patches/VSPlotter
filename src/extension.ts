@@ -1,11 +1,11 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
-import { PlotSettings, PlotInfo, createPlotInfo } from './vsplotter';
+import { PlotSettings, PlotInfo, createPlotInfo, createPlotFromActiveFile } from './vsplotter';
 
 export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
-        vscode.commands.registerCommand('vsplotter.showChart', async () => {
+        vscode.commands.registerCommand('vsplotter.showSampleChart', async () => {
             const panel = vscode.window.createWebviewPanel(
                 'uPlotChart',
                 'Sample Chart',
@@ -41,6 +41,46 @@ export function activate(context: vscode.ExtensionContext) {
             });
 
             panel.webview.html = getWebviewContent(mediaUri);
+        })
+    );
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.createPlotFromActiveFile', async () => {
+            try {
+                const plotInfo = await createPlotFromActiveFile();
+                const filename = path.basename(vscode.window.activeTextEditor?.document.fileName || '');
+                if (plotInfo) {
+                    const panel = vscode.window.createWebviewPanel(
+                            'uPlotChart',
+                            `${filename}: ${plotInfo.opts.title}`,
+                            vscode.ViewColumn.One,
+                            {
+                                enableScripts: true,
+                                localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))]
+                            }
+                        );
+
+                        const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
+                            path.join(context.extensionPath, 'media'))).toString();
+
+                        panel.webview.onDidReceiveMessage(async message => {
+                            switch (message.command) {
+                                case 'initComplete':
+                                    try {
+                                        panel.webview.postMessage({ command: 'createPlot', data: plotInfo });
+                                    } catch (error) {
+                                        const errorMessage = error instanceof Error ? error.message : String(error);
+                                        vscode.window.showErrorMessage(`Error loading CSV: ${errorMessage}`);
+                                    }
+                                    break;
+                            }
+                        });
+
+                        panel.webview.html = getWebviewContent(mediaUri);
+                }
+            } catch (error) {
+                // Error is already shown to user in createPlotFromActiveFile
+                console.error('Error in createPlotFromActiveFile:', error);
+            }
         })
     );
 }

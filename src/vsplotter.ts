@@ -1,4 +1,6 @@
 import * as fs from 'fs';
+import * as vscode from 'vscode';
+import * as path from 'path';
 
 // Local data storage format from parsed file
 /**
@@ -276,10 +278,19 @@ export function processFileData(csvData: PlotFileData, generateEnumLabels: boole
 
 /**
  * Creates a PlotInfo object based on the provided filename and settings.
- * @param filename - The path to the CSV file
- * @param settings - The plot settings
- * @param generateEnumLabels - Flag to control whether enum labels are generated (default: true)
- * @returns A Promise that resolves to a PlotInfo object
+ * 
+ * @param filename - The path to the CSV file to be plotted.
+ * @param settings - The plot settings, including x-axis, y-axes, and optional plot options.
+ * @param generateEnumLabels - Flag to control whether enum labels are generated for non-numeric data. Default is true.
+ * @returns A Promise that resolves to a PlotInfo object, containing the processed plot data and options.
+ * 
+ * @throws Will throw an error if the file cannot be read or parsed.
+ * 
+ * @example
+ * const plotInfo = await createPlotInfo('data.csv', {
+ *   x: 'Time',
+ *   y: ['Temperature', 'Pressure']
+ * });
  */
 export async function createPlotInfo(
     filename: string, 
@@ -302,4 +313,98 @@ export async function createPlotInfo(
     ];
 
     return { data: plotData, opts: options };
+}
+
+/**
+ * Creates a custom PlotInfo object based on user input for x and y columns using VS Code QuickPick.
+ * 
+ * This function prompts the user to select the x-axis column and one or more y-axis columns
+ * from the available columns in the CSV file using VS Code's QuickPick interface.
+ * 
+ * @param filename - The path to the CSV file to be plotted.
+ * @param generateEnumLabels - Flag to control whether enum labels are generated for non-numeric data. Default is true.
+ * @returns A Promise that resolves to a PlotInfo object, containing the processed plot data and options based on user input.
+ * 
+ * @throws Will throw an error if the file cannot be read or parsed, or if it contains fewer than two columns.
+ * 
+ * @example
+ * const plotInfo = await createCustomPlot('data.csv');
+ */
+export async function createCustomPlot(
+    filename: string,
+    generateEnumLabels: boolean = true
+): Promise<PlotInfo> {
+    const csvData = await parseCSV(filename);
+    const columns = Object.keys(csvData);
+    
+    if (columns.length < 2) {
+        throw new Error("CSV file must have at least two columns");
+    }
+
+    // Select x-axis column
+    const xColumn = await vscode.window.showQuickPick(columns, {
+        placeHolder: 'Select the column for the x-axis'
+    });
+
+    if (!xColumn) {
+        throw new Error("X-axis column must be selected.");
+    }
+
+    // Select y-axis columns
+    const yColumns = await vscode.window.showQuickPick(columns.filter(col => col !== xColumn), {
+        placeHolder: 'Select columns for the y-axis',
+        canPickMany: true
+    });
+
+    if (!yColumns || yColumns.length === 0) {
+        throw new Error("At least one y-axis column must be selected.");
+    }
+
+    const settings: PlotSettings = {
+        x: xColumn,
+        y: yColumns
+    };
+
+    return createPlotInfo(filename, settings, generateEnumLabels);
+}
+
+/**
+ * Creates a custom plot based on the currently active file in VS Code.
+ * 
+ * This function checks if there's an active text editor, verifies if the file
+ * is a CSV, and then calls createCustomPlot on that file.
+ * 
+ * @returns A Promise that resolves to a PlotInfo object if successful, or undefined if no suitable file is open.
+ * 
+ * @throws Will throw an error if the active file is not a CSV or if there are issues creating the plot.
+ * 
+ * @example
+ * const plotInfo = await createPlotFromActiveFile();
+ * if (plotInfo) {
+ *   // Use plotInfo to render the plot
+ * }
+ */
+export async function createPlotFromActiveFile(): Promise<PlotInfo | undefined> {
+    const activeEditor = vscode.window.activeTextEditor;
+    if (!activeEditor) {
+        vscode.window.showInformationMessage('No active file. Please open a CSV file.');
+        return undefined;
+    }
+
+    const filePath = activeEditor.document.uri.fsPath;
+    const fileExtension = path.extname(filePath).toLowerCase();
+
+    if (fileExtension !== '.csv') {
+        vscode.window.showErrorMessage('The active file is not a CSV. Please open a CSV file.');
+        return undefined;
+    }
+
+    try {
+        const plotInfo = await createCustomPlot(filePath);
+        vscode.window.showInformationMessage('Plot created successfully!');
+        return plotInfo;
+    } catch (error) {
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        vscode.window.showErrorMessage(`Error creating plot: ${errorMessage}`);
+    }
 }
