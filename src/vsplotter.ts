@@ -6,14 +6,14 @@ import * as fs from 'fs';
  * Each key is a column name, and its value is an array of string data.
  */
 export type PlotFileData = {
-    [key: string] : string[];
+    [key: string] : Array< string >;
 };
 
 // Intermediate data format (strings parsed to floats)
 export type PlotPoint = number | null;
-export type PlotSeries = PlotPoint[];
+export type PlotSeries = Array< PlotPoint >;
 export type PlotSeriesData = {
-    [key: string] : PlotPoint[];
+    [key: string] : PlotSeries;
 };
 
 // 
@@ -68,23 +68,47 @@ export type PlotOptions = {
     };
 };
 
+/**
+ * Represents the settings for creating a plot.
+ */
 export type PlotSettings = {
     x: string;
-    y: string[];
+    y: Array< string >;
     opts?: PlotOptions;
 };
 
 // Expected uPlot Format (nested arrays)
-export type PlotData = PlotSeriesData[];
+export type PlotData = Array< PlotSeries >;
 
-// Information required to pass to uPlot
+/**
+ * Contains all information required to pass to uPlot for rendering.
+ */
 export type PlotInfo = {
     data : PlotData;
     opts : PlotOptions;
 };
 
+
+/**
+ * Enum representing the possible locations of an axis in a uPlot chart.
+ * These values correspond to uPlot's internal numbering system for axis placement.
+ * 
+ * @enum {number}
+ * @readonly
+ * @property {number} Top - Represents the top side of the chart (value: 0)
+ * @property {number} Right - Represents the right side of the chart (value: 1)
+ * @property {number} Bottom - Represents the bottom side of the chart (value: 2)
+ * @property {number} Left - Represents the left side of the chart (value: 3)
+ */
+export enum AxisLocation {
+    Top = 0,
+    Right = 1,
+    Bottom = 2,
+    Left = 3
+}
+
 // Line color name, Fill rgba
-export type SeriesColor = [ string, string ]; 
+export type SeriesColor = readonly [lineName: string, fillRgba: string];
 
 // Default colors for series
 export const DEFAULT_COLORS : SeriesColor[] = [
@@ -110,12 +134,16 @@ export const DEFAULT_COLORS : SeriesColor[] = [
     ['Violet', 'rgba(238, 130, 238, 0.2)']
 ];
 
+/**
+ * Represents the configuration for an axis in the plot.
+ */
 export type AxisConfig = {
     stroke: string;
     grid: { stroke: string };
     ticks: { stroke: string; font: string };
     values?: (u: any, vals: number[], space: number) => number[];
     labels?: (u: any, vals: number[], space: number) => string[];
+    side?: AxisLocation; // Add this line
 };
 
 /**
@@ -137,7 +165,13 @@ export function defaultPlotOptions(
         grid: { stroke: '#333' },
         ticks: { stroke: '#fff', font: '12px Arial' }
     };
-    let axes : Array< AxisConfig > = new Array(y.length + 1).fill(axesConfig);
+    let axes : Array< AxisConfig > = [
+        { ...axesConfig, side: AxisLocation.Bottom }, // x-axis
+        ...y.map((_, index) => ({
+            ...axesConfig,
+            side: index % 2 === 0 ? AxisLocation.Left : AxisLocation.Right
+        }))
+    ];
 
     if (enumLabels) {
         y.forEach((column, index) => {
@@ -214,24 +248,58 @@ export function parseCSV(filename: string): Promise<PlotFileData> {
 }
 
 /**
- * Converts PlotFileData into EnumeratedData, handling both numeric and non-numeric values.
+ * Processes PlotFileData into EnumeratedData, handling both numeric and non-numeric values.
  * @param csvData - The input PlotFileData object
- * @returns An EnumeratedData object with parsed and enumerated data
+ * @param generateEnumLabels - Flag to control whether enum labels are generated (default: true)
+ * @returns An EnumeratedData object with parsed and potentially enumerated data
  */
-export function enumerateData(csvData: PlotFileData): EnumeratedData {
+export function processFileData(csvData: PlotFileData, generateEnumLabels: boolean = true): EnumeratedData {
     const result: EnumeratedData = { data: {}, labels: {} };
 
     for (const [key, values] of Object.entries(csvData)) {
         if (!isNaN(Number(values[0]))) {
             result.data[key] = values.map(v => Number(v) || null);
         } else {
-            const uniqueValues = [...new Set(values)].sort();
-            const enumMap: EnumMap = Object.fromEntries(uniqueValues.map((v, i) => [i, v]));
-            result.data[key] = values.map(v => uniqueValues.indexOf(v));
-            result.labels[key] = enumMap;
+            if (generateEnumLabels) {
+                const uniqueValues = [...new Set(values)].sort();
+                result.data[key] = values.map(v => uniqueValues.indexOf(v));
+                const enumMap: EnumMap = Object.fromEntries(uniqueValues.map((v, i) => [i, v]));
+                result.labels[key] = enumMap;
+            } else {
+                result.data[key] = new Array(values.length).fill(0);
+            }
         }
     }
 
     return result;
 }
 
+/**
+ * Creates a PlotInfo object based on the provided filename and settings.
+ * @param filename - The path to the CSV file
+ * @param settings - The plot settings
+ * @param generateEnumLabels - Flag to control whether enum labels are generated (default: true)
+ * @returns A Promise that resolves to a PlotInfo object
+ */
+export async function createPlotInfo(
+    filename: string, 
+    settings: PlotSettings, 
+    generateEnumLabels: boolean = true
+): Promise<PlotInfo> {
+    const csvData = await parseCSV(filename);
+    const enumData: EnumeratedData = processFileData(csvData, generateEnumLabels);
+    const options: PlotOptions = settings.opts || defaultPlotOptions(
+        settings.y.join(', '),
+        settings.x,
+        settings.y,
+        enumData.labels
+    );
+
+    // Convert the data to uPlot format
+    const plotData: PlotData = [
+        enumData.data[settings.x],
+        ...settings.y.map(col => enumData.data[col])
+    ];
+
+    return { data: plotData, opts: options };
+}

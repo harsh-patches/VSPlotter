@@ -1,14 +1,14 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
-import { parseCSV, enumerateData } from './vsplotter';
+import { PlotSettings, PlotInfo, createPlotInfo } from './vsplotter';
 
 export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.showChart', async () => {
             const panel = vscode.window.createWebviewPanel(
                 'uPlotChart',
-                'uPlot Chart',
+                'Sample Chart',
                 vscode.ViewColumn.One,
                 {
                     enableScripts: true,
@@ -26,11 +26,12 @@ export function activate(context: vscode.ExtensionContext) {
             panel.webview.onDidReceiveMessage(async message => {
                 switch (message.command) {
                     case 'initComplete':
-                        vscode.window.showInformationMessage("Loading sample data");
                         try {
-                            const csvData = await parseCSV(path.join(context.extensionPath, 'media', 'sampledata.csv'));
-                            const plotData = { data: enumerateData(csvData).data, settings: { x: 'X', y: ['Sin(x)'] } };
-                            panel.webview.postMessage({ command: 'createPlot', data: plotData });
+                            vscode.window.showInformationMessage("Loading sample data");
+                            const file: string = path.join(context.extensionPath, 'media', 'sampledata.csv');
+                            const settings : PlotSettings  = { x: 'X', y : ['Sin(x)', 'Cos(x)'] };
+                            const info : PlotInfo = await createPlotInfo(file, settings);
+                            panel.webview.postMessage({ command: 'createPlot', data: info });
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
                             vscode.window.showErrorMessage(`Error loading CSV: ${errorMessage}`);
@@ -50,26 +51,33 @@ function getWebviewContent(mediaUri: string) { return `
     <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Chart</title>
+    <title>Sample Chart</title>
     <link rel="stylesheet" href="${mediaUri}/lib/uplot.min.css">
     <link rel="stylesheet" href="${mediaUri}/darktheme.css">
 </head>
 <body>
-    <script src="${mediaUri}/lib/uplot.min.js"></script>
-    <div id="browse" class="hidden">
-        <p>Select a CSV file to create a chart</p>
-        <input type="file" id="fileInput">
-    </div>
-    <form id="chartOptions" class="hidden">
-        <label for="xselect">X-Axis:</label>
-        <select name="xselect", id="xselect"></select><br>
-        <label for="yselect">Y-Axis:</label>
-        <select name="yselect" id="yselect"></select><br>
-        <button type="submit">Update</button>
-    </form>
     <div id="chart"></div>
-    <script src="${mediaUri}/uplot.wrapper.js"></script>
-    <script>setupDocument();</script>
+    <script src="${mediaUri}/lib/uplot.min.js"></script>
+    <script>
+        let chart = null;
+        const vscode = acquireVsCodeApi();
+        function createPlot(plotInfo) {
+            const { data, opts } = plotInfo;
+            if (chart) {
+                chart.destroy();
+            }
+            chart = new uPlot(opts, data, document.getElementById(opts.id));
+        }
+        window.addEventListener('message', event => {
+            const message = event.data;
+            switch (message.command) {
+                case 'createPlot':
+                    createPlot(message.data);
+                    break;
+            }
+        });
+        vscode.postMessage({ command: 'initComplete' });
+    </script>
 </body>
 </html>`;
 };

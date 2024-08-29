@@ -214,11 +214,15 @@ function initUI(column_names, x, y) {
     const xselect = document.getElementById('xselect');
     const yselect = document.getElementById('yselect');
 
-    populateDropdown(xselect, column_names);
-    populateDropdown(yselect, column_names);
+    if (xselect) {
+        populateDropdown(xselect, column_names);
+        xselect.selectedIndex = column_names.indexOf(x);
+    }
+    if (yselect) {
+        populateDropdown(yselect, column_names);
+        yselect.selectedIndex = column_names.indexOf(y);
+    }
 
-    xselect.selectedIndex = column_names.indexOf(x);
-    yselect.selectedIndex = column_names.indexOf(y);
 
     // Show the plot options
     showElement('chartOptions');
@@ -265,7 +269,6 @@ function handleVSCodeMessage(message) {
 
 // Initialize the current page
 function setupDocument() {
-    document.getElementById('chartOptions').addEventListener('submit', updateChart);
 
     if (isVsCodeEnvironment()) {
         console.log("Running in VSCode extension");
@@ -280,6 +283,8 @@ function setupDocument() {
         vscode.postMessage({ command: 'initComplete' });
     } else {
         console.log("Running in a local environment");
+
+        document.getElementById('chartOptions').addEventListener('submit', updateChart);
 
         // Show the file browser
         showElement('browse');
