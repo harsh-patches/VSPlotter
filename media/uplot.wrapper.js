@@ -160,7 +160,7 @@ function parseCSV(csvContent) {
 function readAndParseCSV(filename) {
     readFileContent(filename, content => {
         const data = parseCSV(content);
-        createDefaultPlot(data);
+            createDefaultPlot(data);
     });
 }
 
@@ -251,7 +251,7 @@ function handleVSCodeMessage(message) {
                 break;
             case 'createPlot':
                 console.log('Received response:', message.data);
-                readAndParseCSV(message.data);
+                createPlot(message.data.data, message.data.settings);
                 break;
         }
     } else {
