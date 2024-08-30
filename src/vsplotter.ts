@@ -8,12 +8,12 @@ import * as path from 'path';
  * Each key is a column name, and its value is an array of string data.
  */
 export type PlotFileData = {
-    [key: string] : Array< string >;
+    [key: string] : string[];
 };
 
 // Intermediate data format (strings parsed to floats)
 export type PlotPoint = number | null;
-export type PlotSeries = Array< PlotPoint >;
+export type PlotSeries = PlotPoint[];
 export type PlotSeriesData = {
     [key: string] : PlotSeries;
 };
@@ -44,52 +44,31 @@ export type EnumeratedData = {
     labels : EnumLabels
 };
 
-export type PlotOptions = {
-    title: string;
-    id: string;
-    width: number;
-    height: number;
-    scales: {
-        x: { time: boolean };
-        y: { auto: boolean };
-    };
-    series: Array<{
-        label: string;
-        stroke?: string;
-        fill?: string;
-    }>;
-    axes: Array<{
-        stroke: string;
-        grid: { stroke: string };
-        ticks: { stroke: string; font: string };
-    }>;
-    legend: {
-        show: boolean;
-        position: string;
-        labels: { color: string };
-    };
+/**
+ * Configuration for a scale (x or y axis).
+ */
+export type ScaleConfig = {
+    time?: boolean;
+    auto?: boolean;
+    range?: [number, number];
 };
 
 /**
- * Represents the settings for creating a plot.
+ * Configuration for scales of the plot.
  */
-export type PlotSettings = {
-    x: string;
-    y: Array< string >;
-    opts?: PlotOptions;
+export type ScalesConfig = {
+    [key: string]: ScaleConfig; // Each scale is identified by a key, e.g., "x", "y1", "y2"
 };
-
-// Expected uPlot Format (nested arrays)
-export type PlotData = Array< PlotSeries >;
 
 /**
- * Contains all information required to pass to uPlot for rendering.
+ * Configuration for a single data series.
  */
-export type PlotInfo = {
-    data : PlotData;
-    opts : PlotOptions;
+export type SeriesConfig = {
+    label: string;
+    stroke?: string;
+    fill?: string;
+    scale?: string
 };
-
 
 /**
  * Enum representing the possible locations of an axis in a uPlot chart.
@@ -109,6 +88,90 @@ export enum AxisLocation {
     Left = 3
 }
 
+/**
+ * Configuration for grid lines.
+ */
+export type GridConfig = {
+    stroke?: string;
+};
+
+/**
+ * Configuration for axis ticks.
+ */
+export type TickConfig = {
+    stroke?: string;
+    font?: string;
+};
+
+/**
+ * Function type for custom axis value formatting.
+ */
+export type AxisValueFormatter = (uplot: any, vals: any[]) => any[];
+
+/**
+ * Represents the configuration for an axis in the plot.
+ */
+export type AxisConfig = {
+    label?: string;
+    stroke?: string;
+    labelGap?: number;
+    labelSize?: number;
+    grid?: GridConfig;
+    ticks?: TickConfig;
+    side?: AxisLocation;
+    values?: AxisValueFormatter
+};
+
+/**
+ * Configuration for the legend labels.
+ */
+export type LegendLabelConfig = {
+    color?: string;
+};
+
+/**
+ * Configuration for the plot legend.
+ */
+export type LegendConfig = {
+    show?: boolean;
+    position?: string;
+    labels?: LegendLabelConfig;
+};
+
+/**
+ * Complete configuration options for creating a plot.
+ */
+export type PlotOptions = {
+    title: string;
+    id: string;
+    width: number;
+    height: number;
+    scales: ScalesConfig;
+    series: SeriesConfig[];
+    axes: AxisConfig[];
+    legend?: LegendConfig;
+};
+
+/**
+ * Represents the settings for creating a plot.
+ */
+export type PlotSettings = {
+    x: string;
+    y: string[];
+    opts?: PlotOptions;
+};
+
+// Expected uPlot Format (nested arrays)
+export type PlotData = PlotSeries[];
+
+/**
+ * Contains all information required to pass to uPlot for rendering.
+ */
+export type PlotInfo = {
+    data : PlotData;
+    opts : PlotOptions;
+};
+
 // Line color name, Fill rgba
 export type SeriesColor = readonly [lineName: string, fillRgba: string];
 
@@ -117,36 +180,24 @@ export const DEFAULT_COLORS : SeriesColor[] = [
     ['Blue', 'rgba(0, 0, 255, 0.2)'],
     ['Red', 'rgba(255, 0, 0, 0.2)'],
     ['Green', 'rgba(0, 128, 0, 0.2)'],
-    ['Purple', 'rgba(128, 0, 128, 0.2)'],
     ['Orange', 'rgba(255, 165, 0, 0.2)'],
     ['Maroon', 'rgba(128, 0, 0, 0.2)'],
+    ['Cyan', 'rgba(0, 255, 255, 0.2)'],
+    ['White', 'rgba(255, 255, 255, 0.2)'],
+    ['Yellow', 'rgba(255, 255, 0, 0.2)'],
+    ['Violet', 'rgba(238, 130, 238, 0.2)'],
+    ['Purple', 'rgba(128, 0, 128, 0.2)'],
     ['Aqua', 'rgba(0, 255, 255, 0.2)'],
     ['Lime', 'rgba(0, 255, 0, 0.2)'],
-    ['White', 'rgba(255, 255, 255, 0.2)'],
     ['Olive', 'rgba(128, 128, 0, 0.2)'],
     ['Fuchsia', 'rgba(255, 0, 255, 0.2)'],
     ['Navy', 'rgba(0, 0, 128, 0.2)'],
     ['Silver', 'rgba(192, 192, 192, 0.2)'],
     ['Teal', 'rgba(0, 128, 128, 0.2)'],
-    ['Yellow', 'rgba(255, 255, 0, 0.2)'],
-    ['Cyan', 'rgba(0, 255, 255, 0.2)'],
     ['Magenta', 'rgba(255, 0, 255, 0.2)'],
     ['Indigo', 'rgba(75, 0, 130, 0.2)'],
-    ['Turquoise', 'rgba(64, 224, 208, 0.2)'],
-    ['Violet', 'rgba(238, 130, 238, 0.2)']
+    ['Turquoise', 'rgba(64, 224, 208, 0.2)']
 ];
-
-/**
- * Represents the configuration for an axis in the plot.
- */
-export type AxisConfig = {
-    stroke: string;
-    grid: { stroke: string };
-    ticks: { stroke: string; font: string };
-    values?: (u: any, vals: number[], space: number) => number[];
-    labels?: (u: any, vals: number[], space: number) => string[];
-    side?: AxisLocation; // Add this line
-};
 
 /**
  * Generates default plot options for uPlot.
@@ -167,21 +218,36 @@ export function defaultPlotOptions(
         grid: { stroke: '#333' },
         ticks: { stroke: '#fff', font: '12px Arial' }
     };
-    let axes : Array< AxisConfig > = [
+
+    let axes : AxisConfig[] = [
         { ...axesConfig, side: AxisLocation.Bottom }, // x-axis
-        ...y.map((_, index) => ({
+          ...y.map((_, index) => ({
             ...axesConfig,
             side: index % 2 === 0 ? AxisLocation.Left : AxisLocation.Right
         }))
     ];
 
+    let scales: ScalesConfig = {
+        x: { time: false },
+    };
+    let series: SeriesConfig[] = [
+        { label: x },
+        ...y.map((name, index) => {
+            const colorIndex = index % DEFAULT_COLORS.length;
+            return {
+                label: name,
+                stroke: DEFAULT_COLORS[colorIndex][0],
+                fill: DEFAULT_COLORS[colorIndex][1],
+            };
+        })
+    ];
+    
+    // Add enum label to axis if provided
     if (enumLabels) {
-        y.forEach((column, index) => {
-            if (enumLabels[column]) {
-                const enumKeys = Object.keys(enumLabels[column]).map(Number);
-                axes[index + 1].values = (u: any, vals: number[], space: number) => enumKeys;
-                axes[index + 1].labels = (u: any, vals: number[], space: number) => 
-                    vals.map(v => enumLabels[column][v] || v.toString());
+        y.forEach((name, index) => {
+            const enumMap = enumLabels[name];
+            if (enumMap) {
+                axes[index + 1].values = (u: any, vals: number[]) => vals.map(v => enumMap[v] ?? v);
             }
         });
     }
@@ -191,25 +257,13 @@ export function defaultPlotOptions(
         id: 'chart',
         width: 800,
         height: 400,
-        scales: {
-            x: { time: false },
-            y: { auto: true }
-        },
-        series: [{ label: x }].concat(y.map((name, index) => {
-            const colorIndex = index % DEFAULT_COLORS.length;
-            return {
-                label: name,
-                stroke: DEFAULT_COLORS[colorIndex][0],
-                fill: DEFAULT_COLORS[colorIndex][1]
-            };
-        })),
+        scales: scales,
+        series: series,
         axes: axes,
         legend: {
             show: true,
             position: 'top',
-            labels: {
-                color: '#fff'
-            }
+            labels: { color: '#fff' }
         }
     };
 }
