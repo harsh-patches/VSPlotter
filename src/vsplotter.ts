@@ -21,17 +21,14 @@ export type PlotSeriesData = {
 // 
 /**
  * Enumeration labels for a single column
- * Represents a mapping of enumeration indices to their string values.
  */
-export type EnumMap = { 
-    [key: number] : string 
-};
+export type EnumLabels = string[];
 
 /**
  * Defines labels for enumerated axes in a file
  */
-export type EnumLabels = { 
-    [key: string] : EnumMap
+export type EnumMap = { 
+    [key: string] : EnumLabels
 };
 
 /**
@@ -41,7 +38,16 @@ export type EnumLabels = {
  */
 export type EnumeratedData = {
     data : PlotSeriesData,
-    labels : EnumLabels
+    labels : EnumMap
+};
+
+/**
+ * Function type for custom axis value formatting.
+ */
+export type AxisValueFormatter = (uplot: any, vals: any[]) => any[];
+
+export type AxisFormatterMap = {
+    [key: string] : AxisValueFormatter
 };
 
 /**
@@ -51,6 +57,7 @@ export type ScaleConfig = {
     time?: boolean;
     auto?: boolean;
     range?: [number, number];
+    values?: AxisValueFormatter;
 };
 
 /**
@@ -104,16 +111,13 @@ export type TickConfig = {
 };
 
 /**
- * Function type for custom axis value formatting.
- */
-export type AxisValueFormatter = (uplot: any, vals: any[]) => any[];
-
-/**
  * Represents the configuration for an axis in the plot.
  */
 export type AxisConfig = {
     label?: string;
     stroke?: string;
+    scale?: string;
+    size?: number;
     labelGap?: number;
     labelSize?: number;
     grid?: GridConfig;
@@ -168,8 +172,10 @@ export type PlotData = PlotSeries[];
  * Contains all information required to pass to uPlot for rendering.
  */
 export type PlotInfo = {
-    data : PlotData;
-    opts : PlotOptions;
+    data: PlotData;
+    opts: PlotOptions;
+    settings: PlotSettings;
+    enumLabels?: EnumMap;
 };
 
 // Line color name, Fill rgba
@@ -177,26 +183,26 @@ export type SeriesColor = readonly [lineName: string, fillRgba: string];
 
 // Default colors for series
 export const DEFAULT_COLORS : SeriesColor[] = [
-    ['Blue', 'rgba(0, 0, 255, 0.2)'],
-    ['Red', 'rgba(255, 0, 0, 0.2)'],
-    ['Green', 'rgba(0, 128, 0, 0.2)'],
-    ['Orange', 'rgba(255, 165, 0, 0.2)'],
-    ['Maroon', 'rgba(128, 0, 0, 0.2)'],
-    ['Cyan', 'rgba(0, 255, 255, 0.2)'],
-    ['White', 'rgba(255, 255, 255, 0.2)'],
-    ['Yellow', 'rgba(255, 255, 0, 0.2)'],
-    ['Violet', 'rgba(238, 130, 238, 0.2)'],
-    ['Purple', 'rgba(128, 0, 128, 0.2)'],
-    ['Aqua', 'rgba(0, 255, 255, 0.2)'],
-    ['Lime', 'rgba(0, 255, 0, 0.2)'],
-    ['Olive', 'rgba(128, 128, 0, 0.2)'],
-    ['Fuchsia', 'rgba(255, 0, 255, 0.2)'],
-    ['Navy', 'rgba(0, 0, 128, 0.2)'],
-    ['Silver', 'rgba(192, 192, 192, 0.2)'],
-    ['Teal', 'rgba(0, 128, 128, 0.2)'],
-    ['Magenta', 'rgba(255, 0, 255, 0.2)'],
-    ['Indigo', 'rgba(75, 0, 130, 0.2)'],
-    ['Turquoise', 'rgba(64, 224, 208, 0.2)']
+    ['Blue', 'rgba(0, 0, 255, 0.025)'],
+    ['Red', 'rgba(255, 0, 0, 0.025)'],
+    ['Green', 'rgba(0, 128, 0, 0.025)'],
+    ['Orange', 'rgba(255, 165, 0, 0.025)'],
+    ['Maroon', 'rgba(128, 0, 0, 0.025)'],
+    ['Cyan', 'rgba(0, 255, 255, 0.025)'],
+    ['White', 'rgba(255, 255, 255, 0.025)'],
+    ['Yellow', 'rgba(255, 255, 0, 0.025)'],
+    ['Violet', 'rgba(238, 130, 238, 0.025)'],
+    ['Purple', 'rgba(128, 0, 128, 0.025)'],
+    ['Aqua', 'rgba(0, 255, 255, 0.025)'],
+    ['Lime', 'rgba(0, 255, 0, 0.025)'],
+    ['Olive', 'rgba(128, 128, 0, 0.025)'],
+    ['Fuchsia', 'rgba(255, 0, 255, 0.025)'],
+    ['Navy', 'rgba(0, 0, 128, 0.025)'],
+    ['Silver', 'rgba(192, 192, 192, 0.025)'],
+    ['Teal', 'rgba(0, 128, 128, 0.025)'],
+    ['Magenta', 'rgba(255, 0, 255, 0.025)'],
+    ['Indigo', 'rgba(75, 0, 130, 0.025)'],
+    ['Turquoise', 'rgba(64, 224, 208, 0.025)']
 ];
 
 /**
@@ -204,25 +210,26 @@ export const DEFAULT_COLORS : SeriesColor[] = [
  * @param title - The title of the plot
  * @param x - The label for the x-axis
  * @param y - An array of labels for the y-axis series
- * @param enumLabels - Optional enumeration labels for axes
  * @returns PlotOptions object for uPlot
  */
 export function defaultPlotOptions(
     title: string, 
     x: string, 
-    y: string[], 
-    enumLabels?: EnumLabels
+    y: string[]
 ): PlotOptions {
-    const axesConfig: AxisConfig = {
-        stroke: '#fff',
-        grid: { stroke: '#333' },
-        ticks: { stroke: '#fff', font: '12px Arial' }
-    };
 
     let axes : AxisConfig[] = [
-        { ...axesConfig, side: AxisLocation.Bottom }, // x-axis
-          ...y.map((_, index) => ({
-            ...axesConfig,
+        { 
+            label: x,
+            stroke: '#fff',
+            ticks: { stroke: '#fff', font: '12px Arial' },
+            side: AxisLocation.Bottom
+        },
+        ...y.map((name, index) => ({
+            label: name,
+            stroke: '#fff',
+            ticks: { stroke: '#fff', font: '12px Arial' },
+            grid: { stroke: '#333' },
             side: index % 2 === 0 ? AxisLocation.Left : AxisLocation.Right
         }))
     ];
@@ -230,28 +237,20 @@ export function defaultPlotOptions(
     let scales: ScalesConfig = {
         x: { time: false },
     };
+
     let series: SeriesConfig[] = [
-        { label: x },
+        { label: x }, // X axis
         ...y.map((name, index) => {
             const colorIndex = index % DEFAULT_COLORS.length;
             return {
                 label: name,
+                scale: name,
                 stroke: DEFAULT_COLORS[colorIndex][0],
                 fill: DEFAULT_COLORS[colorIndex][1],
             };
         })
     ];
     
-    // Add enum label to axis if provided
-    if (enumLabels) {
-        y.forEach((name, index) => {
-            const enumMap = enumLabels[name];
-            if (enumMap) {
-                axes[index + 1].values = (u: any, vals: number[]) => vals.map(v => enumMap[v] ?? v);
-            }
-        });
-    }
-
     return {
         title: title,
         id: 'chart',
@@ -317,10 +316,9 @@ export function processFileData(csvData: PlotFileData, generateEnumLabels: boole
             result.data[key] = values.map(v => Number(v) || null);
         } else {
             if (generateEnumLabels) {
-                const uniqueValues = [...new Set(values)].sort();
-                result.data[key] = values.map(v => uniqueValues.indexOf(v));
-                const enumMap: EnumMap = Object.fromEntries(uniqueValues.map((v, i) => [i, v]));
-                result.labels[key] = enumMap;
+                const enumLabels = [...new Set(values)].sort();
+                result.data[key] = values.map(v => enumLabels.indexOf(v));
+                result.labels[key] = enumLabels;
             } else {
                 result.data[key] = new Array(values.length).fill(0);
             }
@@ -328,6 +326,49 @@ export function processFileData(csvData: PlotFileData, generateEnumLabels: boole
     }
 
     return result;
+}
+
+/**
+ * Configures the plot options for enumerated data in the PlotInfo object.
+ * 
+ * @param info - The PlotInfo object containing plot data and options.
+ * 
+ * This function updates the plot options in the PlotInfo object to handle
+ * enumerated data. It sets up custom scales and value converters for each
+ * y-axis that has enumerated labels. If no enumerated labels are present,
+ * it leaves the options unchanged.
+ * 
+ * @remarks
+ * - This function modifies the `info.opts` object in place.
+ * - It only processes enumerated data if `info.enumLabels` is present.
+ * - For each y-axis with enumerated labels, it sets up a custom scale and value converter.
+ * - For non-enumerated axes, it sets up a pass-through converter.
+ * - This must be done on the Webview side in the extension
+ */
+export function configureEnums(info : PlotInfo) {
+    if (info.enumLabels) {
+        info.settings.y.forEach((name, index) => {
+            const enumLabels = (info.enumLabels) ? info.enumLabels[name] : null;
+            let convertFunc = null;
+            let range: [number, number]= [-1, 1];
+            if (enumLabels) {
+                const size = Math.max(...enumLabels.map(v => v.length * 10));
+                range = [0, enumLabels.length - 1];
+                info.opts.axes[index + 1].size = size;
+                convertFunc = (u:any, vals :any[]) => vals.map(v => enumLabels[v] || "");
+            } else {
+                convertFunc = (u:any, vals :any[]) => vals;
+            }
+
+            info.opts.series[index + 1].scale = name;
+            info.opts.scales[name] = {
+                range: range,
+                values: convertFunc
+            };
+            info.opts.axes[index + 1].scale = name;
+            info.opts.axes[index + 1].values = convertFunc;
+        });
+    }
 }
 
 /**
@@ -356,8 +397,7 @@ export async function createPlotInfo(
     const options: PlotOptions = settings.opts || defaultPlotOptions(
         settings.y.join(', '),
         settings.x,
-        settings.y,
-        enumData.labels
+        settings.y
     );
 
     // Convert the data to uPlot format
@@ -366,7 +406,12 @@ export async function createPlotInfo(
         ...settings.y.map(col => enumData.data[col])
     ];
 
-    return { data: plotData, opts: options };
+    return { 
+        data: plotData,
+        opts: options,
+        settings: settings,
+        enumLabels: enumData.labels 
+    };
 }
 
 /**

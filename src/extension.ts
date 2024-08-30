@@ -29,7 +29,7 @@ export function activate(context: vscode.ExtensionContext) {
                         try {
                             vscode.window.showInformationMessage("Loading sample data");
                             const file: string = path.join(context.extensionPath, 'media', 'sampledata.csv');
-                            const settings : PlotSettings  = { x: 'X', y : ['Sin(x)', 'Cos(x)'] };
+                            const settings : PlotSettings  = { x: 'X', y : ['Sin(x)', 'EnumTest'] };
                             const info : PlotInfo = await createPlotInfo(file, settings);
                             panel.webview.postMessage({ command: 'createPlot', data: info });
                         } catch (error) {
@@ -92,21 +92,47 @@ function getWebviewContent(mediaUri: string) { return `
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Sample Chart</title>
-    <link rel="stylesheet" href="${mediaUri}/lib/uplot.min.css">
+    <link rel="stylesheet" href="${mediaUri}/lib/uPlot.min.css">
     <link rel="stylesheet" href="${mediaUri}/darktheme.css">
 </head>
 <body>
     <div id="chart"></div>
-    <script src="${mediaUri}/lib/uplot.min.js"></script>
+    <script src="${mediaUri}/lib/uPlot.iife.min.js"></script>
     <script>
         let chart = null;
         const vscode = acquireVsCodeApi();
-        function createPlot(plotInfo) {
-            const { data, opts } = plotInfo;
+
+        function configureEnums(info) {
+            if (info.enumLabels) {
+                info.settings.y.forEach((name, index) => {
+                    const enumLabels = info.enumLabels ? info.enumLabels[name] : null;
+                    let convertFunc = null;
+                    let range = [-1, 1];
+                    if (enumLabels) {
+                        const size = Math.max(...enumLabels.map(v => v.length * 10));
+                        range = [0, enumLabels.length - 1];
+                        info.opts.axes[index + 1].size = size;
+                        convertFunc = (u, vals) => vals.map(v => enumLabels[v] || "");
+                    } else {
+                        convertFunc = (u, vals) => vals;
+                    }
+                    info.opts.series[index + 1].scale = name;
+                    info.opts.scales[name] = {
+                        range: range,
+                        values: convertFunc
+                    };
+                    info.opts.axes[index + 1].scale = name;
+                    info.opts.axes[index + 1].values = convertFunc;
+                });
+            }
+        }
+
+        function createPlot(info) {
             if (chart) {
                 chart.destroy();
             }
-            chart = new uPlot(opts, data, document.getElementById(opts.id));
+            configureEnums(info);
+            chart = new uPlot(info.opts, info.data, document.getElementById(info.opts.id));
         }
         window.addEventListener('message', event => {
             const message = event.data;
