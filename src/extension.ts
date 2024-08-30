@@ -105,24 +105,24 @@ function getWebviewContent(mediaUri: string) { return `
         function configureEnums(info) {
             if (info.enumLabels) {
                 info.settings.y.forEach((name, index) => {
+                    info.opts.axes[index + 1].scale = name;
+                    info.opts.series[index + 1].scale = name;
+                    info.opts.scales[name] = { values: (u, vals) => vals };
+
                     const enumLabels = info.enumLabels ? info.enumLabels[name] : null;
-                    let convertFunc = null;
-                    let range = [-1, 1];
                     if (enumLabels) {
                         const size = Math.max(...enumLabels.map(v => v.length * 10));
-                        range = [0, enumLabels.length - 1];
+                        const convertFunc = (u, vals) => vals.map(v => enumLabels[v] || "");
                         info.opts.axes[index + 1].size = size;
-                        convertFunc = (u, vals) => vals.map(v => enumLabels[v] || "");
+                        info.opts.axes[index + 1].values = convertFunc;
+                        info.opts.scales[name] = {
+                            range: [0, enumLabels.length - 1],
+                            values: convertFunc
+                        };
                     } else {
-                        convertFunc = (u, vals) => vals;
+                        const yData = info.data[index + 1].map(v => Number(v));
+                        info.opts.scales[name] = { range: [Math.min(...yData), Math.max(...yData)] };
                     }
-                    info.opts.series[index + 1].scale = name;
-                    info.opts.scales[name] = {
-                        range: range,
-                        values: convertFunc
-                    };
-                    info.opts.axes[index + 1].scale = name;
-                    info.opts.axes[index + 1].values = convertFunc;
                 });
             }
         }

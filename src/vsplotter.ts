@@ -348,25 +348,25 @@ export function processFileData(csvData: PlotFileData, generateEnumLabels: boole
 export function configureEnums(info : PlotInfo) {
     if (info.enumLabels) {
         info.settings.y.forEach((name, index) => {
+
+            info.opts.axes[index + 1].scale = name;
+            info.opts.series[index + 1].scale = name;
+            info.opts.scales[name] = { values: (u:any, vals :any[]) => vals };
+
             const enumLabels = (info.enumLabels) ? info.enumLabels[name] : null;
-            let convertFunc = null;
-            let range: [number, number]= [-1, 1];
             if (enumLabels) {
                 const size = Math.max(...enumLabels.map(v => v.length * 10));
-                range = [0, enumLabels.length - 1];
+                const convertFunc = (u:any, vals :any[]) => vals.map(v => enumLabels[v] || "");
                 info.opts.axes[index + 1].size = size;
-                convertFunc = (u:any, vals :any[]) => vals.map(v => enumLabels[v] || "");
+                info.opts.axes[index + 1].values = convertFunc;
+                info.opts.scales[name] = {
+                    range: [0, enumLabels.length - 1],
+                    values: convertFunc
+                };
             } else {
-                convertFunc = (u:any, vals :any[]) => vals;
+                const yData: number[] = info.data[index].map(v => Number(v));
+                info.opts.scales[name] = { range : [Math.min(...yData), Math.max(...yData)] };
             }
-
-            info.opts.series[index + 1].scale = name;
-            info.opts.scales[name] = {
-                range: range,
-                values: convertFunc
-            };
-            info.opts.axes[index + 1].scale = name;
-            info.opts.axes[index + 1].values = convertFunc;
         });
     }
 }
