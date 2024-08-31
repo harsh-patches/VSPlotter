@@ -92,33 +92,6 @@ suite('VSPlotter Test Suite', () => {
 	});
 
 	/**
-	 * Tests the configureEnums function.
-	 */
-	// test('configureEnums', () => {
-	// 	const plotInfo: vsplotter.PlotInfo = {
-	// 		data: [[1, 2, 3], [0, 1, 0]],
-	// 		opts: {
-	// 			height: 400,
-	// 			width: 800,
-	// 			axes: [{}, {}],
-	// 			scales: {},
-	// 			series: []
-	// 		},
-	// 		settings: { x: 'Time', y: ['Category'] },
-	// 		enumLabels: { Category: ['A', 'B'] }
-	// 	};
-	// 	vsplotter.configureEnums(plotInfo);
-	// 	assert.strictEqual(plotInfo.opts.axes?.[1].size, 10);
-	// 	assert.deepStrictEqual(plotInfo.opts.scales?.Category.range, [0, 1]);
-
-	// 	// Check if axes.values function is set correctly
-	// 	assert.ok(plotInfo.opts.axes?.[1].values, 'axes.values should be defined');
-	// 	const valuesFunc = (u: uPlot, vals: any[]) => vals.map(v => ['A', 'B'][v] || "")
-	// 	// assert.deepStrictEqual(plotInfo.opts.axes.values, valuesFunc)
-	// 	// assert.deepStrictEqual(plotInfo.opts.series.values, valuesFunc)
-	// });
-
-	/**
 	 * Tests the createPlotInfo function.
 	 */
 	test('createPlotInfo', async () => {

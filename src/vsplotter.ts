@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as vscode from 'vscode';
 import * as path from 'path';
+import uPlot from '../media/lib/uPlot';
 
 // Local data storage format from parsed file
 /**
@@ -12,8 +13,8 @@ export type PlotFileData = {
 };
 
 // Intermediate data format (strings parsed to floats)
-export type PlotPoint = number | null;
-export type PlotSeries = PlotPoint[];
+export type PlotPoint = (number | null | undefined);
+export type PlotSeries = PlotPoint[] | uPlot.TypedArray;
 export type PlotSeriesData = {
     [key: string] : PlotSeries;
 };
@@ -42,118 +43,10 @@ export type EnumeratedData = {
 };
 
 /**
- * Function type for custom axis value formatting.
- */
-export type AxisValueFormatter = (uplot: any, vals: any[]) => any[];
-
-export type AxisFormatterMap = {
-    [key: string] : AxisValueFormatter
-};
-
-/**
- * Configuration for a scale (x or y axis).
- */
-export type ScaleConfig = {
-    time?: boolean;
-    auto?: boolean;
-    range?: [number, number];
-    values?: AxisValueFormatter;
-};
-
-/**
  * Configuration for scales of the plot.
  */
 export type ScalesConfig = {
-    [key: string]: ScaleConfig; // Each scale is identified by a key, e.g., "x", "y1", "y2"
-};
-
-/**
- * Configuration for a single data series.
- */
-export type SeriesConfig = {
-    label: string;
-    stroke?: string;
-    fill?: string;
-    scale?: string
-};
-
-/**
- * Enum representing the possible locations of an axis in a uPlot chart.
- * These values correspond to uPlot's internal numbering system for axis placement.
- * 
- * @enum {number}
- * @readonly
- * @property {number} Top - Represents the top side of the chart (value: 0)
- * @property {number} Right - Represents the right side of the chart (value: 1)
- * @property {number} Bottom - Represents the bottom side of the chart (value: 2)
- * @property {number} Left - Represents the left side of the chart (value: 3)
- */
-export enum AxisLocation {
-    Top = 0,
-    Right = 1,
-    Bottom = 2,
-    Left = 3
-}
-
-/**
- * Configuration for grid lines.
- */
-export type GridConfig = {
-    stroke?: string;
-};
-
-/**
- * Configuration for axis ticks.
- */
-export type TickConfig = {
-    stroke?: string;
-    font?: string;
-};
-
-/**
- * Represents the configuration for an axis in the plot.
- */
-export type AxisConfig = {
-    label?: string;
-    stroke?: string;
-    scale?: string;
-    size?: number;
-    labelGap?: number;
-    labelSize?: number;
-    grid?: GridConfig;
-    ticks?: TickConfig;
-    side?: AxisLocation;
-    values?: AxisValueFormatter
-};
-
-/**
- * Configuration for the legend labels.
- */
-export type LegendLabelConfig = {
-    color?: string;
-};
-
-/**
- * Configuration for the plot legend.
- */
-export type LegendConfig = {
-    show?: boolean;
-    position?: string;
-    labels?: LegendLabelConfig;
-};
-
-/**
- * Complete configuration options for creating a plot.
- */
-export type PlotOptions = {
-    title: string;
-    id: string;
-    width: number;
-    height: number;
-    scales: ScalesConfig;
-    series: SeriesConfig[];
-    axes: AxisConfig[];
-    legend?: LegendConfig;
+    [key: string]: uPlot.Scale; // Each scale is identified by a key, e.g., "x", "y1", "y2"
 };
 
 /**
@@ -162,18 +55,15 @@ export type PlotOptions = {
 export type PlotSettings = {
     x: string;
     y: string[];
-    opts?: PlotOptions;
+    opts?: uPlot.Options;
 };
-
-// Expected uPlot Format (nested arrays)
-export type PlotData = PlotSeries[];
 
 /**
  * Contains all information required to pass to uPlot for rendering.
  */
 export type PlotInfo = {
-    data: PlotData;
-    opts: PlotOptions;
+    data: uPlot.AlignedData;
+    opts: uPlot.Options;
     settings: PlotSettings;
     enumLabels?: EnumMap;
 };
@@ -216,21 +106,21 @@ export function defaultPlotOptions(
     title: string, 
     x: string, 
     y: string[]
-): PlotOptions {
+): uPlot.Options{
 
-    let axes : AxisConfig[] = [
+    let axes : uPlot.Axis[] = [
         { 
             label: x,
             stroke: '#fff',
-            ticks: { stroke: '#fff', font: '12px Arial' },
-            side: AxisLocation.Bottom
+            ticks: { stroke: '#fff' },
+            side: uPlot.Axis.Side.Bottom
         },
         ...y.map((name, index) => ({
             label: name,
             stroke: '#fff',
             ticks: { stroke: '#fff', font: '12px Arial' },
             grid: { stroke: '#333' },
-            side: index % 2 === 0 ? AxisLocation.Left : AxisLocation.Right
+            side: index % 2 === 0 ? uPlot.Axis.Side.Left : uPlot.Axis.Side.Right
         }))
     ];
 
@@ -238,7 +128,7 @@ export function defaultPlotOptions(
         x: { time: false },
     };
 
-    let series: SeriesConfig[] = [
+    let series: uPlot.Series[] = [
         { label: x }, // X axis
         ...y.map((name, index) => {
             const colorIndex = index % DEFAULT_COLORS.length;
@@ -258,11 +148,7 @@ export function defaultPlotOptions(
         scales: scales,
         series: series,
         axes: axes,
-        legend: {
-            show: true,
-            position: 'top',
-            labels: { color: '#fff' }
-        }
+        legend: { show: true }
     };
 }
 
@@ -328,49 +214,6 @@ export function processFileData(csvData: PlotFileData, generateEnumLabels: boole
 }
 
 /**
- * Configures the plot options for enumerated data in the PlotInfo object.
- * 
- * @param info - The PlotInfo object containing plot data and options.
- * 
- * This function updates the plot options in the PlotInfo object to handle
- * enumerated data. It sets up custom scales and value converters for each
- * y-axis that has enumerated labels. If no enumerated labels are present,
- * it leaves the options unchanged.
- * 
- * @remarks
- * - This function modifies the `info.opts` object in place.
- * - It only processes enumerated data if `info.enumLabels` is present.
- * - For each y-axis with enumerated labels, it sets up a custom scale and value converter.
- * - For non-enumerated axes, it sets up a pass-through converter.
- * - This must be done on the Webview side in the extension
- */
-export function configureEnums(info : PlotInfo) {
-    if (info.enumLabels) {
-        info.settings.y.forEach((name, index) => {
-
-            info.opts.axes[index + 1].scale = name;
-            info.opts.series[index + 1].scale = name;
-            info.opts.scales[name] = { values: (u:any, vals :any[]) => vals };
-
-            const enumLabels = (info.enumLabels) ? info.enumLabels[name] : null;
-            if (enumLabels) {
-                const size = Math.max(...enumLabels.map(v => v.length * 10));
-                const convertFunc = (u:any, vals :any[]) => vals.map(v => enumLabels[v] || "");
-                info.opts.axes[index + 1].size = size;
-                info.opts.axes[index + 1].values = convertFunc;
-                info.opts.scales[name] = {
-                    range: [0, enumLabels.length - 1],
-                    values: convertFunc
-                };
-            } else {
-                const yData: number[] = info.data[index].map(v => Number(v));
-                info.opts.scales[name] = { range : [Math.min(...yData), Math.max(...yData)] };
-            }
-        });
-    }
-}
-
-/**
  * Creates a PlotInfo object based on the provided filename and settings.
  * 
  * @param filename - The path to the CSV file to be plotted.
@@ -393,16 +236,16 @@ export async function createPlotInfo(
 ): Promise<PlotInfo> {
     const csvData = await parseCSV(filename);
     const enumData: EnumeratedData = processFileData(csvData, generateEnumLabels);
-    const options: PlotOptions = settings.opts || defaultPlotOptions(
+    const options: uPlot.Options = settings.opts || defaultPlotOptions(
         settings.y.join(', '),
         settings.x,
         settings.y
     );
 
     // Convert the data to uPlot format
-    const plotData: PlotData = [
-        enumData.data[settings.x],
-        ...settings.y.map(col => enumData.data[col])
+    const plotData: uPlot.AlignedData = [
+        enumData.data[settings.x] as number[],
+        ...settings.y.map(col => enumData.data[col] as number[])
     ];
 
     return { 

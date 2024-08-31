@@ -18,10 +18,10 @@
         },
         {
             "type": "npm",
-            "script": "test-compile",
+            "script": "test",
             "group": "build",
             "problemMatcher": ["$tsc"],
-            "label": "npm: test-compile",
+            "label": "npm: run test",
             "detail": "tsc -p ./"
         }
     ]
