@@ -2,7 +2,7 @@
   "name": "vsplotter",
   "displayName": "vsplotter",
   "description": "Lightweight, high-performance plotting extension for VSCode. Plot time series data from a file or attach to variables from a debugger.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "engines": {
     "vscode": "^1.92.0"
   },
@@ -29,6 +29,7 @@
     "watch": "tsc -watch -p ./",
     "pretest": "npm run compile && npm run lint",
     "lint": "eslint src --ext ts",
+    "test-compile": "tsc -p ./",
     "test": "vscode-test"
   },
   "devDependencies": {
