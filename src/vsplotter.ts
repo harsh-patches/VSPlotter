@@ -244,7 +244,6 @@ export function defaultPlotOptions(
             const colorIndex = index % DEFAULT_COLORS.length;
             return {
                 label: name,
-                scale: name,
                 stroke: DEFAULT_COLORS[colorIndex][0],
                 fill: DEFAULT_COLORS[colorIndex][1],
             };
@@ -422,6 +421,7 @@ export async function createPlotInfo(
  * 
  * @param filename - The path to the CSV file to be plotted.
  * @param generateEnumLabels - Flag to control whether enum labels are generated for non-numeric data. Default is true.
+ * @param vscode - Global VSCode import, optional parameter for unit test support
  * @returns A Promise that resolves to a PlotInfo object, containing the processed plot data and options based on user input.
  * 
  * @throws Will throw an error if the file cannot be read or parsed, or if it contains fewer than two columns.
@@ -431,7 +431,8 @@ export async function createPlotInfo(
  */
 export async function createCustomPlot(
     filename: string,
-    generateEnumLabels: boolean = true
+    generateEnumLabels: boolean = true,
+    vscode: any = require('vscode')
 ): Promise<PlotInfo> {
     const csvData = await parseCSV(filename);
     const columns = Object.keys(csvData);
@@ -473,6 +474,8 @@ export async function createCustomPlot(
  * This function checks if there's an active text editor, verifies if the file
  * is a CSV, and then calls createCustomPlot on that file.
  * 
+ * @param vscode - Global VSCode import, optional parameter for unit test support
+ * 
  * @returns A Promise that resolves to a PlotInfo object if successful, or undefined if no suitable file is open.
  * 
  * @throws Will throw an error if the active file is not a CSV or if there are issues creating the plot.
@@ -483,7 +486,7 @@ export async function createCustomPlot(
  *   // Use plotInfo to render the plot
  * }
  */
-export async function createPlotFromActiveFile(): Promise<PlotInfo | undefined> {
+export async function createPlotFromActiveFile(vscode: any = require('vscode')): Promise<PlotInfo | undefined> {
     const activeEditor = vscode.window.activeTextEditor;
     if (!activeEditor) {
         vscode.window.showInformationMessage('No active file. Please open a CSV file.');
@@ -499,7 +502,7 @@ export async function createPlotFromActiveFile(): Promise<PlotInfo | undefined> 
     }
 
     try {
-        const plotInfo = await createCustomPlot(filePath);
+        const plotInfo = await createCustomPlot(filePath, true, vscode);
         vscode.window.showInformationMessage('Plot created successfully!');
         return plotInfo;
     } catch (error) {

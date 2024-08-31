@@ -1,18 +1,24 @@
-image: node:latest
-
 stages:
+  - build
   - test
 
-cache:
-  paths:
-    - node_modules/
+variables:
+  DOCKER_IMAGE: vsplotter-ci:$CI_COMMIT_SHA
 
-before_script:
-  - npm ci
+build:
+  stage: build
+  image: docker:20.10.16
+  services:
+    - docker:20.10.16-dind
+  script:
+    - docker build -t $DOCKER_IMAGE -f .devcontainer/Dockerfile .
+    - docker push $DOCKER_IMAGE
 
 test:
   stage: test
+  image: $DOCKER_IMAGE
   script:
+    - npm ci
     - npm run test
   artifacts:
     when: always
