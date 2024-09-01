@@ -4,7 +4,7 @@
     "name": "vscode-extension-dev",
     "build": {
         "dockerfile": "Dockerfile",
-        "context": "."
+        "context": ".."
     },
     "customizations": {
         "vscode": {
@@ -14,7 +14,8 @@
             "extensions": [
                 "ms-vscode.vscode-typescript-next",
                 "dbaeumer.vscode-eslint",
-                "esbenp.prettier-vscode"
+                "ms-vscode.extension-test-runner",
+                "GrapeCity.gc-excelviewer"
             ]
         }
     }

@@ -1,0 +1,26 @@
+stages:
+  - build
+  - test
+
+variables:
+  DOCKER_IMAGE: vsplotter-ci:$CI_COMMIT_SHA
+
+build:
+  stage: build
+  image: docker:20.10.16
+  services:
+    - docker:20.10.16-dind
+  script:
+    - docker build -t $DOCKER_IMAGE -f .devcontainer/Dockerfile .
+    - docker push $DOCKER_IMAGE
+
+test:
+  stage: test
+  image: $DOCKER_IMAGE
+  script:
+    - npm ci
+    - npm run test
+  artifacts:
+    when: always
+    reports:
+      junit: junit.xml

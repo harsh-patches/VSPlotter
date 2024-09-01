@@ -1,16 +1,14 @@
-FROM node:latest
+# Define a build argument for the base image with a default value
+ARG BASE_IMAGE=mcr.microsoft.com/vscode/devcontainers/typescript-node:0-18
 
-# Essential tools
-RUN apt-get install git bash
+# Use the argument as the base image
+FROM ${BASE_IMAGE}
 
-# VSCode libraries
-RUN npm install -g yo generator-code
+# Copy package files to the container
+ADD package.json package-lock.json /tmp/
 
-# Third-party dependencies
-RUN npm install -g uplot
+# Set the working directory inside the container
+WORKDIR /tmp/
 
-USER node
-
-ENTRYPOINT /bin/bash
-
-WORKDIR /home/node
+# Install the dependencies
+RUN npm install

@@ -33,7 +33,7 @@ VSPlotter is built on top of the [uPlot](https://github.com/leeoniya/uPlot) char
 
 ## Known Issues
 
-- Axis labels for enums not yet supported
+- Quoted strings or line breaks inside CSV not supported
 
 ## Release Notes
 

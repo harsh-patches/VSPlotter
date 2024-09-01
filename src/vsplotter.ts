@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as vscode from 'vscode';
 import * as path from 'path';
+import uPlot from '../media/lib/uPlot';
 
 // Local data storage format from parsed file
 /**
@@ -8,12 +9,12 @@ import * as path from 'path';
  * Each key is a column name, and its value is an array of string data.
  */
 export type PlotFileData = {
-    [key: string] : Array< string >;
+    [key: string] : string[];
 };
 
 // Intermediate data format (strings parsed to floats)
-export type PlotPoint = number | null;
-export type PlotSeries = Array< PlotPoint >;
+export type PlotPoint = (number | null | undefined);
+export type PlotSeries = PlotPoint[] | uPlot.TypedArray;
 export type PlotSeriesData = {
     [key: string] : PlotSeries;
 };
@@ -21,17 +22,14 @@ export type PlotSeriesData = {
 // 
 /**
  * Enumeration labels for a single column
- * Represents a mapping of enumeration indices to their string values.
  */
-export type EnumMap = { 
-    [key: number] : string 
-};
+export type EnumLabels = string[];
 
 /**
  * Defines labels for enumerated axes in a file
  */
-export type EnumLabels = { 
-    [key: string] : EnumMap
+export type EnumMap = { 
+    [key: string] : EnumLabels
 };
 
 /**
@@ -41,33 +39,14 @@ export type EnumLabels = {
  */
 export type EnumeratedData = {
     data : PlotSeriesData,
-    labels : EnumLabels
+    labels : EnumMap
 };
 
-export type PlotOptions = {
-    title: string;
-    id: string;
-    width: number;
-    height: number;
-    scales: {
-        x: { time: boolean };
-        y: { auto: boolean };
-    };
-    series: Array<{
-        label: string;
-        stroke?: string;
-        fill?: string;
-    }>;
-    axes: Array<{
-        stroke: string;
-        grid: { stroke: string };
-        ticks: { stroke: string; font: string };
-    }>;
-    legend: {
-        show: boolean;
-        position: string;
-        labels: { color: string };
-    };
+/**
+ * Configuration for scales of the plot.
+ */
+export type ScalesConfig = {
+    [key: string]: uPlot.Scale; // Each scale is identified by a key, e.g., "x", "y1", "y2"
 };
 
 /**
@@ -75,142 +54,101 @@ export type PlotOptions = {
  */
 export type PlotSettings = {
     x: string;
-    y: Array< string >;
-    opts?: PlotOptions;
+    y: string[];
+    opts?: uPlot.Options;
 };
-
-// Expected uPlot Format (nested arrays)
-export type PlotData = Array< PlotSeries >;
 
 /**
  * Contains all information required to pass to uPlot for rendering.
  */
 export type PlotInfo = {
-    data : PlotData;
-    opts : PlotOptions;
+    data: uPlot.AlignedData;
+    opts: uPlot.Options;
+    settings: PlotSettings;
+    enumLabels?: EnumMap;
 };
-
-
-/**
- * Enum representing the possible locations of an axis in a uPlot chart.
- * These values correspond to uPlot's internal numbering system for axis placement.
- * 
- * @enum {number}
- * @readonly
- * @property {number} Top - Represents the top side of the chart (value: 0)
- * @property {number} Right - Represents the right side of the chart (value: 1)
- * @property {number} Bottom - Represents the bottom side of the chart (value: 2)
- * @property {number} Left - Represents the left side of the chart (value: 3)
- */
-export enum AxisLocation {
-    Top = 0,
-    Right = 1,
-    Bottom = 2,
-    Left = 3
-}
 
 // Line color name, Fill rgba
 export type SeriesColor = readonly [lineName: string, fillRgba: string];
 
 // Default colors for series
 export const DEFAULT_COLORS : SeriesColor[] = [
-    ['Blue', 'rgba(0, 0, 255, 0.2)'],
-    ['Red', 'rgba(255, 0, 0, 0.2)'],
-    ['Green', 'rgba(0, 128, 0, 0.2)'],
-    ['Purple', 'rgba(128, 0, 128, 0.2)'],
-    ['Orange', 'rgba(255, 165, 0, 0.2)'],
-    ['Maroon', 'rgba(128, 0, 0, 0.2)'],
-    ['Aqua', 'rgba(0, 255, 255, 0.2)'],
-    ['Lime', 'rgba(0, 255, 0, 0.2)'],
-    ['White', 'rgba(255, 255, 255, 0.2)'],
-    ['Olive', 'rgba(128, 128, 0, 0.2)'],
-    ['Fuchsia', 'rgba(255, 0, 255, 0.2)'],
-    ['Navy', 'rgba(0, 0, 128, 0.2)'],
-    ['Silver', 'rgba(192, 192, 192, 0.2)'],
-    ['Teal', 'rgba(0, 128, 128, 0.2)'],
-    ['Yellow', 'rgba(255, 255, 0, 0.2)'],
-    ['Cyan', 'rgba(0, 255, 255, 0.2)'],
-    ['Magenta', 'rgba(255, 0, 255, 0.2)'],
-    ['Indigo', 'rgba(75, 0, 130, 0.2)'],
-    ['Turquoise', 'rgba(64, 224, 208, 0.2)'],
-    ['Violet', 'rgba(238, 130, 238, 0.2)']
+    ['Blue', 'rgba(0, 0, 255, 0.025)'],
+    ['Red', 'rgba(255, 0, 0, 0.025)'],
+    ['Green', 'rgba(0, 128, 0, 0.025)'],
+    ['Orange', 'rgba(255, 165, 0, 0.025)'],
+    ['Maroon', 'rgba(128, 0, 0, 0.025)'],
+    ['Cyan', 'rgba(0, 255, 255, 0.025)'],
+    ['White', 'rgba(255, 255, 255, 0.025)'],
+    ['Yellow', 'rgba(255, 255, 0, 0.025)'],
+    ['Violet', 'rgba(238, 130, 238, 0.025)'],
+    ['Purple', 'rgba(128, 0, 128, 0.025)'],
+    ['Aqua', 'rgba(0, 255, 255, 0.025)'],
+    ['Lime', 'rgba(0, 255, 0, 0.025)'],
+    ['Olive', 'rgba(128, 128, 0, 0.025)'],
+    ['Fuchsia', 'rgba(255, 0, 255, 0.025)'],
+    ['Navy', 'rgba(0, 0, 128, 0.025)'],
+    ['Silver', 'rgba(192, 192, 192, 0.025)'],
+    ['Teal', 'rgba(0, 128, 128, 0.025)'],
+    ['Magenta', 'rgba(255, 0, 255, 0.025)'],
+    ['Indigo', 'rgba(75, 0, 130, 0.025)'],
+    ['Turquoise', 'rgba(64, 224, 208, 0.025)']
 ];
-
-/**
- * Represents the configuration for an axis in the plot.
- */
-export type AxisConfig = {
-    stroke: string;
-    grid: { stroke: string };
-    ticks: { stroke: string; font: string };
-    values?: (u: any, vals: number[], space: number) => number[];
-    labels?: (u: any, vals: number[], space: number) => string[];
-    side?: AxisLocation; // Add this line
-};
 
 /**
  * Generates default plot options for uPlot.
  * @param title - The title of the plot
  * @param x - The label for the x-axis
  * @param y - An array of labels for the y-axis series
- * @param enumLabels - Optional enumeration labels for axes
  * @returns PlotOptions object for uPlot
  */
 export function defaultPlotOptions(
     title: string, 
     x: string, 
-    y: string[], 
-    enumLabels?: EnumLabels
-): PlotOptions {
-    const axesConfig: AxisConfig = {
-        stroke: '#fff',
-        grid: { stroke: '#333' },
-        ticks: { stroke: '#fff', font: '12px Arial' }
-    };
-    let axes : Array< AxisConfig > = [
-        { ...axesConfig, side: AxisLocation.Bottom }, // x-axis
-        ...y.map((_, index) => ({
-            ...axesConfig,
-            side: index % 2 === 0 ? AxisLocation.Left : AxisLocation.Right
+    y: string[]
+): uPlot.Options{
+
+    let axes : uPlot.Axis[] = [
+        { 
+            label: x,
+            stroke: '#fff',
+            ticks: { stroke: '#fff' },
+            side: uPlot.Axis.Side.Bottom
+        },
+        ...y.map((name, index) => ({
+            label: name,
+            stroke: '#fff',
+            ticks: { stroke: '#fff', font: '12px Arial' },
+            grid: { stroke: '#333' },
+            side: index % 2 === 0 ? uPlot.Axis.Side.Left : uPlot.Axis.Side.Right
         }))
     ];
 
-    if (enumLabels) {
-        y.forEach((column, index) => {
-            if (enumLabels[column]) {
-                const enumKeys = Object.keys(enumLabels[column]).map(Number);
-                axes[index + 1].values = (u: any, vals: number[], space: number) => enumKeys;
-                axes[index + 1].labels = (u: any, vals: number[], space: number) => 
-                    vals.map(v => enumLabels[column][v] || v.toString());
-            }
-        });
-    }
+    let scales: ScalesConfig = {
+        x: { time: false },
+    };
 
+    let series: uPlot.Series[] = [
+        { label: x }, // X axis
+        ...y.map((name, index) => {
+            const colorIndex = index % DEFAULT_COLORS.length;
+            return {
+                label: name,
+                stroke: DEFAULT_COLORS[colorIndex][0],
+                fill: DEFAULT_COLORS[colorIndex][1],
+            };
+        })
+    ];
+    
     return {
         title: title,
         id: 'chart',
         width: 800,
         height: 400,
-        scales: {
-            x: { time: false },
-            y: { auto: true }
-        },
-        series: [{ label: x }].concat(y.map((name, index) => {
-            const colorIndex = index % DEFAULT_COLORS.length;
-            return {
-                label: name,
-                stroke: DEFAULT_COLORS[colorIndex][0],
-                fill: DEFAULT_COLORS[colorIndex][1]
-            };
-        })),
+        scales: scales,
+        series: series,
         axes: axes,
-        legend: {
-            show: true,
-            position: 'top',
-            labels: {
-                color: '#fff'
-            }
-        }
+        legend: { show: true }
     };
 }
 
@@ -263,10 +201,9 @@ export function processFileData(csvData: PlotFileData, generateEnumLabels: boole
             result.data[key] = values.map(v => Number(v) || null);
         } else {
             if (generateEnumLabels) {
-                const uniqueValues = [...new Set(values)].sort();
-                result.data[key] = values.map(v => uniqueValues.indexOf(v));
-                const enumMap: EnumMap = Object.fromEntries(uniqueValues.map((v, i) => [i, v]));
-                result.labels[key] = enumMap;
+                const enumLabels = [...new Set(values)].sort();
+                result.data[key] = values.map(v => enumLabels.indexOf(v));
+                result.labels[key] = enumLabels;
             } else {
                 result.data[key] = new Array(values.length).fill(0);
             }
@@ -299,20 +236,24 @@ export async function createPlotInfo(
 ): Promise<PlotInfo> {
     const csvData = await parseCSV(filename);
     const enumData: EnumeratedData = processFileData(csvData, generateEnumLabels);
-    const options: PlotOptions = settings.opts || defaultPlotOptions(
+    const options: uPlot.Options = settings.opts || defaultPlotOptions(
         settings.y.join(', '),
         settings.x,
-        settings.y,
-        enumData.labels
+        settings.y
     );
 
     // Convert the data to uPlot format
-    const plotData: PlotData = [
-        enumData.data[settings.x],
-        ...settings.y.map(col => enumData.data[col])
+    const plotData: uPlot.AlignedData = [
+        enumData.data[settings.x] as number[],
+        ...settings.y.map(col => enumData.data[col] as number[])
     ];
 
-    return { data: plotData, opts: options };
+    return { 
+        data: plotData,
+        opts: options,
+        settings: settings,
+        enumLabels: enumData.labels 
+    };
 }
 
 /**
@@ -323,6 +264,7 @@ export async function createPlotInfo(
  * 
  * @param filename - The path to the CSV file to be plotted.
  * @param generateEnumLabels - Flag to control whether enum labels are generated for non-numeric data. Default is true.
+ * @param vscode - Global VSCode import, optional parameter for unit test support
  * @returns A Promise that resolves to a PlotInfo object, containing the processed plot data and options based on user input.
  * 
  * @throws Will throw an error if the file cannot be read or parsed, or if it contains fewer than two columns.
@@ -332,7 +274,8 @@ export async function createPlotInfo(
  */
 export async function createCustomPlot(
     filename: string,
-    generateEnumLabels: boolean = true
+    generateEnumLabels: boolean = true,
+    vscode: any = require('vscode')
 ): Promise<PlotInfo> {
     const csvData = await parseCSV(filename);
     const columns = Object.keys(csvData);
@@ -374,6 +317,8 @@ export async function createCustomPlot(
  * This function checks if there's an active text editor, verifies if the file
  * is a CSV, and then calls createCustomPlot on that file.
  * 
+ * @param vscode - Global VSCode import, optional parameter for unit test support
+ * 
  * @returns A Promise that resolves to a PlotInfo object if successful, or undefined if no suitable file is open.
  * 
  * @throws Will throw an error if the active file is not a CSV or if there are issues creating the plot.
@@ -384,7 +329,7 @@ export async function createCustomPlot(
  *   // Use plotInfo to render the plot
  * }
  */
-export async function createPlotFromActiveFile(): Promise<PlotInfo | undefined> {
+export async function createPlotFromActiveFile(vscode: any = require('vscode')): Promise<PlotInfo | undefined> {
     const activeEditor = vscode.window.activeTextEditor;
     if (!activeEditor) {
         vscode.window.showInformationMessage('No active file. Please open a CSV file.');
@@ -400,7 +345,7 @@ export async function createPlotFromActiveFile(): Promise<PlotInfo | undefined> 
     }
 
     try {
-        const plotInfo = await createCustomPlot(filePath);
+        const plotInfo = await createCustomPlot(filePath, true, vscode);
         vscode.window.showInformationMessage('Plot created successfully!');
         return plotInfo;
     } catch (error) {
