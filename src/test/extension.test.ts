@@ -130,10 +130,10 @@ suite('VSPlotter Test Suite', () => {
 	});
 
 	/**
-	 * Tests the createPlotFromActiveFile function.
+	 * Tests the getActiveFile function.
 	 * Note: This test mocks the vscode.window.activeTextEditor.
 	 */
-	test('createPlotFromActiveFile', async () => {
+	test('getActiveFile', () => {
 
 		const mockVSCode = {
 			...vscode,
@@ -143,21 +143,14 @@ suite('VSPlotter Test Suite', () => {
 					document: {
 						uri: { fsPath: testCsvPath }
 					}
-				},
-				showQuickPick: async (items: string[], options: any) => {
-					if (options.canPickMany) {
-						return ['Temperature', 'Pressure'];
-					}
-					return 'Time';
 				}
 			}
 		};
 
-		const plotInfo = await vsplotter.createPlotFromActiveFile(mockVSCode);
-		assert.notStrictEqual(plotInfo, undefined);
-		if (plotInfo) {
-			assert.strictEqual(plotInfo.settings.x, 'Time');
-			assert.deepStrictEqual(plotInfo.settings.y, ['Temperature', 'Pressure']);
+		const fileUri = vsplotter.getActiveFile(mockVSCode);
+		assert.notStrictEqual(fileUri, undefined);
+		if (fileUri) {
+			assert.strictEqual(fileUri, mockVSCode.window.activeTextEditor.document.uri);
 		}
 	});
 });

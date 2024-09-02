@@ -18,10 +18,26 @@
         "title": "VSPlotter: Show Sample Chart"
       },
       {
-        "command": "vsplotter.createPlotFromActiveFile",
-        "title": "VSPlotter: Create Plot from Active CSV File"
+        "command": "vsplotter.createChart",
+        "title": "VSPlotter: Create Chart from CSV File"
       }
-    ]
+    ],
+    "menus": {
+      "explorer/context": [
+          {
+              "command": "vsplotter.createChart",
+              "when": "resourceExtname == .csv",
+              "group": "navigation@5"
+          }
+      ],
+      "editor/title/context": [
+          {
+              "command": "vsplotter.createChart",
+              "when": "resourceExtname == .csv",
+              "group": "navigation@5"
+          }
+      ]
+    }
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",

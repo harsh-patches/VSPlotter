@@ -312,44 +312,35 @@ export async function createCustomPlot(
 }
 
 /**
- * Creates a custom plot based on the currently active file in VS Code.
+ * Gets the URI of the currently active CSV file in VS Code.
  * 
- * This function checks if there's an active text editor, verifies if the file
- * is a CSV, and then calls createCustomPlot on that file.
+ * This function checks if there's an active text editor and verifies if the file
+ * is a CSV.
  * 
  * @param vscode - Global VSCode import, optional parameter for unit test support
  * 
- * @returns A Promise that resolves to a PlotInfo object if successful, or undefined if no suitable file is open.
- * 
- * @throws Will throw an error if the active file is not a CSV or if there are issues creating the plot.
+ * @returns a vscode.Uri of the active CSV file if successful, or undefined if no suitable file is open.
  * 
  * @example
- * const plotInfo = await createPlotFromActiveFile();
- * if (plotInfo) {
- *   // Use plotInfo to render the plot
+ * const activeFileUri = getActiveFile();
+ * if (activeFileUri) {
+ *   // Use activeFileUri to process the CSV file
  * }
  */
-export async function createPlotFromActiveFile(vscode: any = require('vscode')): Promise<PlotInfo | undefined> {
+export function getActiveFile(vscode: any = require('vscode')): vscode.Uri | undefined {
     const activeEditor = vscode.window.activeTextEditor;
     if (!activeEditor) {
         vscode.window.showInformationMessage('No active file. Please open a CSV file.');
         return undefined;
     }
 
-    const filePath = activeEditor.document.uri.fsPath;
-    const fileExtension = path.extname(filePath).toLowerCase();
+    const fileUri = activeEditor.document.uri;
+    const fileExtension = path.extname(fileUri.fsPath).toLowerCase();
 
     if (fileExtension !== '.csv') {
         vscode.window.showErrorMessage('The active file is not a CSV. Please open a CSV file.');
         return undefined;
     }
 
-    try {
-        const plotInfo = await createCustomPlot(filePath, true, vscode);
-        vscode.window.showInformationMessage('Plot created successfully!');
-        return plotInfo;
-    } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        vscode.window.showErrorMessage(`Error creating plot: ${errorMessage}`);
-    }
+    return fileUri;
 }

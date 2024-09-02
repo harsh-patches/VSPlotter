@@ -1,7 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import * as fs from 'fs';
-import { PlotSettings, PlotInfo, createPlotInfo, createPlotFromActiveFile } from './vsplotter';
+import { PlotSettings, PlotInfo, createPlotInfo, getActiveFile, createCustomPlot } from './vsplotter';
 
 export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
@@ -44,10 +43,11 @@ export function activate(context: vscode.ExtensionContext) {
         })
     );
     context.subscriptions.push(
-        vscode.commands.registerCommand('vsplotter.createPlotFromActiveFile', async () => {
+        vscode.commands.registerCommand('vsplotter.createChart', async (uri: vscode.Uri | undefined = undefined) => {
             try {
-                const plotInfo = await createPlotFromActiveFile();
-                const filename = path.basename(vscode.window.activeTextEditor?.document.fileName || '');
+                const fileUri = (uri) ? uri : getActiveFile();
+                const plotInfo = (fileUri) ? await createCustomPlot(fileUri.fsPath) : undefined;
+                const filename = path.basename(fileUri?.fsPath || 'NOT FOUND');
                 if (plotInfo) {
                     const panel = vscode.window.createWebviewPanel(
                             'uPlotChart',
@@ -78,8 +78,8 @@ export function activate(context: vscode.ExtensionContext) {
                         panel.webview.html = getWebviewContent(mediaUri);
                 }
             } catch (error) {
-                // Error is already shown to user in createPlotFromActiveFile
-                console.error('Error in createPlotFromActiveFile:', error);
+                // Error is already shown to user in createChart
+                console.error('Error in createChart:', error);
             }
         })
     );
