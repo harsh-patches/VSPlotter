@@ -52,10 +52,25 @@ export type ScalesConfig = {
 /**
  * Represents the settings for creating a plot.
  */
-export type PlotSettings = {
-    x: string;
-    y: string[];
-    opts?: uPlot.Options;
+export class PlotSettings {
+
+    public readonly title: string;
+    public readonly tooltip: vscode.MarkdownString;
+    public readonly json: string;
+
+    constructor(
+        public readonly x: string,
+        public readonly y: Array<string>,
+        public readonly opts?: uPlot.Options
+    ) {
+        this.x = x;
+        this.y = Array.isArray(y) ? y : [y];
+        this.opts = opts;
+        this.title = opts?.title || `${this.y.join(', ')} vs ${this.x}`;
+        this.tooltip = new vscode.MarkdownString(`**X-Axis:** ${this.x}  
+                                                  **Y-Axis:** ${this.y.join(', ')}`);
+        this.json = JSON.stringify(this);
+    }
 };
 
 /**
@@ -66,6 +81,132 @@ export type PlotInfo = {
     opts: uPlot.Options;
     settings: PlotSettings;
     enumLabels?: EnumMap;
+};
+
+/**
+ * Represents an item in the plot tree view.
+ * Can represent either a file or an individual plot within a file.
+ */
+export class PlotTreeItem extends vscode.TreeItem {
+    public children: PlotTreeItem[];
+
+    /**
+     * Creates a new PlotTreeItem.
+     * @param filename - The full path of the file associated with this item.
+     * @param settings - Optional PlotSettings (omit for the root node of each file).
+     */
+    constructor(
+        public readonly filename: string,
+        public readonly settings?: PlotSettings
+    ) {
+        super('New Chart', (settings) ? vscode.TreeItemCollapsibleState.None : vscode.TreeItemCollapsibleState.Expanded);
+        if (settings) {
+            this.label = settings.title;
+            this.tooltip = settings.tooltip;
+            this.iconPath = new vscode.ThemeIcon('graph');
+            this.contextValue = 'plot';
+            this.command = {
+                command: 'vsplotter.createChart',
+                title: 'Create Chart',
+                arguments: [vscode.Uri.file(this.filename), this.settings]
+            };
+        } else {
+            this.label = path.basename(filename);
+            this.tooltip = filename;
+            this.iconPath = new vscode.ThemeIcon('file-text');
+            this.contextValue = 'file';
+            this.command = {
+                command: 'vsplotter.createChart',
+                title: 'Create Chart',
+                arguments: [vscode.Uri.file(this.filename), undefined]
+            };
+        }
+        this.filename = filename;
+        this.settings = settings;
+        this.children = [];
+    }
+
+    /**
+     * Adds a child item to this tree item.
+     * @param child - The PlotTreeItem to add as a child.
+     */
+    addChild(child: PlotTreeItem) {
+        this.children.push(child);
+    }
+};
+
+/**
+ * Provides data for the plot tree view.
+ * Manages the hierarchy of files and their associated plots.
+ */
+export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeItem> {
+    private _onDidChangeTreeData: vscode.EventEmitter<PlotTreeItem | undefined | null | void> = new vscode.EventEmitter<PlotTreeItem | undefined | null | void>();
+    readonly onDidChangeTreeData: vscode.Event<PlotTreeItem | undefined | null | void> = this._onDidChangeTreeData.event;
+
+    private plots: PlotTreeItem[] = [];
+
+    /**
+     * Gets the tree item for a given element.
+     * @param element - The PlotTreeItem to get.
+     * @returns The tree item or a promise that resolves to the tree item.
+     */
+    getTreeItem(element: PlotTreeItem): vscode.TreeItem | Thenable<vscode.TreeItem> {
+        return element;
+    }
+
+    /**
+     * Gets the children of a given element.
+     * @param element - The parent PlotTreeItem. If undefined, returns root elements.
+     * @returns An array of child PlotTreeItems or null.
+     */
+    getChildren(element?: PlotTreeItem): vscode.ProviderResult<PlotTreeItem[]> {
+        if (element) {
+            return element.children;
+        }
+        return this.plots;
+    }
+
+    /**
+     * Adds a new plot item to the tree.
+     * If a file node doesn't exist for the given filename, it creates one.
+     * @param filename - The full path of the file associated with the plot.
+     * @param settings - The PlotSettings for the new plot.
+     */
+    addItem(filename: string, settings: PlotSettings) {
+
+        // Check if this is a file node or a child node
+        let fileNode = this.plots.find(item => item.filename === filename);
+
+        // Add a node for the file
+        if (!fileNode) {
+            fileNode = new PlotTreeItem(filename);
+            this.plots.push(fileNode);
+        } 
+        
+        // Add a child node for the plot settings
+        if (fileNode && !fileNode.children.some(child => settings.json === child.settings?.json)) {
+            fileNode.addChild(new PlotTreeItem(filename, settings));
+            this._onDidChangeTreeData.fire();
+        }
+    }
+
+    deleteItem(item: PlotTreeItem) {
+        if (item.settings && item.settings.x && item.settings.y) {
+            // This is a plot item
+            const fileNode = this.plots.find(plot => plot.filename === item.filename);
+            if (fileNode) {
+                fileNode.children = fileNode.children.filter(child => child.settings?.json !== item.settings?.json);
+                if (fileNode.children.length === 0) {
+                    // If no more plots for this file, remove the file node
+                    this.plots = this.plots.filter(plot => plot.filename !== item.filename);
+                }
+            }
+        } else {
+            // This is a file item
+            this.plots = this.plots.filter(plot => plot.filename !== item.filename);
+        }
+        this._onDidChangeTreeData.fire();
+    }
 };
 
 // Line color name, Fill rgba
@@ -94,6 +235,9 @@ export const DEFAULT_COLORS : SeriesColor[] = [
     ['Indigo', 'rgba(75, 0, 130, 0.025)'],
     ['Turquoise', 'rgba(64, 224, 208, 0.025)']
 ];
+
+// Create an instance of PlotTreeDataProvider
+export const plotTreeDataProvider = new PlotTreeDataProvider();
 
 /**
  * Generates default plot options for uPlot.
@@ -190,25 +334,32 @@ export function parseCSV(filename: string): Promise<PlotFileData> {
 /**
  * Processes PlotFileData into EnumeratedData, handling both numeric and non-numeric values.
  * @param csvData - The input PlotFileData object
+ * @param settings - The plot settings, including x-axis, y-axes, and optional plot options.
  * @param generateEnumLabels - Flag to control whether enum labels are generated (default: true)
  * @returns An EnumeratedData object with parsed and potentially enumerated data
  */
-export function processFileData(csvData: PlotFileData, generateEnumLabels: boolean = true): EnumeratedData {
+export function processFileData(csvData: PlotFileData, settings: PlotSettings,
+    generateEnumLabels: boolean = true): EnumeratedData {
     const result: EnumeratedData = { data: {}, labels: {} };
+    const keys = [settings.x, ...settings.y];
 
-    for (const [key, values] of Object.entries(csvData)) {
-        if (!isNaN(Number(values[0]))) {
-            result.data[key] = values.map(v => Number(v) || null);
-        } else {
-            if (generateEnumLabels) {
-                const enumLabels = [...new Set(values)].sort();
-                result.data[key] = values.map(v => enumLabels.indexOf(v));
-                result.labels[key] = enumLabels;
+    keys.forEach((key, _) => {
+        const values = csvData[key];
+        if (values && values.length > 0) {
+            if (!isNaN(Number(values[0]))) {
+                result.data[key] = values.map(v => Number(v) || null);
             } else {
-                result.data[key] = new Array(values.length).fill(0);
+                if (generateEnumLabels) {
+                    const enumLabels = [...new Set(values)].sort();
+                    result.data[key] = values.map(v => enumLabels.indexOf(v));
+                    result.labels[key] = enumLabels;
+                } else {
+                    result.data[key] = new Array(values.length).fill(0);
+                    console.warn(`Skipping string data in column ${key}, enumerations not enabled`);
+                }
             }
         }
-    }
+    });
 
     return result;
 }
@@ -235,12 +386,17 @@ export async function createPlotInfo(
     generateEnumLabels: boolean = true
 ): Promise<PlotInfo> {
     const csvData = await parseCSV(filename);
-    const enumData: EnumeratedData = processFileData(csvData, generateEnumLabels);
+    const enumData: EnumeratedData = processFileData(csvData, settings, generateEnumLabels);
     const options: uPlot.Options = settings.opts || defaultPlotOptions(
-        settings.y.join(', '),
+        settings.title,
         settings.x,
         settings.y
     );
+
+    // Filter enumerations based on settings
+    const columns = [settings.x, ...settings.y];
+    const enumLabels : EnumMap = Object.fromEntries(
+        Object.entries(enumData.labels).filter(([key]) => columns.includes(key)));
 
     // Convert the data to uPlot format
     const plotData: uPlot.AlignedData = [
@@ -248,12 +404,17 @@ export async function createPlotInfo(
         ...settings.y.map(col => enumData.data[col] as number[])
     ];
 
-    return { 
+    const plotInfo: PlotInfo = { 
         data: plotData,
         opts: options,
         settings: settings,
-        enumLabels: enumData.labels 
+        enumLabels: (generateEnumLabels) ? enumLabels : undefined
     };
+
+    // Add the new plot to the tree
+    plotTreeDataProvider.addItem(filename, settings);
+
+    return plotInfo;
 }
 
 /**
@@ -301,55 +462,43 @@ export async function createCustomPlot(
 
     if (!yColumns || yColumns.length === 0) {
         throw new Error("At least one y-axis column must be selected.");
-    }
+    } 
 
-    const settings: PlotSettings = {
-        x: xColumn,
-        y: yColumns
-    };
+    const settings: PlotSettings = new PlotSettings(xColumn, yColumns);
 
     return createPlotInfo(filename, settings, generateEnumLabels);
 }
 
 /**
- * Creates a custom plot based on the currently active file in VS Code.
+ * Gets the URI of the currently active CSV file in VS Code.
  * 
- * This function checks if there's an active text editor, verifies if the file
- * is a CSV, and then calls createCustomPlot on that file.
+ * This function checks if there's an active text editor and verifies if the file
+ * is a CSV.
  * 
  * @param vscode - Global VSCode import, optional parameter for unit test support
  * 
- * @returns A Promise that resolves to a PlotInfo object if successful, or undefined if no suitable file is open.
- * 
- * @throws Will throw an error if the active file is not a CSV or if there are issues creating the plot.
+ * @returns a vscode.Uri of the active CSV file if successful, or undefined if no suitable file is open.
  * 
  * @example
- * const plotInfo = await createPlotFromActiveFile();
- * if (plotInfo) {
- *   // Use plotInfo to render the plot
+ * const activeFileUri = getActiveFile();
+ * if (activeFileUri) {
+ *   // Use activeFileUri to process the CSV file
  * }
  */
-export async function createPlotFromActiveFile(vscode: any = require('vscode')): Promise<PlotInfo | undefined> {
+export function getActiveFile(vscode: any = require('vscode')): vscode.Uri | undefined {
     const activeEditor = vscode.window.activeTextEditor;
     if (!activeEditor) {
         vscode.window.showInformationMessage('No active file. Please open a CSV file.');
         return undefined;
     }
 
-    const filePath = activeEditor.document.uri.fsPath;
-    const fileExtension = path.extname(filePath).toLowerCase();
+    const fileUri = activeEditor.document.uri;
+    const fileExtension = path.extname(fileUri.fsPath).toLowerCase();
 
     if (fileExtension !== '.csv') {
         vscode.window.showErrorMessage('The active file is not a CSV. Please open a CSV file.');
         return undefined;
     }
 
-    try {
-        const plotInfo = await createCustomPlot(filePath, true, vscode);
-        vscode.window.showInformationMessage('Plot created successfully!');
-        return plotInfo;
-    } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        vscode.window.showErrorMessage(`Error creating plot: ${errorMessage}`);
-    }
+    return fileUri;
 }

@@ -1,8 +1,8 @@
 {
   "name": "vsplotter",
-  "displayName": "vsplotter",
-  "description": "Lightweight, high-performance plotting extension for VSCode. Plot time series data from a file or attach to variables from a debugger.",
-  "version": "0.2.0",
+  "displayName": "VS Plotter",
+  "description": "Lightweight, high-performance plotting extension for Visual Studio Code",
+  "version": "0.3.0",
   "engines": {
     "vscode": "^1.92.0"
   },
@@ -15,13 +15,51 @@
     "commands": [
       {
         "command": "vsplotter.showSampleChart",
-        "title": "VSPlotter: Show Sample Chart"
+        "title": "VSPlotter: Show Sample Chart",
+        "icon": "$(chart)"
       },
       {
-        "command": "vsplotter.createPlotFromActiveFile",
-        "title": "VSPlotter: Create Plot from Active CSV File"
+        "command": "vsplotter.createChart",
+        "title": "VSPlotter: Create Chart from CSV File",
+        "icon": "$(chart)"
+      },
+      {
+        "command": "vsplotter.deleteItem",
+        "title": "VSPlotter: Delete Saved Plot",
+        "icon": "$(trash)"
       }
-    ]
+    ],
+    "menus": {
+      "explorer/context": [
+          {
+              "command": "vsplotter.createChart",
+              "when": "resourceExtname == .csv",
+              "group": "navigation"
+          }
+      ],
+      "editor/title/context": [
+          {
+              "command": "vsplotter.createChart",
+              "when": "resourceExtname == .csv",
+              "group": "navigation"
+          }
+      ],
+      "view/item/context": [
+        {
+          "command": "vsplotter.deleteItem",
+          "when": "view == vsplotterPlots",
+          "group": "inline"
+        }
+      ]
+    },
+    "views": {
+      "explorer": [
+        {
+          "id": "vsplotterPlots",
+          "name": "VSPlotter Plots"
+        }
+      ]
+    }
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",

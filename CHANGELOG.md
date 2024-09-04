@@ -4,21 +4,45 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
-## [0.2.0] - 2024-08-30
+## [0.3.0] - 2023-09-04
 
 ### Added
-- Added support for enumerated data in plots
+- Tree view to display and manage plots
+  - File nodes show all plots for a given CSV file
+  - Plot nodes show individual plots within each file
+- Context menu actions for tree view items
+  - "Create Chart" action for file nodes
+  - "Delete" action for both file and plot nodes
+- Icons for tree view items
+  - File icon for CSV files
+  - Graph icon for individual plots
+  - Trash can icon for delete action
+- Click callback functionality on tree view items to open plots
+- Improved error handling and user feedback
 
 ### Changed
-- Updated plot options to use native uPlot TypeScript types
-- Updated sample chart to show enumerated example column
+- Refactored `createChart` command to handle both file explorer and tree view contexts
+- Updated UI to integrate new tree view functionality
 
 ### Fixed
-- Resolved issues with rendering enum labels for non-numeric columns
+- Various bug fixes and performance improvements
 
-## [0.1.0] - 2024-03-01
+## [0.2.0] - 2023-08-30
 
 ### Added
-- Initial release of VSPlotter
-- Basic CSV parsing functionality
-- Simple plot creation with uPlot library
+- Support for plotting multiple Y-axes against a single X-axis
+- Custom plot creation dialog for selecting X and Y columns
+- Enum support for non-numeric data columns
+- Dark theme support for plots
+
+### Changed
+- Improved plot rendering and styling
+- Enhanced CSV parsing capabilities
+
+## [0.1.0] - 2023-03-01
+
+### Added
+- Initial release
+- Basic CSV file parsing
+- Simple line plot creation from CSV data
+- Sample chart display functionality

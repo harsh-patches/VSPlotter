@@ -77,7 +77,8 @@ suite('VSPlotter Test Suite', () => {
 			Temperature: ['20', '22', '21'],
 			Category: ['A', 'B', 'A']
 		};
-		const result = vsplotter.processFileData(csvData);
+		const settings = new vsplotter.PlotSettings('Time', ['Temperature', 'Category']);
+		const result = vsplotter.processFileData(csvData, settings);
 		assert.deepStrictEqual(result.data.Time, [1, 2, 3]);
 		assert.deepStrictEqual(result.data.Temperature, [20, 22, 21]);
 		assert.deepStrictEqual(result.data.Category, [0, 1, 0]);
@@ -95,15 +96,12 @@ suite('VSPlotter Test Suite', () => {
 	 * Tests the createPlotInfo function.
 	 */
 	test('createPlotInfo', async () => {
-		const settings: vsplotter.PlotSettings = {
-			x: 'Time',
-			y: ['Temperature', 'Pressure']
-		};
+		const settings: vsplotter.PlotSettings = new vsplotter.PlotSettings('Time', ['Temperature', 'Pressure']);
 		const plotInfo = await vsplotter.createPlotInfo(testCsvPath, settings);
 		assert.deepStrictEqual(plotInfo.data[0], [1, 2, 3]);
 		assert.deepStrictEqual(plotInfo.data[1], [20, 22, 21]);
 		assert.deepStrictEqual(plotInfo.data[2], [1000, 1005, 1010]);
-		assert.strictEqual(plotInfo.opts.title, 'Temperature, Pressure');
+		assert.strictEqual(plotInfo.opts.title, 'Temperature, Pressure vs Time');
 	});
 
 	/**
@@ -130,10 +128,10 @@ suite('VSPlotter Test Suite', () => {
 	});
 
 	/**
-	 * Tests the createPlotFromActiveFile function.
+	 * Tests the getActiveFile function.
 	 * Note: This test mocks the vscode.window.activeTextEditor.
 	 */
-	test('createPlotFromActiveFile', async () => {
+	test('getActiveFile', () => {
 
 		const mockVSCode = {
 			...vscode,
@@ -143,21 +141,97 @@ suite('VSPlotter Test Suite', () => {
 					document: {
 						uri: { fsPath: testCsvPath }
 					}
-				},
-				showQuickPick: async (items: string[], options: any) => {
-					if (options.canPickMany) {
-						return ['Temperature', 'Pressure'];
-					}
-					return 'Time';
 				}
 			}
 		};
 
-		const plotInfo = await vsplotter.createPlotFromActiveFile(mockVSCode);
-		assert.notStrictEqual(plotInfo, undefined);
-		if (plotInfo) {
-			assert.strictEqual(plotInfo.settings.x, 'Time');
-			assert.deepStrictEqual(plotInfo.settings.y, ['Temperature', 'Pressure']);
+		const fileUri = vsplotter.getActiveFile(mockVSCode);
+		assert.notStrictEqual(fileUri, undefined);
+		if (fileUri) {
+			assert.strictEqual(fileUri, mockVSCode.window.activeTextEditor.document.uri);
 		}
+	});
+
+	suite('PlotTreeDataProvider Tests', () => {
+		let provider: vsplotter.PlotTreeDataProvider;
+
+		setup(() => {
+			provider = new vsplotter.PlotTreeDataProvider();
+		});
+
+		test('addItem should add a file node', async () => {
+			const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+			provider.addItem(testCsvPath, settings);
+
+			const children = await provider.getChildren();
+			assert.notStrictEqual(children, undefined);
+			assert.strictEqual(children!.length, 1);
+			assert.strictEqual(children![0].filename, testCsvPath);
+			assert.strictEqual(children![0].label, path.basename(testCsvPath));
+		});
+
+		test('addItem should add a plot node to existing file node', async () => {
+			const settings1 = new vsplotter.PlotSettings('Time', ['Temperature']);
+			const settings2 = new vsplotter.PlotSettings('Time', ['Pressure']);
+			
+			provider.addItem(testCsvPath, settings1);
+			provider.addItem(testCsvPath, settings2);
+
+			const fileNodes = await provider.getChildren();
+			assert.strictEqual(fileNodes!.length, 1);
+
+			const plotNodes = await provider.getChildren(fileNodes![0]);
+			assert.strictEqual(plotNodes!.length, 2);
+			assert.strictEqual(plotNodes![0].label, 'Temperature vs Time');
+			assert.strictEqual(plotNodes![1].label, 'Pressure vs Time');
+		});
+
+		test('getChildren should return root nodes when no argument is provided', async () => {
+			const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+			provider.addItem(testCsvPath, settings);
+
+			const rootNodes = await provider.getChildren();
+			assert.strictEqual(rootNodes!.length, 1);
+			assert.strictEqual(rootNodes![0].filename, testCsvPath);
+		});
+
+		test('getChildren should return plot nodes when file node is provided', async () => {
+			const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+			provider.addItem(testCsvPath, settings);
+
+			const rootNodes = await provider.getChildren();
+			const plotNodes = await provider.getChildren(rootNodes![0]);
+			
+			assert.strictEqual(plotNodes!.length, 1);
+			assert.strictEqual(plotNodes![0].label, 'Temperature vs Time');
+		});
+
+		test('deleteItem should remove a plot node', async () => {
+			const settings1 = new vsplotter.PlotSettings('Time', ['Temperature']);
+			const settings2 = new vsplotter.PlotSettings('Time', ['Pressure']);
+			
+			provider.addItem(testCsvPath, settings1);
+			provider.addItem(testCsvPath, settings2);
+
+			const fileNodes = await provider.getChildren();
+			const plotNodes = await provider.getChildren(fileNodes![0]);
+			
+			provider.deleteItem(plotNodes![0]);
+
+			const updatedPlotNodes = await provider.getChildren(fileNodes![0]);
+			assert.strictEqual(updatedPlotNodes!.length, 1);
+			assert.strictEqual(updatedPlotNodes![0].label, 'Pressure vs Time');
+		});
+
+		test('deleteItem should remove a file node and all its plots', async () => {
+			const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+			provider.addItem(testCsvPath, settings);
+
+			const fileNodes = await provider.getChildren();
+			provider.deleteItem(fileNodes![0]);
+
+			const updatedFileNodes = await provider.getChildren();
+			assert.strictEqual(updatedFileNodes!.length, 0);
+		});
 	});
 });
