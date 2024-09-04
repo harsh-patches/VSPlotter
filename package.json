@@ -15,11 +15,18 @@
     "commands": [
       {
         "command": "vsplotter.showSampleChart",
-        "title": "VSPlotter: Show Sample Chart"
+        "title": "VSPlotter: Show Sample Chart",
+        "icon": "$(chart)"
       },
       {
         "command": "vsplotter.createChart",
-        "title": "VSPlotter: Create Chart from CSV File"
+        "title": "VSPlotter: Create Chart from CSV File",
+        "icon": "$(chart)"
+      },
+      {
+        "command": "vsplotter.deleteItem",
+        "title": "VSPlotter: Delete Saved Plot",
+        "icon": "$(trash)"
       }
     ],
     "menus": {
@@ -27,22 +34,29 @@
           {
               "command": "vsplotter.createChart",
               "when": "resourceExtname == .csv",
-              "group": "navigation@5"
+              "group": "navigation"
           }
       ],
       "editor/title/context": [
           {
               "command": "vsplotter.createChart",
               "when": "resourceExtname == .csv",
-              "group": "navigation@5"
+              "group": "navigation"
           }
+      ],
+      "view/item/context": [
+        {
+          "command": "vsplotter.deleteItem",
+          "when": "view == vsplotterPlots",
+          "group": "inline"
+        }
       ]
     },
     "views": {
       "explorer": [
         {
           "id": "vsplotterPlots",
-          "name": "VS Plotter Plots"
+          "name": "VSPlotter Plots"
         }
       ]
     }

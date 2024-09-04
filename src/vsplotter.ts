@@ -87,8 +87,8 @@ export type PlotInfo = {
  * Represents an item in the plot tree view.
  * Can represent either a file or an individual plot within a file.
  */
-class PlotTreeItem extends vscode.TreeItem {
-    public readonly children: PlotTreeItem[];
+export class PlotTreeItem extends vscode.TreeItem {
+    public children: PlotTreeItem[];
 
     /**
      * Creates a new PlotTreeItem.
@@ -104,6 +104,7 @@ class PlotTreeItem extends vscode.TreeItem {
             this.label = settings.title;
             this.tooltip = settings.tooltip;
             this.iconPath = new vscode.ThemeIcon('graph');
+            this.contextValue = 'plot';
             this.command = {
                 command: 'vsplotter.createChart',
                 title: 'Create Chart',
@@ -113,6 +114,12 @@ class PlotTreeItem extends vscode.TreeItem {
             this.label = path.basename(filename);
             this.tooltip = filename;
             this.iconPath = new vscode.ThemeIcon('file-text');
+            this.contextValue = 'file';
+            this.command = {
+                command: 'vsplotter.createChart',
+                title: 'Create Chart',
+                arguments: [vscode.Uri.file(this.filename), undefined]
+            };
         }
         this.filename = filename;
         this.settings = settings;
@@ -132,7 +139,7 @@ class PlotTreeItem extends vscode.TreeItem {
  * Provides data for the plot tree view.
  * Manages the hierarchy of files and their associated plots.
  */
-class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeItem> {
+export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeItem> {
     private _onDidChangeTreeData: vscode.EventEmitter<PlotTreeItem | undefined | null | void> = new vscode.EventEmitter<PlotTreeItem | undefined | null | void>();
     readonly onDidChangeTreeData: vscode.Event<PlotTreeItem | undefined | null | void> = this._onDidChangeTreeData.event;
 
@@ -181,6 +188,24 @@ class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeItem> {
             fileNode.addChild(new PlotTreeItem(filename, settings));
             this._onDidChangeTreeData.fire();
         }
+    }
+
+    deleteItem(item: PlotTreeItem) {
+        if (item.settings && item.settings.x && item.settings.y) {
+            // This is a plot item
+            const fileNode = this.plots.find(plot => plot.filename === item.filename);
+            if (fileNode) {
+                fileNode.children = fileNode.children.filter(child => child.settings?.json !== item.settings?.json);
+                if (fileNode.children.length === 0) {
+                    // If no more plots for this file, remove the file node
+                    this.plots = this.plots.filter(plot => plot.filename !== item.filename);
+                }
+            }
+        } else {
+            // This is a file item
+            this.plots = this.plots.filter(plot => plot.filename !== item.filename);
+        }
+        this._onDidChangeTreeData.fire();
     }
 };
 
