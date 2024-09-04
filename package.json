@@ -37,6 +37,14 @@
               "group": "navigation@5"
           }
       ]
+    },
+    "views": {
+      "explorer": [
+        {
+          "id": "vsplotterPlots",
+          "name": "VS Plotter Plots"
+        }
+      ]
     }
   },
   "scripts": {

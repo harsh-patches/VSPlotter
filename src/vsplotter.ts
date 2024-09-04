@@ -190,13 +190,18 @@ export function parseCSV(filename: string): Promise<PlotFileData> {
 /**
  * Processes PlotFileData into EnumeratedData, handling both numeric and non-numeric values.
  * @param csvData - The input PlotFileData object
+ * @param settings - The plot settings, including x-axis, y-axes, and optional plot options.
  * @param generateEnumLabels - Flag to control whether enum labels are generated (default: true)
  * @returns An EnumeratedData object with parsed and potentially enumerated data
  */
-export function processFileData(csvData: PlotFileData, generateEnumLabels: boolean = true): EnumeratedData {
+export function processFileData(csvData: PlotFileData, settings: PlotSettings,
+    generateEnumLabels: boolean = true): EnumeratedData {
     const result: EnumeratedData = { data: {}, labels: {} };
+    const keys = [settings.x, ...settings.y];
 
-    for (const [key, values] of Object.entries(csvData)) {
+    keys.forEach((key, _) => {
+        const values = csvData[key];
+        if (values && values.length > 0) {
         if (!isNaN(Number(values[0]))) {
             result.data[key] = values.map(v => Number(v) || null);
         } else {
@@ -206,9 +211,11 @@ export function processFileData(csvData: PlotFileData, generateEnumLabels: boole
                 result.labels[key] = enumLabels;
             } else {
                 result.data[key] = new Array(values.length).fill(0);
+                    console.warn(`Skipping string data in column ${key}, enumerations not enabled`);
             }
         }
     }
+    });
 
     return result;
 }
@@ -235,12 +242,17 @@ export async function createPlotInfo(
     generateEnumLabels: boolean = true
 ): Promise<PlotInfo> {
     const csvData = await parseCSV(filename);
-    const enumData: EnumeratedData = processFileData(csvData, generateEnumLabels);
+    const enumData: EnumeratedData = processFileData(csvData, settings, generateEnumLabels);
     const options: uPlot.Options = settings.opts || defaultPlotOptions(
         settings.y.join(', '),
         settings.x,
         settings.y
     );
+
+    // Filter enumerations based on settings
+    const columns = [settings.x, ...settings.y];
+    const enumLabels : EnumMap = Object.fromEntries(
+        Object.entries(enumData.labels).filter(([key]) => columns.includes(key)));
 
     // Convert the data to uPlot format
     const plotData: uPlot.AlignedData = [
@@ -248,12 +260,13 @@ export async function createPlotInfo(
         ...settings.y.map(col => enumData.data[col] as number[])
     ];
 
-    return { 
+    const plotInfo: PlotInfo = { 
         data: plotData,
         opts: options,
         settings: settings,
-        enumLabels: enumData.labels 
+        enumLabels: (generateEnumLabels) ? enumLabels : undefined
     };
+
 }
 
 /**

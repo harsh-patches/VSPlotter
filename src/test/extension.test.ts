@@ -77,7 +77,7 @@ suite('VSPlotter Test Suite', () => {
 			Temperature: ['20', '22', '21'],
 			Category: ['A', 'B', 'A']
 		};
-		const result = vsplotter.processFileData(csvData);
+		const result = vsplotter.processFileData(csvData, { x: 'Time', y: ['Temperature', 'Category']});
 		assert.deepStrictEqual(result.data.Time, [1, 2, 3]);
 		assert.deepStrictEqual(result.data.Temperature, [20, 22, 21]);
 		assert.deepStrictEqual(result.data.Category, [0, 1, 0]);
