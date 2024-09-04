@@ -1,8 +1,8 @@
 {
   "name": "vsplotter",
-  "displayName": "vsplotter",
-  "description": "Lightweight, high-performance plotting extension for VSCode. Plot time series data from a file or attach to variables from a debugger.",
-  "version": "0.2.0",
+  "displayName": "VS Plotter",
+  "description": "Lightweight, high-performance plotting extension for Visual Studio Code",
+  "version": "0.3.0",
   "engines": {
     "vscode": "^1.92.0"
   },
