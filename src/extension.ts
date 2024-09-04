@@ -43,15 +43,18 @@ export function activate(context: vscode.ExtensionContext) {
         })
     );
     context.subscriptions.push(
-        vscode.commands.registerCommand('vsplotter.createChart', async (uri: vscode.Uri | undefined = undefined) => {
+        vscode.commands.registerCommand('vsplotter.createChart', async (uri: vscode.Uri | undefined = undefined, 
+                                                                        settings: PlotSettings | undefined = undefined) => {
             try {
-                const fileUri = (uri) ? uri : getActiveFile();
-                const plotInfo = (fileUri) ? await createCustomPlot(fileUri.fsPath) : undefined;
-                const filename = path.basename(fileUri?.fsPath || 'NOT FOUND');
+                const filePath = (uri) ? uri.fsPath : getActiveFile()?.fsPath || '';
+                if (filePath.length < 1) { return; }
+
+                const plotInfo = (settings && settings.x && settings.y) ? await createPlotInfo(filePath, settings) : await createCustomPlot(filePath);
+                const filename = path.basename(filePath);
                 if (plotInfo) {
                     const panel = vscode.window.createWebviewPanel(
                             'uPlotChart',
-                            `${filename}: ${plotInfo.opts.title}`,
+                            `${filename}: ${plotInfo.settings.title}`,
                             vscode.ViewColumn.One,
                             {
                                 enableScripts: true,

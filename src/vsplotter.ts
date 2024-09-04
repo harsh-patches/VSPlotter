@@ -60,11 +60,11 @@ export class PlotSettings {
 
     constructor(
         public readonly x: string,
-        public readonly y: string[],
+        public readonly y: Array<string>,
         public readonly opts?: uPlot.Options
     ) {
         this.x = x;
-        this.y = y;
+        this.y = Array.isArray(y) ? y : [y];
         this.opts = opts;
         this.title = opts?.title || `${this.y.join(', ')} vs ${this.x}`;
         this.tooltip = new vscode.MarkdownString(`**X-Axis:** ${this.x}  
@@ -101,11 +101,18 @@ class PlotTreeItem extends vscode.TreeItem {
     ) {
         super('New Chart', (settings) ? vscode.TreeItemCollapsibleState.None : vscode.TreeItemCollapsibleState.Expanded);
         if (settings) {
-            this.label = settings.title,
-            this.tooltip = settings.tooltip
+            this.label = settings.title;
+            this.tooltip = settings.tooltip;
+            this.iconPath = new vscode.ThemeIcon('graph');
+            this.command = {
+                command: 'vsplotter.createChart',
+                title: 'Create Chart',
+                arguments: [vscode.Uri.file(this.filename), this.settings]
+            };
         } else {
             this.label = path.basename(filename);
             this.tooltip = filename;
+            this.iconPath = new vscode.ThemeIcon('file-text');
         }
         this.filename = filename;
         this.settings = settings;
@@ -430,7 +437,7 @@ export async function createCustomPlot(
 
     if (!yColumns || yColumns.length === 0) {
         throw new Error("At least one y-axis column must be selected.");
-    }
+    } 
 
     const settings: PlotSettings = new PlotSettings(xColumn, yColumns);
 
