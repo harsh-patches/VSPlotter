@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { PlotSettings, PlotInfo, createPlotInfo, getActiveFile, createCustomPlot } from './vsplotter';
+import { PlotSettings, PlotInfo, createPlotInfo, getActiveFile, createCustomPlot, plotTreeDataProvider } from './vsplotter';
 
 export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
@@ -28,7 +28,7 @@ export function activate(context: vscode.ExtensionContext) {
                         try {
                             vscode.window.showInformationMessage("Loading sample data");
                             const file: string = path.join(context.extensionPath, 'media', 'sampledata.csv');
-                            const settings : PlotSettings  = { x: 'X', y : ['Sin(x)', 'EnumTest'] };
+                            const settings : PlotSettings  = new PlotSettings('X', ['Sin(x)', 'EnumTest']);
                             const info : PlotInfo = await createPlotInfo(file, settings);
                             panel.webview.postMessage({ command: 'createPlot', data: info });
                         } catch (error) {
@@ -83,6 +83,14 @@ export function activate(context: vscode.ExtensionContext) {
             }
         })
     );
+
+    // Register the plotTreeDataProvider
+    const treeView = vscode.window.createTreeView('vsplotterPlots', {
+        treeDataProvider: plotTreeDataProvider
+    });
+
+    // Add the treeView to subscriptions so it gets disposed automatically
+    context.subscriptions.push(treeView);
 }
 
 function getWebviewContent(mediaUri: string) { return `

@@ -52,10 +52,25 @@ export type ScalesConfig = {
 /**
  * Represents the settings for creating a plot.
  */
-export type PlotSettings = {
-    x: string;
-    y: string[];
-    opts?: uPlot.Options;
+export class PlotSettings {
+
+    public readonly title: string;
+    public readonly tooltip: vscode.MarkdownString;
+    public readonly json: string;
+
+    constructor(
+        public readonly x: string,
+        public readonly y: string[],
+        public readonly opts?: uPlot.Options
+    ) {
+        this.x = x;
+        this.y = y;
+        this.opts = opts;
+        this.title = opts?.title || `${this.y.join(', ')} vs ${this.x}`;
+        this.tooltip = new vscode.MarkdownString(`**X-Axis:** ${this.x}  
+                                                  **Y-Axis:** ${this.y.join(', ')}`);
+        this.json = JSON.stringify(this);
+    }
 };
 
 /**
@@ -66,6 +81,100 @@ export type PlotInfo = {
     opts: uPlot.Options;
     settings: PlotSettings;
     enumLabels?: EnumMap;
+};
+
+/**
+ * Represents an item in the plot tree view.
+ * Can represent either a file or an individual plot within a file.
+ */
+class PlotTreeItem extends vscode.TreeItem {
+    public readonly children: PlotTreeItem[];
+
+    /**
+     * Creates a new PlotTreeItem.
+     * @param filename - The full path of the file associated with this item.
+     * @param settings - Optional PlotSettings (omit for the root node of each file).
+     */
+    constructor(
+        public readonly filename: string,
+        public readonly settings?: PlotSettings
+    ) {
+        super('New Chart', (settings) ? vscode.TreeItemCollapsibleState.None : vscode.TreeItemCollapsibleState.Expanded);
+        if (settings) {
+            this.label = settings.title,
+            this.tooltip = settings.tooltip
+        } else {
+            this.label = path.basename(filename);
+            this.tooltip = filename;
+        }
+        this.filename = filename;
+        this.settings = settings;
+        this.children = [];
+    }
+
+    /**
+     * Adds a child item to this tree item.
+     * @param child - The PlotTreeItem to add as a child.
+     */
+    addChild(child: PlotTreeItem) {
+        this.children.push(child);
+    }
+};
+
+/**
+ * Provides data for the plot tree view.
+ * Manages the hierarchy of files and their associated plots.
+ */
+class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeItem> {
+    private _onDidChangeTreeData: vscode.EventEmitter<PlotTreeItem | undefined | null | void> = new vscode.EventEmitter<PlotTreeItem | undefined | null | void>();
+    readonly onDidChangeTreeData: vscode.Event<PlotTreeItem | undefined | null | void> = this._onDidChangeTreeData.event;
+
+    private plots: PlotTreeItem[] = [];
+
+    /**
+     * Gets the tree item for a given element.
+     * @param element - The PlotTreeItem to get.
+     * @returns The tree item or a promise that resolves to the tree item.
+     */
+    getTreeItem(element: PlotTreeItem): vscode.TreeItem | Thenable<vscode.TreeItem> {
+        return element;
+    }
+
+    /**
+     * Gets the children of a given element.
+     * @param element - The parent PlotTreeItem. If undefined, returns root elements.
+     * @returns An array of child PlotTreeItems or null.
+     */
+    getChildren(element?: PlotTreeItem): vscode.ProviderResult<PlotTreeItem[]> {
+        if (element) {
+            return element.children;
+        }
+        return this.plots;
+    }
+
+    /**
+     * Adds a new plot item to the tree.
+     * If a file node doesn't exist for the given filename, it creates one.
+     * @param filename - The full path of the file associated with the plot.
+     * @param settings - The PlotSettings for the new plot.
+     */
+    addItem(filename: string, settings: PlotSettings) {
+
+        // Check if this is a file node or a child node
+        let fileNode = this.plots.find(item => item.filename === filename);
+
+        // Add a node for the file
+        if (!fileNode) {
+            fileNode = new PlotTreeItem(filename);
+            this.plots.push(fileNode);
+        } 
+        
+        // Add a child node for the plot settings
+        if (fileNode && !fileNode.children.some(child => settings.json === child.settings?.json)) {
+            fileNode.addChild(new PlotTreeItem(filename, settings));
+            this._onDidChangeTreeData.fire();
+        }
+    }
 };
 
 // Line color name, Fill rgba
@@ -94,6 +203,9 @@ export const DEFAULT_COLORS : SeriesColor[] = [
     ['Indigo', 'rgba(75, 0, 130, 0.025)'],
     ['Turquoise', 'rgba(64, 224, 208, 0.025)']
 ];
+
+// Create an instance of PlotTreeDataProvider
+export const plotTreeDataProvider = new PlotTreeDataProvider();
 
 /**
  * Generates default plot options for uPlot.
@@ -202,19 +314,19 @@ export function processFileData(csvData: PlotFileData, settings: PlotSettings,
     keys.forEach((key, _) => {
         const values = csvData[key];
         if (values && values.length > 0) {
-        if (!isNaN(Number(values[0]))) {
-            result.data[key] = values.map(v => Number(v) || null);
-        } else {
-            if (generateEnumLabels) {
-                const enumLabels = [...new Set(values)].sort();
-                result.data[key] = values.map(v => enumLabels.indexOf(v));
-                result.labels[key] = enumLabels;
+            if (!isNaN(Number(values[0]))) {
+                result.data[key] = values.map(v => Number(v) || null);
             } else {
-                result.data[key] = new Array(values.length).fill(0);
+                if (generateEnumLabels) {
+                    const enumLabels = [...new Set(values)].sort();
+                    result.data[key] = values.map(v => enumLabels.indexOf(v));
+                    result.labels[key] = enumLabels;
+                } else {
+                    result.data[key] = new Array(values.length).fill(0);
                     console.warn(`Skipping string data in column ${key}, enumerations not enabled`);
+                }
             }
         }
-    }
     });
 
     return result;
@@ -244,7 +356,7 @@ export async function createPlotInfo(
     const csvData = await parseCSV(filename);
     const enumData: EnumeratedData = processFileData(csvData, settings, generateEnumLabels);
     const options: uPlot.Options = settings.opts || defaultPlotOptions(
-        settings.y.join(', '),
+        settings.title,
         settings.x,
         settings.y
     );
@@ -267,6 +379,10 @@ export async function createPlotInfo(
         enumLabels: (generateEnumLabels) ? enumLabels : undefined
     };
 
+    // Add the new plot to the tree
+    plotTreeDataProvider.addItem(filename, settings);
+
+    return plotInfo;
 }
 
 /**
@@ -316,10 +432,7 @@ export async function createCustomPlot(
         throw new Error("At least one y-axis column must be selected.");
     }
 
-    const settings: PlotSettings = {
-        x: xColumn,
-        y: yColumns
-    };
+    const settings: PlotSettings = new PlotSettings(xColumn, yColumns);
 
     return createPlotInfo(filename, settings, generateEnumLabels);
 }

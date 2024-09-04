@@ -77,7 +77,8 @@ suite('VSPlotter Test Suite', () => {
 			Temperature: ['20', '22', '21'],
 			Category: ['A', 'B', 'A']
 		};
-		const result = vsplotter.processFileData(csvData, { x: 'Time', y: ['Temperature', 'Category']});
+		const settings = new vsplotter.PlotSettings('Time', ['Temperature', 'Category']);
+		const result = vsplotter.processFileData(csvData, settings);
 		assert.deepStrictEqual(result.data.Time, [1, 2, 3]);
 		assert.deepStrictEqual(result.data.Temperature, [20, 22, 21]);
 		assert.deepStrictEqual(result.data.Category, [0, 1, 0]);
@@ -95,10 +96,7 @@ suite('VSPlotter Test Suite', () => {
 	 * Tests the createPlotInfo function.
 	 */
 	test('createPlotInfo', async () => {
-		const settings: vsplotter.PlotSettings = {
-			x: 'Time',
-			y: ['Temperature', 'Pressure']
-		};
+		const settings: vsplotter.PlotSettings = new vsplotter.PlotSettings('Time', ['Temperature', 'Pressure']);
 		const plotInfo = await vsplotter.createPlotInfo(testCsvPath, settings);
 		assert.deepStrictEqual(plotInfo.data[0], [1, 2, 3]);
 		assert.deepStrictEqual(plotInfo.data[1], [20, 22, 21]);
