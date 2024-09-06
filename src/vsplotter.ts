@@ -513,7 +513,7 @@ export async function createPlotInfo(
         data: plotData,
         opts: options,
         settings: settings,
-        enumLabels: (generateEnumLabels) ? enumLabels : undefined
+        enumLabels: (Object.keys(enumLabels).length > 0) ? enumLabels : undefined
     };
 
     // Add the new plot to the tree

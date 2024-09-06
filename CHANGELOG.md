@@ -4,6 +4,11 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.4.1] - 2024-09-06
+
+### Fixed
+- Fixed bug where files larger than ~50MB would not render correctly
+
 ## [0.4.0] - 2024-09-06
 
 ### Added
