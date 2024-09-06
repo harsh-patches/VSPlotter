@@ -309,26 +309,73 @@ export function parseCSV(filename: string): Promise<PlotFileData> {
                 return;
             }
 
-            const lines = data.split('\n');
-            const headers = lines[0].split(',').map(header => header.trim());
             const result: PlotFileData = {};
+            const { headers, rows } = parseCSVContent(data);
 
             headers.forEach(header => {
-                result[header] = [];
+                result[header.trim()] = [];
             });
 
-            for (let i = 1; i < lines.length; i++) {
-                const values = lines[i].split(',').map(value => value.trim());
-                if (values.length === headers.length) {
+            rows.forEach(row => {
+                if (row.length === headers.length) {
                     headers.forEach((header, index) => {
-                        result[header].push(values[index]);
+                        result[header.trim()].push(row[index].trim());
                     });
                 }
-            }
+            });
 
             resolve(result);
         });
     });
+}
+
+/**
+ * Parses the content of a CSV string into headers and rows.
+ * @param content - The CSV content as a string
+ * @returns An object containing headers and rows parsed from the CSV content
+ */
+function parseCSVContent(content: string): { headers: string[], rows: string[][] } {
+    const headers: string[] = [];
+    const rows: string[][] = [];
+    let currentRow: string[] = [];
+    let currentValue = '';
+    let insideQuotes = false;
+
+    for (let i = 0; i < content.length; i++) {
+        const char = content[i];
+
+        if (char === '"') {
+            if (insideQuotes && content[i + 1] === '"') {
+                // Handle escaped quotes
+                currentValue += '"';
+                i++;
+            } else {
+                insideQuotes = !insideQuotes;
+            }
+        } else if (char === ',' && !insideQuotes) {
+            currentRow.push(currentValue);
+            currentValue = '';
+        } else if (char === '\n' && !insideQuotes) {
+            currentRow.push(currentValue);
+            if (headers.length === 0) {
+                headers.push(...currentRow);
+            } else {
+                rows.push(currentRow);
+            }
+            currentRow = [];
+            currentValue = '';
+        } else {
+            currentValue += char;
+        }
+    }
+
+    // Handle the last row if it doesn't end with a newline
+    if (currentValue !== '' || currentRow.length > 0) {
+        currentRow.push(currentValue);
+        rows.push(currentRow);
+    }
+
+    return { headers, rows };
 }
 
 /**

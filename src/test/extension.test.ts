@@ -9,6 +9,9 @@ suite('VSPlotter Test Suite', () => {
 
 	const testDataDir = path.join(__dirname, '..', '..', 'src', 'test', 'testData');
 	const testCsvPath = path.join(testDataDir, 'test.csv');
+	const testQuotedCsvPath = path.join(testDataDir, 'test_quoted.csv');
+	const testEmptyCellsCsvPath = path.join(testDataDir, 'test_empty_cells.csv');
+	const testLineBreaksCsvPath = path.join(testDataDir, 'test_line_breaks.csv');
 
 	suiteSetup(() => {
 		// Create test CSV file
@@ -17,12 +20,33 @@ suite('VSPlotter Test Suite', () => {
 		}
 		const testCsvContent = 'Time,Temperature,Pressure\n1,20,1000\n2,22,1005\n3,21,1010\n';
 		fs.writeFileSync(testCsvPath, testCsvContent);
+
+		// Create test CSV file with quotes
+		const testQuotedCsvContent = 'Name,Description,Value\n"Smith, John","Lead Developer",100000\n"Doe, Jane","Senior QA Engineer",90000\n';
+		fs.writeFileSync(testQuotedCsvPath, testQuotedCsvContent);
+
+		// Create test CSV file with empty cells
+		const testEmptyCellsCsvContent = 'Product,Quantity,Price\nApple,10,1.5\nBanana,,2.0\nOrange,5,\n';
+		fs.writeFileSync(testEmptyCellsCsvPath, testEmptyCellsCsvContent);
+
+		// Create test CSV file with line breaks
+		const testLineBreaksCsvContent = 'ID,Name,Address\n1,"John Doe","123 Main St\nApt 4B\nNew York, NY"\n2,"Jane Smith","456 Elm St\nSuite 7\nLos Angeles, CA"\n';
+		fs.writeFileSync(testLineBreaksCsvPath, testLineBreaksCsvContent);
 	});
 
 	suiteTeardown(() => {
 		// Clean up test CSV file
 		if (fs.existsSync(testCsvPath)) {
 			fs.unlinkSync(testCsvPath);
+		}
+		if (fs.existsSync(testQuotedCsvPath)) {
+			fs.unlinkSync(testQuotedCsvPath);
+		}
+		if (fs.existsSync(testEmptyCellsCsvPath)) {
+			fs.unlinkSync(testEmptyCellsCsvPath);
+		}
+		if (fs.existsSync(testLineBreaksCsvPath)) {
+			fs.unlinkSync(testLineBreaksCsvPath);
 		}
 	});
 
@@ -69,6 +93,42 @@ suite('VSPlotter Test Suite', () => {
 	});
 
 	/**
+	 * Tests the parseCSV function with quoted values.
+	 */
+	test('parseCSV with quoted values', async () => {
+		const result = await vsplotter.parseCSV(testQuotedCsvPath);
+		assert.deepStrictEqual(result, {
+			Name: ['Smith, John', 'Doe, Jane'],
+			Description: ['Lead Developer', 'Senior QA Engineer'],
+			Value: ['100000', '90000']
+		});
+	});
+
+	/**
+	 * Tests the parseCSV function with empty cells.
+	 */
+	test('parseCSV with empty cells', async () => {
+		const result = await vsplotter.parseCSV(testEmptyCellsCsvPath);
+		assert.deepStrictEqual(result, {
+			Product: ['Apple', 'Banana', 'Orange'],
+			Quantity: ['10', '', '5'],
+			Price: ['1.5', '2.0', '']
+		});
+	});
+
+	/**
+	 * Tests the parseCSV function with line breaks in cells.
+	 */
+	test('parseCSV with line breaks in cells', async () => {
+		const result = await vsplotter.parseCSV(testLineBreaksCsvPath);
+		assert.deepStrictEqual(result, {
+			ID: ['1', '2'],
+			Name: ['John Doe', 'Jane Smith'],
+			Address: ['123 Main St\nApt 4B\nNew York, NY', '456 Elm St\nSuite 7\nLos Angeles, CA']
+		});
+	});
+
+	/**
 	 * Tests the processFileData function.
 	 */
 	test('processFileData', () => {
@@ -90,6 +150,39 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(Object.keys(result.labels).length, 1, 'enumLabels should only contain Category');
 		assert.ok(!result.labels.Time, 'Time should not be in enumLabels');
 		assert.ok(!result.labels.Temperature, 'Temperature should not be in enumLabels');
+	});
+
+	/**
+	 * Tests the processFileData function with quoted values.
+	 */
+	test('processFileData with quoted values', () => {
+		const csvData = {
+			Name: ['Smith, John', 'Doe, Jane'],
+			Description: ['Lead Developer', 'Senior QA Engineer'],
+			Value: ['100000', '90000']
+		};
+		const settings = new vsplotter.PlotSettings('Name', ['Value']);
+		const result = vsplotter.processFileData(csvData, settings);
+		assert.deepStrictEqual(result.data.Name, [1, 0]);
+		assert.deepStrictEqual(result.data.Value, [100000, 90000]);
+		assert.deepStrictEqual(result.labels.Name, ['Doe, Jane', 'Smith, John']);
+	});
+
+	/**
+	 * Tests the processFileData function with empty cells.
+	 */
+	test('processFileData with empty cells', () => {
+		const csvData = {
+			Product: ['Apple', 'Banana', 'Orange'],
+			Quantity: ['10', '', '5'],
+			Price: ['1.5', '2.0', '']
+		};
+		const settings = new vsplotter.PlotSettings('Product', ['Quantity', 'Price']);
+		const result = vsplotter.processFileData(csvData, settings);
+		assert.deepStrictEqual(result.data.Product, [0, 1, 2]);
+		assert.deepStrictEqual(result.data.Quantity, [10, null, 5]);
+		assert.deepStrictEqual(result.data.Price, [1.5, 2.0, null]);
+		assert.deepStrictEqual(result.labels.Product, ['Apple', 'Banana', 'Orange']);
 	});
 
 	/**
