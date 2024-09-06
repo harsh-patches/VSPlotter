@@ -2,7 +2,7 @@
   "name": "vsplotter",
   "displayName": "VS Plotter",
   "description": "Lightweight, high-performance CSV Plotting extension for Visual Studio Code",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "publisher": "RafaelArvelo",
   "engines": {
     "vscode": "^1.92.0"
@@ -16,12 +16,12 @@
     "commands": [
       {
         "command": "vsplotter.showSampleChart",
-        "title": "VSPlotter: Show Sample Chart",
+        "title": "VSPlotter: Show Sample Plot",
         "icon": "$(chart)"
       },
       {
         "command": "vsplotter.createChart",
-        "title": "VSPlotter: Create Chart from CSV File",
+        "title": "VSPlotter: Create Plot from Active File",
         "icon": "$(chart)"
       },
       {
@@ -34,14 +34,14 @@
       "explorer/context": [
           {
               "command": "vsplotter.createChart",
-              "when": "resourceExtname == .csv",
+              "when": "resourceExtname == .csv || resourceExtname == .json",
               "group": "navigation"
           }
       ],
       "editor/title/context": [
           {
               "command": "vsplotter.createChart",
-              "when": "resourceExtname == .csv",
+              "when": "resourceExtname == .csv || resourceExtname == .json",
               "group": "navigation"
           }
       ],

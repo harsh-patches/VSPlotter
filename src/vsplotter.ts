@@ -213,6 +213,10 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 export type SeriesColor = readonly [lineName: string, fillRgba: string];
 
 // Default colors for series
+/**
+ * Generates default colors for plot series.
+ * Each color is represented by a tuple of line color name and fill RGBA value.
+ */
 export const DEFAULT_COLORS : SeriesColor[] = [
     ['Blue', 'rgba(0, 0, 255, 0.025)'],
     ['Red', 'rgba(255, 0, 0, 0.025)'],
@@ -235,6 +239,9 @@ export const DEFAULT_COLORS : SeriesColor[] = [
     ['Indigo', 'rgba(75, 0, 130, 0.025)'],
     ['Turquoise', 'rgba(64, 224, 208, 0.025)']
 ];
+
+// Array of supported file extensions
+export const SUPPORTED_FILE_TYPES = ['.csv', '.json'];
 
 // Create an instance of PlotTreeDataProvider
 export const plotTreeDataProvider = new PlotTreeDataProvider();
@@ -297,6 +304,41 @@ export function defaultPlotOptions(
 }
 
 /**
+ * Parses a JSON file and returns its contents as a PlotFileData object.
+ * @param filename - The path to the JSON file
+ * @returns A Promise that resolves to a PlotFileData object
+ */
+export function parseJSON(filename: string): Promise<PlotFileData> {
+    return new Promise((resolve, reject) => {
+        fs.readFile(filename, 'utf8', (err, data) => {
+            if (err) {
+                reject(err);
+                return;
+            }
+
+            try {
+                const jsonData = JSON.parse(data);
+                const result: PlotFileData = {};
+
+                // Assume the JSON structure is an array of objects
+                if (Array.isArray(jsonData) && jsonData.length > 0) {
+                    const keys = Object.keys(jsonData[0]);
+                    keys.forEach(key => {
+                        result[key] = jsonData.map(item => String(item[key]));
+                    });
+                } else {
+                    throw new Error('Invalid JSON structure. Expected an array of objects.');
+                }
+
+                resolve(result);
+            } catch (parseError) {
+                reject(parseError);
+            }
+        });
+    });
+}
+
+/**
  * Parses a CSV file and returns its contents as a PlotFileData object.
  * @param filename - The path to the CSV file
  * @returns A Promise that resolves to a PlotFileData object
@@ -309,22 +351,20 @@ export function parseCSV(filename: string): Promise<PlotFileData> {
                 return;
             }
 
-            const lines = data.split('\n');
-            const headers = lines[0].split(',').map(header => header.trim());
             const result: PlotFileData = {};
+            const { headers, rows } = parseCSVContent(data);
 
             headers.forEach(header => {
-                result[header] = [];
+                result[header.trim()] = [];
             });
 
-            for (let i = 1; i < lines.length; i++) {
-                const values = lines[i].split(',').map(value => value.trim());
-                if (values.length === headers.length) {
+            rows.forEach(row => {
+                if (row.length === headers.length) {
                     headers.forEach((header, index) => {
-                        result[header].push(values[index]);
+                        result[header.trim()].push(row[index].trim());
                     });
                 }
-            }
+            });
 
             resolve(result);
         });
@@ -332,19 +372,83 @@ export function parseCSV(filename: string): Promise<PlotFileData> {
 }
 
 /**
+ * Parses the content of a CSV string into headers and rows.
+ * @param content - The CSV content as a string
+ * @returns An object containing headers and rows parsed from the CSV content
+ */
+function parseCSVContent(content: string): { headers: string[], rows: string[][] } {
+    const headers: string[] = [];
+    const rows: string[][] = [];
+    let currentRow: string[] = [];
+    let currentValue = '';
+    let insideQuotes = false;
+
+    for (let i = 0; i < content.length; i++) {
+        const char = content[i];
+
+        if (char === '"') {
+            if (insideQuotes && content[i + 1] === '"') {
+                // Handle escaped quotes
+                currentValue += '"';
+                i++;
+            } else {
+                insideQuotes = !insideQuotes;
+            }
+        } else if (char === ',' && !insideQuotes) {
+            currentRow.push(currentValue);
+            currentValue = '';
+        } else if (char === '\n' && !insideQuotes) {
+            currentRow.push(currentValue);
+            if (headers.length === 0) {
+                headers.push(...currentRow);
+            } else {
+                rows.push(currentRow);
+            }
+            currentRow = [];
+            currentValue = '';
+        } else {
+            currentValue += char;
+        }
+    }
+
+    // Handle the last row if it doesn't end with a newline
+    if (currentValue !== '' || currentRow.length > 0) {
+        currentRow.push(currentValue);
+        rows.push(currentRow);
+    }
+
+    return { headers, rows };
+}
+
+/**
+ * Parses a file based on its extension (JSON or CSV).
+ * Defaults to CSV if the extension is not recognized.
+ * @param filename - The path to the file
+ * @returns A Promise that resolves to a PlotFileData object
+ */
+export function parseFile(filename: string): Promise<PlotFileData> {
+    const ext = path.extname(filename).toLowerCase();
+    if (ext === '.json') {
+        return parseJSON(filename);
+    }
+    // Default to CSV for all other extensions
+    return parseCSV(filename);
+}
+
+/**
  * Processes PlotFileData into EnumeratedData, handling both numeric and non-numeric values.
- * @param csvData - The input PlotFileData object
+ * @param fileData - The input PlotFileData object
  * @param settings - The plot settings, including x-axis, y-axes, and optional plot options.
  * @param generateEnumLabels - Flag to control whether enum labels are generated (default: true)
  * @returns An EnumeratedData object with parsed and potentially enumerated data
  */
-export function processFileData(csvData: PlotFileData, settings: PlotSettings,
+export function processFileData(fileData: PlotFileData, settings: PlotSettings,
     generateEnumLabels: boolean = true): EnumeratedData {
     const result: EnumeratedData = { data: {}, labels: {} };
     const keys = [settings.x, ...settings.y];
 
     keys.forEach((key, _) => {
-        const values = csvData[key];
+        const values = fileData[key];
         if (values && values.length > 0) {
             if (!isNaN(Number(values[0]))) {
                 result.data[key] = values.map(v => Number(v) || null);
@@ -367,7 +471,7 @@ export function processFileData(csvData: PlotFileData, settings: PlotSettings,
 /**
  * Creates a PlotInfo object based on the provided filename and settings.
  * 
- * @param filename - The path to the CSV file to be plotted.
+ * @param filename - The path to the file to be plotted.
  * @param settings - The plot settings, including x-axis, y-axes, and optional plot options.
  * @param generateEnumLabels - Flag to control whether enum labels are generated for non-numeric data. Default is true.
  * @returns A Promise that resolves to a PlotInfo object, containing the processed plot data and options.
@@ -383,10 +487,11 @@ export function processFileData(csvData: PlotFileData, settings: PlotSettings,
 export async function createPlotInfo(
     filename: string, 
     settings: PlotSettings, 
-    generateEnumLabels: boolean = true
+    generateEnumLabels: boolean = true,
+    existingData?: PlotFileData,
 ): Promise<PlotInfo> {
-    const csvData = await parseCSV(filename);
-    const enumData: EnumeratedData = processFileData(csvData, settings, generateEnumLabels);
+    const fileData: PlotFileData = (existingData) ? existingData : await parseFile(filename);
+    const enumData: EnumeratedData = processFileData(fileData, settings, generateEnumLabels);
     const options: uPlot.Options = settings.opts || defaultPlotOptions(
         settings.title,
         settings.x,
@@ -421,9 +526,9 @@ export async function createPlotInfo(
  * Creates a custom PlotInfo object based on user input for x and y columns using VS Code QuickPick.
  * 
  * This function prompts the user to select the x-axis column and one or more y-axis columns
- * from the available columns in the CSV file using VS Code's QuickPick interface.
+ * from the available columns in the file using VS Code's QuickPick interface.
  * 
- * @param filename - The path to the CSV file to be plotted.
+ * @param filename - The path to the file to be plotted.
  * @param generateEnumLabels - Flag to control whether enum labels are generated for non-numeric data. Default is true.
  * @param vscode - Global VSCode import, optional parameter for unit test support
  * @returns A Promise that resolves to a PlotInfo object, containing the processed plot data and options based on user input.
@@ -438,11 +543,11 @@ export async function createCustomPlot(
     generateEnumLabels: boolean = true,
     vscode: any = require('vscode')
 ): Promise<PlotInfo> {
-    const csvData = await parseCSV(filename);
-    const columns = Object.keys(csvData);
+    const fileData = await parseFile(filename);
+    const columns = Object.keys(fileData);
     
     if (columns.length < 2) {
-        throw new Error("CSV file must have at least two columns");
+        throw new Error("File must have at least two columns");
     }
 
     // Select x-axis column
@@ -466,14 +571,14 @@ export async function createCustomPlot(
 
     const settings: PlotSettings = new PlotSettings(xColumn, yColumns);
 
-    return createPlotInfo(filename, settings, generateEnumLabels);
+    return createPlotInfo(filename, settings, generateEnumLabels, fileData);
 }
 
 /**
- * Gets the URI of the currently active CSV file in VS Code.
+ * Gets the URI of the currently active file in VS Code.
  * 
  * This function checks if there's an active text editor and verifies if the file
- * is a CSV.
+ * is supported.
  * 
  * @param vscode - Global VSCode import, optional parameter for unit test support
  * 
@@ -488,15 +593,15 @@ export async function createCustomPlot(
 export function getActiveFile(vscode: any = require('vscode')): vscode.Uri | undefined {
     const activeEditor = vscode.window.activeTextEditor;
     if (!activeEditor) {
-        vscode.window.showInformationMessage('No active file. Please open a CSV file.');
+        vscode.window.showInformationMessage(`No active file. Please open a supported file (${SUPPORTED_FILE_TYPES.join(', ')})`);
         return undefined;
     }
 
     const fileUri = activeEditor.document.uri;
     const fileExtension = path.extname(fileUri.fsPath).toLowerCase();
 
-    if (fileExtension !== '.csv') {
-        vscode.window.showErrorMessage('The active file is not a CSV. Please open a CSV file.');
+    if (!SUPPORTED_FILE_TYPES.includes(fileExtension)) {
+        vscode.window.showErrorMessage(`The active file is not supported. Please open one of the following file types: ${SUPPORTED_FILE_TYPES.join(', ')}`);
         return undefined;
     }
 
