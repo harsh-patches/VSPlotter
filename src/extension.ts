@@ -8,7 +8,7 @@ export function activate(context: vscode.ExtensionContext) {
         vscode.commands.registerCommand('vsplotter.showSampleChart', async () => {
             const panel = vscode.window.createWebviewPanel(
                 'uPlotChart',
-                'Sample Chart',
+                'Sample Plot',
                 vscode.ViewColumn.One,
                 {
                     enableScripts: true,

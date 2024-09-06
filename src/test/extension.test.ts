@@ -12,6 +12,7 @@ suite('VSPlotter Test Suite', () => {
 	const testQuotedCsvPath = path.join(testDataDir, 'test_quoted.csv');
 	const testEmptyCellsCsvPath = path.join(testDataDir, 'test_empty_cells.csv');
 	const testLineBreaksCsvPath = path.join(testDataDir, 'test_line_breaks.csv');
+	const testJsonPath = path.join(testDataDir, 'test.json');
 
 	suiteSetup(() => {
 		// Create test CSV file
@@ -32,6 +33,14 @@ suite('VSPlotter Test Suite', () => {
 		// Create test CSV file with line breaks
 		const testLineBreaksCsvContent = 'ID,Name,Address\n1,"John Doe","123 Main St\nApt 4B\nNew York, NY"\n2,"Jane Smith","456 Elm St\nSuite 7\nLos Angeles, CA"\n';
 		fs.writeFileSync(testLineBreaksCsvPath, testLineBreaksCsvContent);
+
+		// Create test JSON file
+		const testJsonContent = JSON.stringify([
+			{ "Time": 1, "Temperature": 20, "Pressure": 1000 },
+			{ "Time": 2, "Temperature": 22, "Pressure": 1005 },
+			{ "Time": 3, "Temperature": 21, "Pressure": 1010 }
+		]);
+		fs.writeFileSync(testJsonPath, testJsonContent);
 	});
 
 	suiteTeardown(() => {
@@ -47,6 +56,9 @@ suite('VSPlotter Test Suite', () => {
 		}
 		if (fs.existsSync(testLineBreaksCsvPath)) {
 			fs.unlinkSync(testLineBreaksCsvPath);
+		}
+		if (fs.existsSync(testJsonPath)) {
+			fs.unlinkSync(testJsonPath);
 		}
 	});
 
@@ -78,6 +90,74 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(options.series?.[1].scale, undefined);
 		assert.strictEqual(options.series?.[2].label, 'Y2');
 		assert.strictEqual(options.series?.[2].scale, undefined);
+	});
+
+    /**
+	 * Tests the parseJSON function.
+	 */
+	test('parseJSON', async () => {
+		const result = await vsplotter.parseJSON(testJsonPath);
+		assert.deepStrictEqual(result, {
+			Time: ['1', '2', '3'],
+			Temperature: ['20', '22', '21'],
+			Pressure: ['1000', '1005', '1010']
+		});
+	});
+
+	/**
+	 * Tests the parseJSON function with an empty array.
+	 */
+	test('parseJSON with empty array', async () => {
+		const emptyJsonPath = path.join(testDataDir, 'empty.json');
+		fs.writeFileSync(emptyJsonPath, '[]');
+
+		try {
+			await vsplotter.parseJSON(emptyJsonPath);
+			assert.fail('Expected an error to be thrown');
+		} catch (error) {
+			assert.strictEqual((error as Error).message, 'Invalid JSON structure. Expected an array of objects.');
+		} finally {
+			fs.unlinkSync(emptyJsonPath);
+		}
+	});
+
+	/**
+	 * Tests the parseJSON function with invalid JSON.
+	 */
+	test('parseJSON with invalid JSON', async () => {
+		const invalidJsonPath = path.join(testDataDir, 'invalid.json');
+		fs.writeFileSync(invalidJsonPath, '{ "invalid": "json" }');
+
+		try {
+			await vsplotter.parseJSON(invalidJsonPath);
+			assert.fail('Expected an error to be thrown');
+		} catch (error) {
+			assert.strictEqual((error as Error).message, 'Invalid JSON structure. Expected an array of objects.');
+		} finally {
+			fs.unlinkSync(invalidJsonPath);
+		}
+	});
+
+	/**
+	 * Tests the parseJSON function with mixed data types.
+	 */
+	test('parseJSON with mixed data types', async () => {
+		const mixedJsonPath = path.join(testDataDir, 'mixed.json');
+		const mixedJsonContent = JSON.stringify([
+			{ "Time": 1, "Temperature": 20.5, "Category": "A" },
+			{ "Time": 2, "Temperature": 22.1, "Category": "B" },
+			{ "Time": 3, "Temperature": 21.8, "Category": "A" }
+		]);
+		fs.writeFileSync(mixedJsonPath, mixedJsonContent);
+
+		const result = await vsplotter.parseJSON(mixedJsonPath);
+		assert.deepStrictEqual(result, {
+			Time: ['1', '2', '3'],
+			Temperature: ['20.5', '22.1', '21.8'],
+			Category: ['A', 'B', 'A']
+		});
+
+		fs.unlinkSync(mixedJsonPath);
 	});
 
 	/**

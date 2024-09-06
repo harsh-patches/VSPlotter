@@ -16,12 +16,12 @@
     "commands": [
       {
         "command": "vsplotter.showSampleChart",
-        "title": "VSPlotter: Show Sample Chart",
+        "title": "VSPlotter: Show Sample Plot",
         "icon": "$(chart)"
       },
       {
         "command": "vsplotter.createChart",
-        "title": "VSPlotter: Create Chart from CSV File",
+        "title": "VSPlotter: Create Plot from Active File",
         "icon": "$(chart)"
       },
       {
@@ -34,14 +34,14 @@
       "explorer/context": [
           {
               "command": "vsplotter.createChart",
-              "when": "resourceExtname == .csv",
+              "when": "resourceExtname == .csv || resourceExtname == .json",
               "group": "navigation"
           }
       ],
       "editor/title/context": [
           {
               "command": "vsplotter.createChart",
-              "when": "resourceExtname == .csv",
+              "when": "resourceExtname == .csv || resourceExtname == .json",
               "group": "navigation"
           }
       ],
