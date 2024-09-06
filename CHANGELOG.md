@@ -4,7 +4,12 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
-## [0.3.0] - 2023-09-04
+## [0.3.1] - 2024-09-04
+
+### Added
+- Added application Icon and repository URL for VSCode Extension Package Release
+
+## [0.3.0] - 2023-09-03
 
 ### Added
 - Tree view to display and manage plots

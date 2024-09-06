@@ -1,8 +1,9 @@
 {
   "name": "vsplotter",
   "displayName": "VS Plotter",
-  "description": "Lightweight, high-performance plotting extension for Visual Studio Code",
-  "version": "0.3.0",
+  "description": "Lightweight, high-performance CSV Plotting extension for Visual Studio Code",
+  "version": "0.3.1",
+  "publisher": "RafaelArvelo",
   "engines": {
     "vscode": "^1.92.0"
   },
@@ -80,5 +81,10 @@
     "@vscode/test-electron": "^2.4.0",
     "eslint": "^8.57.0",
     "typescript": "^5.5.4"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://gitlab.com/rafyarvelo/vsplotter.git"
+  },
+  "icon": "vsplotter-icon.png"
 }
