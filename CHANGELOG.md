@@ -4,12 +4,21 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.4.0] - 2024-09-06
+
+### Added
+- Added support for JSON files
+- Improved CSV parsing capabilities
+  - Support for line breaks, quoted strings, and empty cells
+- Continuous Integration (CI) pipeline
+  - Automated unit testing using npm test
+
 ## [0.3.1] - 2024-09-04
 
 ### Added
 - Added application Icon and repository URL for VSCode Extension Package Release
 
-## [0.3.0] - 2023-09-03
+## [0.3.0] - 2024-09-03
 
 ### Added
 - Tree view to display and manage plots
@@ -32,7 +41,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ### Fixed
 - Various bug fixes and performance improvements
 
-## [0.2.0] - 2023-08-30
+## [0.2.0] - 2024-08-30
 
 ### Added
 - Support for plotting multiple Y-axes against a single X-axis
@@ -44,7 +53,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - Improved plot rendering and styling
 - Enhanced CSV parsing capabilities
 
-## [0.1.0] - 2023-03-01
+## [0.1.0] - 2024-08-29
 
 ### Added
 - Initial release
