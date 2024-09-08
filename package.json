@@ -5,7 +5,7 @@
   "version": "0.4.1",
   "publisher": "RafaelArvelo",
   "engines": {
-    "vscode": "^1.92.0"
+    "vscode": "^1.60.0"
   },
   "categories": [
     "Other"
@@ -23,6 +23,11 @@
         "command": "vsplotter.createChart",
         "title": "VSPlotter: Create Plot from Active File",
         "icon": "$(chart)"
+      },
+      {
+        "command": "vsplotter.createNewChart",
+        "title": "VSPlotter: Create new plot from a workspace file",
+        "icon": "$(plus)"
       },
       {
         "command": "vsplotter.deleteItem",
@@ -48,8 +53,15 @@
       "view/item/context": [
         {
           "command": "vsplotter.deleteItem",
-          "when": "view == vsplotterPlots",
+          "when": "view == vsplotterPlots && viewItem != root",
           "group": "inline"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "vsplotter.createNewChart",
+          "when": "view == vsplotterPlots",
+          "group": "navigation"
         }
       ]
     },

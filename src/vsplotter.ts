@@ -71,6 +71,25 @@ export class PlotSettings {
                                                   **Y-Axis:** ${this.y.join(', ')}`);
         this.json = JSON.stringify(this);
     }
+
+    /**
+     * Checks if the current PlotSettings are applicable to the given data.
+     * @param data - The PlotFileData to check against
+     * @returns true if the x-axis and all y-axis columns are present in the data, false otherwise
+     */
+    public appliesTo(data: PlotFileData): boolean { 
+        const keys = Object.keys(data);
+        return keys.includes(this.x) && this.y.every(col => keys.includes(col));
+    }
+    
+    /**
+     * Validates if the given settings object is a valid PlotSettings instance.
+     * @param settings - The settings object to validate
+     * @returns true if settings is defined, has a string 'x' property, and an array 'y' property; false otherwise
+     */
+    static isValid(settings : PlotSettings | undefined): boolean {
+        return Boolean(settings && typeof settings.x === 'string' && Array.isArray(settings.y));
+    }
 };
 
 /**
@@ -96,31 +115,38 @@ export class PlotTreeItem extends vscode.TreeItem {
      * @param settings - Optional PlotSettings (omit for the root node of each file).
      */
     constructor(
-        public readonly filename: string,
+        public readonly label: string,
+        public readonly filename?: string,
         public readonly settings?: PlotSettings
     ) {
-        super('New Chart', (settings) ? vscode.TreeItemCollapsibleState.None : vscode.TreeItemCollapsibleState.Expanded);
+        super(label, (settings) ? vscode.TreeItemCollapsibleState.None : vscode.TreeItemCollapsibleState.Expanded);
+        const uri = (filename) ? vscode.Uri.file(filename) : undefined;
         if (settings) {
-            this.label = settings.title;
-            this.tooltip = settings.tooltip;
             this.iconPath = new vscode.ThemeIcon('graph');
             this.contextValue = 'plot';
-            this.command = {
-                command: 'vsplotter.createChart',
-                title: 'Create Chart',
-                arguments: [vscode.Uri.file(this.filename), this.settings]
-            };
-        } else {
-            this.label = path.basename(filename);
+            if (uri) {
+                this.tooltip = new vscode.MarkdownString(
+                    `**Filename**: ${path.basename(uri.fsPath)}  
+                     **X-Axis:** ${settings.x}  
+                     **Y-Axis:** ${settings.y.join(', ')}`);
+                this.command = {
+                    command: 'vsplotter.createChart',
+                    title: 'Open Saved Plot',
+                    arguments: [uri, this.settings]
+                };
+            } else {
+                this.tooltip = settings.tooltip;
+                this.command = {
+                    command: 'vsplotter.createNewChart',
+                    title: 'Create new plot from saved settings',
+                    arguments: [this.settings]
+                };
+            }
+        } else if (uri) {
             this.tooltip = filename;
             this.iconPath = new vscode.ThemeIcon('file-text');
             this.contextValue = 'file';
-            this.command = {
-                command: 'vsplotter.createChart',
-                title: 'Create Chart',
-                arguments: [vscode.Uri.file(this.filename), undefined]
-            };
-        }
+        } 
         this.filename = filename;
         this.settings = settings;
         this.children = [];
@@ -136,6 +162,30 @@ export class PlotTreeItem extends vscode.TreeItem {
 };
 
 /**
+ * Special tree item for root of the Saved Plot settings
+ */
+class SettingsRootItem extends PlotTreeItem {
+    constructor() {
+        super("Plot Settings");
+        this.tooltip = "Common plot settings that can be shared between files";
+        this.iconPath = new vscode.ThemeIcon('settings');
+        this.contextValue = 'root';
+    }
+}
+
+/**
+ * Special tree item for root of the Saved Plots
+ */
+class SavedPlotsRootItem extends PlotTreeItem {
+    constructor() {
+        super("Plots");
+        this.tooltip = "Saved plots for specific files";
+        this.iconPath = new vscode.ThemeIcon('folder');
+        this.contextValue = 'root';
+    }
+}
+
+/**
  * Provides data for the plot tree view.
  * Manages the hierarchy of files and their associated plots.
  */
@@ -143,7 +193,13 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     private _onDidChangeTreeData: vscode.EventEmitter<PlotTreeItem | undefined | null | void> = new vscode.EventEmitter<PlotTreeItem | undefined | null | void>();
     readonly onDidChangeTreeData: vscode.Event<PlotTreeItem | undefined | null | void> = this._onDidChangeTreeData.event;
 
-    private plots: PlotTreeItem[] = [];
+    public readonly settingsRoot: PlotTreeItem;
+    public readonly plotsRoot: PlotTreeItem;
+
+    constructor() {
+        this.settingsRoot = new SettingsRootItem();
+        this.plotsRoot = new SavedPlotsRootItem();
+    }
 
     /**
      * Gets the tree item for a given element.
@@ -163,7 +219,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         if (element) {
             return element.children;
         }
-        return this.plots;
+        return [this.settingsRoot, this.plotsRoot];
     }
 
     /**
@@ -175,35 +231,56 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     addItem(filename: string, settings: PlotSettings) {
 
         // Check if this is a file node or a child node
-        let fileNode = this.plots.find(item => item.filename === filename);
+        let fileNode = this.plotsRoot.children.find(item => item.filename === filename);
+        let settingsNode = this.settingsRoot.children.find(item => item.settings?.json === settings.json);
+        let changed = false;
+
+        // Add a node for the settings
+        if (!settingsNode) {
+            settingsNode = new PlotTreeItem(settings.title, undefined, settings);
+            this.settingsRoot.addChild(settingsNode);
+            changed = true;
+        }
 
         // Add a node for the file
         if (!fileNode) {
-            fileNode = new PlotTreeItem(filename);
-            this.plots.push(fileNode);
+            fileNode = new PlotTreeItem(path.basename(filename), filename);
+            this.plotsRoot.addChild(fileNode);
+            changed = true;
         } 
         
         // Add a child node for the plot settings
-        if (fileNode && !fileNode.children.some(child => settings.json === child.settings?.json)) {
-            fileNode.addChild(new PlotTreeItem(filename, settings));
+        if (PlotSettings.isValid(settings)) {
+            if (fileNode && !fileNode.children.some(child => settings.json === child.settings?.json)) {
+                fileNode.addChild(new PlotTreeItem(settings.title, filename, settings));
+                changed = true;
+            }
+        }
+
+        if (changed) {
             this._onDidChangeTreeData.fire();
         }
     }
 
     deleteItem(item: PlotTreeItem) {
         if (item.settings && item.settings.x && item.settings.y) {
-            // This is a plot item
-            const fileNode = this.plots.find(plot => plot.filename === item.filename);
-            if (fileNode) {
-                fileNode.children = fileNode.children.filter(child => child.settings?.json !== item.settings?.json);
-                if (fileNode.children.length === 0) {
-                    // If no more plots for this file, remove the file node
-                    this.plots = this.plots.filter(plot => plot.filename !== item.filename);
+            if (item.filename) {
+                // This is a plot item
+                const fileNode = this.plotsRoot.children.find(plot => plot.filename === item.filename);
+                if (fileNode) {
+                    fileNode.children = fileNode.children.filter(child => child.settings?.json !== item.settings?.json);
+                    if (fileNode.children.length === 0) {
+                        // If no more plots for this file, remove the file node
+                        this.plotsRoot.children = this.plotsRoot.children.filter(plot => plot.filename !== item.filename);
+                    }
                 }
+            } else {
+                // This is a plot settings item
+                this.settingsRoot.children = this.settingsRoot.children.filter(plot => plot.settings?.json !== item.settings?.json);
             }
-        } else {
+        } else if (item.filename) {
             // This is a file item
-            this.plots = this.plots.filter(plot => plot.filename !== item.filename);
+            this.plotsRoot.children = this.plotsRoot.children.filter(plot => plot.filename !== item.filename);
         }
         this._onDidChangeTreeData.fire();
     }
@@ -541,9 +618,10 @@ export async function createPlotInfo(
 export async function createCustomPlot(
     filename: string,
     generateEnumLabels: boolean = true,
-    vscode: any = require('vscode')
+    vscode: any = require('vscode'),
+    existingData?: PlotFileData
 ): Promise<PlotInfo> {
-    const fileData = await parseFile(filename);
+    const fileData = (existingData) ? existingData : await parseFile(filename);
     const columns = Object.keys(fileData);
     
     if (columns.length < 2) {
@@ -572,6 +650,46 @@ export async function createCustomPlot(
     const settings: PlotSettings = new PlotSettings(xColumn, yColumns);
 
     return createPlotInfo(filename, settings, generateEnumLabels, fileData);
+}
+
+/**
+ * Gets all filenames from the workspace matching supported file types
+ * @returns A Promise that resolves to an array of unique filenames
+ */
+async function getWorkspaceFilenames(): Promise<string[]> {
+    const workspaceFolders = vscode.workspace.workspaceFolders;
+    if (!workspaceFolders) {
+        return [];
+    }
+
+    const globPattern = `**/*{${SUPPORTED_FILE_TYPES.join(',')}}`;
+    const files = await vscode.workspace.findFiles(globPattern);
+    return files.map(file => file.fsPath);
+}
+
+/**
+ * Shows a quick pick with all unique files from the workspace
+ * @returns A Promise that resolves to the selected file path or undefined if no selection was made
+ */
+export async function showFileQuickPick(): Promise<vscode.Uri | undefined> {
+    const filenames = await getWorkspaceFilenames();
+    
+    if (filenames.length === 0) {
+        vscode.window.showWarningMessage('No files have been loaded.');
+        return undefined;
+    }
+
+    const fileItems = filenames.map(filename => ({
+        label: path.basename(filename),
+        description: filename,
+    }));
+
+    const selectedItem = await vscode.window.showQuickPick(fileItems, {
+        placeHolder: 'Select a file',
+        matchOnDescription: true
+    });
+
+    return selectedItem ? vscode.Uri.file(selectedItem.description) : undefined;
 }
 
 /**
