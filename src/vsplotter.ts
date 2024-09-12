@@ -453,7 +453,7 @@ export function parseCSV(filename: string): Promise<PlotFileData> {
  * @param content - The CSV content as a string
  * @returns An object containing headers and rows parsed from the CSV content
  */
-function parseCSVContent(content: string): { headers: string[], rows: string[][] } {
+export function parseCSVContent(content: string): { headers: string[], rows: string[][] } {
     const headers: string[] = [];
     const rows: string[][] = [];
     let currentRow: string[] = [];

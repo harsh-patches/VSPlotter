@@ -22,7 +22,7 @@
       {
         "command": "vsplotter.createChart",
         "title": "VSPlotter: Create Plot from Active File",
-        "icon": "$(chart)"
+        "icon": "$(plus)"
       },
       {
         "command": "vsplotter.createNewChart",
@@ -51,6 +51,11 @@
           }
       ],
       "view/item/context": [
+        {
+          "command": "vsplotter.createChart",
+          "when": "view == vsplotterPlots && viewItem == file",
+          "group": "inline"
+        },
         {
           "command": "vsplotter.deleteItem",
           "when": "view == vsplotterPlots && viewItem != root",
