@@ -164,7 +164,7 @@ export class PlotTreeItem extends vscode.TreeItem {
 /**
  * Special tree item for root of the Saved Plot settings
  */
-class SettingsRootItem extends PlotTreeItem {
+export class SettingsRootItem extends PlotTreeItem {
     constructor() {
         super("Plot Settings");
         this.tooltip = "Common plot settings that can be shared between files";
@@ -176,7 +176,7 @@ class SettingsRootItem extends PlotTreeItem {
 /**
  * Special tree item for root of the Saved Plots
  */
-class SavedPlotsRootItem extends PlotTreeItem {
+export class SavedPlotsRootItem extends PlotTreeItem {
     constructor() {
         super("Plots");
         this.tooltip = "Saved plots for specific files";
@@ -654,9 +654,12 @@ export async function createCustomPlot(
 
 /**
  * Gets all filenames from the workspace matching supported file types
+ *
+ * @param vscode - Global VSCode import, optional parameter for unit test support
+ *
  * @returns A Promise that resolves to an array of unique filenames
  */
-async function getWorkspaceFilenames(): Promise<string[]> {
+export async function getWorkspaceFilenames(vscode: any = require('vscode')): Promise<string[]> {
     const workspaceFolders = vscode.workspace.workspaceFolders;
     if (!workspaceFolders) {
         return [];
@@ -664,15 +667,18 @@ async function getWorkspaceFilenames(): Promise<string[]> {
 
     const globPattern = `**/*{${SUPPORTED_FILE_TYPES.join(',')}}`;
     const files = await vscode.workspace.findFiles(globPattern);
-    return files.map(file => file.fsPath);
+    return files.map((file : vscode.Uri) => file.fsPath);
 }
 
 /**
  * Shows a quick pick with all unique files from the workspace
+ *
+ * @param vscode - Global VSCode import, optional parameter for unit test support
+ * 
  * @returns A Promise that resolves to the selected file path or undefined if no selection was made
  */
-export async function showFileQuickPick(): Promise<vscode.Uri | undefined> {
-    const filenames = await getWorkspaceFilenames();
+export async function showFileQuickPick(vscode: any = require('vscode')): Promise<vscode.Uri | undefined> {
+    const filenames = await getWorkspaceFilenames(vscode);
     
     if (filenames.length === 0) {
         vscode.window.showWarningMessage('No files have been loaded.');
