@@ -4,6 +4,12 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.5.0] - 2024-09-20
+
+### Added
+- Enhanced TreeView user interface for plot customization
+- Configuration settings for default plot parameters
+
 ## [0.4.1] - 2024-09-06
 
 ### Fixed

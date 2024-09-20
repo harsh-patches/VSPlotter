@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { PlotSettings, PlotInfo, createPlotInfo, getActiveFile, 
-        createCustomPlot, PlotTreeItem, plotTreeDataProvider } from './vsplotter';
+import { PlotSettings, PlotInfo, createPlotInfo, createCustomPlot,
+         PlotTreeItem, plotTreeDataProvider, showFileQuickPick,
+         PlotFileData, UserSettings, parseFile} from './vsplotter';
 
 export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
@@ -29,7 +30,7 @@ export function activate(context: vscode.ExtensionContext) {
                         try {
                             const file: string = path.join(context.extensionPath, 'media', 'sampledata.csv');
                             const settings : PlotSettings  = new PlotSettings('X', ['Sin(x)', 'EnumTest']);
-                            const info : PlotInfo = await createPlotInfo(file, settings);
+                            const info : PlotInfo = await createPlotInfo(file, settings, new UserSettings().enumerateStrings);
                             panel.webview.postMessage({ command: 'createPlot', data: info });
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
@@ -42,14 +43,32 @@ export function activate(context: vscode.ExtensionContext) {
             panel.webview.html = getWebviewContent(mediaUri);
         })
     );
-    context.subscriptions.push(
-        vscode.commands.registerCommand('vsplotter.createChart', async (uri: vscode.Uri | undefined = undefined, 
-                                                                        settings: PlotSettings | undefined = undefined) => {
+    
+    async function createChart(arg: vscode.Uri | string | PlotTreeItem | undefined = undefined, 
+                               settings: PlotSettings | undefined = undefined,
+                               existingData: PlotFileData | undefined = undefined) {
             try {
-                const filePath = (uri) ? uri.fsPath : getActiveFile()?.fsPath || '';
-                if (filePath.length < 1) { return; }
+                let filePath = '';
+                if (arg) {
+                    if (typeof arg === 'string') {
+                        filePath = arg;
+                    } else if (typeof (arg as vscode.Uri).fsPath === 'string') {
+                        filePath = (arg as vscode.Uri).fsPath;
+                    } else if (typeof (arg as PlotTreeItem).filename === 'string') {
+                        filePath = (arg as PlotTreeItem).filename ?? '';
+                    }
+                }
+                if (filePath.length < 1 && !existingData) { 
+                    return; 
+                }
 
-                const plotInfo = (settings && settings.x && settings.y) ? await createPlotInfo(filePath, settings) : await createCustomPlot(filePath);
+                let plotInfo: PlotInfo | null = null;
+                const userSettings = new UserSettings();
+                if (settings && settings.x && settings.y) {
+                    plotInfo = await createPlotInfo(filePath, settings, userSettings.enumerateStrings, existingData);
+                } else {
+                    plotInfo = await createCustomPlot(filePath, userSettings.enumerateStrings, vscode, existingData);
+                }
                 const filename = path.basename(filePath);
                 if (plotInfo) {
                     const panel = vscode.window.createWebviewPanel(
@@ -84,12 +103,38 @@ export function activate(context: vscode.ExtensionContext) {
                 // Error is already shown to user in createChart
                 console.error('Error in createChart:', error);
             }
-        })
-    );
+        };
+
+    async function createNewChart(settings: PlotSettings | undefined) {
+        const uri: vscode.Uri | undefined = await showFileQuickPick();
+        if (uri) {
+            const fileData: PlotFileData = await parseFile(uri.fsPath);
+            if (fileData) { 
+                if (settings && PlotSettings.isValid(settings)) {
+                    if (settings.appliesTo(fileData)) {
+                        createChart(uri, settings, fileData);
+                    } else {
+                        const basename = path.basename(uri.fsPath);
+                        vscode.window.showErrorMessage(`The selected settings do not apply to ${basename}`);
+                    }
+                } else {
+                    // Prompt the user to select the settings
+                    createChart(uri, undefined, fileData);
+                }
+            }
+        }
+    }
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.createChart',  createChart));
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.createNewChart',  createNewChart));
 
     // Register the plotTreeDataProvider
     const treeView = vscode.window.createTreeView('vsplotterPlots', {
-        treeDataProvider: plotTreeDataProvider
+        treeDataProvider: plotTreeDataProvider,
+        showCollapseAll: true
     });
 
     // Add the treeView to subscriptions so it gets disposed automatically
