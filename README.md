@@ -9,13 +9,14 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - Interactive selection of x-axis and y-axis columns
 - Support for multiple y-axis columns against a single x-axis
 - Automatic handling of non-numeric data with optional enum label generation
+- Saved plot settings to easily recreate plots for multiple CSV files
 - Seamless integration with VS Code's interface
 - Supported file types: JSON, CSV
 
 ## Quick Start
 
 1. Open a supported file type in VS Code
-2. Run the command `VSPlotter: Create Plot from Active File`
+2. Run the command `VSPlotter: Create plot from file`
 3. Select your x-axis and y-axis column(s)
 4. View your plot in a new VS Code tab
 
