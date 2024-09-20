@@ -347,6 +347,7 @@ export class UserSettings {
     public readonly plotHeight: number;
     public readonly seriesWidth: number;
     public readonly seriesColors: SeriesColor[];
+    public readonly fileExtensions: string[];
     public readonly enumerateStrings: boolean;
 
     /**
@@ -361,6 +362,7 @@ export class UserSettings {
         this.plotHeight = this.getConfigurationValue(vscode, 'plotHeight', 400);
         this.seriesWidth = this.getConfigurationValue(vscode, 'seriesWidth', 2);
         this.seriesColors = this.getConfigurationValue(vscode, 'seriesColors', DEFAULT_COLORS);
+        this.fileExtensions = this.getConfigurationValue(vscode, 'fileExtensions', SUPPORTED_FILE_TYPES);
         this.enumerateStrings = this.getConfigurationValue(vscode, 'enumerateStrings', true);
     }
 
@@ -735,7 +737,8 @@ export async function getWorkspaceFilenames(vscode: any = require('vscode')): Pr
         return [];
     }
 
-    const globPattern = `**/*{${SUPPORTED_FILE_TYPES.join(',')}}`;
+    const fileExtensions = new UserSettings().fileExtensions;
+    const globPattern = `**/*{${fileExtensions.join(',')}}`;
     const files = await vscode.workspace.findFiles(globPattern);
     return files.map((file : vscode.Uri) => file.fsPath);
 }
@@ -785,17 +788,18 @@ export async function showFileQuickPick(vscode: any = require('vscode')): Promis
  * }
  */
 export function getActiveFile(vscode: any = require('vscode')): vscode.Uri | undefined {
+    const fileExtensions = new UserSettings().fileExtensions;
     const activeEditor = vscode.window.activeTextEditor;
     if (!activeEditor) {
-        vscode.window.showInformationMessage(`No active file. Please open a supported file (${SUPPORTED_FILE_TYPES.join(', ')})`);
+        vscode.window.showInformationMessage(`No active file. Please open a supported file (${fileExtensions.join(', ')})`);
         return undefined;
     }
 
     const fileUri = activeEditor.document.uri;
     const fileExtension = path.extname(fileUri.fsPath).toLowerCase();
 
-    if (!SUPPORTED_FILE_TYPES.includes(fileExtension)) {
-        vscode.window.showErrorMessage(`The active file is not supported. Please open one of the following file types: ${SUPPORTED_FILE_TYPES.join(', ')}`);
+    if (!fileExtensions.includes(fileExtension)) {
+        vscode.window.showErrorMessage(`The active file is not supported. Please open one of the following file types: ${fileExtensions.join(', ')}`);
         return undefined;
     }
 
