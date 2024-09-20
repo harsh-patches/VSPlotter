@@ -4,6 +4,12 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.5.1] - 2024-09-20
+
+### Fixed
+- Fixed typo in README 
+- Added missing file extension settings
+
 ## [0.5.0] - 2024-09-20
 
 ### Added
