@@ -1,9 +1,8 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { PlotSettings, PlotInfo, createPlotInfo, getActiveFile,  createCustomPlot,
+import { PlotSettings, PlotInfo, createPlotInfo, createCustomPlot,
          PlotTreeItem, plotTreeDataProvider, showFileQuickPick,
-         PlotFileData,
-         parseFile} from './vsplotter';
+         PlotFileData, UserSettings, parseFile} from './vsplotter';
 
 export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
@@ -31,7 +30,7 @@ export function activate(context: vscode.ExtensionContext) {
                         try {
                             const file: string = path.join(context.extensionPath, 'media', 'sampledata.csv');
                             const settings : PlotSettings  = new PlotSettings('X', ['Sin(x)', 'EnumTest']);
-                            const info : PlotInfo = await createPlotInfo(file, settings);
+                            const info : PlotInfo = await createPlotInfo(file, settings, new UserSettings().enumerateStrings);
                             panel.webview.postMessage({ command: 'createPlot', data: info });
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
@@ -64,10 +63,11 @@ export function activate(context: vscode.ExtensionContext) {
                 }
 
                 let plotInfo: PlotInfo | null = null;
+                const userSettings = new UserSettings();
                 if (settings && settings.x && settings.y) {
-                    plotInfo = await createPlotInfo(filePath, settings, true, existingData);
+                    plotInfo = await createPlotInfo(filePath, settings, userSettings.enumerateStrings, existingData);
                 } else {
-                    plotInfo = await createCustomPlot(filePath, true, vscode, existingData);
+                    plotInfo = await createCustomPlot(filePath, userSettings.enumerateStrings, vscode, existingData);
                 }
                 const filename = path.basename(filePath);
                 if (plotInfo) {

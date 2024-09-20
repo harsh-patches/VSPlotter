@@ -107,6 +107,11 @@
           "default": 2,
           "description": "Width of the plot series lines."
         },
+        "vsplotter.enumerateStrings": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable enumeratation of non-numeric data. Disabling may increase performance but will not plot string data"
+        },
         "vsplotter.seriesColors": {
           "type": "array",
           "default": [

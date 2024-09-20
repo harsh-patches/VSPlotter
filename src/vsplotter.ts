@@ -347,6 +347,7 @@ export class UserSettings {
     public readonly plotHeight: number;
     public readonly seriesWidth: number;
     public readonly seriesColors: SeriesColor[];
+    public readonly enumerateStrings: boolean;
 
     /**
      * Constructs a UserSettings instance, retrieving configuration values from the VS Code workspace settings.
@@ -360,6 +361,7 @@ export class UserSettings {
         this.plotHeight = this.getConfigurationValue(vscode, 'plotHeight', 400);
         this.seriesWidth = this.getConfigurationValue(vscode, 'seriesWidth', 2);
         this.seriesColors = this.getConfigurationValue(vscode, 'seriesColors', DEFAULT_COLORS);
+        this.enumerateStrings = this.getConfigurationValue(vscode, 'enumerateStrings', true);
     }
 
     /**
