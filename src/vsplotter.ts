@@ -317,11 +317,76 @@ export const DEFAULT_COLORS : SeriesColor[] = [
     ['Turquoise', 'rgba(64, 224, 208, 0.025)']
 ];
 
+/**
+ * Validates the format of the color entries in a SeriesColor array.
+ * Each entry should be a tuple of [lineName: string, fillRgba: string].
+ * @param colors - The array of colors to validate.
+ * @returns true if all entries are valid; false otherwise.
+ */
+function validateSeriesColors(colors: SeriesColor[]): boolean {
+    return colors.every(color => 
+        Array.isArray(color) && 
+        color.length === 2 && 
+        typeof color[0] === 'string' && 
+        typeof color[1] === 'string' && 
+        /^rgba\(\d{1,3}, \d{1,3}, \d{1,3}, (0(\.\d+)?|1(\.0+)?)\)$/.test(color[1])
+    );
+}
+
 // Array of supported file extensions
 export const SUPPORTED_FILE_TYPES = ['.csv', '.json'];
 
 // Create an instance of PlotTreeDataProvider
 export const plotTreeDataProvider = new PlotTreeDataProvider();
+
+// Type to define the settings available by the user
+export class UserSettings {
+    public readonly tickFont: string;
+    public readonly gridStroke: string;
+    public readonly plotWidth: number;
+    public readonly plotHeight: number;
+    public readonly seriesWidth: number;
+    public readonly seriesColors: SeriesColor[];
+
+    /**
+     * Constructs a UserSettings instance, retrieving configuration values from the VS Code workspace settings.
+     * 
+     * @param vscode - Global VSCode import, optional parameter for unit test support. Defaults to requiring 'vscode'.
+     */
+    constructor(vscode : any = require('vscode')) {
+        this.tickFont = this.getConfigurationValue(vscode, 'tickFont', '12px Arial');
+        this.gridStroke = this.getConfigurationValue(vscode, 'gridStroke', '#333');
+        this.plotWidth = this.getConfigurationValue(vscode, 'plotWidth', 800);
+        this.plotHeight = this.getConfigurationValue(vscode, 'plotHeight', 400);
+        this.seriesWidth = this.getConfigurationValue(vscode, 'seriesWidth', 2);
+        this.seriesColors = this.getConfigurationValue(vscode, 'seriesColors', DEFAULT_COLORS);
+    }
+
+    /**
+     * Retrieves a configuration value from the VS Code workspace settings.
+     * 
+     * This method checks for the specified key in the 'vsplotter' configuration.
+     * If the value is not defined, is an empty string, or is an empty array,
+     * it returns the provided default value. For the 'seriesColors' key, it also
+     * checks that each color entry is a tuple of length 2.
+     * 
+     * @param vscode - Global VSCode import, optional parameter for unit test support
+     * @param key - The configuration key to retrieve.
+     * @param defaultValue - The value to return if the key is not found or is invalid.
+     * @returns The configuration value if valid; otherwise, the default value.
+     */
+    getConfigurationValue(vscode : any, key : string, defaultValue : any) {
+        const value = vscode.workspace.getConfiguration('vsplotter').get(key, defaultValue);
+        if ((typeof value === 'string' && value.length <= 0) ||
+            (Array.isArray(value) && value.length <= 0) ||
+            (key === 'seriesColors' && !validateSeriesColors(value)))
+        {
+            return defaultValue;
+        }
+
+        return value;
+    }
+};
 
 /**
  * Generates default plot options for uPlot.
@@ -336,6 +401,8 @@ export function defaultPlotOptions(
     y: string[]
 ): uPlot.Options{
 
+    const userSettings : UserSettings = new UserSettings();
+
     let axes : uPlot.Axis[] = [
         { 
             label: x,
@@ -346,8 +413,8 @@ export function defaultPlotOptions(
         ...y.map((name, index) => ({
             label: name,
             stroke: '#fff',
-            ticks: { stroke: '#fff', font: '12px Arial' },
-            grid: { stroke: '#333' },
+            ticks: { stroke: '#fff', font: userSettings.tickFont },
+            grid: { stroke: userSettings.gridStroke },
             side: index % 2 === 0 ? uPlot.Axis.Side.Left : uPlot.Axis.Side.Right
         }))
     ];
@@ -359,11 +426,12 @@ export function defaultPlotOptions(
     let series: uPlot.Series[] = [
         { label: x }, // X axis
         ...y.map((name, index) => {
-            const colorIndex = index % DEFAULT_COLORS.length;
+            const colorIndex = index % userSettings.seriesColors.length;
             return {
                 label: name,
-                stroke: DEFAULT_COLORS[colorIndex][0],
-                fill: DEFAULT_COLORS[colorIndex][1],
+                stroke: userSettings.seriesColors[colorIndex][0],
+                fill: userSettings.seriesColors[colorIndex][1],
+                width: userSettings.seriesWidth
             };
         })
     ];
@@ -371,8 +439,8 @@ export function defaultPlotOptions(
     return {
         title: title,
         id: 'chart',
-        width: 800,
-        height: 400,
+        width: userSettings.plotWidth,
+        height: userSettings.plotHeight,
         scales: scales,
         series: series,
         axes: axes,

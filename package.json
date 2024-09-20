@@ -21,7 +21,7 @@
       },
       {
         "command": "vsplotter.createChart",
-        "title": "VSPlotter: Create Plot from Active File",
+        "title": "VSPlotter: Create plot from file",
         "icon": "$(plus)"
       },
       {
@@ -77,6 +77,63 @@
           "name": "VSPlotter Plots"
         }
       ]
+    },
+    "configuration": {
+      "type": "object",
+      "title": "VSPlotter Settings",
+      "properties": {
+        "vsplotter.tickFont": {
+          "type": "string",
+          "default": "12px Arial",
+          "description": "Font used for tick labels."
+        },
+        "vsplotter.gridStroke": {
+          "type": "string",
+          "default": "#333",
+          "description": "Color of the grid lines."
+        },
+        "vsplotter.plotWidth": {
+          "type": "number",
+          "default": 800,
+          "description": "Width of the plot window."
+        },
+        "vsplotter.plotHeight": {
+          "type": "number",
+          "default": 400,
+          "description": "Height of the plot window."
+        },
+        "vsplotter.seriesWidth": {
+          "type": "number",
+          "default": 2,
+          "description": "Width of the plot series lines."
+        },
+        "vsplotter.seriesColors": {
+          "type": "array",
+          "default": [
+            ["Blue", "rgba(0, 0, 255, 0.025)"],
+            ["Red", "rgba(255, 0, 0, 0.025)"],
+            ["Green", "rgba(0, 128, 0, 0.025)"],
+            ["Orange", "rgba(255, 165, 0, 0.025)"],
+            ["Maroon", "rgba(128, 0, 0, 0.025)"],
+            ["Cyan", "rgba(0, 255, 255, 0.025)"],
+            ["White", "rgba(255, 255, 255, 0.025)"],
+            ["Yellow", "rgba(255, 255, 0, 0.025)"],
+            ["Violet", "rgba(238, 130, 238, 0.025)"],
+            ["Purple", "rgba(128, 0, 128, 0.025)"],
+            ["Aqua", "rgba(0, 255, 255, 0.025)"],
+            ["Lime", "rgba(0, 255, 0, 0.025)"],
+            ["Olive", "rgba(128, 128, 0, 0.025)"],
+            ["Fuchsia", "rgba(255, 0, 255, 0.025)"],
+            ["Navy", "rgba(0, 0, 128, 0.025)"],
+            ["Silver", "rgba(192, 192, 192, 0.025)"],
+            ["Teal", "rgba(0, 128, 128, 0.025)"],
+            ["Magenta", "rgba(255, 0, 255, 0.025)"],
+            ["Indigo", "rgba(75, 0, 130, 0.025)"],
+            ["Turquoise", "rgba(64, 224, 208, 0.025)"]
+          ],
+          "description": "Default colors for plot series represented by line color name and fill RGBA value."
+        }
+      }
     }
   },
   "scripts": {

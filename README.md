@@ -22,7 +22,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 ## Commands
 
 - `VSPlotter: Show Sample Plot`: Displays a sample chart to demonstrate the extension's capabilities
-- `VSPlotter: Create Plot from Active File`: Creates a plot from the currently active CSV file
+- `VSPlotter: Create plot from file`: Creates a plot from the currently active CSV file
 
 ## Performance
 

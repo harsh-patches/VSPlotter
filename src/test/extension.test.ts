@@ -325,6 +325,84 @@ suite('VSPlotter Test Suite', () => {
 		}
 	});
 
+	/**
+	  * Tests the getConfigurationValue function.
+	  */
+	test('getConfigurationValue', () => {
+		// Define a type for the configuration keys
+		type ConfigKeys = 'tickFont' | 'seriesWidth' | 'seriesColors';
+
+		const mockConfig = {
+			tickFont: '14px Arial',
+			seriesWidth: 5,
+			seriesColors: [['Red', 'rgba(255, 0, 0, 0.025)']],
+		};
+
+		const mockGetConfiguration = (vscode : any, key: ConfigKeys, defaultValue: any) => {
+			return {
+				get(section: ConfigKeys): any {
+					return mockConfig[section] !== undefined ? mockConfig[section] : defaultValue;
+				}
+			};
+		};
+
+		// Mock vscode.workspace.getConfiguration
+		const mockVSCode = {
+			...vscode,
+			workspace : {
+				getConfiguration : mockGetConfiguration
+			}
+		};
+
+		const userSettings = new vsplotter.UserSettings(mockVSCode);
+
+		// Test valid string
+		assert.strictEqual(userSettings.tickFont, '14px Arial');
+
+		// Test valid number
+		assert.strictEqual(userSettings.seriesWidth, 5);
+
+		// Test valid seriesColors
+		assert.deepStrictEqual(userSettings.seriesColors, [['Red', 'rgba(255, 0, 0, 0.025)']]);
+	});
+
+	/**
+	  * Tests the getConfigurationValue function with invalid values
+	  */
+	test('getConfigurationValue - Invalid Values', () => {
+		// Define a type for the configuration keys
+		type ConfigKeys = 'gridStroke' | 'seriesColors';
+
+		const mockConfig = {
+			gridStroke: '',
+			seriesColors: [['Red', 'Intentionally malformed color']],
+		};
+
+		const mockGetConfiguration = (vscode : any, key: ConfigKeys, defaultValue: any) => {
+			return {
+				get(section: ConfigKeys): any {
+					return mockConfig[section] !== undefined ? mockConfig[section] : defaultValue;
+				}
+			};
+		};
+
+		// Mock vscode.workspace.getConfiguration
+		const mockVSCode = {
+			...vscode,
+			workspace : {
+				getConfiguration : mockGetConfiguration
+			}
+		};
+
+		const userSettings = new vsplotter.UserSettings(mockVSCode);
+
+		// Test empty string returns default
+		assert.strictEqual(userSettings.gridStroke, '#333');
+
+		// Test invalid Series Color returns default
+		assert.deepStrictEqual(userSettings.seriesColors, vsplotter.DEFAULT_COLORS);
+	});
+
 	suite('PlotTreeDataProvider Tests', () => {
 		let provider: vsplotter.PlotTreeDataProvider;
 
