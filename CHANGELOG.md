@@ -12,7 +12,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ### Changed
 - Allow selection of the same column for X and Y
 - Removed .json extension from default file extensions (can still be added manually in settings)
-- Update demo 'plot.html' file to use equivalent parsing logic to extension
+- Updated 'plot.html' file to use equivalent parsing logic to extension
 
 ## [0.5.1] - 2024-09-20
 
