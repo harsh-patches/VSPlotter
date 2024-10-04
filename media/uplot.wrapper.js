@@ -128,33 +128,69 @@ function readFileContent(filename, callback) {
  */
 function parseCSV(csvContent) {
     const result = {};
-    const lines = csvContent.split('\n');
+    const { headers, rows } = parseCSVContent(csvContent);
 
-    // Return early if no data is available
-    if (lines.length < 2) {
-        return result;
-    }
-
-    // Extract headers from the first line
-    const headers = lines[0].split(',').map(header => header.trim());
-        headers.forEach(header => {
-        result[header] = [];
+    headers.forEach(header => {
+        result[header.trim()] = [];
     });
 
-    // Iterate through each line after the header
-    for (let i = 1; i < lines.length; i++) {
-        const columns = lines[i].split(',').map(value => value.trim());
-
-        // Add each value to the corresponding column array
-        if (columns.length === headers.length) {
+    rows.forEach(row => {
+        if (row.length === headers.length) {
             headers.forEach((header, index) => {
-                result[header].push(columns[index]);
+                result[header.trim()].push(row[index].trim());
             });
+        }
+    });
+    return result;
+}
+
+/**
+ * Parses the content of a CSV string into headers and rows.
+ * @param content - The CSV content as a string
+ * @returns An object containing headers and rows parsed from the CSV content
+ */
+function parseCSVContent(content) {
+    const headers = [];
+    const rows = [];
+    let currentRow = [];
+    let currentValue = '';
+    let insideQuotes = false;
+
+    for (let i = 0; i < content.length; i++) {
+        const char = content[i];
+
+        if (char === '"') {
+            if (insideQuotes && content[i + 1] === '"') {
+                // Handle escaped quotes
+                currentValue += '"';
+                i++;
+            } else {
+                insideQuotes = !insideQuotes;
+            }
+        } else if (char === ',' && !insideQuotes) {
+            currentRow.push(currentValue);
+            currentValue = '';
+        } else if (char === '\n' && !insideQuotes) {
+            currentRow.push(currentValue);
+            if (headers.length === 0) {
+                headers.push(...currentRow);
+            } else {
+                rows.push(currentRow);
+            }
+            currentRow = [];
+            currentValue = '';
         } else {
-            console.error(`Skipping invalid row ${i}`);
+            currentValue += char;
         }
     }
-    return result;
+
+    // Handle the last row if it doesn't end with a newline
+    if (currentValue !== '' || currentRow.length > 0) {
+        currentRow.push(currentValue);
+        rows.push(currentRow);
+    }
+
+    return { headers, rows };
 }
 
 function readAndParseCSV(filename) {
