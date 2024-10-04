@@ -170,6 +170,9 @@ function createPlot(fileData, settings) {
     const data = createPlotData(fileData, settings);
     const chart = new uPlot(opts, data, document.getElementById(opts.id));
 
+    // Log if data is valid
+    validateData(data);
+
     // Delete the previous chart if it exists and store the new chart in a static variable
     if (typeof createPlot.currentChart !== 'undefined') {
         createPlot.currentChart.chart.destroy();
@@ -227,6 +230,34 @@ function initUI(column_names, x, y) {
     // Show the plot options
     showElement('chartOptions');
 }
+
+function validateData(data) {
+    if (!Array.isArray(data) || data.length === 0) {
+      console.error("Data must be a non-empty array.");
+      return false;
+    }
+  
+    const xValues = data[0];
+    if (!Array.isArray(xValues)) {
+      console.error("First element of data must be an array of X values.");
+      return false;
+    }
+  
+    for (let i = 1; i < data.length; i++) {
+      if (!Array.isArray(data[i])) {
+        console.error(`Y series ${i} is not an array.`);
+        return false;
+      }
+      if (data[i].length !== xValues.length) {
+        console.error(`Y series ${i} length (${data[i].length}) does not match X length (${xValues.length}).`);
+        return false;
+      }
+    }
+    
+    console.log("Data is valid.");
+    return true;
+}
+  
 
 // Define the function you want to call on form submission
 function updateChart(event) {
