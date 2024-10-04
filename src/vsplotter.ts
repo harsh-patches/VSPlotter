@@ -600,7 +600,10 @@ export function processFileData(fileData: PlotFileData, settings: PlotSettings,
         const values = fileData[key];
         if (values && values.length > 0) {
             if (!isNaN(Number(values[0]))) {
-                result.data[key] = values.map(v => Number(v) || null);
+                result.data[key] = values.map(v => {
+                    const num = Number(v);
+                    return (isNaN(num) || v.length === 0) ? null : num;
+                });
             } else {
                 if (generateEnumLabels) {
                     const enumLabels = [...new Set(values)].sort();
@@ -668,7 +671,59 @@ export async function createPlotInfo(
     // Add the new plot to the tree
     plotTreeDataProvider.addItem(filename, settings);
 
+    // Log an error if the data is invalid, but still return the info structure
+    validateData(filename, plotData);
+
     return plotInfo;
+}
+
+/**
+ * Validates the structure and content of the plot data.
+ * 
+ * This function checks if the provided data is a non-empty array and ensures that
+ * the first element contains an array of X values. It also verifies that the X values
+ * are not null and that each Y series has the same length as the X values.
+ * 
+ * @param filename - The name of the file from which the data was read, used for logging purposes.
+ * @param data - The plot data to validate, expected to be in uPlot.AlignedData format.
+ * 
+ * @returns true if the data is valid; false otherwise.
+ */
+export function validateData(filename : string, data : any) {
+    
+    console.log(`Validating Data in ${filename}...`);
+
+    if (!Array.isArray(data) || data.length === 0) {
+        console.error("Data must be a non-empty array.");
+        return false;
+    }
+  
+    const xValues = data[0];
+    if (!Array.isArray(xValues)) {
+        console.error("First element of data must be an array of X values.");
+        return false;
+    }
+
+    if (xValues.some(v => v === null))
+    {
+        console.error("X values must not be null");
+        return false;  
+    }
+  
+    for (let i = 1; i < data.length; i++) {
+      if (!Array.isArray(data[i])) {
+          console.error(`Y series ${i} is not an array.`);
+          return false;
+      }
+      if (data[i].length !== xValues.length) {
+          console.error(`Y series ${i} length (${data[i].length}) does not match X length (${xValues.length}).`);
+          return false;
+      }
+    }
+    
+    console.log(`Data in ${filename} is valid.`);
+
+    return true;
 }
 
 /**
@@ -710,7 +765,7 @@ export async function createCustomPlot(
     }
 
     // Select y-axis columns
-    const yColumns = await vscode.window.showQuickPick(columns.filter(col => col !== xColumn), {
+    const yColumns = await vscode.window.showQuickPick(columns, {
         placeHolder: 'Select columns for the y-axis',
         canPickMany: true
     });
