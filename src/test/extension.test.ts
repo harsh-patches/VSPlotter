@@ -636,20 +636,20 @@ suite('VSPlotter Test Suite', () => {
     });
 
     test('getWorkspaceFilenames should return correct filenames', async () => {
+
         // Mock vscode.workspace
         const mockWorkspace = {
             workspaceFolders: [{ uri: { fsPath: '/workspace' } }],
             findFiles: async (globPattern: string) => {
                 // Simulate finding files
-                if (globPattern === '**/*{.csv,.json}') {
+                if (globPattern === '**/*{.csv}') {
                     return [
                         { fsPath: '/workspace/file1.csv' },
-                        { fsPath: '/workspace/file2.json' },
                         { fsPath: '/workspace/subdir/file3.csv' }
                     ];
                 }
                 return [];
-            }
+            },
         };
 
 		const mockVSCode = {
@@ -660,7 +660,6 @@ suite('VSPlotter Test Suite', () => {
 		const filenames = await vsplotter.getWorkspaceFilenames(mockVSCode);
 		assert.deepStrictEqual(filenames, [
 			'/workspace/file1.csv',
-			'/workspace/file2.json',
 			'/workspace/subdir/file3.csv'
 		]);
     });
