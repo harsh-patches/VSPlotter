@@ -4,6 +4,16 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.5.2] - 2024-10-03
+
+### Fixed
+- Fixed bug where '0' was being replaced with null when coverting strings to numbers
+
+### Changed
+- Allow selection of the same column for X and Y
+- Removed .json extension from default file extensions (can still be added manually in settings)
+- Updated 'plot.html' file to use equivalent parsing logic to extension
+
 ## [0.5.1] - 2024-09-20
 
 ### Fixed

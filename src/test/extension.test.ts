@@ -266,6 +266,23 @@ suite('VSPlotter Test Suite', () => {
 	});
 
 	/**
+	 * Tests the processFileData function with leading zeroes.
+	 */
+	test('processFileData with leading zeroes', () => {
+		const csvData = {
+			Product: ['Apple', 'Banana', 'Orange'],
+			Quantity: ['0', '1', '2'],
+			Price: ['0', '1.25', '2.5']
+		};
+		const settings = new vsplotter.PlotSettings('Product', ['Quantity', 'Price']);
+		const result = vsplotter.processFileData(csvData, settings);
+		assert.deepStrictEqual(result.data.Product, [0, 1, 2]);
+		assert.deepStrictEqual(result.data.Quantity, [0, 1, 2]);
+		assert.deepStrictEqual(result.data.Price, [0, 1.25, 2.5]);
+		assert.deepStrictEqual(result.labels.Product, ['Apple', 'Banana', 'Orange']);
+	});
+
+	/**
 	 * Tests the createPlotInfo function.
 	 */
 	test('createPlotInfo', async () => {
@@ -619,20 +636,20 @@ suite('VSPlotter Test Suite', () => {
     });
 
     test('getWorkspaceFilenames should return correct filenames', async () => {
+
         // Mock vscode.workspace
         const mockWorkspace = {
             workspaceFolders: [{ uri: { fsPath: '/workspace' } }],
             findFiles: async (globPattern: string) => {
                 // Simulate finding files
-                if (globPattern === '**/*{.csv,.json}') {
+                if (globPattern === '**/*{.csv}') {
                     return [
                         { fsPath: '/workspace/file1.csv' },
-                        { fsPath: '/workspace/file2.json' },
                         { fsPath: '/workspace/subdir/file3.csv' }
                     ];
                 }
                 return [];
-            }
+            },
         };
 
 		const mockVSCode = {
@@ -643,7 +660,6 @@ suite('VSPlotter Test Suite', () => {
 		const filenames = await vsplotter.getWorkspaceFilenames(mockVSCode);
 		assert.deepStrictEqual(filenames, [
 			'/workspace/file1.csv',
-			'/workspace/file2.json',
 			'/workspace/subdir/file3.csv'
 		]);
     });
@@ -708,5 +724,35 @@ suite('VSPlotter Test Suite', () => {
             (vsplotter as any).getWorkspaceFilenames = originalGetWorkspaceFilenames;
             vscode.window.showWarningMessage = originalShowWarningMessage;
         }
+    });
+
+    test('validateData should return false for empty data array', () => {
+        const result = vsplotter.validateData('test.csv', []);
+        assert.strictEqual(result, false);
+    });
+
+    test('validateData should return false if first element is not an array', () => {
+        const result = vsplotter.validateData('test.csv', [null]);
+        assert.strictEqual(result, false);
+    });
+
+    test('validateData should return false if x values contain null', () => {
+        const result = vsplotter.validateData('test.csv', [[1, 2, null], [3, 4]]);
+        assert.strictEqual(result, false);
+    });
+
+    test('validateData should return false if y series is not an array', () => {
+        const result = vsplotter.validateData('test.csv', [[1, 2], null]);
+        assert.strictEqual(result, false);
+    });
+
+    test('validateData should return false if y series length does not match x length', () => {
+        const result = vsplotter.validateData('test.csv', [[1, 2], [3]]);
+        assert.strictEqual(result, false);
+    });
+
+    test('validateData should return true for valid data', () => {
+        const result = vsplotter.validateData('test.csv', [[1, 2, 3], [4, 5, 6]]);
+        assert.strictEqual(result, true);
     });
 });
