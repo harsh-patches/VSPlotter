@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="./darktheme.css">
 </head>
 <body>
+    <script src="./lib/ag-grid-community.min.js"></script>
     <script src="./lib/uPlot.iife.min.js"></script>
     <div id="browse" class="hidden">
         <p>Select a CSV file to create a chart</p>
@@ -21,7 +22,106 @@
         <button type="submit">Update</button>
     </form>
     <div id="chart"></div>
-    <script src="./uplot.wrapper.js"></script>
+    <div class="container-wrapper">
+        <div class="grid-header">
+            <span>Row Filter:</span>
+            <input type="text" id="filterInput" placeholder="Filter rows..." oninput="filterGridRows(this.value)" />
+            <span>Column Filter:</span>
+            <input type="text" id="filterInput" placeholder="Filter columns..." oninput="filterGridColumns(this.value)" />
+        </div>
+        <div id="myGrid"></div>
+    </div>
+    <div id="grid-container" class="ag-theme-alpine-dark"></div>
+    <script>
+        // Generate sample data
+        const SAMPLE_DATA = {
+            headers : ['day', 'temperature', 'humidity', 'wind_speed'],
+            rowData : Array.from({ length: 1000 }, (_, i) => ({
+                day: i + 1,
+                temperature: (Math.random() * 15 + 10).toFixed(2), // 10-25°C
+                humidity: (Math.random() * 50 + 30).toFixed(2), // 30-80%
+                wind_speed: (Math.random() * 15 + 5).toFixed(2) // 5-20 knots
+            }))
+        };
+
+        /**
+         * Creates an AG Grid from parsed CSV data.
+         * @param {Object} parsedData - The parsed CSV content with headers and rows.
+         * @param {string} containerId - The ID of the HTML element to render the grid.
+         */
+        let gridInstance = null;
+        function createAGGrid(parsedData, containerId = 'grid-container') {
+            const gridContainer = document.getElementById(containerId);
+            if (!gridContainer) {
+                console.error(`Container with ID '${containerId}' not found.`);
+                return;
+            }
+
+            // Destroy existing grid if it exists
+            if (gridInstance) {
+                gridInstance.destroy();
+                gridInstance = null;
+            }
+    
+            const { headers, rowData } = parsedData;
+
+            // Define column definitions based on headers
+            const columnDefs = headers.map(header => ({
+                headerName: header,
+                field: header,
+                sortable: false,
+                filter: true,
+                resizable: true
+            }));
+            columnDefs[0].sortable = true;
+
+            // Grid options
+            const gridOptions = {
+                columnDefs,
+                rowData,
+                defaultColDef: {
+                    flex: 1,
+                    minWidth: 100,
+                    resizable : true,
+                    sortable : false
+                },
+                pagination: true,
+                paginationPageSize: 100,
+                domLayout: 'autoHeight',
+            };            
+            
+            // Initialize AG Grid
+            gridInstance = agGrid.createGrid(gridContainer, gridOptions);
+  
+            return gridInstance;
+        }
+
+        // Function to apply the quick filter on the grid
+        function filterGridRows(filterText) {
+            if (gridInstance) {
+                gridInstance.setGridOption("quickFilterText", filterText);
+            }
+            else {
+                console.error("Grid instance is null");
+            }
+        }
+
+        function filterGridColumns(filterText) {
+            if (!gridInstance) {
+                console.error("Grid is not initialized yet.");
+                return;
+            }
+
+            const columnStates = gridInstance.getColumnDefs().map(col => ({
+                ...col,
+                hide: !col.headerName.toLowerCase().includes(filterText.toLowerCase())
+            }));
+
+            gridInstance.applyColumnState({ state: columnStates, applyOrder: true });
+        }   
+
+    </script>
+    <script src="./plot-standalone.js"></script>
     <script>setupDocument();</script>
 </body>
 </html>

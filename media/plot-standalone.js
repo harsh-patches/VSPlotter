@@ -91,20 +91,15 @@ function convertToPoint(strOrNumber) {
 // Convert local file data into series data
 function createPlotData(fileData, settings) {
     let data = [];
-    const keys = Object.keys(fileData);
     
-    if (keys.includes(settings.x)) {
-        data.push(fileData[settings.x].map(str => convertToPoint(str)));
-        settings.y.forEach(name => {
-            if (keys.includes(name)) {
-                data.push(fileData[name].map(str => convertToPoint(str)));
-            } else {
-                console.error(`Invalid Plot Settings, "${name}" not found in data`);
-            }
-        });
-    } else {
-        console.error(`Invalid Plot Settings, "${settings.x}" not found in data`);
-    }
+    // Extract X values
+    data.push(fileData.rowData.map(row => convertToPoint(row[settings.x])));
+
+    // Extract Y values
+    settings.y.forEach(name => {
+        data.push(fileData.rowData.map(row => convertToPoint(row[name])));
+    });
+
     return data;
 }
 
@@ -122,30 +117,7 @@ function readFileContent(filename, callback) {
 }
 
 /**
- * Parse CSV Content into local file data
- * @param {string} csvContent - The content of the CSV file as a string
- * @returns {Object} - An object where each key is a column header and the value is an array of column values
- */
-function parseCSV(csvContent) {
-    const result = {};
-    const { headers, rows } = parseCSVContent(csvContent);
-
-    headers.forEach(header => {
-        result[header.trim()] = [];
-    });
-
-    rows.forEach(row => {
-        if (row.length === headers.length) {
-            headers.forEach((header, index) => {
-                result[header.trim()].push(row[index].trim());
-            });
-        }
-    });
-    return result;
-}
-
-/**
- * Parses the content of a CSV string into headers and rows.
+ * Parses the content of a CSV string into headers and row objects.
  * @param content - The CSV content as a string
  * @returns An object containing headers and rows parsed from the CSV content
  */
@@ -175,7 +147,11 @@ function parseCSVContent(content) {
             if (headers.length === 0) {
                 headers.push(...currentRow);
             } else {
-                rows.push(currentRow);
+                // Convert currentRow to an object with header keys
+                const rowObject = Object.fromEntries(
+                    headers.map((key, index) => [key, currentRow[index] ?? ""])
+                );
+                rows.push(rowObject);
             }
             currentRow = [];
             currentValue = '';
@@ -187,16 +163,21 @@ function parseCSVContent(content) {
     // Handle the last row if it doesn't end with a newline
     if (currentValue !== '' || currentRow.length > 0) {
         currentRow.push(currentValue);
-        rows.push(currentRow);
+        const rowObject = Object.fromEntries(
+            headers.map((key, index) => [key, currentRow[index] ?? ""])
+        );
+        rows.push(rowObject);
     }
 
-    return { headers, rows };
+    return { headers : headers, 
+             rowData : rows };
 }
 
 function readAndParseCSV(filename) {
     readFileContent(filename, content => {
-        const data = parseCSV(content);
-            createDefaultPlot(data);
+        const fileData = parseCSVContent(content);
+        createAGGrid(fileData);
+        createDefaultPlot(fileData);
     });
 }
 
@@ -204,6 +185,8 @@ function readAndParseCSV(filename) {
 function createPlot(fileData, settings) {
     const opts = settings.opts || defaultPlotOptions(settings.y.join(', '), settings.x, settings.y);
     const data = createPlotData(fileData, settings);
+
+    console.log(opts, data);
     const chart = new uPlot(opts, data, document.getElementById(opts.id));
 
     // Log if data is valid
@@ -219,15 +202,14 @@ function createPlot(fileData, settings) {
     };
 
     // Update global data and UI
-    initUI(Object.keys(fileData), settings.x, settings.y[0]);
+    initUI(fileData.headers, settings.x, settings.y[0]);
 
     return chart;
 }
 
 // Helper function to create a uPlot object with the first column selected
 function createDefaultPlot(fileData) {
-    const keys = Object.keys(fileData);
-    return createPlot(fileData, { x: keys[0], y: [keys[0]] });
+    return createPlot(fileData, { x: fileData.headers[0], y: [fileData.headers[0]] });
 }
 
 // ============================================
@@ -261,7 +243,6 @@ function initUI(column_names, x, y) {
         populateDropdown(yselect, column_names);
         yselect.selectedIndex = column_names.indexOf(y);
     }
-
 
     // Show the plot options
     showElement('chartOptions');
@@ -360,5 +341,8 @@ function setupDocument() {
         document.getElementById('fileInput').addEventListener('change', function(event) {
             readAndParseCSV(event.target.files[0]);
         });
+
+        createAGGrid(SAMPLE_DATA);
+        createDefaultPlot(SAMPLE_DATA);
     }
 }
