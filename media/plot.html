@@ -22,16 +22,19 @@
         <button type="submit">Update</button>
     </form>
     <div id="chart"></div>
-    <div class="container-wrapper">
-        <div class="grid-header">
-            <span>Row Filter:</span>
-            <input type="text" id="filterInput" placeholder="Filter rows..." oninput="filterGridRows(this.value)" />
-            <span>Column Filter:</span>
-            <input type="text" id="filterInput" placeholder="Filter columns..." oninput="filterGridColumns(this.value)" />
+    <div class="content-wrapper">
+        <div id="sidebar">
+            <button id="collapse-btn" onclick="toggleSidebar()">☰</button>
+            <div id="sidebar-content">
+                <div class="sidebar-title">Grid Controls</div>
+                <input type="text" id="row-search" placeholder="Filter rows..." oninput="filterGridRows(this.value)" class="text-search">
+                <input type="text" id="column-search" placeholder="Filter columns..." oninput="filterColumnList(this.value)" class="text-search">
+                <div class="sidebar-title">Column Controls</div>
+                <div id="column-controls"></div>
+            </div>
         </div>
-        <div id="myGrid"></div>
+        <div id="grid-container" class="ag-theme-alpine-dark"></div>
     </div>
-    <div id="grid-container" class="ag-theme-alpine-dark"></div>
     <script>
         // Generate sample data
         const SAMPLE_DATA = {
@@ -44,12 +47,59 @@
             }))
         };
 
+        // Toggle Column Visibility
+        function toggleColumnVisibility(event) {
+            const column = event.target.dataset.column;
+            const isVisible = event.target.checked;
+
+            if (!gridInstance) {
+                console.error("Grid is not initialized yet.");
+                return;
+            }
+
+            const columnStates = gridInstance.getColumnDefs().map(col => ({
+                ...col,
+                hide: (col.headerName == column) ? !isVisible : col.hide
+            }));
+
+
+            gridInstance.applyColumnState({ state: columnStates, applyOrder: true });
+        }
+
+
+        // Create Checkboxes for Sidebar
+        function createSidebarControls(columnDefs) {
+            const container = document.getElementById("column-controls");
+            container.innerHTML = "";
+
+            columnDefs.forEach(col => {
+                const div = document.createElement("div");
+                div.className = "column-toggle";
+                div.dataset.column = col.field;
+
+                const checkbox = document.createElement("input");
+                checkbox.type = "checkbox";
+                checkbox.checked = true;
+                checkbox.dataset.column = col.field;
+                checkbox.onchange = toggleColumnVisibility;
+
+                const label = document.createElement("label");
+                label.textContent = col.field;
+
+                div.appendChild(checkbox);
+                div.appendChild(label);
+                container.appendChild(div);
+            });
+        }
+
+
         /**
          * Creates an AG Grid from parsed CSV data.
          * @param {Object} parsedData - The parsed CSV content with headers and rows.
          * @param {string} containerId - The ID of the HTML element to render the grid.
          */
         let gridInstance = null;
+        let selectedColumns = new Set();
         function createAGGrid(parsedData, containerId = 'grid-container') {
             const gridContainer = document.getElementById(containerId);
             if (!gridContainer) {
@@ -88,11 +138,35 @@
                 pagination: true,
                 paginationPageSize: 100,
                 domLayout: 'autoHeight',
+                onColumnHeaderClicked: toggleColumnSelection,
+                onGridReady: () => {
+                    // Add a three-dot icon button for the column header menu
+                    const gridColumns = document.querySelectorAll('.ag-header-cell');
+                    gridColumns.forEach(column => {
+                        const menuButton = document.createElement('button');
+                        menuButton.innerHTML = '...'; // Three dots (ellipsis)
+                        menuButton.className = 'three-dots-button';
+
+                        // Append the button to the header cell
+                        column.appendChild(menuButton);
+
+                        menuButton.setAttribute("colId", column.colId);
+
+                        // Attach the click event to show the context menu
+                        menuButton.addEventListener('click', function (e) {
+                            e.stopPropagation();  // Prevent grid default context menu
+                            showCustomContextMenu(e.pageX, e.pageY);
+                        });
+                    });
+                }
             };            
             
+            // Create sidebar based on column definitions
+            createSidebarControls(columnDefs);
+
             // Initialize AG Grid
             gridInstance = agGrid.createGrid(gridContainer, gridOptions);
-  
+
             return gridInstance;
         }
 
@@ -112,13 +186,73 @@
                 return;
             }
 
+            // Get the status of the checkboxes
+            const checkboxes = document.querySelectorAll("#column-controls input[type='checkbox']");
+            const columnChecked = {};
+            checkboxes.forEach(checkbox => {
+                columnChecked[checkbox.dataset.column] = checkbox.checked;
+            });
+
+            const hideCol = !columnChecked[col.headerName] || 
+                            !col.headerName.toLowerCase().includes(filterText.toLowerCase());
             const columnStates = gridInstance.getColumnDefs().map(col => ({
                 ...col,
-                hide: !col.headerName.toLowerCase().includes(filterText.toLowerCase())
+                hide: hideCol
             }));
 
             gridInstance.applyColumnState({ state: columnStates, applyOrder: true });
-        }   
+        }
+
+        function filterColumnList(searchText) {
+            document.querySelectorAll(".column-toggle").forEach(div => {
+                const columnName = div.dataset.column.toLowerCase();
+                div.style.display = columnName.includes(searchText) ? "flex" : "none";
+            });
+            filterGridColumns(searchText);
+        }
+
+        // Toggle Sidebar Collapse
+        function toggleSidebar() {
+            document.getElementById("sidebar").classList.toggle("collapsed");
+        }
+
+        // Show custom context menu
+        function showCustomContextMenu(x, y) {
+            const columnContextMenu = document.getElementById('columnContextMenu');
+            columnContextMenu.style.left = `${x}px`;
+            columnContextMenu.style.top = `${y}px`;
+            columnContextMenu.style.display = 'block';
+        }
+
+        // Close custom menu if clicked outside
+        const contextMenu = document.getElementById('columnContextMenu');
+        if (contextMenu) {
+            document.addEventListener('click', function () {
+                contextMenu.style.display = 'none';
+            });
+        }
+
+        // Function to toggle column selection
+        function toggleColumnSelection(event) {
+            const colId = event.column.colId;
+
+            if (selectedColumns.has(colId)) {
+                selectedColumns.delete(colId);
+            } else {
+                selectedColumns.add(colId);
+            }
+
+            // Update header styling
+            document.querySelectorAll(".ag-header-cell").forEach(cell => {
+                if (selectedColumns.has(cell.getAttribute("col-id"))) {
+                    cell.classList.add("selected-header");
+                } else {
+                    cell.classList.remove("selected-header");
+                }
+            });
+
+            plotColumns(selectedColumns);
+        }
 
     </script>
     <script src="./plot-standalone.js"></script>

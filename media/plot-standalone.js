@@ -186,7 +186,7 @@ function createPlot(fileData, settings) {
     const opts = settings.opts || defaultPlotOptions(settings.y.join(', '), settings.x, settings.y);
     const data = createPlotData(fileData, settings);
 
-    console.log(opts, data);
+    console.log(opts, settings, data);
     const chart = new uPlot(opts, data, document.getElementById(opts.id));
 
     // Log if data is valid
@@ -291,6 +291,11 @@ function updateChart(event) {
     });
 
     createPlot(createPlot.currentChart.data, { x: data['xselect'], y: [data['yselect']]});
+}
+
+function plotColumns(columns) {
+    const xselect = document.getElementById('xselect');
+    createPlot(createPlot.currentChart.data, { x: xselect.value, y: [...columns]});
 }
 
 // Function to handle incoming messages from VSCode extension

@@ -69,21 +69,21 @@ body {
     stroke: #d4d4d4;
 }
 
+.grid-header {
+    display: flex;
+    gap: 10px;
+    padding: 10px;
+    background: #333;
+    color: white;
+}
 
 #grid-container {
     width: 80%;
-    height: 300px;
-    margin: 20px 0;
+    height: 100vh;
     background-color: #252526;
     border: 1px solid #3e3e3e;
-}
-
-#chart-container {
-    width: 80%;
-    height: 400px;
-    background-color: #252526;
-    padding: 10px;
-    border: 1px solid #3e3e3e;
+    flex-grow: 1;
+    min-width: 0;
 }
 
 .ag-theme-alpine-dark {
@@ -133,6 +133,7 @@ background: none;
 border: none;
 font-size: 20px;
 cursor: pointer;
+color: white;
 display: flex;
 flex-direction: column;
 align-items: center;
@@ -156,15 +157,8 @@ color: #007bff;
     height: 100%;
 }
 
-.grid-header {
-    font-family: Verdana, Geneva, Tahoma, sans-serif;
-    font-size: 13px;
-    margin-bottom: 5px;
-    color: #ddd; /* Light text for dark mode */
-}
-
 /* Dark theme input styling */
-.grid-header input {
+.text-search {
     background-color: #333; /* Dark background */
     color: #ddd; /* Light text */
     border: 1px solid #555; /* Subtle border */
@@ -172,6 +166,7 @@ color: #007bff;
     font-size: 14px;
     border-radius: 5px;
     outline: none;
+    margin: 3px;
 }
 
 .grid-header input::placeholder {
@@ -180,4 +175,76 @@ color: #007bff;
 
 .grid-header input:focus {
     border-color: #777; /* Slightly brighter border on focus */
+}
+
+/* Sidebar Styling */
+#sidebar {
+    width: 220px;
+    background: #2b2b2b;
+    padding: 10px;
+    border-right: 1px solid #444;
+    height: 100vh;
+    transition: width 0.3s ease-in-out;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+/* Sidebar Content Wrapper */
+#sidebar-content {
+    flex-grow: 1;
+    transition: opacity 0.2s ease-in-out;
+}
+
+/* Collapsed Sidebar */
+#sidebar.collapsed {
+    width: 40px;
+}
+
+#sidebar.collapsed #sidebar-content {
+    opacity: 0;
+    pointer-events: none;
+}
+
+/* Collapse Button */
+#collapse-btn {
+    background: none;
+    border: none;
+    color: white;
+    cursor: pointer;
+    font-size: 20px;
+    margin-bottom: 10px;
+    text-align: center;
+}
+
+.sidebar-title {
+    font-size: 16px;
+    margin-top: 10px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid #444;
+    padding-bottom: 5px;
+}
+
+.column-toggle {
+    display: flex;
+    align-items: center;
+    margin: 5px 0;
+}
+
+.column-toggle input {
+    margin-right: 8px;
+}
+
+.content-wrapper {
+    display: flex;
+    align-items: stretch;
+    margin: 10px;
+    width: 100%;
+    height: 100vh; /* Ensures full height */
+}
+
+#main-content {  /* Assuming the grid is inside a main content div */
+    flex-grow: 1;  /* Allows the grid area to fill the remaining space */
+    display: flex;
+    flex-direction: column;
 }
