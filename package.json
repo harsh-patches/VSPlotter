@@ -33,6 +33,10 @@
         "command": "vsplotter.deleteItem",
         "title": "VSPlotter: Delete Saved Plot",
         "icon": "$(trash)"
+      },
+      {
+        "command": "vsplotter.createAGGrid",
+        "title": "VSPlotter: Create Grid Table from file"
       }
     ],
     "menus": {

@@ -10,31 +10,63 @@
 <body>
     <script src="./lib/ag-grid-community.min.js"></script>
     <script src="./lib/uPlot.iife.min.js"></script>
-    <div id="browse" class="hidden">
-        <p>Select a CSV file to create a chart</p>
-        <input type="file" id="fileInput">
-    </div>
-    <form id="chartOptions" class="hidden">
-        <label for="xselect">X-Axis:</label>
-        <select name="xselect", id="xselect"></select><br>
-        <label for="yselect">Y-Axis:</label>
-        <select name="yselect" id="yselect"></select><br>
-        <button type="submit">Update</button>
-    </form>
-    <div id="chart"></div>
-    <div class="content-wrapper">
-        <div id="sidebar">
-            <button id="collapse-btn" onclick="toggleSidebar()">☰</button>
-            <div id="sidebar-content">
-                <div class="sidebar-title">Grid Controls</div>
-                <input type="text" id="row-search" placeholder="Filter rows..." oninput="filterGridRows(this.value)" class="text-search">
-                <input type="text" id="column-search" placeholder="Filter columns..." oninput="filterColumnList(this.value)" class="text-search">
-                <div class="sidebar-title">Column Controls</div>
-                <div id="column-controls"></div>
+    <div class="collapsible">
+        <div class="collapsible-header">
+            📊 Chart
+            <span class="collapsible-arrow">▶</span>
+        </div>
+        <div class="collapsible-body">
+            <div class="horizontal-layout">
+                <div id="browse" class="hidden">
+                    <div id="drop-area">Drag and drop a CSV file here</div>
+                    <p>Or browse for a CSV file to create a chart</p>
+                    <input type="file" id="fileInput">
+                    <form id="chartOptions" class="hidden">
+                        <label for="xselect">X-Axis:</label>
+                        <select name="xselect", id="xselect"></select><br>
+                        <label for="yselect">Y-Axis:</label>
+                        <select name="yselect" id="yselect"></select><br>
+                        <button type="submit">Plot Column(s)</button>
+                    </form>
+                </div>
+                <div id="chart"></div>
             </div>
         </div>
-        <div id="grid-container" class="ag-theme-alpine-dark"></div>
     </div>
+    <div class="collapsible">
+        <div class="collapsible-header">
+          📋 Data Grid
+          <span class="collapsible-arrow">▶</span>
+        </div>
+        <div class="collapsible-body">
+            <div class="horizontal-layout">
+                <div id="sidebar">
+                    <button id="collapse-btn" onclick="toggleSidebar()">☰</button>
+                    <div id="sidebar-content">
+                        <div class="sidebar-title">Grid Controls</div>
+                        <input type="text" id="row-search" placeholder="Filter rows..." oninput="filterGridRows(this.value)" class="text-search">
+                        <input type="text" id="column-search" placeholder="Filter columns..." oninput="filterColumnList(this.value)" class="text-search">
+                        <div class="sidebar-title">Column Controls</div>
+                        <div id="column-controls"></div>
+                    </div>
+                </div>
+                <div id="grid-container" class="ag-theme-alpine-dark"></div>
+            </div>
+        </div>
+      </div>
+    <script>
+        // Setup collapsible setions
+        document.querySelectorAll(".collapsible").forEach(section => {
+          const header = section.querySelector(".collapsible-header");
+          const body = section.querySelector(".collapsible-body");
+    
+          header.addEventListener("click", () => {
+            const isOpen = body.classList.toggle("active");
+            header.classList.toggle("open", isOpen);
+          });
+          body.classList.toggle("active");
+        });
+      </script>
     <script>
         // Generate sample data
         const SAMPLE_DATA = {
@@ -193,11 +225,10 @@
                 columnChecked[checkbox.dataset.column] = checkbox.checked;
             });
 
-            const hideCol = !columnChecked[col.headerName] || 
-                            !col.headerName.toLowerCase().includes(filterText.toLowerCase());
             const columnStates = gridInstance.getColumnDefs().map(col => ({
                 ...col,
-                hide: hideCol
+                hide: !columnChecked[col.headerName] || 
+                      !col.headerName.toLowerCase().includes(filterText.toLowerCase())
             }));
 
             gridInstance.applyColumnState({ state: columnStates, applyOrder: true });
@@ -253,7 +284,6 @@
 
             plotColumns(selectedColumns);
         }
-
     </script>
     <script src="./plot-standalone.js"></script>
     <script>setupDocument();</script>

@@ -349,5 +349,32 @@ function setupDocument() {
 
         createAGGrid(SAMPLE_DATA);
         createDefaultPlot(SAMPLE_DATA);
+
+        // Prevent browser default behavior globally
+        window.addEventListener("dragover", (e) => e.preventDefault());
+        window.addEventListener("drop", (e) => e.preventDefault());
+    
+        const dropArea = document.getElementById('drop-area');
+        dropArea.addEventListener('dragover', e => {
+            e.preventDefault();
+            dropArea.classList.add('dragover');
+        });
+    
+        dropArea.addEventListener('dragleave', () => {
+            dropArea.classList.remove('dragover');
+        });
+    
+        dropArea.addEventListener('drop', e => {
+            e.preventDefault();
+            dropArea.classList.remove('dragover');
+        
+            const file = e.dataTransfer.files[0];
+            if (file && file.type === 'text/csv') {
+                readAndParseCSV(file);
+            } else {
+                alert('Please drop a CSV file.');
+            }
+        });
     }
+
 }

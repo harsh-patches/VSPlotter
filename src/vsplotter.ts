@@ -3,20 +3,24 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import uPlot from '../media/lib/uPlot';
 
-// Local data storage format from parsed file
-/**
- * Represents the structure of plot file data.
- * Each key is a column name, and its value is an array of string data.
- */
-export type PlotFileData = {
-    [key: string] : string[];
-};
-
 // Intermediate data format (strings parsed to floats)
 export type PlotPoint = (number | null | undefined);
 export type PlotSeries = PlotPoint[] | uPlot.TypedArray;
 export type PlotSeriesData = {
     [key: string] : PlotSeries;
+};
+
+/**
+ * Represents the structure of data from a parsed file.
+ * An object containing headers and rows parsed from the CSV content.
+ */
+export type RowItems = {
+    [key: string] : string | number | null
+};
+
+export type PlotFileData = {
+    headers : string[],
+    rowData : RowItems[]
 };
 
 // 
@@ -78,7 +82,7 @@ export class PlotSettings {
      * @returns true if the x-axis and all y-axis columns are present in the data, false otherwise
      */
     public appliesTo(data: PlotFileData): boolean { 
-        const keys = Object.keys(data);
+        const keys = data.headers;
         return keys.includes(this.x) && this.y.every(col => keys.includes(col));
     }
     
@@ -467,14 +471,15 @@ export function parseJSON(filename: string): Promise<PlotFileData> {
 
             try {
                 const jsonData = JSON.parse(data);
-                const result: PlotFileData = {};
+                let result: PlotFileData = {
+                    headers: [],
+                    rowData: []
+                };
 
                 // Assume the JSON structure is an array of objects
                 if (Array.isArray(jsonData) && jsonData.length > 0) {
-                    const keys = Object.keys(jsonData[0]);
-                    keys.forEach(key => {
-                        result[key] = jsonData.map(item => String(item[key]));
-                    });
+                    result.headers = Object.keys(jsonData[0]);
+                    result.rowData = jsonData;
                 } else {
                     throw new Error('Invalid JSON structure. Expected an array of objects.');
                 }
@@ -500,21 +505,7 @@ export function parseCSV(filename: string): Promise<PlotFileData> {
                 return;
             }
 
-            const result: PlotFileData = {};
-            const { headers, rows } = parseCSVContent(data);
-
-            headers.forEach(header => {
-                result[header.trim()] = [];
-            });
-
-            rows.forEach(row => {
-                if (row.length === headers.length) {
-                    headers.forEach((header, index) => {
-                        result[header.trim()].push(row[index].trim());
-                    });
-                }
-            });
-
+            let result: PlotFileData = parseCSVContent(data);
             resolve(result);
         });
     });
@@ -525,9 +516,11 @@ export function parseCSV(filename: string): Promise<PlotFileData> {
  * @param content - The CSV content as a string
  * @returns An object containing headers and rows parsed from the CSV content
  */
-export function parseCSVContent(content: string): { headers: string[], rows: string[][] } {
-    const headers: string[] = [];
-    const rows: string[][] = [];
+export function parseCSVContent(content: string): PlotFileData {
+    let result : PlotFileData = {
+        headers : [],
+        rowData :[]
+    };
     let currentRow: string[] = [];
     let currentValue = '';
     let insideQuotes = false;
@@ -548,10 +541,14 @@ export function parseCSVContent(content: string): { headers: string[], rows: str
             currentValue = '';
         } else if (char === '\n' && !insideQuotes) {
             currentRow.push(currentValue);
-            if (headers.length === 0) {
-                headers.push(...currentRow);
+            if (result.headers.length === 0) {
+                result.headers.push(...currentRow);
             } else {
-                rows.push(currentRow);
+                // Convert currentRow to an object with header keys
+                const rowObject = Object.fromEntries(
+                    result.headers.map((key, index) => [key, currentRow[index] ?? ""])
+                );
+                result.rowData.push(rowObject);
             }
             currentRow = [];
             currentValue = '';
@@ -563,10 +560,13 @@ export function parseCSVContent(content: string): { headers: string[], rows: str
     // Handle the last row if it doesn't end with a newline
     if (currentValue !== '' || currentRow.length > 0) {
         currentRow.push(currentValue);
-        rows.push(currentRow);
+        const rowObject = Object.fromEntries(
+            result.headers.map((key, index) => [key, currentRow[index] ?? ""])
+        );
+        result.rowData.push(rowObject);
     }
 
-    return { headers, rows };
+    return result;
 }
 
 /**
@@ -597,18 +597,20 @@ export function processFileData(fileData: PlotFileData, settings: PlotSettings,
     const keys = [settings.x, ...settings.y];
 
     keys.forEach((key, _) => {
-        const values = fileData[key];
+        const values = fileData.rowData.map(row => row[key]);
         if (values && values.length > 0) {
             if (!isNaN(Number(values[0]))) {
                 result.data[key] = values.map(v => {
                     const num = Number(v);
-                    return (isNaN(num) || v.length === 0) ? null : num;
+                    return (isNaN(num) || v === "" || v === null) ? null : num;
                 });
             } else {
                 if (generateEnumLabels) {
                     const enumLabels = [...new Set(values)].sort();
-                    result.data[key] = values.map(v => enumLabels.indexOf(v));
-                    result.labels[key] = enumLabels;
+                    result.data[key] = values
+                        .filter(v => v !== null) // Filter out null values
+                        .map(v => enumLabels.indexOf(v as string)); // Cast to string
+                    result.labels[key] = enumLabels.filter(label => typeof label === 'string'); // Ensure only strings
                 } else {
                     result.data[key] = new Array(values.length).fill(0);
                     console.warn(`Skipping string data in column ${key}, enumerations not enabled`);
@@ -749,7 +751,7 @@ export async function createCustomPlot(
     existingData?: PlotFileData
 ): Promise<PlotInfo> {
     const fileData = (existingData) ? existingData : await parseFile(filename);
-    const columns = Object.keys(fileData);
+    const columns = fileData.headers;
     
     if (columns.length < 2) {
         throw new Error("File must have at least two columns");

@@ -3,6 +3,7 @@ import * as path from 'path';
 import { PlotSettings, PlotInfo, createPlotInfo, createCustomPlot,
          PlotTreeItem, plotTreeDataProvider, showFileQuickPick,
          PlotFileData, UserSettings, parseFile} from './vsplotter';
+import * as fs from 'fs';
 
 export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
@@ -143,6 +144,36 @@ export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.deleteItem', (item: PlotTreeItem) => {
             plotTreeDataProvider.deleteItem(item);
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.createAGGrid', async () => {
+            const panel = vscode.window.createWebviewPanel(
+                'AGGrid',
+                'New Grid Table',
+                vscode.ViewColumn.One,
+                {
+                    enableScripts: true,
+                    localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))]
+                }
+            );
+
+            const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
+                path.join(context.extensionPath, 'media'))).toString();
+
+            // Read the HTML content from grid.html
+            const htmlFilePath = path.join(context.extensionPath, 'media', 'grid.html');
+            fs.readFile(htmlFilePath, 'utf8', (err, htmlContent) => {
+                if (err) {
+                    vscode.window.showErrorMessage(`Error loading HTML file: ${err.message}`);
+                    return;
+                }
+                // Replace the media URI in the HTML content
+                let updatedHtmlContent = htmlContent.replace(/.\/lib\//g, mediaUri + '/lib/');
+                updatedHtmlContent = updatedHtmlContent.replace(/.\/darktheme.css/g, mediaUri + '/darktheme.css');
+                panel.webview.html = updatedHtmlContent;
+            });
         })
     );
 }
