@@ -21,7 +21,7 @@
       },
       {
         "command": "vsplotter.createChart",
-        "title": "VSPlotter: Create plot from file",
+        "title": "VSPlotter: Create Plot from file",
         "icon": "$(plus)"
       },
       {
@@ -177,7 +177,7 @@
               "default": 100,
               "description": "Number of rows per page in the grid."
             },
-            "defaultColumnDef": {
+            "defaultColDef": {
               "type": "object",
               "properties": {
                 "minWidth": {

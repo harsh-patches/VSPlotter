@@ -355,13 +355,13 @@ export interface DefaultColumnDef {
 export interface GridOptions {
     pagination: boolean;          // Enable pagination for the grid
     paginationPageSize: number;  // Number of rows per page in the grid
-    defaultColumnDef: DefaultColumnDef; // Default column definitions
+    defaultColDef: DefaultColumnDef; // Default column definitions
 }
 
 export const DEFAULT_GRID_OPTIONS : GridOptions = {
     pagination : true,
     paginationPageSize : 100,
-    defaultColumnDef : {
+    defaultColDef : {
         minWidth : 75,
         sortable : false,
         resizable : true,
@@ -423,6 +423,7 @@ export class UserSettings {
         const value = vscode.workspace.getConfiguration('vsplotter').get(key, defaultValue);
         if ((typeof value === 'string' && value.length <= 0) ||
             (Array.isArray(value) && value.length <= 0) ||
+            (key === 'gridOptions' && value.pagination === undefined) || 
             (key === 'seriesColors' && !validateSeriesColors(value)))
         {
             return defaultValue;

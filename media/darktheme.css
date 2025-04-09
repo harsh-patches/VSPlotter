@@ -330,3 +330,10 @@ color: #007bff;
     display: flex;
     align-items: stretch; /* Ensures children match height */
   }
+
+  .column-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 0;
+}
