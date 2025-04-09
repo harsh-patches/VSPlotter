@@ -16,6 +16,11 @@
                 <div class="sidebar-title">Filter Rows / Columns</div>
                 <input type="text" id="row-search" placeholder="Filter rows..." oninput="filterGridRows(this.value)" class="text-search">
                 <input type="text" id="column-search" placeholder="Filter columns..." oninput="filterColumnList(this.value)" class="text-search">
+                <div class="sidebar-title">Plot Columns</div>
+                <select id="x-axis-select" onchange="handleXAxisChange(event)" tooltip="Select X-Axis">
+                    <!-- Options will be added dynamically -->
+                </select>
+                <button id="plot-button" class="button" disabled onclick="plotSelectedColumns()">Plot Selected Columns</button> <!-- Initially disabled -->
                 <div class="sidebar-title">Show / Hide Columns</div>
                 <div id="column-controls"></div>
             </div>
@@ -68,60 +73,82 @@
 
         // Create Checkboxes for Sidebar
         function createSidebarControls(columnDefs) {
-        const container = document.getElementById("column-controls");
-        container.innerHTML = "";
+            const container = document.getElementById("column-controls");
+            container.innerHTML = "";
 
-        // Create master toggle
-        const masterDiv = document.createElement("div");
-        masterDiv.className = "column-toggle";
+            // Create master toggle
+            const masterDiv = document.createElement("div");
+            masterDiv.className = "column-toggle";
 
-        const masterCheckbox = document.createElement("input");
-        masterCheckbox.type = "checkbox";
-        masterCheckbox.id = "toggle-all-columns";
-        masterCheckbox.checked = true;
-        masterCheckbox.onchange = (event) => {
-            const allChecked = event.target.checked;
-            document.querySelectorAll("#column-controls input[type='checkbox']").forEach(cb => {
-                if (cb !== masterCheckbox) {
-                    cb.checked = allChecked;
-                    cb.dispatchEvent(new Event("change")); // Trigger toggle logic
+            const masterCheckbox = document.createElement("input");
+            masterCheckbox.type = "checkbox";
+            masterCheckbox.id = "toggle-all-columns";
+            masterCheckbox.checked = true;
+            masterCheckbox.onchange = (event) => {
+                const allChecked = event.target.checked;
+                document.querySelectorAll("#column-controls input[type='checkbox']").forEach(cb => {
+                    if (cb !== masterCheckbox) {
+                        cb.checked = allChecked;
+                        cb.dispatchEvent(new Event("change")); // Trigger toggle logic
+                    }
+                });
+                // Apply column filter if applicable
+                const columnFilter = document.getElementById("column-search").value;
+                if (typeof columnFilter === 'string' && columnFilter.length > 0) {
+                    filterGridColumns(columnFilter);
                 }
+            };
+
+            const masterLabel = document.createElement("label");
+            masterLabel.htmlFor = "toggle-all-columns";
+            masterLabel.textContent = "Show / Hide All";
+
+            masterDiv.appendChild(masterCheckbox);
+            masterDiv.appendChild(masterLabel);
+            container.appendChild(masterDiv);
+
+            // Individual column checkboxes
+            columnDefs.forEach(col => {
+                const div = document.createElement("div");
+                div.className = "column-toggle";
+                div.dataset.column = col.field;
+
+                const checkbox = document.createElement("input");
+                checkbox.type = "checkbox";
+                checkbox.checked = true;
+                checkbox.dataset.column = col.field;
+                checkbox.onchange = toggleColumnVisibility;
+
+                const label = document.createElement("label");
+                label.textContent = col.field;
+                label.onclick = () => {
+                    // Toggle column selection
+                    toggleColumnSelection(col.field);
+
+                    // Toggle the cyan background on the label
+                    label.classList.toggle("selected-label");
+                };
+
+                div.appendChild(checkbox);
+                div.appendChild(label);
+                container.appendChild(div);
             });
-            // Apply column filter if applicable
-            const columnFilter = document.getElementById("column-search").value;
-            if (typeof columnFilter === 'string' && columnFilter.length > 0) {
-                filterGridColumns(columnFilter);
-            }
-        };
 
-        const masterLabel = document.createElement("label");
-        masterLabel.htmlFor = "toggle-all-columns";
-        masterLabel.textContent = "Select / Deselect All";
+            // Add X-Axis options to dropdown
+            const xAxisSelect = document.getElementById("x-axis-select");
+            xAxisSelect.innerHTML = "";  // Clear existing options
 
-        masterDiv.appendChild(masterCheckbox);
-        masterDiv.appendChild(masterLabel);
-        container.appendChild(masterDiv);
+            columnDefs.forEach(col => {
+                const option = document.createElement("option");
+                option.value = col.field;
+                option.textContent = col.field;
+                xAxisSelect.appendChild(option);
+            });
 
-        // Individual column checkboxes
-        columnDefs.forEach(col => {
-            const div = document.createElement("div");
-            div.className = "column-toggle";
-            div.dataset.column = col.field;
-
-            const checkbox = document.createElement("input");
-            checkbox.type = "checkbox";
-            checkbox.checked = true;
-            checkbox.dataset.column = col.field;
-            checkbox.onchange = toggleColumnVisibility;
-
-            const label = document.createElement("label");
-            label.textContent = col.field;
-
-            div.appendChild(checkbox);
-            div.appendChild(label);
-            container.appendChild(div);
-        });
-}
+            // Set the default value to the first column
+            xAxisColumn = columnDefs[0].field;
+            xAxisSelect.value = xAxisColumn;
+        }
 
         /**
          * Creates an AG Grid from parsed CSV data.
@@ -234,9 +261,34 @@
             });
         }
 
+        // Function to enable/disable plot button based on selection
+        function togglePlotButton() {
+            const plotButton = document.getElementById("plot-button");
+            plotButton.disabled = selectedColumns.size === 0;  // Enable button only when at least one column is selected
+        }
+
+        // Function to handle X-Axis change
+        function handleXAxisChange(event) {
+            xAxisColumn = event.target.value;  // Update X-axis column selection
+        }
+
         // Function to toggle column selection
-        function toggleColumnSelection(event) {
-            const colId = event.column.colId;
+        function toggleColumnSelection(eventOrField) {
+            let colId;
+
+            // If triggered by AG Grid event
+            if (eventOrField && typeof eventOrField === 'object' && eventOrField.column) {
+                colId = eventOrField.column.colId;
+            }
+            // If triggered manually (e.g., from sidebar label)
+            else if (typeof eventOrField === 'string') {
+                colId = eventOrField;
+            } else {
+                console.error("toggleColumnSelection: Unknown event or field", eventOrField);
+                return;
+            }
+
+            if (!colId) return;
 
             if (selectedColumns.has(colId)) {
                 selectedColumns.delete(colId);
@@ -253,7 +305,8 @@
                 }
             });
 
-            plotColumns(selectedColumns);
+            // Enable or disable the plot button based on column selection
+            togglePlotButton();
         }
 
         function isVsCodeEnvironment() {
@@ -273,13 +326,30 @@
             }
         }
 
-        function plotColumns(selectedColumns) {
+        function plotColumns(xAxisColumn, selectedColumns) {
+
+            console.log("Plotting columns with X-Axis:", xAxisColumn, 
+                        "Columns:", Array.from(selectedColumns));
+
             if (isVsCodeEnvironment()) {
-                console.log("Plotting in work");
+                vscode.postMessage({ command: 'plotFromGrid', data: {
+                    x : xAxisColumn,
+                    y : selectedColumns
+                } });
             }
             else {
                 console.log("Plotting not supported in browser");
             }
+        }
+
+        // Function to plot the selected columns
+        function plotSelectedColumns() {
+            if (selectedColumns.size === 0 || !xAxisColumn) {
+                console.error("No columns selected or X-Axis not set.");
+                return;
+            }
+
+            plotColumns(xAxisColumn, Array.from(selectedColumns));
         }
 
         window.addEventListener('message', event => {
@@ -287,9 +357,10 @@
             handleVSCodeMessage(message);
         });
 
+        let vscode = null;
         if (isVsCodeEnvironment()) {
             console.log("Running in VSCode extension");
-            const vscode = acquireVsCodeApi();
+            vscode = acquireVsCodeApi();
             vscode.postMessage({ command: 'initComplete' });
         }
         else {

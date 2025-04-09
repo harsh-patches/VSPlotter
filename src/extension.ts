@@ -165,6 +165,15 @@ export function activate(context: vscode.ExtensionContext) {
                             vscode.window.showErrorMessage(`Error loading Grid: ${errorMessage}`);
                         }
                         break;
+                    case 'plotFromGrid':
+                        try {
+                            const settings : PlotSettings  = new PlotSettings(message.data.x, message.data.y);
+                            createChart(filePath, settings, fileData);
+                        } catch (error) {
+                            const errorMessage = error instanceof Error ? error.message : String(error);
+                            vscode.window.showErrorMessage(`Error create Plot from Grid: ${errorMessage}`);
+                        }
+                        break;
                 }
             });
 

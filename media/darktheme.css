@@ -102,6 +102,11 @@ body {
     color: white !important;
 }
 
+.selected-label {
+    background-color: #008fcc !important;
+    color: white;
+}
+
 /* Custom context menu styles for dark theme */
 .custom-context-menu {
 position: absolute;
@@ -318,12 +323,17 @@ color: #007bff;
     border: 1px solid #555;
     color: #fff;
     padding: 8px 12px;
+    font-size: 12px;
     border-radius: 4px;
     cursor: pointer;
   }
 
   button:hover {
     background-color: #555;
+  }
+ 
+  button:disabled {
+    background-color: #222;
   }
 
   #top-layout {
@@ -336,4 +346,35 @@ color: #007bff;
     align-items: center;
     gap: 8px;
     padding: 2px 0;
+}
+
+/* Dropdown container */
+#sidebar-content select {
+    background-color: #333;  /* Dark background */
+    color: #fff;  /* Light text */
+    border: 1px solid #555;  /* Subtle border */
+    border-radius: 4px;  /* Rounded corners */
+    padding: 8px 12px;  /* Padding for better click area */
+    width: 100%;  /* Full width inside the sidebar */
+    font-size: 14px;  /* Font size */
+    margin-bottom: 15px;  /* Spacing below the dropdown */
+}
+
+/* Dropdown options */
+#sidebar-content select option {
+    background-color: #333;  /* Match the background */
+    color: #fff;  /* Light text */
+    padding: 10px;  /* Padding for option items */
+}
+
+/* Hover effect for options */
+#sidebar-content select option:hover {
+    background-color: #444;  /* Lighter dark shade on hover */
+}
+
+/* Focus state */
+#sidebar-content select:focus {
+    outline: none;  /* Remove default outline */
+    border-color: #66aaff;  /* Light blue border when focused */
+    box-shadow: 0 0 5px rgba(102, 170, 255, 0.5);  /* Soft glow effect */
 }
