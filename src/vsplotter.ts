@@ -343,6 +343,40 @@ export const SUPPORTED_FILE_TYPES = ['.csv', '.json'];
 // Create an instance of PlotTreeDataProvider
 export const plotTreeDataProvider = new PlotTreeDataProvider();
 
+// Define the type for DefaultColumnDef
+export interface DefaultColumnDef {
+    minWidth: number;    // Min width for grid columns
+    sortable: boolean;   // Enable sorting for grid columns
+    resizable: boolean;  // Enable resizing of grid columns
+    filter: boolean;     // Enable filtering of grid columns
+}
+
+// Define the type for GridOptions
+export interface GridOptions {
+    pagination: boolean;          // Enable pagination for the grid
+    paginationPageSize: number;  // Number of rows per page in the grid
+    defaultColumnDef: DefaultColumnDef; // Default column definitions
+}
+
+export const DEFAULT_GRID_OPTIONS : GridOptions = {
+    pagination : true,
+    paginationPageSize : 100,
+    defaultColumnDef : {
+        minWidth : 75,
+        sortable : false,
+        resizable : true,
+        filter : true
+    }
+};
+
+/**
+ * Contains all information required to pass to AG Grid for rendering.
+ */
+export type GridInfo = {
+    data: PlotFileData;
+    gridOptions: GridOptions;
+};
+
 // Type to define the settings available by the user
 export class UserSettings {
     public readonly tickFont: string;
@@ -353,6 +387,7 @@ export class UserSettings {
     public readonly seriesColors: SeriesColor[];
     public readonly fileExtensions: string[];
     public readonly enumerateStrings: boolean;
+    public readonly gridOptions: GridOptions;
 
     /**
      * Constructs a UserSettings instance, retrieving configuration values from the VS Code workspace settings.
@@ -368,6 +403,7 @@ export class UserSettings {
         this.seriesColors = this.getConfigurationValue(vscode, 'seriesColors', DEFAULT_COLORS);
         this.fileExtensions = this.getConfigurationValue(vscode, 'fileExtensions', SUPPORTED_FILE_TYPES);
         this.enumerateStrings = this.getConfigurationValue(vscode, 'enumerateStrings', true);
+        this.gridOptions = this.getConfigurationValue(vscode, 'gridOptions', DEFAULT_GRID_OPTIONS);
     }
 
     /**

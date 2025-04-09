@@ -34,6 +34,19 @@
             }))
         };
 
+        const DEFAULT_USER_GRID_OPTIONS = {
+            defaultColDef: {
+                flex: 1,
+                minWidth: 75,
+                resizable : true,
+                sortable : false,
+                filter : true
+            },
+            pagination: true,
+            paginationPageSize: 100,
+        };            
+
+
         // Toggle Column Visibility
         function toggleColumnVisibility(event) {
             const column = event.target.dataset.column;
@@ -86,7 +99,7 @@
          */
         let gridInstance = null;
         let selectedColumns = new Set();
-        function createAGGrid(parsedData, containerId = 'grid-container') {
+        function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, containerId = 'grid-container') {
             const gridContainer = document.getElementById(containerId);
             if (!gridContainer) {
                 console.error(`Container with ID '${containerId}' not found.`);
@@ -104,47 +117,16 @@
             // Define column definitions based on headers
             const columnDefs = headers.map(header => ({
                 headerName: header,
-                field: header,
-                sortable: false,
-                filter: true,
-                resizable: true
+                field: header
             }));
-            columnDefs[0].sortable = true;
 
             // Grid options
             const gridOptions = {
                 columnDefs,
                 rowData,
-                defaultColDef: {
-                    flex: 1,
-                    minWidth: 100,
-                    resizable : true,
-                    sortable : false
-                },
-                pagination: true,
-                paginationPageSize: 100,
+                ...userOptions,
                 domLayout: 'autoHeight',
-                onColumnHeaderClicked: toggleColumnSelection,
-                onGridReady: () => {
-                    // Add a three-dot icon button for the column header menu
-                    const gridColumns = document.querySelectorAll('.ag-header-cell');
-                    gridColumns.forEach(column => {
-                        const menuButton = document.createElement('button');
-                        menuButton.innerHTML = '...'; // Three dots (ellipsis)
-                        menuButton.className = 'three-dots-button';
-
-                        // Append the button to the header cell
-                        column.appendChild(menuButton);
-
-                        menuButton.setAttribute("colId", column.colId);
-
-                        // Attach the click event to show the context menu
-                        menuButton.addEventListener('click', function (e) {
-                            e.stopPropagation();  // Prevent grid default context menu
-                            showCustomContextMenu(e.pageX, e.pageY);
-                        });
-                    });
-                }
+                onColumnHeaderClicked: toggleColumnSelection
             };            
             
             // Create sidebar based on column definitions
@@ -238,7 +220,37 @@
 
             plotColumns(selectedColumns);
         }
+
+        function isVsCodeEnvironment() {
+           return typeof acquireVsCodeApi === 'function';
+        }
+
+        function handleVSCodeMessage(message) {
+
+            if (isVsCodeEnvironment()) {
+                switch (message.command) {
+                    case 'createGrid':
+                        createGrid(message.data.data, message.data.gridOptions);
+                        break;
+                }
+            } else {
+                console.error("Unable to handle VSCode messages in local environment");
+            }
+        }
+
+        window.addEventListener('message', event => {
+            const message = event.data; // The JSON data
+            handleVSCodeMessage(message);
+        });
+
+        if (isVsCodeEnvironment()) {
+            console.log("Running in VSCode extension");
+            const vscode = acquireVsCodeApi();
+            vscode.postMessage({ command: 'initComplete' });
+        }
+        else {
+            createGrid(SAMPLE_DATA);
+        }
     </script>
-    <script>createAGGrid(SAMPLE_DATA);</script>
 </body>
 </html>

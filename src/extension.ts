@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { PlotSettings, PlotInfo, createPlotInfo, createCustomPlot,
+import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot,
          PlotTreeItem, plotTreeDataProvider, showFileQuickPick,
          PlotFileData, UserSettings, parseFile} from './vsplotter';
 import * as fs from 'fs';
@@ -44,21 +44,28 @@ export function activate(context: vscode.ExtensionContext) {
             panel.webview.html = getWebviewContent(mediaUri);
         })
     );
+
+    // Get a file path from an optional argument
+    function getFilePath(arg: vscode.Uri | string | PlotTreeItem | undefined) {
+        let filePath = '';
+        if (arg) {
+            if (typeof arg === 'string') {
+                filePath = arg;
+            } else if (typeof (arg as vscode.Uri).fsPath === 'string') {
+                filePath = (arg as vscode.Uri).fsPath;
+            } else if (typeof (arg as PlotTreeItem).filename === 'string') {
+                filePath = (arg as PlotTreeItem).filename ?? '';
+            }
+        }
+        return filePath;   
+    }
     
+    // Create a chart with different possible arguments
     async function createChart(arg: vscode.Uri | string | PlotTreeItem | undefined = undefined, 
                                settings: PlotSettings | undefined = undefined,
                                existingData: PlotFileData | undefined = undefined) {
             try {
-                let filePath = '';
-                if (arg) {
-                    if (typeof arg === 'string') {
-                        filePath = arg;
-                    } else if (typeof (arg as vscode.Uri).fsPath === 'string') {
-                        filePath = (arg as vscode.Uri).fsPath;
-                    } else if (typeof (arg as PlotTreeItem).filename === 'string') {
-                        filePath = (arg as PlotTreeItem).filename ?? '';
-                    }
-                }
+                let filePath = getFilePath(arg);
                 if (filePath.length < 1 && !existingData) { 
                     return; 
                 }
@@ -126,6 +133,59 @@ export function activate(context: vscode.ExtensionContext) {
         }
     }
 
+    async function createAGGrid(arg: vscode.Uri | string | PlotTreeItem | undefined = undefined, 
+                                existingData: PlotFileData | undefined = undefined) {
+        let filePath = getFilePath(arg);
+        const fileData = (filePath.length > 1) ? await parseFile(filePath) : existingData;
+
+        if (fileData) { 
+            // Create a webview panel with the file data
+            const panel = vscode.window.createWebviewPanel(
+                'AGGrid',
+                (filePath.length > 1) ? path.basename(filePath) : "New Grid Table",
+                vscode.ViewColumn.One,
+                {
+                    enableScripts: true,
+                    localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))]
+                }
+            );
+
+            const gridInfo : GridInfo = {
+                data : fileData,
+                gridOptions : new UserSettings().gridOptions
+            };
+
+            panel.webview.onDidReceiveMessage(async message => {
+                switch (message.command) {
+                    case 'initComplete':
+                        try {
+                            panel.webview.postMessage({ command: 'createGrid', data: gridInfo });
+                        } catch (error) {
+                            const errorMessage = error instanceof Error ? error.message : String(error);
+                            vscode.window.showErrorMessage(`Error loading Grid: ${errorMessage}`);
+                        }
+                        break;
+                }
+            });
+
+            const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
+                path.join(context.extensionPath, 'media'))).toString();
+
+            // Read the HTML content from grid.html
+            const htmlFilePath = path.join(context.extensionPath, 'media', 'grid.html');
+            fs.readFile(htmlFilePath, 'utf8', (err, htmlContent) => {
+                if (err) {
+                    vscode.window.showErrorMessage(`Error loading HTML file: ${err.message}`);
+                    return;
+                }
+                // Replace the media URI in the HTML content
+                let updatedHtmlContent = htmlContent.replace(/.\/lib\//g, mediaUri + '/lib/');
+                updatedHtmlContent = updatedHtmlContent.replace(/.\/darktheme.css/g, mediaUri + '/darktheme.css');
+                panel.webview.html = updatedHtmlContent;
+            });
+        }
+    }
+
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.createChart',  createChart));
 
@@ -148,34 +208,7 @@ export function activate(context: vscode.ExtensionContext) {
     );
 
     context.subscriptions.push(
-        vscode.commands.registerCommand('vsplotter.createAGGrid', async () => {
-            const panel = vscode.window.createWebviewPanel(
-                'AGGrid',
-                'New Grid Table',
-                vscode.ViewColumn.One,
-                {
-                    enableScripts: true,
-                    localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))]
-                }
-            );
-
-            const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
-                path.join(context.extensionPath, 'media'))).toString();
-
-            // Read the HTML content from grid.html
-            const htmlFilePath = path.join(context.extensionPath, 'media', 'grid.html');
-            fs.readFile(htmlFilePath, 'utf8', (err, htmlContent) => {
-                if (err) {
-                    vscode.window.showErrorMessage(`Error loading HTML file: ${err.message}`);
-                    return;
-                }
-                // Replace the media URI in the HTML content
-                let updatedHtmlContent = htmlContent.replace(/.\/lib\//g, mediaUri + '/lib/');
-                updatedHtmlContent = updatedHtmlContent.replace(/.\/darktheme.css/g, mediaUri + '/darktheme.css');
-                panel.webview.html = updatedHtmlContent;
-            });
-        })
-    );
+        vscode.commands.registerCommand('vsplotter.createAGGrid',  createAGGrid));
 }
 
 function getWebviewContent(mediaUri: string) { return `

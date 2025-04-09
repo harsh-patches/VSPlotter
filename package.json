@@ -36,7 +36,8 @@
       },
       {
         "command": "vsplotter.createAGGrid",
-        "title": "VSPlotter: Create Grid Table from file"
+        "title": "VSPlotter: Create Grid Table from file",
+        "icon": "$(table)"
       }
     ],
     "menus": {
@@ -45,11 +46,21 @@
               "command": "vsplotter.createChart",
               "when": "resourceExtname == .csv || resourceExtname == .json",
               "group": "navigation"
+          },
+          {
+              "command": "vsplotter.createAGGrid",
+              "when": "resourceExtname == .csv || resourceExtname == .json",
+              "group": "navigation"
           }
       ],
       "editor/title/context": [
           {
               "command": "vsplotter.createChart",
+              "when": "resourceExtname == .csv || resourceExtname == .json",
+              "group": "navigation"
+          },
+          {
+              "command": "vsplotter.createAGGrid",
               "when": "resourceExtname == .csv || resourceExtname == .json",
               "group": "navigation"
           }
@@ -63,6 +74,11 @@
         {
           "command": "vsplotter.deleteItem",
           "when": "view == vsplotterPlots && viewItem != root",
+          "group": "inline"
+        },
+        {
+          "command": "vsplotter.createAGGrid",
+          "when": "view == vsplotterPlots && viewItem == file",
           "group": "inline"
         }
       ],
@@ -146,6 +162,47 @@
             ["Turquoise", "rgba(64, 224, 208, 0.025)"]
           ],
           "description": "Default colors for plot series represented by line color name and fill RGBA value."
+        },
+        "vsplotter.gridOptions": {
+          "type": "object",
+          "title": "Grid Options",
+          "properties": {
+            "pagination": {
+              "type": "boolean",
+              "default": true,
+              "description": "Enable pagination for the grid."
+            },
+            "paginationPageSize": {
+              "type": "number",
+              "default": 100,
+              "description": "Number of rows per page in the grid."
+            },
+            "defaultColumnDef": {
+              "type": "object",
+              "properties": {
+                "minWidth": {
+                  "type": "number",
+                  "default": 75,
+                  "description": "Min width for grid columns."
+                },
+                "sortable": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Enable sorting for grid columns."
+                },
+                "resizable": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "Enable resizing of grid columns."
+                },
+                "filter": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "Enable filtering of grid columns."
+                }
+              }
+            }
+          }
         }
       }
     }
