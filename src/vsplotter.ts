@@ -267,6 +267,12 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     }
 
     deleteItem(item: PlotTreeItem) {
+
+        if (item === this.settingsRoot || item === this.plotsRoot) {
+            // Delete all child items under the root item
+            item.children = [];
+        }
+
         if (item.settings && item.settings.x && item.settings.y) {
             if (item.filename) {
                 // This is a plot item

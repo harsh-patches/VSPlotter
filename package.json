@@ -36,7 +36,7 @@
       },
       {
         "command": "vsplotter.deleteItem",
-        "title": "VSPlotter: Delete Saved Plot",
+        "title": "VSPlotter: Delete Tree Item(s)",
         "icon": "$(trash)"
       },
       {
@@ -78,7 +78,7 @@
         },
         {
           "command": "vsplotter.deleteItem",
-          "when": "view == vsplotterPlots && viewItem != root",
+          "when": "view == vsplotterPlots",
           "group": "inline"
         },
         {
