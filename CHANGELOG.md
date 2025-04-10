@@ -4,6 +4,16 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.6.0] - 2025-04-09
+
+### Added
+- Support for creating AG Grid Tables from CSV files.
+- New commands to generate grid table directly from the extension.
+
+### Changed
+- Updated commands to include AG Grid functionality.
+- Added "delete all" functionality in VS Plotter Tree View
+
 ## [0.5.2] - 2024-10-03
 
 ### Fixed

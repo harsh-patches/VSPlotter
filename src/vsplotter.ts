@@ -3,20 +3,24 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import uPlot from '../media/lib/uPlot';
 
-// Local data storage format from parsed file
-/**
- * Represents the structure of plot file data.
- * Each key is a column name, and its value is an array of string data.
- */
-export type PlotFileData = {
-    [key: string] : string[];
-};
-
 // Intermediate data format (strings parsed to floats)
 export type PlotPoint = (number | null | undefined);
 export type PlotSeries = PlotPoint[] | uPlot.TypedArray;
 export type PlotSeriesData = {
     [key: string] : PlotSeries;
+};
+
+/**
+ * Represents the structure of data from a parsed file.
+ * An object containing headers and rows parsed from the CSV content.
+ */
+export type RowItems = {
+    [key: string] : string | number | null
+};
+
+export type PlotFileData = {
+    headers : string[],
+    rowData : RowItems[]
 };
 
 // 
@@ -78,7 +82,7 @@ export class PlotSettings {
      * @returns true if the x-axis and all y-axis columns are present in the data, false otherwise
      */
     public appliesTo(data: PlotFileData): boolean { 
-        const keys = Object.keys(data);
+        const keys = data.headers;
         return keys.includes(this.x) && this.y.every(col => keys.includes(col));
     }
     
@@ -178,7 +182,7 @@ export class SettingsRootItem extends PlotTreeItem {
  */
 export class SavedPlotsRootItem extends PlotTreeItem {
     constructor() {
-        super("Plots");
+        super("Files");
         this.tooltip = "Saved plots for specific files";
         this.iconPath = new vscode.ThemeIcon('folder');
         this.contextValue = 'root';
@@ -228,15 +232,15 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
      * @param filename - The full path of the file associated with the plot.
      * @param settings - The PlotSettings for the new plot.
      */
-    addItem(filename: string, settings: PlotSettings) {
+    addItem(filename: string, settings : PlotSettings | null = null) {
 
         // Check if this is a file node or a child node
         let fileNode = this.plotsRoot.children.find(item => item.filename === filename);
-        let settingsNode = this.settingsRoot.children.find(item => item.settings?.json === settings.json);
+        let settingsNode = this.settingsRoot.children.find(item => settings && item.settings?.json === settings.json);
         let changed = false;
 
         // Add a node for the settings
-        if (!settingsNode) {
+        if (settings && !settingsNode) {
             settingsNode = new PlotTreeItem(settings.title, undefined, settings);
             this.settingsRoot.addChild(settingsNode);
             changed = true;
@@ -250,7 +254,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         } 
         
         // Add a child node for the plot settings
-        if (PlotSettings.isValid(settings)) {
+        if (settings && PlotSettings.isValid(settings)) {
             if (fileNode && !fileNode.children.some(child => settings.json === child.settings?.json)) {
                 fileNode.addChild(new PlotTreeItem(settings.title, filename, settings));
                 changed = true;
@@ -263,6 +267,12 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     }
 
     deleteItem(item: PlotTreeItem) {
+
+        if (item === this.settingsRoot || item === this.plotsRoot) {
+            // Delete all child items under the root item
+            item.children = [];
+        }
+
         if (item.settings && item.settings.x && item.settings.y) {
             if (item.filename) {
                 // This is a plot item
@@ -339,6 +349,40 @@ export const SUPPORTED_FILE_TYPES = ['.csv', '.json'];
 // Create an instance of PlotTreeDataProvider
 export const plotTreeDataProvider = new PlotTreeDataProvider();
 
+// Define the type for DefaultColumnDef
+export interface DefaultColumnDef {
+    minWidth: number;    // Min width for grid columns
+    sortable: boolean;   // Enable sorting for grid columns
+    resizable: boolean;  // Enable resizing of grid columns
+    filter: boolean;     // Enable filtering of grid columns
+}
+
+// Define the type for GridOptions
+export interface GridOptions {
+    pagination: boolean;          // Enable pagination for the grid
+    paginationPageSize: number;  // Number of rows per page in the grid
+    defaultColDef: DefaultColumnDef; // Default column definitions
+}
+
+export const DEFAULT_GRID_OPTIONS : GridOptions = {
+    pagination : true,
+    paginationPageSize : 100,
+    defaultColDef : {
+        minWidth : 75,
+        sortable : false,
+        resizable : true,
+        filter : true
+    }
+};
+
+/**
+ * Contains all information required to pass to AG Grid for rendering.
+ */
+export type GridInfo = {
+    data: PlotFileData;
+    gridOptions: GridOptions;
+};
+
 // Type to define the settings available by the user
 export class UserSettings {
     public readonly tickFont: string;
@@ -349,6 +393,7 @@ export class UserSettings {
     public readonly seriesColors: SeriesColor[];
     public readonly fileExtensions: string[];
     public readonly enumerateStrings: boolean;
+    public readonly gridOptions: GridOptions;
 
     /**
      * Constructs a UserSettings instance, retrieving configuration values from the VS Code workspace settings.
@@ -364,6 +409,7 @@ export class UserSettings {
         this.seriesColors = this.getConfigurationValue(vscode, 'seriesColors', DEFAULT_COLORS);
         this.fileExtensions = this.getConfigurationValue(vscode, 'fileExtensions', SUPPORTED_FILE_TYPES);
         this.enumerateStrings = this.getConfigurationValue(vscode, 'enumerateStrings', true);
+        this.gridOptions = this.getConfigurationValue(vscode, 'gridOptions', DEFAULT_GRID_OPTIONS);
     }
 
     /**
@@ -381,8 +427,10 @@ export class UserSettings {
      */
     getConfigurationValue(vscode : any, key : string, defaultValue : any) {
         const value = vscode.workspace.getConfiguration('vsplotter').get(key, defaultValue);
-        if ((typeof value === 'string' && value.length <= 0) ||
+        if (!value                                           ||
+            (typeof value === 'string' && value.length <= 0) ||
             (Array.isArray(value) && value.length <= 0) ||
+            (key === 'gridOptions' && value.pagination === undefined) || 
             (key === 'seriesColors' && !validateSeriesColors(value)))
         {
             return defaultValue;
@@ -467,14 +515,15 @@ export function parseJSON(filename: string): Promise<PlotFileData> {
 
             try {
                 const jsonData = JSON.parse(data);
-                const result: PlotFileData = {};
+                let result: PlotFileData = {
+                    headers: [],
+                    rowData: []
+                };
 
                 // Assume the JSON structure is an array of objects
                 if (Array.isArray(jsonData) && jsonData.length > 0) {
-                    const keys = Object.keys(jsonData[0]);
-                    keys.forEach(key => {
-                        result[key] = jsonData.map(item => String(item[key]));
-                    });
+                    result.headers = Object.keys(jsonData[0]);
+                    result.rowData = jsonData;
                 } else {
                     throw new Error('Invalid JSON structure. Expected an array of objects.');
                 }
@@ -500,21 +549,7 @@ export function parseCSV(filename: string): Promise<PlotFileData> {
                 return;
             }
 
-            const result: PlotFileData = {};
-            const { headers, rows } = parseCSVContent(data);
-
-            headers.forEach(header => {
-                result[header.trim()] = [];
-            });
-
-            rows.forEach(row => {
-                if (row.length === headers.length) {
-                    headers.forEach((header, index) => {
-                        result[header.trim()].push(row[index].trim());
-                    });
-                }
-            });
-
+            let result: PlotFileData = parseCSVContent(data);
             resolve(result);
         });
     });
@@ -525,9 +560,11 @@ export function parseCSV(filename: string): Promise<PlotFileData> {
  * @param content - The CSV content as a string
  * @returns An object containing headers and rows parsed from the CSV content
  */
-export function parseCSVContent(content: string): { headers: string[], rows: string[][] } {
-    const headers: string[] = [];
-    const rows: string[][] = [];
+export function parseCSVContent(content: string): PlotFileData {
+    let result : PlotFileData = {
+        headers : [],
+        rowData :[]
+    };
     let currentRow: string[] = [];
     let currentValue = '';
     let insideQuotes = false;
@@ -548,10 +585,14 @@ export function parseCSVContent(content: string): { headers: string[], rows: str
             currentValue = '';
         } else if (char === '\n' && !insideQuotes) {
             currentRow.push(currentValue);
-            if (headers.length === 0) {
-                headers.push(...currentRow);
+            if (result.headers.length === 0) {
+                result.headers.push(...currentRow);
             } else {
-                rows.push(currentRow);
+                // Convert currentRow to an object with header keys
+                const rowObject = Object.fromEntries(
+                    result.headers.map((key, index) => [key, currentRow[index] ?? ""])
+                );
+                result.rowData.push(rowObject);
             }
             currentRow = [];
             currentValue = '';
@@ -563,10 +604,13 @@ export function parseCSVContent(content: string): { headers: string[], rows: str
     // Handle the last row if it doesn't end with a newline
     if (currentValue !== '' || currentRow.length > 0) {
         currentRow.push(currentValue);
-        rows.push(currentRow);
+        const rowObject = Object.fromEntries(
+            result.headers.map((key, index) => [key, currentRow[index] ?? ""])
+        );
+        result.rowData.push(rowObject);
     }
 
-    return { headers, rows };
+    return result;
 }
 
 /**
@@ -597,18 +641,20 @@ export function processFileData(fileData: PlotFileData, settings: PlotSettings,
     const keys = [settings.x, ...settings.y];
 
     keys.forEach((key, _) => {
-        const values = fileData[key];
+        const values = fileData.rowData.map(row => row[key]);
         if (values && values.length > 0) {
             if (!isNaN(Number(values[0]))) {
                 result.data[key] = values.map(v => {
                     const num = Number(v);
-                    return (isNaN(num) || v.length === 0) ? null : num;
+                    return (isNaN(num) || v === "" || v === null) ? null : num;
                 });
             } else {
                 if (generateEnumLabels) {
                     const enumLabels = [...new Set(values)].sort();
-                    result.data[key] = values.map(v => enumLabels.indexOf(v));
-                    result.labels[key] = enumLabels;
+                    result.data[key] = values
+                        .filter(v => v !== null) // Filter out null values
+                        .map(v => enumLabels.indexOf(v as string)); // Cast to string
+                    result.labels[key] = enumLabels.filter(label => typeof label === 'string'); // Ensure only strings
                 } else {
                     result.data[key] = new Array(values.length).fill(0);
                     console.warn(`Skipping string data in column ${key}, enumerations not enabled`);
@@ -749,7 +795,7 @@ export async function createCustomPlot(
     existingData?: PlotFileData
 ): Promise<PlotInfo> {
     const fileData = (existingData) ? existingData : await parseFile(filename);
-    const columns = Object.keys(fileData);
+    const columns = fileData.headers;
     
     if (columns.length < 2) {
         throw new Error("File must have at least two columns");

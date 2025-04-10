@@ -5,6 +5,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 ## Features
 
 - Create plots from CSV files within VS Code
+- Create AG Grid Tables from CSV files
 - Lightweight and high-performance plotting using the uPlot API
 - Interactive selection of x-axis and y-axis columns
 - Support for multiple y-axis columns against a single x-axis
@@ -22,12 +23,16 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 
 ## Commands
 
-- `VSPlotter: Show Sample Plot`: Displays a sample chart to demonstrate the extension's capabilities
-- `VSPlotter: Create plot from file`: Creates a plot from the currently active CSV file
+- `VSPlotter: Show Sample Grid Table`: Displays a sample grid to show the extension's capabilities
+- `VSPlotter: Show Sample Plot`: Displays a sample chart to show the extension's capabilities
+- `VSPlotter: Create Plot from file`: Creates a plot from the selected CSV file
+- `VSPlotter: Create Grid Table from file`: Creates a grid table from the selected CSV file
 
 ## Performance
 
 VSPlotter is built on top of the [uPlot](https://github.com/leeoniya/uPlot) charting library, known for its exceptional performance and small footprint. This ensures that VSPlotter can handle large datasets with ease, providing a smooth and responsive plotting experience even for complex visualizations.
+
+For Data Grid visualizations, [AG Grid](https://www.ag-grid.com/charts) is used for a full-featured, high-performance spreadsheet like viewer for CSV files.
 
 ## Requirements
 
@@ -43,7 +48,7 @@ See the [CHANGELOG](CHANGELOG.md) for details on each release.
 
 ## Acknowledgements
 
-VSPlotter is powered by [uPlot](https://github.com/leeoniya/uPlot), a fast, tiny chart for time series, lines, areas, ohlc & bars.
+VSPlotter is powered by [uPlot](https://github.com/leeoniya/uPlot) and [AG Grid](https://www.ag-grid.com/charts).
 
 ## Contributing
 
