@@ -160,6 +160,7 @@ export function activate(context: vscode.ExtensionContext) {
                     case 'initComplete':
                         try {
                             panel.webview.postMessage({ command: 'createGrid', data: gridInfo });
+                            plotTreeDataProvider.addItem(filePath);
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
                             vscode.window.showErrorMessage(`Error loading Grid: ${errorMessage}`);
@@ -218,6 +219,12 @@ export function activate(context: vscode.ExtensionContext) {
 
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.createAGGrid',  createAGGrid));
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.showSampleGrid', async () => {
+            createAGGrid(path.join(context.extensionPath, 'media', 'sampledata.csv'));
+        }
+    ));    
 }
 
 function getWebviewContent(mediaUri: string) { return `

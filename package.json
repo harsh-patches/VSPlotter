@@ -15,6 +15,11 @@
   "contributes": {
     "commands": [
       {
+        "command": "vsplotter.showSampleGrid",
+        "title": "VSPlotter: Show Sample Grid Table",
+        "icon": "$(table)"
+      },
+      {
         "command": "vsplotter.showSampleChart",
         "title": "VSPlotter: Show Sample Plot",
         "icon": "$(chart)"

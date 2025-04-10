@@ -232,15 +232,15 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
      * @param filename - The full path of the file associated with the plot.
      * @param settings - The PlotSettings for the new plot.
      */
-    addItem(filename: string, settings: PlotSettings) {
+    addItem(filename: string, settings : PlotSettings | null = null) {
 
         // Check if this is a file node or a child node
         let fileNode = this.plotsRoot.children.find(item => item.filename === filename);
-        let settingsNode = this.settingsRoot.children.find(item => item.settings?.json === settings.json);
+        let settingsNode = this.settingsRoot.children.find(item => settings && item.settings?.json === settings.json);
         let changed = false;
 
         // Add a node for the settings
-        if (!settingsNode) {
+        if (settings && !settingsNode) {
             settingsNode = new PlotTreeItem(settings.title, undefined, settings);
             this.settingsRoot.addChild(settingsNode);
             changed = true;
@@ -254,7 +254,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         } 
         
         // Add a child node for the plot settings
-        if (PlotSettings.isValid(settings)) {
+        if (settings && PlotSettings.isValid(settings)) {
             if (fileNode && !fileNode.children.some(child => settings.json === child.settings?.json)) {
                 fileNode.addChild(new PlotTreeItem(settings.title, filename, settings));
                 changed = true;
