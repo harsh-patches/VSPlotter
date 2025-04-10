@@ -427,7 +427,8 @@ export class UserSettings {
      */
     getConfigurationValue(vscode : any, key : string, defaultValue : any) {
         const value = vscode.workspace.getConfiguration('vsplotter').get(key, defaultValue);
-        if ((typeof value === 'string' && value.length <= 0) ||
+        if (!value                                           ||
+            (typeof value === 'string' && value.length <= 0) ||
             (Array.isArray(value) && value.length <= 0) ||
             (key === 'gridOptions' && value.pagination === undefined) || 
             (key === 'seriesColors' && !validateSeriesColors(value)))
