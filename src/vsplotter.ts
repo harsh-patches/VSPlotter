@@ -182,7 +182,7 @@ export class SettingsRootItem extends PlotTreeItem {
  */
 export class SavedPlotsRootItem extends PlotTreeItem {
     constructor() {
-        super("Plots");
+        super("Files");
         this.tooltip = "Saved plots for specific files";
         this.iconPath = new vscode.ThemeIcon('folder');
         this.contextValue = 'root';
