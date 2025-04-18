@@ -365,6 +365,8 @@
             if (isVsCodeEnvironment()) {
                 switch (message.command) {
                     case 'createGrid':
+                        enableAutofitOnLoad = message.data.userOptions.enableAutofitOnLoad;
+                        enableColumnQuickFilter = message.data.userOptions.enableColumnQuickFilter;
                         createGrid(message.data.data, message.data.gridOptions);
                         break;
                 }

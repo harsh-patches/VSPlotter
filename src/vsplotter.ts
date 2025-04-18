@@ -398,9 +398,17 @@ export const DEFAULT_GRID_OPTIONS : GridOptions = {
 /**
  * Contains all information required to pass to AG Grid for rendering.
  */
+
+// Define the type for GridUserOptions
+export interface GridUserOptions {
+    enableColumnQuickFilter: boolean; // Enable column quick filter
+    enableAutofitOnLoad: boolean;     // Enable autofit on load
+}
+
 export type GridInfo = {
     data: PlotFileData;
     gridOptions: GridOptions;
+    userOptions: GridUserOptions;
 };
 
 // Type to define the settings available by the user
@@ -414,6 +422,7 @@ export class UserSettings {
     public readonly fileExtensions: string[];
     public readonly enumerateStrings: boolean;
     public readonly gridOptions: GridOptions;
+    public readonly gridUserOptions: GridUserOptions;
 
     /**
      * Constructs a UserSettings instance, retrieving configuration values from the VS Code workspace settings.
@@ -448,6 +457,10 @@ export class UserSettings {
             suppressColumnVirtualisation: this.getConfigurationValue(vscode, 'gridOptions.suppressColumnVirtualisation', false),
             suppressRowTransform: this.getConfigurationValue(vscode, 'gridOptions.suppressRowTransform', true),
             suppressRowVirtualisation: this.getConfigurationValue(vscode, 'gridOptions.suppressRowVirtualisation', false),
+        };
+        this.gridUserOptions = {
+            enableColumnQuickFilter: this.getConfigurationValue(vscode, 'gridUserOptions.enableColumnQuickFilter', false),
+            enableAutofitOnLoad: this.getConfigurationValue(vscode, 'gridUserOptions.enableAutofitOnLoad', true)
         };
     }
 

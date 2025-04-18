@@ -150,9 +150,11 @@ export function activate(context: vscode.ExtensionContext) {
                 }
             );
 
+            const userSettings = new UserSettings();
             const gridInfo : GridInfo = {
                 data : fileData,
-                gridOptions : new UserSettings().gridOptions
+                gridOptions : userSettings.gridOptions,
+                userOptions : userSettings.gridUserOptions
             };
 
             panel.webview.onDidReceiveMessage(async message => {

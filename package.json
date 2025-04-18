@@ -248,6 +248,16 @@
           "type": "boolean",
           "default": false,
           "description": "Disable virtual rows"
+        },
+        "vsplotter.gridUserOptions.enableColumnQuickFilter": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable quick filtering on grid columns."
+        },
+        "vsplotter.gridUserOptions.enableAutofitOnLoad": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable autofit for grid columns on load."
         }
       }
     }
