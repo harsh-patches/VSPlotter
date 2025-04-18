@@ -429,7 +429,26 @@ export class UserSettings {
         this.seriesColors = this.getConfigurationValue(vscode, 'seriesColors', DEFAULT_COLORS);
         this.fileExtensions = this.getConfigurationValue(vscode, 'fileExtensions', SUPPORTED_FILE_TYPES);
         this.enumerateStrings = this.getConfigurationValue(vscode, 'enumerateStrings', true);
-        this.gridOptions = this.getConfigurationValue(vscode, 'gridOptions', DEFAULT_GRID_OPTIONS);
+        this.gridOptions = {
+            defaultColDef: {
+                width: this.getConfigurationValue(vscode, 'gridOptions.defaultColDef.width', 100),
+                sortable: this.getConfigurationValue(vscode, 'gridOptions.defaultColDef.sortable', false),
+                resizable: this.getConfigurationValue(vscode, 'gridOptions.defaultColDef.resizable', false),
+                filter: this.getConfigurationValue(vscode, 'gridOptions.defaultColDef.filter', false),
+                editable: this.getConfigurationValue(vscode, 'gridOptions.defaultColDef.editable', false),
+            },
+            domLayout: this.getConfigurationValue(vscode, 'gridOptions.domLayout', 'normal'),
+            enableCellTextSelection: this.getConfigurationValue(vscode, 'gridOptions.enableCellTextSelection', false),
+            rowBuffer: this.getConfigurationValue(vscode, 'gridOptions.rowBuffer', 10),
+            pagination: this.getConfigurationValue(vscode, 'gridOptions.pagination', true),
+            paginationPageSize: this.getConfigurationValue(vscode, 'gridOptions.paginationPageSize', 100),
+            suppressAnimationFrame: this.getConfigurationValue(vscode, 'gridOptions.suppressAnimationFrame', true),
+            suppressColumnMoveAnimation: this.getConfigurationValue(vscode, 'gridOptions.suppressColumnMoveAnimation', true),
+            suppressCellFocus: this.getConfigurationValue(vscode, 'gridOptions.suppressCellFocus', true),
+            suppressColumnVirtualisation: this.getConfigurationValue(vscode, 'gridOptions.suppressColumnVirtualisation', false),
+            suppressRowTransform: this.getConfigurationValue(vscode, 'gridOptions.suppressRowTransform', true),
+            suppressRowVirtualisation: this.getConfigurationValue(vscode, 'gridOptions.suppressRowVirtualisation', false),
+        };
     }
 
     /**
