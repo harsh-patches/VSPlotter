@@ -6,6 +6,10 @@
   --sidebar-bg: #2b2b2b;
   --vscode-text: #d4d4d4;
   --vscode-border: #3e3e3e;
+  --dark-bg: #333;
+  --lighter-dark-bg: #444;
+  --lightest-dark-bg: #555;
+  --light-text: #fff;
 }
 
 html, body {
@@ -106,7 +110,7 @@ body {
     display: flex;
     gap: 10px;
     padding: 10px;
-    background: #333;
+    background: var(--dark-bg);
     color: white;
 
     /* Sticky header */
@@ -121,7 +125,7 @@ body {
     --ag-foreground-color: var(--vscode-text);
     --ag-border-color: var(--vscode-border);
     --ag-header-foreground-color: var(--vscode-text);
-    --ag-row-hover-color: #333;
+    --ag-row-hover-color: var(--dark-bg);
 }
 
 .selected-header {
@@ -138,7 +142,7 @@ body {
 .custom-context-menu {
 position: absolute;
 background-color: #2c2c2c;
-border: 1px solid #444;
+border: 1px solid var(--lighter-dark-bg);
 padding: 10px;
 box-shadow: 0 2px 5px rgba(0, 0, 0, 0.2);
 display: none;
@@ -150,15 +154,15 @@ border-radius: 8px; /* Rounded corners */
 width: 100%;
 padding: 8px;
 margin-bottom: 5px;
-border: 1px solid #555;
-background-color: #444;
-color: #fff;
+border: 1px solid var(--lightest-dark-bg);
+background-color: var(--lighter-dark-bg);
+color: var(--light-text);
 cursor: pointer;
 border-radius: 5px; /* Rounded button edges */
 }
 
 .custom-context-menu button:hover {
-background-color: #555;
+background-color: var(--lightest-dark-bg);
 }
 
 /* Custom vertical three-dots button styling */
@@ -177,7 +181,7 @@ align-items: center;
 display: block;
 width: 5px;
 height: 5px;
-background-color: #fff;
+background-color: var(--light-text);
 margin: 2px 0;
 }
 
@@ -199,9 +203,9 @@ color: #007bff;
 
 /* Dark theme input styling */
 .text-search {
-    background-color: #333; /* Dark background */
+    background-color: var(--dark-bg); /* Dark background */
     color: #ddd; /* Light text */
-    border: 1px solid #555; /* Subtle border */
+    border: 1px solid var(--lightest-dark-bg); /* Subtle border */
     padding: 8px;
     font-size: 14px;
     border-radius: 5px;
@@ -222,13 +226,14 @@ color: #007bff;
     width: 220px;
     background: var(--sidebar-bg);
     padding: 5px;
-    border-right: 1px solid #444;
+    border-right: 1px solid var(--lighter-dark-bg);
     display: flex;
     flex-direction: column;
     height: 100%;
     transition: width 0.3s ease-in-out;
     overflow: hidden;
     flex-shrink: 0; /* Sidebar should keep its width */
+    min-width: 150px; /* Set minimum width to 150px */
 }
 
 /* Sidebar Content Wrapper */
@@ -241,6 +246,7 @@ color: #007bff;
 /* Collapsed Sidebar */
 #sidebar.collapsed {
     width: 40px;
+    min-width: 40px; /* Keep min-width for collapsed state */
 }
 
 #sidebar.collapsed #sidebar-content {
@@ -259,10 +265,10 @@ color: #007bff;
 }
 
 .sidebar-title {
-    font-size: 16px;
+    font-size: 14px;
     margin-top: 10px;
     margin-bottom: 5px;
-    border-bottom: 1px solid #444;
+    border-bottom: 1px solid var(--lighter-dark-bg);
     padding-bottom: 5px;
 }
 
@@ -313,7 +319,7 @@ color: #007bff;
 
   #drop-area.dragover {
     border-color: #4caf50;
-    background-color: #333;
+    background-color: var(--dark-bg);
   }
 
   .collapsible {
@@ -334,7 +340,7 @@ color: #007bff;
     justify-content: space-between;
     align-items: center;
     user-select: none;
-    color: #ffffff;
+    color: var(--light-text)fff;
   }
 
   .collapsible-body {
@@ -358,9 +364,9 @@ color: #007bff;
   }
 
   button {
-    background-color: #444;
-    border: 1px solid #555;
-    color: #fff;
+    background-color: var(--lighter-dark-bg);
+    border: 1px solid var(--lightest-dark-bg);
+    color: var(--light-text);
     padding: 8px 12px;
     font-size: 12px;
     border-radius: 4px;
@@ -368,7 +374,7 @@ color: #007bff;
   }
 
   button:hover {
-    background-color: #555;
+    background-color: var(--lightest-dark-bg);
   }
  
   button:disabled {
@@ -392,9 +398,9 @@ color: #007bff;
 
 /* Dropdown container */
 #sidebar-content select {
-    background-color: #333;  /* Dark background */
-    color: #fff;  /* Light text */
-    border: 1px solid #555;  /* Subtle border */
+    background-color: var(--dark-bg);  /* Dark background */
+    color: var(--light-text);  /* Light text */
+    border: 1px solid var(--lightest-dark-bg);  /* Subtle border */
     border-radius: 4px;  /* Rounded corners */
     padding: 8px 10px;  /* Padding for better click area */
     width: 100%;  /* Full width inside the sidebar */
@@ -404,14 +410,14 @@ color: #007bff;
 
 /* Dropdown options */
 #sidebar-content select option {
-    background-color: #333;  /* Match the background */
-    color: #fff;  /* Light text */
+    background-color: var(--dark-bg);  /* Match the background */
+    color: var(--light-text);  /* Light text */
     padding: 10px;  /* Padding for option items */
 }
 
 /* Hover effect for options */
 #sidebar-content select option:hover {
-    background-color: #444;  /* Lighter dark shade on hover */
+    background-color: var(--lighter-dark-bg);  /* Lighter dark shade on hover */
 }
 
 /* Focus state */
