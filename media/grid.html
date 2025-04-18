@@ -13,42 +13,59 @@
         <div id="sidebar">
             <button id="collapse-btn" onclick="toggleSidebar()">☰</button>
             <div id="sidebar-content">
-                <div class="sidebar-title">Filter Rows / Columns</div>
-                <input type="text" id="row-search" placeholder="Filter rows..." oninput="filterGridRows(this.value)" class="text-search">
-                <input type="text" id="column-search" placeholder="Filter columns..." oninput="filterColumnList(this.value)" class="text-search">
-                <div class="sidebar-title">Plot Columns</div>
-                <select id="x-axis-select" onchange="handleXAxisChange(event)" tooltip="Select X-Axis">
-                    <!-- Options will be added dynamically -->
-                </select>
-                <button id="plot-button" class="button" disabled onclick="plotSelectedColumns()">Plot Selected Columns</button> <!-- Initially disabled -->
-                <div class="sidebar-title">Show / Hide Columns</div>
+                <div id="sticky-sidebar-content">
+                    <div class="sidebar-title">Filter</div>
+                    <input type="text" id="row-search" placeholder="Filter rows..." oninput="filterGridRows(this.value)" class="text-search">
+                    <input type="text" id="column-search" placeholder="Filter columns..." oninput="filterColumnList(this.value)" class="text-search">
+                    <div class="sidebar-title">Plot / Fit</div>
+                    <select id="x-axis-select" onchange="handleXAxisChange(event)" tooltip="Select X-Axis"></select>
+                    <div id="button-layout" class="horizontal-btn-layout">
+                        <button id="autofit-button" class="button" onclick="autofitVisibleColumns()">Autofit</button>
+                        <button id="plot-button" class="button" disabled onclick="plotSelectedColumns()">Plot Selected</button>
+                    </div>
+                    <div class="sidebar-title">Show / Hide</div>
+                </div>
                 <div id="column-controls"></div>
             </div>
         </div>
         <div id="grid-container" class="ag-theme-alpine-dark"></div>
     </div>
     <script>
+        let gridInstance = null;
+        let selectedColumns = new Set();
+        let enableColumnQuickFilter = false;
+        let enableAutofitOnLoad = true;
+        const HEADERS = Array.from({ length: 100 }, (_, i) => "col" + String(i));
         // Generate sample data
         const SAMPLE_DATA = {
-            headers : ['day', 'temperature', 'humidity', 'wind_speed'],
-            rowData : Array.from({ length: 1000 }, (_, i) => ({
-                day: i + 1,
-                temperature: (Math.random() * 15 + 10).toFixed(2), // 10-25°C
-                humidity: (Math.random() * 50 + 30).toFixed(2), // 30-80%
-                wind_speed: (Math.random() * 15 + 5).toFixed(2) // 5-20 knots
-            }))
+            headers: HEADERS,
+            rowData: Array.from({ length: HEADERS.length }, () => {
+                const row = {};
+                for (let i = 0; i < HEADERS.length; i++) {
+                    row[HEADERS[i]] = Math.random(); // or any other random value
+                }
+                return row;
+            })
         };
-
         const DEFAULT_USER_GRID_OPTIONS = {
             defaultColDef: {
-                flex: 1,
-                minWidth: 75,
-                resizable : true,
-                sortable : false,
-                filter : true
+                width: 100,
+                sortable: false,
+                resizable: false,
+                filter: false,
+                editable: false,
             },
+            domLayout: 'normal',
+            enableCellTextSelection: false,
+            rowBuffer: 10,
             pagination: true,
             paginationPageSize: 100,
+            suppressAnimationFrame: true,
+            suppressColumnMoveAnimation: true,
+            suppressCellFocus: true,
+            suppressColumnVirtualisation: false,
+            suppressRowTransform: true,
+            suppressRowVirtualisation: false
         };            
 
 
@@ -68,7 +85,7 @@
             }));
 
 
-            gridInstance.applyColumnState({ state: columnStates, applyOrder: true });
+            gridInstance.applyColumnState({ state: columnStates, applyOrder: false });
         }
 
         // Create Checkboxes for Sidebar
@@ -89,13 +106,24 @@
                 document.querySelectorAll("#column-controls input[type='checkbox']").forEach(cb => {
                     if (cb !== masterCheckbox) {
                         cb.checked = allChecked;
-                        cb.dispatchEvent(new Event("change")); // Trigger toggle logic
                     }
                 });
+                
+                // Apply new column visibility state
+                if (gridInstance) {
+                    const columnStates = gridInstance.getColumnDefs().map(col => ({
+                        ...col,
+                        hide: !allChecked
+                    }));
+                    gridInstance.applyColumnState({ state: columnStates, applyOrder: false });
+                }
+
                 // Apply column filter if applicable
-                const columnFilter = document.getElementById("column-search").value;
-                if (typeof columnFilter === 'string' && columnFilter.length > 0) {
-                    filterGridColumns(columnFilter);
+                if (allChecked) {
+                    const columnFilter = document.getElementById("column-search").value;
+                    if (typeof columnFilter === 'string' && columnFilter.length > 0) {
+                        filterGridColumns(columnFilter);
+                    }
                 }
             };
 
@@ -152,8 +180,6 @@
          * @param {Object} parsedData - The parsed CSV content with headers and rows.
          * @param {string} containerId - The ID of the HTML element to render the grid.
          */
-        let gridInstance = null;
-        let selectedColumns = new Set();
         function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, containerId = 'grid-container') {
             const gridContainer = document.getElementById(containerId);
             if (!gridContainer) {
@@ -180,7 +206,11 @@
                 columnDefs,
                 rowData,
                 ...userOptions,
-                domLayout: 'autoHeight',
+                onGridReady: (params) => {
+                    if (enableAutofitOnLoad) {
+                        autofitVisibleColumns(params.api);
+                    }
+                },
                 onColumnHeaderClicked: toggleColumnSelection
             };
             
@@ -222,7 +252,9 @@
                       !col.headerName.toLowerCase().includes(filterText.toLowerCase())
             }));
 
-            gridInstance.applyColumnState({ state: columnStates, applyOrder: true });
+            if (enableColumnQuickFilter) {
+                gridInstance.applyColumnState({ state: columnStates, applyOrder: false });
+            }
         }
 
         function filterColumnList(searchText) {
@@ -235,6 +267,14 @@
                 }
             });
             filterGridColumns(searchText);
+        }
+
+        // Autofit visible columns
+        function autofitVisibleColumns(api = gridInstance) {
+            if (api) {
+                const allVisibleCols = api.getAllDisplayedColumns();
+                api.autoSizeColumns(allVisibleCols.map(col => col.getColId()));
+            }
         }
 
         // Toggle Sidebar Collapse
@@ -292,27 +332,24 @@
             } else {
                 selectedColumns.add(colId);
             }
+
+            if (gridInstance) {
+                gridInstance.ensureColumnVisible(colId);
+            }
             
-            // Update header styling
-            document.querySelectorAll(".ag-header-cell").forEach(cell => {
-                if (selectedColumns.has(cell.getAttribute("col-id"))) {
-                    cell.classList.add("selected-header");
-                } else {
-                    cell.classList.remove("selected-header");
-                }
+            // Cache header cells once (could also cache permanently if headers don't change)
+            const headerCells = document.querySelectorAll(".ag-header-cell");
+
+            headerCells.forEach(cell => {
+                const colId = cell.getAttribute("col-id");
+                const isSelected = selectedColumns.has(colId);
+                cell.classList.toggle("selected-header", isSelected);
             });
-            
-            // Highlight the label in the sidebar
+
+            // Optimize label highlight
             const checkbox = document.querySelector(`#column-controls input[data-column="${colId}"]`);
-            if (checkbox) {
-                const label = checkbox.nextElementSibling;
-                if (label && label.tagName === "LABEL") {
-                    if (selectedColumns.has(colId)) {
-                        label.classList.add("selected-label");
-                    } else {
-                        label.classList.remove("selected-label");
-                    }
-                }
+            if (checkbox?.nextElementSibling?.tagName === "LABEL") {
+                checkbox.nextElementSibling.classList.toggle("selected-label", selectedColumns.has(colId));
             }
 
             // Enable or disable the plot button based on column selection

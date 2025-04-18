@@ -351,28 +351,48 @@ export const plotTreeDataProvider = new PlotTreeDataProvider();
 
 // Define the type for DefaultColumnDef
 export interface DefaultColumnDef {
-    minWidth: number;    // Min width for grid columns
-    sortable: boolean;   // Enable sorting for grid columns
-    resizable: boolean;  // Enable resizing of grid columns
-    filter: boolean;     // Enable filtering of grid columns
+    width: number;        // Width of grid columns
+    sortable: boolean;    // Enable sorting for grid columns
+    resizable: boolean;   // Enable resizing of grid columns
+    filter: boolean;      // Enable filtering for grid columns
+    editable: boolean;    // Enable editing for grid columns
 }
 
 // Define the type for GridOptions
 export interface GridOptions {
-    pagination: boolean;          // Enable pagination for the grid
-    paginationPageSize: number;  // Number of rows per page in the grid
     defaultColDef: DefaultColumnDef; // Default column definitions
+    domLayout: 'normal' | 'autoHeight' | 'print'; // Layout mode
+    enableCellTextSelection: boolean; // Enable text selection in cells
+    rowBuffer: number;                // Number of rows rendered outside of viewport
+    pagination: boolean;              // Enable pagination for the grid
+    paginationPageSize: number;      // Number of rows per page in the grid
+    suppressAnimationFrame: boolean; // Disable animation frame batching
+    suppressColumnMoveAnimation: boolean; // Disable column move animation
+    suppressCellFocus: boolean;      // Prevent focus outline on cells
+    suppressColumnVirtualisation: boolean; // Disable virtual columns
+    suppressRowTransform: boolean;   // Avoid transform-based row movement
+    suppressRowVirtualisation: boolean; // Disable virtual rows
 }
 
 export const DEFAULT_GRID_OPTIONS : GridOptions = {
-    pagination : true,
-    paginationPageSize : 100,
     defaultColDef : {
-        minWidth : 75,
-        sortable : false,
-        resizable : true,
-        filter : true
-    }
+        width: 100,
+        sortable: false,
+        resizable: false,
+        filter: false,
+        editable: false,
+    },
+    domLayout: 'normal',
+    enableCellTextSelection: false,
+    rowBuffer: 10,
+    pagination: true,
+    paginationPageSize: 100,
+    suppressAnimationFrame: true,
+    suppressColumnMoveAnimation: true,
+    suppressCellFocus: true,
+    suppressColumnVirtualisation: false,
+    suppressRowTransform: true,
+    suppressRowVirtualisation: false
 };
 
 /**

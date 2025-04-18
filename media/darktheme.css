@@ -1,8 +1,22 @@
 /* Dark Theme for uPlot */
 
+:root {
+  --vscode-bg: #1e1e1e;
+  --uplot-bg: #252526;
+  --sidebar-bg: #2b2b2b;
+  --vscode-text: #d4d4d4;
+  --vscode-border: #3e3e3e;
+}
+
+html, body {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+}
+  
 body {
-    background-color: #1e1e1e;
-    color: #d4d4d4;
+    background-color: var(--vscode-bg);
+    color: var(--vscode-text);
     font-family: Arial, sans-serif;
     margin: 0;
     padding: 0;
@@ -24,42 +38,42 @@ body {
 }
 
 .uplot {
-    background-color: #1e1e1e;
-    color: #d4d4d4;
+    background-color: var(--vscode-bg);
+    color: var(--vscode-text);
 }
 
 .uplot .uplot-title {
-    color: #d4d4d4;
+    color: var(--vscode-text);
     font-size: 14px;
 }
 
 .uplot .uplot-legend {
-    background-color: #252526;
-    color: #d4d4d4;
-    border: 1px solid #3e3e3e;
+    background-color: var(--uplot-bg);
+    color: var(--vscode-text);
+    border: 1px solid var(--vscode-border);
 }
 
 .uplot .uplot-legend th,
 .uplot .uplot-legend td {
-    color: #d4d4d4;
+    color: var(--vscode-text);
 }
 
 .uplot .uplot-legend .series {
-    color: #d4d4d4;
+    color: var(--vscode-text);
 }
 
 .uplot .uplot-axis-label {
-    color: #d4d4d4;
+    color: var(--vscode-text);
     font-size: 12px;
 }
 
 .uplot .uplot-axis-line,
 .uplot .uplot-grid-line {
-    stroke: #3e3e3e;
+    stroke: var(--vscode-border);
 }
 
 .uplot .uplot-axis-tick {
-    stroke: #d4d4d4;
+    stroke: var(--vscode-text);
 }
 
 .uplot .uplot-line {
@@ -67,8 +81,25 @@ body {
 }
 
 .uplot .uplot-point {
-    fill: #d4d4d4;
-    stroke: #d4d4d4;
+    fill: var(--vscode-text);
+    stroke: var(--vscode-text);
+}
+
+#grid-container {
+    width: 80%;
+    height: 100%;
+    background-color: var(--uplot-bg);
+    border: 1px solid var(--vscode-border);
+    flex-grow: 1;
+    min-width: 0;
+    flex-direction: column;
+
+    /* Add scroll container behavior */
+    overflow-y: auto;
+    position: relative; /* for sticky child positioning */
+
+    overflow: auto;
+    display: flex;
 }
 
 .grid-header {
@@ -77,23 +108,19 @@ body {
     padding: 10px;
     background: #333;
     color: white;
-}
 
-#grid-container {
-    width: 80%;
-    background-color: #252526;
-    border: 1px solid #3e3e3e;
-    flex-grow: 1;
-    min-width: 0;
-    flex-direction: column;
+    /* Sticky header */
+    position: sticky;
+    top: 0;
+    z-index: 10;
 }
 
 .ag-theme-alpine-dark {
-    --ag-background-color: #252526;
-    --ag-header-background-color: #3e3e3e;
-    --ag-foreground-color: #d4d4d4;
-    --ag-border-color: #3e3e3e;
-    --ag-header-foreground-color: #d4d4d4;
+    --ag-background-color: var(--uplot-bg);
+    --ag-header-background-color: var(--vscode-border);
+    --ag-foreground-color: var(--vscode-text);
+    --ag-border-color: var(--vscode-border);
+    --ag-header-foreground-color: var(--vscode-text);
     --ag-row-hover-color: #333;
 }
 
@@ -193,14 +220,15 @@ color: #007bff;
 /* Sidebar Styling */
 #sidebar {
     width: 220px;
-    background: #2b2b2b;
+    background: var(--sidebar-bg);
     padding: 5px;
     border-right: 1px solid #444;
     display: flex;
     flex-direction: column;
-    height: 300vh;
+    height: 100%;
     transition: width 0.3s ease-in-out;
     overflow: hidden;
+    flex-shrink: 0; /* Sidebar should keep its width */
 }
 
 /* Sidebar Content Wrapper */
@@ -227,14 +255,13 @@ color: #007bff;
     color: white;
     cursor: pointer;
     font-size: 18px;
-    margin-bottom: 10px;
     text-align: center;
 }
 
 .sidebar-title {
     font-size: 16px;
     margin-top: 10px;
-    margin-bottom: 10px;
+    margin-bottom: 5px;
     border-bottom: 1px solid #444;
     padding-bottom: 5px;
 }
@@ -255,6 +282,17 @@ color: #007bff;
     justify-content: center;
     margin: 10px;
     width: 100%;
+}
+
+.horizontal-btn-layout {
+    display: flex;
+    align-items: stretch;
+    justify-content: center;
+    margin: 2px;
+    width: 80%;
+    margin-left: 8px;
+    padding-left: 8px;
+    gap: 4px;
 }
 
 #main-content {  /* Assuming the grid is inside a main content div */
@@ -280,7 +318,7 @@ color: #007bff;
 
   .collapsible {
     width: 100%;
-    border: 1px solid #3e3e3e;
+    border: 1px solid var(--vscode-border);
     border-radius: 6px;
     margin: 1rem 0;
     overflow: hidden;
@@ -302,8 +340,9 @@ color: #007bff;
   .collapsible-body {
     display: none;
     padding: 8px;
-    background-color: #1e1e1e;
-    color: #d4d4d4;
+    background-color: var(--vscode-bg);
+    color: var(--vscode-text);
+    transition: max-height 0.3s ease, padding 0.3s ease;
   }
 
   .collapsible-body.active {
@@ -337,8 +376,11 @@ color: #007bff;
   }
 
   #top-layout {
+    /* align-items: stretch; Ensures children match height */
     display: flex;
-    align-items: stretch; /* Ensures children match height */
+    flex-direction: row;
+    height: 100vh; /* Fill entire viewport */
+    overflow: hidden; /* Prevent overflow issues */
   }
 
   .column-toggle {
@@ -354,10 +396,10 @@ color: #007bff;
     color: #fff;  /* Light text */
     border: 1px solid #555;  /* Subtle border */
     border-radius: 4px;  /* Rounded corners */
-    padding: 8px 12px;  /* Padding for better click area */
+    padding: 8px 10px;  /* Padding for better click area */
     width: 100%;  /* Full width inside the sidebar */
     font-size: 14px;  /* Font size */
-    margin-bottom: 15px;  /* Spacing below the dropdown */
+    margin-bottom: 10px;  /* Spacing below the dropdown */
 }
 
 /* Dropdown options */
@@ -377,4 +419,28 @@ color: #007bff;
     outline: none;  /* Remove default outline */
     border-color: #66aaff;  /* Light blue border when focused */
     box-shadow: 0 0 5px rgba(102, 170, 255, 0.5);  /* Soft glow effect */
+}
+
+#sticky-sidebar-content {
+    position: sticky;
+    top: 0;
+    background: var(--sidebar-bg); /* Match sidebar background */
+    z-index: 1;
+    padding-bottom: 10px;
+    flex-shrink: 0; /* Keeps sticky content fixed height */
+}
+
+#column-controls {
+    flex-grow: 1;
+    overflow-y: auto;
+    padding-bottom: 2px;
+}
+
+@media (max-width: 768px) {
+    #sidebar {
+      width: 100px;
+    }
+    #grid-container {
+      width: calc(100% - 100px);
+    }
 }
