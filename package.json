@@ -168,46 +168,96 @@
           ],
           "description": "Default colors for plot series represented by line color name and fill RGBA value."
         },
-        "vsplotter.gridOptions": {
-          "type": "object",
-          "title": "Grid Options",
-          "properties": {
-            "pagination": {
-              "type": "boolean",
-              "default": true,
-              "description": "Enable pagination for the grid."
-            },
-            "paginationPageSize": {
-              "type": "number",
-              "default": 100,
-              "description": "Number of rows per page in the grid."
-            },
-            "defaultColDef": {
-              "type": "object",
-              "properties": {
-                "minWidth": {
-                  "type": "number",
-                  "default": 75,
-                  "description": "Min width for grid columns."
-                },
-                "sortable": {
-                  "type": "boolean",
-                  "default": false,
-                  "description": "Enable sorting for grid columns."
-                },
-                "resizable": {
-                  "type": "boolean",
-                  "default": true,
-                  "description": "Enable resizing of grid columns."
-                },
-                "filter": {
-                  "type": "boolean",
-                  "default": true,
-                  "description": "Enable filtering of grid columns."
-                }
-              }
-            }
-          }
+        "vsplotter.gridOptions.defaultColDef.editable": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable editing for grid columns"
+        },
+        "vsplotter.gridOptions.defaultColDef.filter": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable filtering for grid columns"
+        },
+        "vsplotter.gridOptions.defaultColDef.resizable": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable resizing of grid columns"
+        },
+        "vsplotter.gridOptions.defaultColDef.sortable": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable sorting for grid columns"
+        },
+        "vsplotter.gridOptions.defaultColDef.width": {
+          "type": "number",
+          "default": 100,
+          "description": "Width of grid columns"
+        },
+        "vsplotter.gridOptions.domLayout": {
+          "type": "string",
+          "enum": ["normal", "autoHeight", "print"],
+          "default": "normal",
+          "description": "Layout mode"
+        },
+        "vsplotter.gridOptions.enableCellTextSelection": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable text selection in cells"
+        },
+        "vsplotter.gridOptions.pagination": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable pagination for the grid"
+        },
+        "vsplotter.gridOptions.paginationPageSize": {
+          "type": "number",
+          "default": 100,
+          "description": "Number of rows per page in the grid"
+        },
+        "vsplotter.gridOptions.rowBuffer": {
+          "type": "number",
+          "default": 10,
+          "description": "Number of rows rendered outside of viewport"
+        },
+        "vsplotter.gridOptions.suppressAnimationFrame": {
+          "type": "boolean",
+          "default": true,
+          "description": "Disable animation frame batching"
+        },
+        "vsplotter.gridOptions.suppressCellFocus": {
+          "type": "boolean",
+          "default": true,
+          "description": "Prevent focus outline on cells"
+        },
+        "vsplotter.gridOptions.suppressColumnMoveAnimation": {
+          "type": "boolean",
+          "default": true,
+          "description": "Disable column move animation"
+        },
+        "vsplotter.gridOptions.suppressColumnVirtualisation": {
+          "type": "boolean",
+          "default": false,
+          "description": "Disable virtual columns"
+        },
+        "vsplotter.gridOptions.suppressRowTransform": {
+          "type": "boolean",
+          "default": true,
+          "description": "Avoid transform-based row movement"
+        },
+        "vsplotter.gridOptions.suppressRowVirtualisation": {
+          "type": "boolean",
+          "default": false,
+          "description": "Disable virtual rows"
+        },
+        "vsplotter.gridUserOptions.enableColumnQuickFilter": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable quick filtering on grid columns."
+        },
+        "vsplotter.gridUserOptions.enableAutofitOnLoad": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable autofit for grid columns on load."
         }
       }
     }

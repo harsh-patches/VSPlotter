@@ -4,6 +4,11 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.6.1] - 2025-04-18
+
+### Added
+- Significantly improved grid performance and configuration options.
+
 ## [0.6.0] - 2025-04-09
 
 ### Added
