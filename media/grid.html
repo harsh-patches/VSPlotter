@@ -9,15 +9,22 @@
 <body>
     <script src="./lib/ag-grid-community.min.js"></script>
     <script src="./lib/uPlot.iife.min.js"></script>
+    <script src="./plot-standalone.js"></script>
     <div id="top-layout" class="horizontal-layout">
         <div id="sidebar">
             <button id="collapse-btn" onclick="toggleSidebar()">☰</button>
             <div id="sidebar-content">
                 <div id="sticky-sidebar-content">
-                    <div class="sidebar-title">Filter</div>
+                    <div id="browse" class="hidden">
+                        <div class="sidebar-title">Select File</div>
+                        <div id="drop-area">Drop CSV file here</div>
+                        <input type="file" id="fileInput">
+                    </div>
+                    <div class="sidebar-title">Filter Rows / Cols</div>
                     <input type="text" id="row-search" placeholder="Filter rows..." oninput="filterGridRows(this.value)" class="text-search">
                     <input type="text" id="column-search" placeholder="Filter columns..." oninput="filterColumnList(this.value)" class="text-search">
-                    <div class="sidebar-title">Plot / Fit</div>
+                    <div class="sidebar-title">Plot Columns</div>
+                    <label for="x-axis-select" class="label-small">Select X-Axis:</i></label>
                     <select id="x-axis-select" onchange="handleXAxisChange(event)" tooltip="Select X-Axis"></select>
                     <div id="button-layout" class="horizontal-btn-layout">
                         <button id="autofit-button" class="button" onclick="autofitVisibleColumns()">Autofit</button>
@@ -35,11 +42,11 @@
         let selectedColumns = new Set();
         let enableColumnQuickFilter = false;
         let enableAutofitOnLoad = true;
-        const HEADERS = Array.from({ length: 100 }, (_, i) => "col" + String(i));
+        const HEADERS = Array.from({ length: 10 }, (_, i) => "Column " + String(i+1));
         // Generate sample data
         const SAMPLE_DATA = {
             headers: HEADERS,
-            rowData: Array.from({ length: HEADERS.length }, () => {
+            rowData: Array.from({ length: HEADERS.length * 10 }, () => {
                 const row = {};
                 for (let i = 0; i < HEADERS.length; i++) {
                     row[HEADERS[i]] = Math.random(); // or any other random value
@@ -369,6 +376,12 @@
                         enableColumnQuickFilter = message.data.userOptions.enableColumnQuickFilter;
                         createGrid(message.data.data, message.data.gridOptions);
                         break;
+                    case 'updateData':
+                        document.getElementById('data').innerText = message.data;
+                        break;
+                    case 'createPlot':
+                        createPlot(message.data.data, message.data.settings);
+                        break;
                 }
             } else {
                 console.error("Unable to handle VSCode messages in local environment");
@@ -387,7 +400,7 @@
                 } });
             }
             else {
-                console.log("Plotting not supported in browser");
+                openPlotInNewTab(xAxisColumn, selectedColumns);
             }
         }
 
@@ -413,7 +426,7 @@
             vscode.postMessage({ command: 'initComplete' });
         }
         else {
-            createGrid(SAMPLE_DATA);
+            setupLocalDocument();
         }
     </script>
 </body>

@@ -172,11 +172,11 @@ suite('VSPlotter Test Suite', () => {
 	test('parseCSV', async () => {
 		const result = await vsplotter.parseCSV(testCsvPath);
 		assert.deepStrictEqual(result, {
-			headers: ['Time', 'Temperature', 'Pressure'],
+			headers: [ vsplotter.ROW_NUM_NAME, 'Time', 'Temperature', 'Pressure'],
 			rowData: [
-				{ Time: '1', Temperature: '20', Pressure: '1000' },
-				{ Time: '2', Temperature: '22', Pressure: '1005' },
-				{ Time: '3', Temperature: '21', Pressure: '1010' }
+				{ "<Row>": '1', Time: '1', Temperature: '20', Pressure: '1000' },
+				{ "<Row>": '2', Time: '2', Temperature: '22', Pressure: '1005' },
+				{ "<Row>": '3', Time: '3', Temperature: '21', Pressure: '1010' }
 			]
 		});
 	});
@@ -187,10 +187,10 @@ suite('VSPlotter Test Suite', () => {
 	test('parseCSV with quoted values', async () => {
 		const result = await vsplotter.parseCSV(testQuotedCsvPath);
 		assert.deepStrictEqual(result, {
-			headers: ['Name', 'Description', 'Value'],
+			headers: [ vsplotter.ROW_NUM_NAME, 'Name', 'Description', 'Value'],
 			rowData: [
-				{ Name: 'Smith, John', Description: 'Lead Developer', Value: '100000' },
-				{ Name: 'Doe, Jane', Description: 'Senior QA Engineer', Value: '90000' }
+				{ "<Row>": '1', Name: 'Smith, John', Description: 'Lead Developer', Value: '100000' },
+				{ "<Row>": '2', Name: 'Doe, Jane', Description: 'Senior QA Engineer', Value: '90000' }
 			]
 		});
 	});
@@ -201,11 +201,11 @@ suite('VSPlotter Test Suite', () => {
 	test('parseCSV with empty cells', async () => {
 		const result = await vsplotter.parseCSV(testEmptyCellsCsvPath);
 		assert.deepStrictEqual(result, {
-			headers: ['Product', 'Quantity', 'Price'],
+			headers: [ vsplotter.ROW_NUM_NAME, 'Product', 'Quantity', 'Price'],
 			rowData: [
-				{ Product: 'Apple', Quantity: '10', Price: '1.5' },
-				{ Product: 'Banana', Quantity: '', Price: '2.0' },
-				{ Product: 'Orange', Quantity: '5', Price: '' }
+				{ "<Row>": '1', Product: 'Apple', Quantity: '10', Price: '1.5' },
+				{ "<Row>": '2', Product: 'Banana', Quantity: '', Price: '2.0' },
+				{ "<Row>": '3', Product: 'Orange', Quantity: '5', Price: '' }
 			]
 		});
 	});
@@ -216,10 +216,10 @@ suite('VSPlotter Test Suite', () => {
 	test('parseCSV with line breaks in cells', async () => {
 		const result = await vsplotter.parseCSV(testLineBreaksCsvPath);
 		assert.deepStrictEqual(result, {
-			headers: ['ID', 'Name', 'Address'],
+			headers: [vsplotter.ROW_NUM_NAME, 'ID', 'Name', 'Address'],
 			rowData: [
-				{ ID: '1', Name: 'John Doe', Address: '123 Main St\nApt 4B\nNew York, NY' },
-				{ ID: '2', Name: 'Jane Smith', Address: '456 Elm St\nSuite 7\nLos Angeles, CA' }
+				{ "<Row>": '1', ID: '1', Name: 'John Doe', Address: '123 Main St\nApt 4B\nNew York, NY' },
+				{ "<Row>": '2', ID: '2', Name: 'Jane Smith', Address: '456 Elm St\nSuite 7\nLos Angeles, CA' }
 			]
 		});
 	});
@@ -614,10 +614,10 @@ suite('VSPlotter Test Suite', () => {
         const csvContent = 'x,y1,y2\n1,2,3\n4,5,6';
         const result = vsplotter.parseCSVContent(csvContent);
 
-        assert.deepStrictEqual(result.headers, ['x', 'y1', 'y2']);
+        assert.deepStrictEqual(result.headers, [ vsplotter.ROW_NUM_NAME, 'x', 'y1', 'y2']);
         assert.deepStrictEqual(result.rowData, [
-			{'x' : '1', 'y1' : '2', 'y2': '3'},
-			{'x' : '4', 'y1' : '5', 'y2': '6'}
+			{"<Row>": '1', 'x' : '1', 'y1' : '2', 'y2': '3'},
+			{"<Row>": '2', 'x' : '4', 'y1' : '5', 'y2': '6'}
 		]);
     });
 

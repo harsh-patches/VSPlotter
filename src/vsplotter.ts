@@ -3,6 +3,9 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import uPlot from '../media/lib/uPlot';
 
+// Helper function to check if X axis is the built-in row number column
+export const ROW_NUM_NAME = "<Row>";
+
 // Intermediate data format (strings parsed to floats)
 export type PlotPoint = (number | null | undefined);
 export type PlotSeries = PlotPoint[] | uPlot.TypedArray;
@@ -70,7 +73,11 @@ export class PlotSettings {
         this.x = x;
         this.y = Array.isArray(y) ? y : [y];
         this.opts = opts;
-        this.title = opts?.title || `${this.y.join(', ')} vs ${this.x}`;
+        if (this.x === ROW_NUM_NAME) {
+            this.title = opts?.title || `${this.y.join(', ')}`;
+        } else {
+            this.title = opts?.title || `${this.y.join(', ')} vs ${this.x}`;
+        }
         this.tooltip = new vscode.MarkdownString(`**X-Axis:** ${this.x}  
                                                   **Y-Axis:** ${this.y.join(', ')}`);
         this.json = JSON.stringify(this);
@@ -633,6 +640,14 @@ export function parseCSVContent(content: string): PlotFileData {
                 insideQuotes = !insideQuotes;
             }
         } else if (char === ',' && !insideQuotes) {
+            // Handle automatic row number row
+            if (currentRow.length === 0) {
+                if (result.headers.length === 0) {
+                    currentRow.push(ROW_NUM_NAME);
+                } else {
+                    currentRow.push(String(result.rowData.length+1));
+                }
+            }
             currentRow.push(currentValue);
             currentValue = '';
         } else if (char === '\n' && !insideQuotes) {
