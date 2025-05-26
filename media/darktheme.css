@@ -233,7 +233,6 @@ color: #007bff;
     transition: width 0.3s ease-in-out;
     overflow: hidden;
     flex-shrink: 0; /* Sidebar should keep its width */
-    min-width: 150px; /* Set minimum width to 150px */
 }
 
 /* Sidebar Content Wrapper */
@@ -246,7 +245,7 @@ color: #007bff;
 /* Collapsed Sidebar */
 #sidebar.collapsed {
     width: 40px;
-    min-width: 40px; /* Keep min-width for collapsed state */
+    min-width: 40px;
 }
 
 #sidebar.collapsed #sidebar-content {
@@ -264,8 +263,15 @@ color: #007bff;
     text-align: center;
 }
 
+.label-small {
+    font-size: 12px;
+    font-style: italic;
+    font-weight: lighter;
+}
+
 .sidebar-title {
-    font-size: 14px;
+    font-size: 16px;
+    font-weight: bold;
     margin-top: 10px;
     margin-bottom: 5px;
     border-bottom: 1px solid var(--lighter-dark-bg);
@@ -310,9 +316,9 @@ color: #007bff;
 #drop-area {
     border: 2px dashed #666;
     border-radius: 10px;
-    padding: 40px;
+    padding: 20px;
     text-align: center;
-    margin: 20px;
+    margin: 10px;
     background-color: #2c2c2c;
     color: #ccc;
   }

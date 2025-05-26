@@ -28,6 +28,8 @@ const DEFAULT_COLORS = [
     ['Violet', 'rgba(238, 130, 238, 0.2)']
 ];
 
+const ROW_NUM_NAME = '<Row>';
+
 function isVsCodeEnvironment() {
     return typeof acquireVsCodeApi === 'function';
 }
@@ -140,6 +142,14 @@ function parseCSVContent(content) {
                 insideQuotes = !insideQuotes;
             }
         } else if (char === ',' && !insideQuotes) {
+            // Handle automatic row number row
+            if (currentRow.length === 0) {
+                if (headers.length === 0) {
+                    currentRow.push(ROW_NUM_NAME);
+                } else {
+                    currentRow.push(rows.length+1);
+                }
+            }
             currentRow.push(currentValue);
             currentValue = '';
         } else if (char === '\n' && !insideQuotes) {
@@ -174,19 +184,21 @@ function parseCSVContent(content) {
 }
 
 function readAndParseCSV(filename) {
+    if (selectedColumns) {
+        selectedColumns.clear();
+    }
     readFileContent(filename, content => {
         const fileData = parseCSVContent(content);
-        createAGGrid(fileData);
         createDefaultPlot(fileData);
+        createGrid(fileData);
     });
 }
 
 // Helper function to create a uPlot object
 function createPlot(fileData, settings) {
-    const opts = settings.opts || defaultPlotOptions(settings.y.join(', '), settings.x, settings.y);
+    const title = (settings.x === ROW_NUM_NAME) ? settings.y.join(', ') : `${settings.y.join(', ')} vs ${settings.x}`;
+    const opts = settings.opts || defaultPlotOptions(title, settings.x, settings.y);
     const data = createPlotData(fileData, settings);
-
-    console.log(opts, settings, data);
     const chart = new uPlot(opts, data, document.getElementById(opts.id));
 
     // Log if data is valid
@@ -198,11 +210,11 @@ function createPlot(fileData, settings) {
     }
     createPlot.currentChart = {
         chart: chart,
-        data: fileData
+        data: data,
+        fileData: fileData,
+        opts: opts,
+        title: opts.title
     };
-
-    // Update global data and UI
-    initUI(fileData.headers, settings.x, settings.y[0]);
 
     return chart;
 }
@@ -215,38 +227,6 @@ function createDefaultPlot(fileData) {
 // ============================================
 //              PRIVATE FUNCTIONS
 // ============================================
-
-// Function to populate the dropdown
-function populateDropdown(dropdown, options) {
-    dropdown.innerHTML = '';
-    options.forEach(optionText => {
-        // Create a new <option> element
-        const optionElement = document.createElement('option');
-        optionElement.value = optionText; // Set the value attribute
-        optionElement.textContent = optionText; // Set the display text
-
-        // Append the <option> element to the <select> element
-        dropdown.appendChild(optionElement);
-    });
-}
-
-// Initialize display
-function initUI(column_names, x, y) {
-    const xselect = document.getElementById('xselect');
-    const yselect = document.getElementById('yselect');
-
-    if (xselect) {
-        populateDropdown(xselect, column_names);
-        xselect.selectedIndex = column_names.indexOf(x);
-    }
-    if (yselect) {
-        populateDropdown(yselect, column_names);
-        yselect.selectedIndex = column_names.indexOf(y);
-    }
-
-    // Show the plot options
-    showElement('chartOptions');
-}
 
 function validateData(data) {
     if (!Array.isArray(data) || data.length === 0) {
@@ -271,110 +251,76 @@ function validateData(data) {
       }
     }
     
-    console.log("Data is valid.");
     return true;
 }
-  
 
-// Define the function you want to call on form submission
-function updateChart(event) {
-    // Prevent the form from submitting normally
-    event.preventDefault();
 
-    console.log("Updating Chart Options...");
+function openPlotInNewTab(xAxisColumn, columns) {
 
-    // Get the form data
-    const formData = new FormData(event.target);
-    const data = {};
-    formData.forEach((value, key) => {
-        data[key] = value;
+    // Create the new chart
+    createPlot(createPlot.currentChart.fileData, { x: xAxisColumn, y: [...columns]});
+
+    const title = createPlot.currentChart.title;
+    const data = JSON.stringify(createPlot.currentChart.data);
+    const opts = JSON.stringify(createPlot.currentChart.opts);
+    const newWindow = window.open();
+    if (newWindow) {
+        newWindow.document.write(`
+            <!DOCTYPE html>
+            <html>
+            <head><title>${title}</title></head>
+            <link rel="stylesheet" href="./lib/uPlot.min.css">
+            <link rel="stylesheet" href="./darktheme.css">
+            <script src="./lib/uPlot.iife.min.js"></script>
+            <script src="./plot-standalone.js"></script>
+            <body><div id="chart"></div></body>
+            <script>
+            const chart = new uPlot(${opts}, ${data}, document.getElementById('chart'));
+            </script>
+            </html>
+        `);
+        newWindow.document.close();
+    }
+}
+
+function setupLocalDocument() {
+
+    console.log("Running in a web environment (VSCode API not detected)");
+
+    // Show the file browser
+    showElement('browse');
+
+    // Read the file from a file input
+    document.getElementById('fileInput').addEventListener('change', function(event) {
+        readAndParseCSV(event.target.files[0]);
     });
 
-    createPlot(createPlot.currentChart.data, { x: data['xselect'], y: [data['yselect']]});
-}
+    createDefaultPlot(SAMPLE_DATA);
+    createGrid(SAMPLE_DATA);
 
-function plotColumns(columns) {
-    const xselect = document.getElementById('xselect');
-    createPlot(createPlot.currentChart.data, { x: xselect.value, y: [...columns]});
-}
+    // Prevent browser default behavior globally
+    window.addEventListener("dragover", (e) => e.preventDefault());
+    window.addEventListener("drop", (e) => e.preventDefault());
 
-// Function to handle incoming messages from VSCode extension
-function handleVSCodeMessage(message) {
+    const dropArea = document.getElementById('drop-area');
+    dropArea.addEventListener('dragover', e => {
+        e.preventDefault();
+        dropArea.classList.add('dragover');
+    });
 
-    if (isVsCodeEnvironment()) {
-        switch (message.command) {
-            case 'updateData':
-                document.getElementById('data').innerText = message.data;
-                break;
-            case 'createPlot':
-                console.log('Received response:', message.data);
-                createPlot(message.data.data, message.data.settings);
-                break;
+    dropArea.addEventListener('dragleave', () => {
+        dropArea.classList.remove('dragover');
+    });
+
+    dropArea.addEventListener('drop', e => {
+        e.preventDefault();
+        dropArea.classList.remove('dragover');
+
+        const file = e.dataTransfer.files[0];
+        if (file && file.type === 'text/csv') {
+            readAndParseCSV(file);
+        } else {
+            alert('Please drop a CSV file.');
         }
-    } else {
-        console.error("Unable to handle VSCode messages in local environment");
-    }
-}
-
-// ============================================
-//                    MAIN
-// ============================================
-
-// Initialize the current page
-function setupDocument() {
-
-    if (isVsCodeEnvironment()) {
-        console.log("Running in VSCode extension");
-        const vscode = acquireVsCodeApi();
-
-        // Listen for messages from the extension
-        window.addEventListener('message', event => {
-            const message = event.data; // The JSON data
-            handleVSCodeMessage(message);
-        });
-
-        vscode.postMessage({ command: 'initComplete' });
-    } else {
-        console.log("Running in a local environment");
-
-        document.getElementById('chartOptions').addEventListener('submit', updateChart);
-
-        // Show the file browser
-        showElement('browse');
-
-        // Read the file from a file input
-        document.getElementById('fileInput').addEventListener('change', function(event) {
-            readAndParseCSV(event.target.files[0]);
-        });
-
-        createAGGrid(SAMPLE_DATA);
-        createDefaultPlot(SAMPLE_DATA);
-
-        // Prevent browser default behavior globally
-        window.addEventListener("dragover", (e) => e.preventDefault());
-        window.addEventListener("drop", (e) => e.preventDefault());
-    
-        const dropArea = document.getElementById('drop-area');
-        dropArea.addEventListener('dragover', e => {
-            e.preventDefault();
-            dropArea.classList.add('dragover');
-        });
-    
-        dropArea.addEventListener('dragleave', () => {
-            dropArea.classList.remove('dragover');
-        });
-    
-        dropArea.addEventListener('drop', e => {
-            e.preventDefault();
-            dropArea.classList.remove('dragover');
-        
-            const file = e.dataTransfer.files[0];
-            if (file && file.type === 'text/csv') {
-                readAndParseCSV(file);
-            } else {
-                alert('Please drop a CSV file.');
-            }
-        });
-    }
-
+    });
 }
