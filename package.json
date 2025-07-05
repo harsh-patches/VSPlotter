@@ -103,6 +103,24 @@
         }
       ]
     },
+    "walkthroughs": [
+      {
+        "id": "quick-start",
+        "title": "Quick Start with VSPlotter",
+        "description": "Learn how to use the VSPlotter Extension",
+        "steps": [
+          {
+            "id" : "create-plot-walkthrough",
+            "title" : "VSPlotter: Create plot from file",
+            "description": "Open a .csv file and run the `VSPlotter: Create plot from file` from the Command Palette",
+            "media": {
+              "image": "media/gifs/create-plot.gif",
+              "altText": ".gif demonstrating how to create a plot from a .csv file"
+            }
+          }
+        ]
+      }
+    ],
     "configuration": {
       "type": "object",
       "title": "VSPlotter Settings",

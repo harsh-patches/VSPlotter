@@ -177,7 +177,7 @@ export class PlotTreeItem extends vscode.TreeItem {
  */
 export class SettingsRootItem extends PlotTreeItem {
     constructor() {
-        super("Plot Settings");
+        super("Saved Plot Settings");
         this.tooltip = "Common plot settings that can be shared between files";
         this.iconPath = new vscode.ThemeIcon('settings');
         this.contextValue = 'root';
@@ -189,7 +189,7 @@ export class SettingsRootItem extends PlotTreeItem {
  */
 export class SavedPlotsRootItem extends PlotTreeItem {
     constructor() {
-        super("Files");
+        super("Saved Plots");
         this.tooltip = "Saved plots for specific files";
         this.iconPath = new vscode.ThemeIcon('folder');
         this.contextValue = 'root';
