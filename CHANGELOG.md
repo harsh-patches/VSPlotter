@@ -4,6 +4,18 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.0.0] - 2025-07-05
+
+### Added
+- Added usage examples and walkthrough
+- Added automatic row num column
+
+### Changed
+- Updated default user grid options
+
+### Fixed
+- Fixed width of sidebar
+
 ## [0.6.1] - 2025-04-18
 
 ### Added
