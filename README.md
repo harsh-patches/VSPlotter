@@ -4,19 +4,20 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 
 ## Features
 
-- Create plots from CSV files within VS Code
-- Create AG Grid Tables from CSV files
-- Lightweight and high-performance plotting using the uPlot API
-- Interactive selection of x-axis and y-axis columns
-- Support for multiple y-axis columns against a single x-axis
-- Automatic handling of non-numeric data with optional enum label generation
-- Saved plot settings to easily recreate plots for multiple CSV files
-- Seamless integration with VS Code's interface
-- Supported file types: JSON, CSV
+- ✅ Supported file types: CSV, JSON
+- ✅ Create plots from CSV files within VS Code
+- ✅ Create AG Grid Tables from CSV files
+- ✅ Lightweight and high-performance plotting using [uPlot](https://github.com/leeoniya/uPlot)
+- ✅ Interactive selection of x-axis and y-axis columns
+- ✅ Support for multiple y-axis columns against a single x-axis
+- ✅ Automatic row numbering for default x-axis
+- ✅ Automatic handling of non-numeric data with enum label generation
+- ✅ Saved plot settings to easily recreate plots for multiple CSV files
+- ✅ Seamless integration with VS Code's interface
 
 ## Quick Start
 
-1. Open a supported file type in VS Code
+1. Open a `.csv` file in VS Code
 2. Run the command `VSPlotter: Create plot from file`
 3. Select your x-axis and y-axis column(s)
 4. View your plot in a new VS Code tab
@@ -37,6 +38,65 @@ For Data Grid visualizations, [AG Grid](https://www.ag-grid.com/charts) is used 
 ## Requirements
 
 - Visual Studio Code v1.60.0 or higher
+
+## Usage Examples
+
+> Create a plot from a file
+
+1. Open a `.csv` file or left-click the file from the Explorer window.
+2. Select the `VSPlotter: Create Plot from file` from the command pallete.
+3. Select your desired X-Axis (default is the row number).
+4. Select 1 or more columns for the Y-Axis.
+5. Click `OK` to create the plot.
+ - Hover over the graph to see point values.
+ - Click, hold, and drag to zoom.
+ - Double click to reset zoom.
+
+![Create Plot from file](media/gifs/create-plot.gif)
+
+---
+
+> Create a plot from a grid table
+
+1. Open a `.csv` file or left-click the file from the Explorer window.
+2. Select the `VSPlotter: Create Grid Table from file` from the command pallete.
+3. Select your desired X-Axis in the dropdown menu (default is the row number).
+4. Select 1 or more columns for the Y-Axis by clicking on the column header(s).
+5. Click the `Plot Selected` button to generate the plot.
+
+![Create Plot from grid table](media/gifs/create-grid.gif)
+
+---
+
+> Plot enumerated (string) data
+
+String data is automatically detected and enumerated for plotting
+
+![Plot enumerated data](media/gifs/create-plot-enum.gif)
+
+---
+
+> Selecting Saved Plots
+
+Each time a plot is created, it is saved under the `Saved Plots` section of the `VSPlotter Plots` Tree View within the `Explorer` tab.  
+
+  - Click on the ✚ symbol to create a new plot from the same file
+  - Click on the 🗂️ symbol to open the file in a Grid Table.
+  - Click on the 📈 symbol to restore a previously created plot.
+  - Click on the 🗑️ symbol to delete a saved plot.
+
+![Select Saved Plot](media/gifs/saved-plots.gif)
+
+---
+
+> Reusing Saved Plot Settings
+
+Each unique X and Y-Axis combination is saved under the `Saved Plot Settings` section of the `VSPlotter Plots` Tree View within the `Explorer` tab. These settings can be re-used for separate files with similar column data (e.g. stock data, time series data, etc.).
+
+1. Click on the desired settings under `Saved Plot Settings`
+2. Select a file with the same column data used in the saved settings.
+
+![Reusing Saved Plot Settings](media/gifs/saved-plot-settings.gif)
 
 ## Known Issues
 

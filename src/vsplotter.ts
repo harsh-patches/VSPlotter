@@ -3,6 +3,9 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import uPlot from '../media/lib/uPlot';
 
+// Helper function to check if X axis is the built-in row number column
+export const ROW_NUM_NAME = "<Row>";
+
 // Intermediate data format (strings parsed to floats)
 export type PlotPoint = (number | null | undefined);
 export type PlotSeries = PlotPoint[] | uPlot.TypedArray;
@@ -70,7 +73,11 @@ export class PlotSettings {
         this.x = x;
         this.y = Array.isArray(y) ? y : [y];
         this.opts = opts;
-        this.title = opts?.title || `${this.y.join(', ')} vs ${this.x}`;
+        if (this.x === ROW_NUM_NAME) {
+            this.title = opts?.title || `${this.y.join(', ')}`;
+        } else {
+            this.title = opts?.title || `${this.y.join(', ')} vs ${this.x}`;
+        }
         this.tooltip = new vscode.MarkdownString(`**X-Axis:** ${this.x}  
                                                   **Y-Axis:** ${this.y.join(', ')}`);
         this.json = JSON.stringify(this);
@@ -170,7 +177,7 @@ export class PlotTreeItem extends vscode.TreeItem {
  */
 export class SettingsRootItem extends PlotTreeItem {
     constructor() {
-        super("Plot Settings");
+        super("Saved Plot Settings");
         this.tooltip = "Common plot settings that can be shared between files";
         this.iconPath = new vscode.ThemeIcon('settings');
         this.contextValue = 'root';
@@ -182,7 +189,7 @@ export class SettingsRootItem extends PlotTreeItem {
  */
 export class SavedPlotsRootItem extends PlotTreeItem {
     constructor() {
-        super("Files");
+        super("Saved Plots");
         this.tooltip = "Saved plots for specific files";
         this.iconPath = new vscode.ThemeIcon('folder');
         this.contextValue = 'root';
@@ -376,10 +383,10 @@ export interface GridOptions {
 
 export const DEFAULT_GRID_OPTIONS : GridOptions = {
     defaultColDef : {
-        width: 100,
+        width: 125,
         sortable: false,
-        resizable: false,
-        filter: false,
+        resizable: true,
+        filter: true,
         editable: false,
     },
     domLayout: 'normal',
@@ -438,25 +445,27 @@ export class UserSettings {
         this.seriesColors = this.getConfigurationValue(vscode, 'seriesColors', DEFAULT_COLORS);
         this.fileExtensions = this.getConfigurationValue(vscode, 'fileExtensions', SUPPORTED_FILE_TYPES);
         this.enumerateStrings = this.getConfigurationValue(vscode, 'enumerateStrings', true);
+
+        const d = DEFAULT_GRID_OPTIONS;
         this.gridOptions = {
             defaultColDef: {
-                width: this.getConfigurationValue(vscode, 'gridOptions.defaultColDef.width', 100),
-                sortable: this.getConfigurationValue(vscode, 'gridOptions.defaultColDef.sortable', false),
-                resizable: this.getConfigurationValue(vscode, 'gridOptions.defaultColDef.resizable', false),
-                filter: this.getConfigurationValue(vscode, 'gridOptions.defaultColDef.filter', false),
-                editable: this.getConfigurationValue(vscode, 'gridOptions.defaultColDef.editable', false),
+                width: this.getConfigurationValue(vscode, 'gridOptions.defaultColDef.width', d.defaultColDef.width),
+                sortable: this.getConfigurationValue(vscode, 'gridOptions.defaultColDef.sortable', d.defaultColDef.sortable),
+                resizable: this.getConfigurationValue(vscode, 'gridOptions.defaultColDef.resizable', d.defaultColDef.sortable),
+                filter: this.getConfigurationValue(vscode, 'gridOptions.defaultColDef.filter', d.defaultColDef.filter),
+                editable: this.getConfigurationValue(vscode, 'gridOptions.defaultColDef.editable', d.defaultColDef.editable),
             },
-            domLayout: this.getConfigurationValue(vscode, 'gridOptions.domLayout', 'normal'),
-            enableCellTextSelection: this.getConfigurationValue(vscode, 'gridOptions.enableCellTextSelection', false),
-            rowBuffer: this.getConfigurationValue(vscode, 'gridOptions.rowBuffer', 10),
-            pagination: this.getConfigurationValue(vscode, 'gridOptions.pagination', true),
-            paginationPageSize: this.getConfigurationValue(vscode, 'gridOptions.paginationPageSize', 100),
-            suppressAnimationFrame: this.getConfigurationValue(vscode, 'gridOptions.suppressAnimationFrame', true),
-            suppressColumnMoveAnimation: this.getConfigurationValue(vscode, 'gridOptions.suppressColumnMoveAnimation', true),
-            suppressCellFocus: this.getConfigurationValue(vscode, 'gridOptions.suppressCellFocus', true),
-            suppressColumnVirtualisation: this.getConfigurationValue(vscode, 'gridOptions.suppressColumnVirtualisation', false),
-            suppressRowTransform: this.getConfigurationValue(vscode, 'gridOptions.suppressRowTransform', true),
-            suppressRowVirtualisation: this.getConfigurationValue(vscode, 'gridOptions.suppressRowVirtualisation', false),
+            domLayout: this.getConfigurationValue(vscode, 'gridOptions.domLayout', d.domLayout),
+            enableCellTextSelection: this.getConfigurationValue(vscode, 'gridOptions.enableCellTextSelection', d.enableCellTextSelection),
+            rowBuffer: this.getConfigurationValue(vscode, 'gridOptions.rowBuffer', d.rowBuffer),
+            pagination: this.getConfigurationValue(vscode, 'gridOptions.pagination', d.pagination),
+            paginationPageSize: this.getConfigurationValue(vscode, 'gridOptions.paginationPageSize', d.paginationPageSize),
+            suppressAnimationFrame: this.getConfigurationValue(vscode, 'gridOptions.suppressAnimationFrame', d.suppressAnimationFrame),
+            suppressColumnMoveAnimation: this.getConfigurationValue(vscode, 'gridOptions.suppressColumnMoveAnimation', d.suppressColumnMoveAnimation),
+            suppressCellFocus: this.getConfigurationValue(vscode, 'gridOptions.suppressCellFocus', d.suppressCellFocus),
+            suppressColumnVirtualisation: this.getConfigurationValue(vscode, 'gridOptions.suppressColumnVirtualisation', d.suppressColumnVirtualisation),
+            suppressRowTransform: this.getConfigurationValue(vscode, 'gridOptions.suppressRowTransform', d.suppressRowTransform),
+            suppressRowVirtualisation: this.getConfigurationValue(vscode, 'gridOptions.suppressRowVirtualisation', d.suppressRowVirtualisation),
         };
         this.gridUserOptions = {
             enableColumnQuickFilter: this.getConfigurationValue(vscode, 'gridUserOptions.enableColumnQuickFilter', false),
@@ -633,6 +642,14 @@ export function parseCSVContent(content: string): PlotFileData {
                 insideQuotes = !insideQuotes;
             }
         } else if (char === ',' && !insideQuotes) {
+            // Handle automatic row number row
+            if (currentRow.length === 0) {
+                if (result.headers.length === 0) {
+                    currentRow.push(ROW_NUM_NAME);
+                } else {
+                    currentRow.push(String(result.rowData.length+1));
+                }
+            }
             currentRow.push(currentValue);
             currentValue = '';
         } else if (char === '\n' && !insideQuotes) {

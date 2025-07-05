@@ -2,7 +2,7 @@
   "name": "vsplotter",
   "displayName": "VS Plotter",
   "description": "Lightweight, high-performance CSV Plotting extension for Visual Studio Code",
-  "version": "0.6.1",
+  "version": "1.0.0",
   "publisher": "RafaelArvelo",
   "engines": {
     "vscode": "^1.60.0"
@@ -103,6 +103,24 @@
         }
       ]
     },
+    "walkthroughs": [
+      {
+        "id": "quick-start",
+        "title": "Quick Start with VSPlotter",
+        "description": "Learn how to use the VSPlotter Extension",
+        "steps": [
+          {
+            "id" : "create-plot-walkthrough",
+            "title" : "VSPlotter: Create plot from file",
+            "description": "Open a .csv file and run the `VSPlotter: Create plot from file` from the Command Palette",
+            "media": {
+              "image": "media/gifs/create-plot.gif",
+              "altText": ".gif demonstrating how to create a plot from a .csv file"
+            }
+          }
+        ]
+      }
+    ],
     "configuration": {
       "type": "object",
       "title": "VSPlotter Settings",
