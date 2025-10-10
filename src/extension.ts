@@ -41,7 +41,8 @@ export function activate(context: vscode.ExtensionContext) {
                 }
             });
 
-            panel.webview.html = getWebviewContent(mediaUri);
+            const htmlFilePath = path.join(context.extensionPath, 'media', 'chart.html');
+            panel.webview.html = getWebviewContentFromFile(mediaUri, htmlFilePath);
         })
     );
 
@@ -105,7 +106,8 @@ export function activate(context: vscode.ExtensionContext) {
                             }
                         });
 
-                        panel.webview.html = getWebviewContent(mediaUri);
+                        const htmlFilePath = path.join(context.extensionPath, 'media', 'chart.html');
+                        panel.webview.html = getWebviewContentFromFile(mediaUri, htmlFilePath);
                 }
             } catch (error) {
                 // Error is already shown to user in createChart
@@ -230,67 +232,14 @@ export function activate(context: vscode.ExtensionContext) {
     ));    
 }
 
-function getWebviewContent(mediaUri: string) { return `
-<!DOCTYPE html>
-<html lang="en">
-    <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Sample Chart</title>
-    <link rel="stylesheet" href="${mediaUri}/lib/uPlot.min.css">
-    <link rel="stylesheet" href="${mediaUri}/darktheme.css">
-</head>
-<body>
-    <div id="chart"></div>
-    <script src="${mediaUri}/lib/uPlot.iife.min.js"></script>
-    <script>
-        let chart = null;
-        const vscode = acquireVsCodeApi();
+export function getWebviewContentFromFile(mediaUri: string, htmlFilePath: string) {
+    const filePath = path.resolve(htmlFilePath);
+    let html = fs.readFileSync(filePath, { encoding: 'utf-8' });
 
-        function configureEnums(info) {
-            if (info.enumLabels) {
-                info.settings.y.forEach((name, index) => {
-                    info.opts.axes[index + 1].scale = name;
-                    info.opts.series[index + 1].scale = name;
-                    info.opts.scales[name] = { values: (u, vals) => vals };
+    // Replace the placeholder with the actual media URI
+    html = html.replace(/{{MEDIA_URI}}/g, mediaUri);
 
-                    const enumLabels = info.enumLabels ? info.enumLabels[name] : null;
-                    if (enumLabels) {
-                        const size = Math.max(...enumLabels.map(v => v.length * 10));
-                        const convertFunc = (u, vals) => vals.map(v => enumLabels[v] || "");
-                        info.opts.axes[index + 1].size = size;
-                        info.opts.axes[index + 1].values = convertFunc;
-                        info.opts.scales[name] = {
-                            range: [0, enumLabels.length - 1],
-                            values: convertFunc
-                        };
-                    } else {
-                        const yData = info.data[index + 1].map(v => Number(v));
-                        info.opts.scales[name] = { range: [Math.min(...yData), Math.max(...yData)] };
-                    }
-                });
-            }
-        }
-
-        function createPlot(info) {
-            if (chart) {
-                chart.destroy();
-            }
-            configureEnums(info);
-            chart = new uPlot(info.opts, info.data, document.getElementById(info.opts.id));
-        }
-        window.addEventListener('message', event => {
-            const message = event.data;
-            switch (message.command) {
-                case 'createPlot':
-                    createPlot(message.data);
-                    break;
-            }
-        });
-        vscode.postMessage({ command: 'initComplete' });
-    </script>
-</body>
-</html>`;
-};
+    return html;
+}
 
 export function deactivate() {}
