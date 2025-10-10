@@ -313,7 +313,7 @@ color: #007bff;
     flex-direction: column;
 }
 
-#drop-area {
+.drop-area {
     border: 2px dashed #666;
     border-radius: 10px;
     padding: 20px;
@@ -323,10 +323,20 @@ color: #007bff;
     color: #ccc;
   }
 
-  #drop-area.dragover {
+  .drop-area.dragover {
     border-color: #4caf50;
     background-color: var(--dark-bg);
   }
+
+.cell-fail {
+font-weight: bold;
+background-color: #f44336;
+}
+
+.cell-pass {
+font-weight: bold;
+background-color: #4caf50;
+}
 
   .collapsible {
     width: 100%;

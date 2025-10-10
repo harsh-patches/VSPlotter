@@ -63,11 +63,11 @@ suite('VSPlotter Test Suite', () => {
 	});
 
 	/**
-	 * Tests the defaultPlotOptions function.
+	 * Tests the toPlotOptions function.
 	 */
-	test('defaultPlotOptions', () => {
-		const options = vsplotter.defaultPlotOptions('Test Plot', 'X', ['Y1', 'Y2']);
-		assert.strictEqual(options.title, 'Test Plot');
+	test('toPlotOptions', () => {
+		const settings : vsplotter.PlotSettings = new vsplotter.PlotSettings('X', ['Y1', 'Y2']);
+		const options = vsplotter.toPlotOptions(settings);
 		assert.strictEqual(options.width, 800);
 		assert.strictEqual(options.height, 400);
 		assert.strictEqual(options.axes?.length, 3);

@@ -508,22 +508,20 @@ export class UserSettings {
  * @param y - An array of labels for the y-axis series
  * @returns PlotOptions object for uPlot
  */
-export function defaultPlotOptions(
-    title: string, 
-    x: string, 
-    y: string[]
-): uPlot.Options{
+export function toPlotOptions(
+    settings: PlotSettings
+): uPlot.Options {
 
     const userSettings : UserSettings = new UserSettings();
 
     let axes : uPlot.Axis[] = [
         { 
-            label: x,
+            label: settings.x,
             stroke: '#fff',
             ticks: { stroke: '#fff' },
             side: uPlot.Axis.Side.Bottom
         },
-        ...y.map((name, index) => ({
+        ...settings.y.map((name, index) => ({
             label: name,
             stroke: '#fff',
             ticks: { stroke: '#fff', font: userSettings.tickFont },
@@ -537,8 +535,8 @@ export function defaultPlotOptions(
     };
 
     let series: uPlot.Series[] = [
-        { label: x }, // X axis
-        ...y.map((name, index) => {
+        { label: settings.x }, // X axis
+        ...settings.y.map((name, index) => {
             const colorIndex = index % userSettings.seriesColors.length;
             return {
                 label: name,
@@ -548,14 +546,16 @@ export function defaultPlotOptions(
             };
         })
     ];
-    
+
+    const opts : uPlot.Options | undefined = settings.opts;
+
     return {
-        title: title,
-        id: 'chart',
+        title: settings.title,
+        id: opts?.id || 'chart',
         width: userSettings.plotWidth,
         height: userSettings.plotHeight,
-        scales: scales,
-        series: series,
+        scales: opts?.scales || scales,
+        series: opts?.series || series,
         axes: axes,
         legend: { show: true }
     };
@@ -759,11 +759,7 @@ export async function createPlotInfo(
 ): Promise<PlotInfo> {
     const fileData: PlotFileData = (existingData) ? existingData : await parseFile(filename);
     const enumData: EnumeratedData = processFileData(fileData, settings, generateEnumLabels);
-    const options: uPlot.Options = settings.opts || defaultPlotOptions(
-        settings.title,
-        settings.x,
-        settings.y
-    );
+    const options: uPlot.Options = toPlotOptions(settings);
 
     // Filter enumerations based on settings
     const columns = [settings.x, ...settings.y];

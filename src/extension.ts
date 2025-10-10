@@ -193,6 +193,7 @@ export function activate(context: vscode.ExtensionContext) {
                 // Replace the media URI in the HTML content
                 let updatedHtmlContent = htmlContent.replace(/.\/lib\//g, mediaUri + '/lib/');
                 updatedHtmlContent = updatedHtmlContent.replace(/.\/darktheme.css/g, mediaUri + '/darktheme.css');
+                updatedHtmlContent = updatedHtmlContent.replace(/.\/plot-standalone.js/g, mediaUri + '/plot-standalone.js');
                 panel.webview.html = updatedHtmlContent;
             });
         }
