@@ -466,3 +466,14 @@ background-color: #4caf50;
       width: calc(100% - 100px);
     }
 }
+
+/* Fix uPlot drag selection visibility in dark themes */
+.uplot .u-over .u-select {
+  background: rgba(100, 180, 255, 0.25) !important; /* bright blue transparent */
+  border: 1px solid rgba(100, 180, 255, 0.9) !important;
+}
+
+.uplot rect.u-select:hover {
+  fill: rgba(120, 200, 255, 0.35) !important;
+  stroke: rgba(150, 220, 255, 1) !important;
+}
