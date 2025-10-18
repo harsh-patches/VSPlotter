@@ -796,4 +796,105 @@ suite('VSPlotter Test Suite', () => {
         const result = vsplotter.validateData('test.csv', [[1, 2, 3], [4, 5, 6]]);
         assert.strictEqual(result, true);
     });
+
+    // Incremental CSV Parsing Tests
+    const testLargeCsvPath = path.join(testDataDir, 'test_large.csv');
+
+    suiteSetup(() => {
+        // Create a larger test CSV file for incremental parsing
+        if (!fs.existsSync(testDataDir)) {
+            fs.mkdirSync(testDataDir, { recursive: true });
+        }
+
+        // Generate a CSV with 1000 rows for testing incremental parsing
+        let csvContent = 'ID,Name,Value,Category\n';
+        for (let i = 1; i <= 1000; i++) {
+            csvContent += `${i},Item${i},${Math.random() * 100},Category${(i % 5) + 1}\n`;
+        }
+        fs.writeFileSync(testLargeCsvPath, csvContent);
+    });
+
+    suiteTeardown(() => {
+        if (fs.existsSync(testLargeCsvPath)) {
+            fs.unlinkSync(testLargeCsvPath);
+        }
+    });
+
+    test('parseCSV with progress callback should report progress', async () => {
+        const progressReports: vsplotter.ParseProgress[] = [];
+        
+        const result = await vsplotter.parseCSV(testLargeCsvPath, {
+            onProgress: (progress) => {
+                progressReports.push(progress);
+            },
+            chunkSize: 1024 // Small chunk size to ensure multiple progress reports
+        });
+
+        // Verify we got progress reports
+        assert.ok(progressReports.length > 0, 'Should have received progress reports');
+        
+        // Verify progress reports are in order (allow some tolerance for small files)
+        for (let i = 1; i < progressReports.length; i++) {
+            const current = progressReports[i].percentage;
+            const previous = progressReports[i-1].percentage;
+            // Allow small decreases due to rounding or multiple callbacks in same chunk
+            assert.ok(current >= previous - 1, 
+                `Progress percentage should be non-decreasing (current: ${current}, previous: ${previous})`);
+        }
+
+        // Verify final progress report
+        const finalReport = progressReports[progressReports.length - 1];
+        assert.strictEqual(finalReport.percentage, 100, 'Final progress should be 100%');
+        assert.strictEqual(finalReport.phase, 'complete', 'Final phase should be complete');
+        assert.ok(finalReport.rowsParsed > 0, 'Should have parsed some rows');
+
+        // Verify the parsed data is correct
+        assert.deepStrictEqual(result.headers, [vsplotter.ROW_NUM_NAME, 'ID', 'Name', 'Value', 'Category']);
+        assert.strictEqual(result.rowData.length, 1000, 'Should have parsed 1000 rows');
+    });
+
+    test('parseCSV without progress callback should work normally', async () => {
+        const result = await vsplotter.parseCSV(testLargeCsvPath);
+        
+        assert.deepStrictEqual(result.headers, [vsplotter.ROW_NUM_NAME, 'ID', 'Name', 'Value', 'Category']);
+        assert.strictEqual(result.rowData.length, 1000, 'Should have parsed 1000 rows');
+    });
+
+    test('parseFile with progress callback should work', async () => {
+        const progressReports: vsplotter.ParseProgress[] = [];
+        
+        const result = await vsplotter.parseFile(testLargeCsvPath, {
+            onProgress: (progress) => {
+                progressReports.push(progress);
+            }
+        });
+
+        assert.ok(progressReports.length > 0, 'Should have received progress reports');
+        assert.strictEqual(result.rowData.length, 1000, 'Should have parsed 1000 rows');
+    });
+
+    test('createPlotInfo with progress callback should work', async () => {
+        const progressReports: vsplotter.ParseProgress[] = [];
+        const settings = new vsplotter.PlotSettings('ID', ['Value']);
+        
+        const result = await vsplotter.createPlotInfo(testLargeCsvPath, settings, true, undefined, {
+            onProgress: (progress) => {
+                progressReports.push(progress);
+            }
+        });
+
+        assert.ok(progressReports.length > 0, 'Should have received progress reports');
+        assert.ok(result.data, 'Should have plot data');
+        assert.strictEqual(result.data[0].length, 1000, 'Should have 1000 data points');
+    });
+
+    test('parseCSVHeadersOnly should parse headers correctly', async () => {
+        const headers = await vsplotter.parseCSVHeadersOnly(testCsvPath);
+        assert.deepStrictEqual(headers, [vsplotter.ROW_NUM_NAME, 'Time', 'Temperature', 'Pressure']);
+    });
+
+    test('parseCSVHeadersOnly should work with quoted headers', async () => {
+        const headers = await vsplotter.parseCSVHeadersOnly(testQuotedCsvPath);
+        assert.deepStrictEqual(headers, [vsplotter.ROW_NUM_NAME, 'Name', 'Description', 'Value']);
+    });
 });

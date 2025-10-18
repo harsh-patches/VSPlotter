@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot,
          PlotTreeItem, plotTreeDataProvider, showFileQuickPick,
-         PlotFileData, UserSettings, parseFile} from './vsplotter';
+         PlotFileData, UserSettings, parseFile, ParseProgress} from './vsplotter';
 import * as fs from 'fs';
 
 export function activate(context: vscode.ExtensionContext) {
@@ -73,10 +73,21 @@ export function activate(context: vscode.ExtensionContext) {
 
                 let plotInfo: PlotInfo | null = null;
                 const userSettings = new UserSettings();
+                
+                // Define progress options for file parsing
+                const progressOptions = {
+                    onProgress: (progress: ParseProgress) => {
+                        vscode.window.setStatusBarMessage(
+                            `Parsing ${path.basename(filePath)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,
+                            1000
+                        );
+                    }
+                };
+                
                 if (settings && settings.x && settings.y) {
-                    plotInfo = await createPlotInfo(filePath, settings, userSettings.enumerateStrings, existingData);
+                    plotInfo = await createPlotInfo(filePath, settings, userSettings.enumerateStrings, existingData, progressOptions);
                 } else {
-                    plotInfo = await createCustomPlot(filePath, userSettings.enumerateStrings, vscode, existingData);
+                    plotInfo = await createCustomPlot(filePath, userSettings.enumerateStrings, vscode, existingData, progressOptions);
                 }
                 const filename = path.basename(filePath);
                 if (plotInfo) {
@@ -118,7 +129,15 @@ export function activate(context: vscode.ExtensionContext) {
     async function createNewChart(settings: PlotSettings | undefined) {
         const uri: vscode.Uri | undefined = await showFileQuickPick();
         if (uri) {
-            const fileData: PlotFileData = await parseFile(uri.fsPath);
+            // Use progress reporting for file parsing
+            const fileData: PlotFileData = await parseFile(uri.fsPath, {
+                onProgress: (progress: ParseProgress) => {
+                    vscode.window.setStatusBarMessage(
+                        `Parsing ${path.basename(uri.fsPath)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,
+                        1000
+                    );
+                }
+            });
             if (fileData) { 
                 if (settings && PlotSettings.isValid(settings)) {
                     if (settings.appliesTo(fileData)) {
@@ -138,7 +157,14 @@ export function activate(context: vscode.ExtensionContext) {
     async function createAGGrid(arg: vscode.Uri | string | PlotTreeItem | undefined = undefined, 
                                 existingData: PlotFileData | undefined = undefined) {
         let filePath = getFilePath(arg);
-        const fileData = (filePath.length > 1) ? await parseFile(filePath) : existingData;
+        const fileData = (filePath.length > 1) ? await parseFile(filePath, {
+            onProgress: (progress: ParseProgress) => {
+                vscode.window.setStatusBarMessage(
+                    `Parsing ${path.basename(filePath)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,
+                    1000
+                );
+            }
+        }) : existingData;
 
         if (fileData) { 
             // Create a webview panel with the file data

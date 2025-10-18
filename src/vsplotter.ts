@@ -598,103 +598,455 @@ export function parseJSON(filename: string): Promise<PlotFileData> {
 }
 
 /**
+ * Progress callback interface for incremental CSV parsing.
+ */
+export interface ParseProgress {
+    /** Current progress percentage (0-100) */
+    percentage: number;
+    /** Number of rows parsed so far */
+    rowsParsed: number;
+    /** Estimated total rows (may be undefined if not yet determined) */
+    estimatedTotalRows?: number;
+    /** Current parsing phase */
+    phase: 'reading' | 'parsing' | 'complete';
+}
+
+/**
+ * Progress callback function type for CSV parsing.
+ */
+export type ParseProgressCallback = (progress: ParseProgress) => void;
+
+/**
+ * Options for CSV parsing.
+ */
+export interface ParseOptions {
+    /** Progress callback for incremental parsing */
+    onProgress?: ParseProgressCallback;
+    /** Chunk size for reading large files (default: 64KB) */
+    chunkSize?: number;
+    /** Whether to store all data in memory (default: true) */
+    storeInMemory?: boolean;
+}
+
+/**
  * Parses a CSV file and returns its contents as a PlotFileData object.
  * @param filename - The path to the CSV file
+ * @param options - Optional parsing options including progress callback
  * @returns A Promise that resolves to a PlotFileData object
  */
-export function parseCSV(filename: string): Promise<PlotFileData> {
+export function parseCSV(filename: string, options?: ParseOptions): Promise<PlotFileData> {
     return new Promise((resolve, reject) => {
-        fs.readFile(filename, 'utf8', (err, data) => {
-            if (err) {
-                reject(err);
+        // If no progress callback is provided, use the simple synchronous approach
+        if (!options?.onProgress) {
+            fs.readFile(filename, 'utf8', (err, data) => {
+                if (err) {
+                    reject(err);
+                    return;
+                }
+
+                let result: PlotFileData = parseCSVContent(data);
+                resolve(result);
+            });
+            return;
+        }
+
+        // Use incremental parsing with progress reporting
+        parseCSVIncremental(filename, options)
+            .then(resolve)
+            .catch(reject);
+    });
+}
+
+
+/**
+ * Parses only the header line of a CSV file.
+ * @param filename - The path to the CSV file
+ * @returns A Promise that resolves to an array of header strings
+ */
+export function parseCSVHeadersOnly(filename: string): Promise<string[]> {
+    return new Promise((resolve, reject) => {
+        const stream = fs.createReadStream(filename, { 
+            encoding: 'utf8',
+            highWaterMark: 1024 // Small chunk size for header reading
+        });
+
+        let buffer = '';
+        let headers: string[] = [];
+        let foundHeaders = false;
+
+        stream.on('data', (chunk: string) => {
+            if (foundHeaders) {
                 return;
             }
+            
+            buffer += chunk;
+            
+            // Look for the first newline to get the header row
+            const newlineIndex = buffer.indexOf('\n');
+            if (newlineIndex !== -1) {
+                const headerLine = buffer.substring(0, newlineIndex);
+                headers = parseCSVHeaders(headerLine);
+                foundHeaders = true;
+                stream.destroy(); // Stop reading the file
+                resolve(headers);
+            }
+        });
 
-            let result: PlotFileData = parseCSVContent(data);
-            resolve(result);
+        stream.on('end', () => {
+            if (!foundHeaders) {
+                // If no newline found, treat the entire content as header
+                headers = parseCSVHeaders(buffer);
+                resolve(headers);
+            }
+        });
+
+        stream.on('error', (err) => {
+            reject(err);
         });
     });
 }
 
 /**
- * Parses the content of a CSV string into headers and rows.
- * @param content - The CSV content as a string
- * @returns An object containing headers and rows parsed from the CSV content
+ * Parses only the header line of a CSV string.
+ */
+export function parseCSVHeaders(content: string): string[] {
+	let currentValue = '';
+	let insideQuotes = false;
+	const headers: string[] = [];
+
+	for (let i = 0; i < content.length; i++) {
+		const char = content[i];
+		if (char === '"') {
+			if (insideQuotes && content[i + 1] === '"') {
+				currentValue += '"';
+				i++;
+			} else {
+				insideQuotes = !insideQuotes;
+			}
+		} else if (char === ',' && !insideQuotes) {
+			headers.push(currentValue);
+			currentValue = '';
+		} else if ((char === '\n' || char === '\r') && !insideQuotes) {
+			headers.push(currentValue);
+			return [ROW_NUM_NAME, ...headers];
+		} else {
+			currentValue += char;
+		}
+	}
+	headers.push(currentValue);
+	return [ROW_NUM_NAME, ...headers];
+}
+
+/**
+ * Parses rows of a CSV file, handling line breaks inside quoted cells.
+ */
+export function parseCSVRows(content: string, headers: string[]): Record<string, string>[] {
+	let rows: Record<string, string>[] = [];
+
+	let currentRow: string[] = [];
+	let currentValue = '';
+	let insideQuotes = false;
+	let lineIndex = 0;
+	let i = 0;
+
+	// Skip header line
+	while (i < content.length && content[i] !== '\n') {
+		i++;
+	}
+	i++;
+
+	for (; i < content.length; i++) {
+		const char = content[i];
+
+		if (char === '"') {
+			if (insideQuotes && content[i + 1] === '"') {
+				currentValue += '"';
+				i++;
+			} else {
+				insideQuotes = !insideQuotes;
+			}
+		} else if (char === ',' && !insideQuotes) {
+			currentRow.push(currentValue);
+			currentValue = '';
+		} else if ((char === '\n' || char === '\r') && !insideQuotes) {
+			currentRow.push(currentValue);
+			currentValue = '';
+
+			if (currentRow.length > 0 && currentRow.some(v => v !== '')) {
+				const rowObject = Object.fromEntries(
+					headers.map((key, index) => [
+						key,
+						index === 0 ? String(rows.length + 1) : currentRow[index - 1] ?? "",
+					])
+				);
+				rows.push(rowObject);
+			}
+
+			currentRow = [];
+			lineIndex++;
+		} else {
+			currentValue += char;
+		}
+	}
+
+	// Handle last row (if no newline at end)
+	if (currentValue !== '' || currentRow.length > 0) {
+		currentRow.push(currentValue);
+		const rowObject = Object.fromEntries(
+			headers.map((key, index) => [
+				key,
+				index === 0 ? String(rows.length + 1) : currentRow[index - 1] ?? "",
+			])
+		);
+		rows.push(rowObject);
+	}
+
+	return rows;
+}
+
+/**
+ * Parses the entire CSV content (headers + rows).
  */
 export function parseCSVContent(content: string): PlotFileData {
-    let result : PlotFileData = {
-        headers : [],
-        rowData :[]
-    };
+	const headers = parseCSVHeaders(content);
+	const rowData = parseCSVRows(content, headers);
+	return { headers, rowData };
+}
+
+/**
+ * Incremental CSV parser that reads files in chunks and reports progress.
+ * @param filename - The path to the CSV file
+ * @param options - Parsing options including progress callback
+ * @returns A Promise that resolves to a PlotFileData object
+ */
+export function parseCSVIncremental(filename: string, options: ParseOptions): Promise<PlotFileData> {
+    return new Promise((resolve, reject) => {
+        const chunkSize = options.chunkSize || 64 * 1024; // 64KB default
+        const storeInMemory = options.storeInMemory !== false; // Default to true
+        const onProgress = options.onProgress!;
+
+        let headers: string[] = [];
+        let rowData: Record<string, string>[] = [];
+        let buffer = '';
+        let position = 0;
+        let fileSize = 0;
+        let rowsParsed = 0;
+        let estimatedTotalRows = 0;
+        let isFirstChunk = true;
+        let lastReportedPercentage = 0;
+
+        // Get file size for progress calculation
+        fs.stat(filename, (err, stats) => {
+            if (err) {
+                reject(err);
+                return;
+            }
+            fileSize = stats.size;
+
+            const stream = fs.createReadStream(filename, { 
+                encoding: 'utf8',
+                highWaterMark: chunkSize 
+            });
+
+            stream.on('data', (chunk: string) => {
+                buffer += chunk;
+                position += chunk.length;
+
+                // Report reading progress
+                const readPercentage = Math.min(90, (position / fileSize) * 100);
+                if (readPercentage > lastReportedPercentage) {
+                    lastReportedPercentage = readPercentage;
+                    onProgress({
+                        percentage: readPercentage,
+                        rowsParsed,
+                        estimatedTotalRows,
+                        phase: 'reading'
+                    });
+                }
+
+                // Process complete rows from buffer
+                const { completeRows, remainingBuffer } = processBufferIncremental(
+                    buffer, 
+                    headers, 
+                    isFirstChunk,
+                    storeInMemory
+                );
+
+                if (isFirstChunk && completeRows.headers) {
+                    headers = completeRows.headers;
+                    isFirstChunk = false;
+                    
+                    // Estimate total rows based on file size and average row length
+                    const avgRowLength = position / Math.max(1, completeRows.rows.length);
+                    estimatedTotalRows = Math.floor(fileSize / avgRowLength);
+                }
+
+                if (storeInMemory) {
+                    rowData.push(...completeRows.rows);
+                }
+                
+                rowsParsed += completeRows.rows.length;
+                buffer = remainingBuffer;
+
+                // Report parsing progress
+                const parsePercentage = Math.min(95, (position / fileSize) * 100);
+                if (parsePercentage > lastReportedPercentage) {
+                    lastReportedPercentage = parsePercentage;
+                    onProgress({
+                        percentage: parsePercentage,
+                        rowsParsed,
+                        estimatedTotalRows,
+                        phase: 'parsing'
+                    });
+                }
+            });
+
+            stream.on('end', () => {
+                // Process any remaining data in buffer
+                if (buffer.trim()) {
+                    const { completeRows } = processBufferIncremental(
+                        buffer, 
+                        headers, 
+                        false,
+                        storeInMemory
+                    );
+                    
+                    if (storeInMemory) {
+                        rowData.push(...completeRows.rows);
+                    }
+                    rowsParsed += completeRows.rows.length;
+                }
+
+                // Final progress report
+                onProgress({
+                    percentage: 100,
+                    rowsParsed,
+                    estimatedTotalRows: rowsParsed,
+                    phase: 'complete'
+                });
+
+                resolve({ headers, rowData });
+            });
+
+            stream.on('error', (err) => {
+                reject(err);
+            });
+        });
+    });
+}
+
+/**
+ * Processes a buffer of CSV data incrementally, extracting complete rows.
+ * @param buffer - The current buffer content
+ * @param headers - Already parsed headers (empty for first chunk)
+ * @param isFirstChunk - Whether this is the first chunk being processed
+ * @param storeInMemory - Whether to store parsed rows in memory
+ * @returns Object containing complete rows and remaining buffer
+ */
+function processBufferIncremental(
+    buffer: string, 
+    headers: string[], 
+    isFirstChunk: boolean,
+    storeInMemory: boolean
+): { completeRows: { headers?: string[], rows: Record<string, string>[] }, remainingBuffer: string } {
+    const rows: Record<string, string>[] = [];
+    let remainingBuffer = buffer;
     let currentRow: string[] = [];
     let currentValue = '';
     let insideQuotes = false;
+    let i = 0;
 
-    for (let i = 0; i < content.length; i++) {
-        const char = content[i];
+    // If this is the first chunk, try to parse headers
+    if (isFirstChunk && headers.length === 0) {
+        for (; i < buffer.length; i++) {
+            const char = buffer[i];
+            if (char === '"') {
+                if (insideQuotes && buffer[i + 1] === '"') {
+                    currentValue += '"';
+                    i++;
+                } else {
+                    insideQuotes = !insideQuotes;
+                }
+            } else if (char === ',' && !insideQuotes) {
+                currentRow.push(currentValue);
+                currentValue = '';
+            } else if ((char === '\n' || char === '\r') && !insideQuotes) {
+                currentRow.push(currentValue);
+                headers = [ROW_NUM_NAME, ...currentRow];
+                i++;
+                break;
+            } else {
+                currentValue += char;
+            }
+        }
+        remainingBuffer = buffer.substring(i);
+    }
 
+    // Parse remaining rows
+    currentRow = [];
+    currentValue = '';
+    insideQuotes = false;
+    let lastCompleteRowEnd = 0;
+
+    for (i = 0; i < remainingBuffer.length; i++) {
+        const char = remainingBuffer[i];
+        
         if (char === '"') {
-            if (insideQuotes && content[i + 1] === '"') {
-                // Handle escaped quotes
+            if (insideQuotes && remainingBuffer[i + 1] === '"') {
                 currentValue += '"';
                 i++;
             } else {
                 insideQuotes = !insideQuotes;
             }
         } else if (char === ',' && !insideQuotes) {
-            // Handle automatic row number row
-            if (currentRow.length === 0) {
-                if (result.headers.length === 0) {
-                    currentRow.push(ROW_NUM_NAME);
-                } else {
-                    currentRow.push(String(result.rowData.length+1));
+            currentRow.push(currentValue);
+            currentValue = '';
+        } else if ((char === '\n' || char === '\r') && !insideQuotes) {
+            currentRow.push(currentValue);
+            currentValue = '';
+
+            if (currentRow.length > 0 && currentRow.some(v => v !== '')) {
+                if (storeInMemory) {
+                    const rowObject = Object.fromEntries(
+                        headers.map((key, index) => [
+                            key,
+                            index === 0 ? String(rows.length + 1) : currentRow[index - 1] ?? "",
+                        ])
+                    );
+                    rows.push(rowObject);
                 }
+                lastCompleteRowEnd = i + 1;
             }
-            currentRow.push(currentValue);
-            currentValue = '';
-        } else if (char === '\n' && !insideQuotes) {
-            currentRow.push(currentValue);
-            if (result.headers.length === 0) {
-                result.headers.push(...currentRow);
-            } else {
-                // Convert currentRow to an object with header keys
-                const rowObject = Object.fromEntries(
-                    result.headers.map((key, index) => [key, currentRow[index] ?? ""])
-                );
-                result.rowData.push(rowObject);
-            }
+
             currentRow = [];
-            currentValue = '';
         } else {
             currentValue += char;
         }
     }
 
-    // Handle the last row if it doesn't end with a newline
-    if (currentValue !== '' || currentRow.length > 0) {
-        currentRow.push(currentValue);
-        const rowObject = Object.fromEntries(
-            result.headers.map((key, index) => [key, currentRow[index] ?? ""])
-        );
-        result.rowData.push(rowObject);
-    }
+    // Update remaining buffer to exclude processed complete rows
+    remainingBuffer = remainingBuffer.substring(lastCompleteRowEnd);
 
-    return result;
+    return {
+        completeRows: { headers: isFirstChunk ? headers : undefined, rows },
+        remainingBuffer
+    };
 }
 
 /**
  * Parses a file based on its extension (JSON or CSV).
  * Defaults to CSV if the extension is not recognized.
  * @param filename - The path to the file
+ * @param options - Optional parsing options for CSV files
  * @returns A Promise that resolves to a PlotFileData object
  */
-export function parseFile(filename: string): Promise<PlotFileData> {
+export function parseFile(filename: string, options?: ParseOptions): Promise<PlotFileData> {
     const ext = path.extname(filename).toLowerCase();
     if (ext === '.json') {
         return parseJSON(filename);
     }
     // Default to CSV for all other extensions
-    return parseCSV(filename);
+    return parseCSV(filename, options);
 }
 
 /**
@@ -756,8 +1108,9 @@ export async function createPlotInfo(
     settings: PlotSettings, 
     generateEnumLabels: boolean = true,
     existingData?: PlotFileData,
+    parseOptions?: ParseOptions,
 ): Promise<PlotInfo> {
-    const fileData: PlotFileData = (existingData) ? existingData : await parseFile(filename);
+    const fileData: PlotFileData = (existingData) ? existingData : await parseFile(filename, parseOptions);
     const enumData: EnumeratedData = processFileData(fileData, settings, generateEnumLabels);
     const options: uPlot.Options = toPlotOptions(settings);
 
@@ -857,9 +1210,24 @@ export async function createCustomPlot(
     filename: string,
     generateEnumLabels: boolean = true,
     vscode: any = require('vscode'),
-    existingData?: PlotFileData
+    existingData?: PlotFileData,
+    parseOptions?: ParseOptions
 ): Promise<PlotInfo> {
-    const fileData = (existingData) ? existingData : await parseFile(filename);
+    let fileData: PlotFileData;
+    let backgroundParsePromise: Promise<PlotFileData> | undefined;
+
+    if (existingData) {
+        // Use existing data if provided
+        fileData = existingData;
+    } else {
+        // Parse headers first to show column selection immediately
+        const headers = await parseCSVHeadersOnly(filename);
+        fileData = { headers, rowData: [] };
+        
+        // Start parsing the rest of the file in the background
+        backgroundParsePromise = parseFile(filename, parseOptions);
+    }
+
     const columns = fileData.headers;
     
     if (columns.length < 2) {
@@ -885,9 +1253,14 @@ export async function createCustomPlot(
         throw new Error("At least one y-axis column must be selected.");
     } 
 
+    // Wait for background parsing to complete if it was started
+    if (backgroundParsePromise) {
+        fileData = await backgroundParsePromise;
+    }
+
     const settings: PlotSettings = new PlotSettings(xColumn, yColumns);
 
-    return createPlotInfo(filename, settings, generateEnumLabels, fileData);
+    return createPlotInfo(filename, settings, generateEnumLabels, fileData, parseOptions);
 }
 
 /**
