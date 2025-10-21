@@ -64,6 +64,11 @@
         "command": "vsplotter.loadConfigFromFile",
         "title": "VSPlotter: Load Auto-Plot Configuration",
         "icon": "$(folder-opened)"
+      },
+      {
+        "command": "vsplotter.openSettings",
+        "title": "VSPlotter: Open Settings",
+        "icon": "$(gear)"
       }
     ],
     "menus": {
@@ -109,6 +114,12 @@
         }
       ],
       "view/title": [
+        {
+          "command": "vsplotter.openSettings",
+          "when": "view == vsplotterPlots",
+          "group": "navigation",
+          "order": 0
+        },
         {
           "command": "vsplotter.refreshExplorer",
           "when": "view == vsplotterPlots",

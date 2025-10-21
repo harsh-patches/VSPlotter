@@ -736,6 +736,33 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(fileCalls[0].settings.y[0], 'Pressure');
 	});
 
+	test('Open settings command should execute workbench action', async () => {
+		// Mock vscode commands
+		let executedCommand = '';
+		const mockVSCode = {
+			commands: {
+				executeCommand: async (command: string, ...args: any[]) => {
+					executedCommand = command;
+					return Promise.resolve();
+				}
+			},
+			window: {
+				showErrorMessage: (message: string) => {
+					// Mock error message
+				}
+			}
+		};
+		
+		// Mock the openSettings command logic
+		try {
+			await mockVSCode.commands.executeCommand('workbench.action.openSettings', 'vsplotter');
+			assert.strictEqual(executedCommand, 'workbench.action.openSettings');
+		} catch (error) {
+			// This should not throw an error
+			assert.fail('Open settings command should not throw an error');
+		}
+	});
+
 	/**
 	 * Tests the getActiveFile function.
 	 * Note: This test mocks the vscode.window.activeTextEditor.

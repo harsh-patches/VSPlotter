@@ -366,6 +366,17 @@ export async function activate(context: vscode.ExtensionContext) {
             }
         })
     );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.openSettings', async () => {
+            try {
+                // Open VS Code settings and filter to VSPlotter settings
+                await vscode.commands.executeCommand('workbench.action.openSettings', 'vsplotter');
+            } catch (error) {
+                vscode.window.showErrorMessage(`Failed to open settings: ${error}`);
+            }
+        })
+    );
 }
 
 export function getWebviewContentFromFile(mediaUri: string, htmlFilePath: string) {
