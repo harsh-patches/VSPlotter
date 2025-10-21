@@ -13,6 +13,8 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - ✅ Automatic row numbering for default x-axis
 - ✅ Automatic handling of non-numeric data with enum label generation
 - ✅ Saved plot settings to easily recreate plots for multiple CSV files
+- ✅ Auto-plot configuration support with JSON file import/export
+- ✅ File Explorer integration with automatic file discovery
 - ✅ Seamless integration with VS Code's interface
 
 ## Quick Start
@@ -28,6 +30,9 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - `VSPlotter: Show Sample Plot`: Displays a sample chart to show the extension's capabilities
 - `VSPlotter: Create Plot from file`: Creates a plot from the selected CSV file
 - `VSPlotter: Create Grid Table from file`: Creates a grid table from the selected CSV file
+- `VSPlotter: Save Auto-Plot Configuration` - Export current configurations to a JSON file
+- `VSPlotter: Load Auto-Plot Configuration` - Import configurations from a JSON file
+- `VSPlotter: Open Settings` - Quick access to VSPlotter configuration
 
 ## Performance
 
@@ -76,19 +81,6 @@ String data is automatically detected and enumerated for plotting
 
 ---
 
-> Selecting Saved Plots
-
-Each time a plot is created, it is saved under the `Saved Plots` section of the `VSPlotter Plots` Tree View within the `Explorer` tab.  
-
-  - Click on the ✚ symbol to create a new plot from the same file
-  - Click on the 🗂️ symbol to open the file in a Grid Table.
-  - Click on the 📈 symbol to restore a previously created plot.
-  - Click on the 🗑️ symbol to delete a saved plot.
-
-![Select Saved Plot](media/gifs/saved-plots.gif)
-
----
-
 > Reusing Saved Plot Settings
 
 Each unique X and Y-Axis combination is saved under the `Saved Plot Settings` section of the `VSPlotter Plots` Tree View within the `Explorer` tab. These settings can be re-used for separate files with similar column data (e.g. stock data, time series data, etc.).
@@ -98,9 +90,32 @@ Each unique X and Y-Axis combination is saved under the `Saved Plot Settings` se
 
 ![Reusing Saved Plot Settings](media/gifs/saved-plot-settings.gif)
 
+---
+
+> Selecting Saved Plots
+
+Each time a plot is created, it is saved under the `File Explorer` section of the `VSPlotter Plots` Tree View within the `Explorer` tab.  
+
+  - Click on the ✚ symbol to create a new plot from the same file
+  - Click on the 🗂️ symbol to open the file in a Grid Table.
+  - Click on the 📈 symbol to restore a previously created plot.
+  - Click on the 🗑️ symbol to delete a saved plot.
+
+---
+
+> Auto-Plot Configuration
+
+VSPlotter now supports auto-plot configurations that can be saved and loaded from JSON files. This allows you to:
+
+1. Create plot configurations once and reuse them across multiple files
+2. Save configurations to `.vscode/vsplotter.json` for workspace-specific settings
+3. Export configurations to share with team members
+4. Import configurations from other projects
+
+
 ## Known Issues
 
-- None
+- When opening large files (> 50 MB), the grid table may sometimes fail to render certain columns. This should not affect plotting.
 
 ## Release Notes
 

@@ -4,6 +4,37 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.1.0] - 2025-10-21
+
+### Added
+- Auto-Plot Configuration Support
+  - Save and load auto-plot configurations to/from JSON files
+  - Automatic plot generation based on file patterns and saved settings
+  - Support for `.vscode/vsplotter.json` configuration files in workspace
+- File Explorer Integration
+  - Added File Explorer to VSPlotter Plots tree view
+  - Automatic file discovery and organization
+  - Support for auto-refresh when files change (configurable)
+- Enhanced Settings Management
+  - New "Open Settings" command for quick access to VSPlotter configuration
+  - Improved settings organization and accessibility
+- Incremental CSV Parsing
+  - Better performance for large CSV files
+  - Improved memory usage and parsing speed
+- Enhanced User Experience
+  - Better contrast for uPlot drag selection
+  - Improved chart webview organization
+  - Disabled pagination by default for better performance
+
+### Changed
+- Moved chart webview to dedicated `chart.html` file for better organization
+- Cleaned up grid HTML and plot logic for improved maintainability
+- Updated default grid options for better performance
+
+### Fixed
+- Fixed unnecessary parsing in `vsplotter.createNewChart` command
+- Better error handling and user feedback
+
 ## [1.0.0] - 2025-07-05
 
 ### Added
