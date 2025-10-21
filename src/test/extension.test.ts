@@ -1967,5 +1967,180 @@ suite('VSPlotter Test Suite', () => {
             assert.deepStrictEqual(reconstructed2.y, ['Pressure']);
             assert.strictEqual(reconstructed2.opts, undefined);
         });
+
+        /**
+         * Tests incremental CSV parsing with continuous row numbering.
+         * This test verifies that row numbers don't roll over when parsing large files in chunks.
+         */
+        test('parseCSVIncremental should maintain continuous row numbering', async () => {
+            // Create a large CSV file that will be processed in multiple chunks
+            const largeCsvPath = path.join(testDataDir, 'large_test.csv');
+            const rows = 1000; // Large enough to trigger chunked processing
+            
+            // Generate CSV content with many rows
+            let csvContent = 'Time,Temperature,Pressure\n';
+            for (let i = 1; i <= rows; i++) {
+                csvContent += `${i},${20 + i % 10},${1000 + i}\n`;
+            }
+            
+            fs.writeFileSync(largeCsvPath, csvContent);
+            
+            try {
+                let progressReports: vsplotter.ParseProgress[] = [];
+                
+                const result = await vsplotter.parseCSV(largeCsvPath, {
+                    onProgress: (progress) => {
+                        progressReports.push(progress);
+                    },
+                    chunkSize: 1024 // Small chunk size to ensure multiple chunks
+                });
+                
+                // Verify we got progress reports
+                assert.ok(progressReports.length > 0, 'Should have received progress reports');
+                
+                // Verify headers include the row number column
+                assert.ok(result.headers.includes(vsplotter.ROW_NUM_NAME), 'Headers should include row number column');
+                assert.strictEqual(result.headers[0], vsplotter.ROW_NUM_NAME, 'Row number should be first column');
+                
+                // Verify we have the expected number of rows
+                assert.strictEqual(result.rowData.length, rows, `Should have ${rows} rows`);
+                
+                // Verify row numbers are continuous from 1 to rows
+                for (let i = 0; i < result.rowData.length; i++) {
+                    const expectedRowNumber = i + 1;
+                    const actualRowNumber = parseInt(result.rowData[i][vsplotter.ROW_NUM_NAME] as string);
+                    assert.strictEqual(
+                        actualRowNumber, 
+                        expectedRowNumber, 
+                        `Row ${i} should have row number ${expectedRowNumber}, got ${actualRowNumber}`
+                    );
+                }
+                
+                // Verify the last row has the correct row number
+                const lastRowNumber = parseInt(result.rowData[result.rowData.length - 1][vsplotter.ROW_NUM_NAME] as string);
+                assert.strictEqual(lastRowNumber, rows, `Last row should have row number ${rows}`);
+                
+                // Verify data integrity - check a few specific rows
+                assert.strictEqual(result.rowData[0].Time, '1');
+                assert.strictEqual(result.rowData[0].Temperature, '21'); // 20 + 1 % 10 = 21
+                assert.strictEqual(result.rowData[0].Pressure, '1001'); // 1000 + 1 = 1001
+                
+                assert.strictEqual(result.rowData[99].Time, '100');
+                assert.strictEqual(result.rowData[99].Temperature, '20'); // 20 + 100 % 10 = 20
+                assert.strictEqual(result.rowData[99].Pressure, '1100'); // 1000 + 100 = 1100
+                
+                assert.strictEqual(result.rowData[999].Time, '1000');
+                assert.strictEqual(result.rowData[999].Temperature, '20'); // 20 + 1000 % 10 = 20
+                assert.strictEqual(result.rowData[999].Pressure, '2000'); // 1000 + 1000 = 2000
+                
+            } finally {
+                // Clean up
+                if (fs.existsSync(largeCsvPath)) {
+                    fs.unlinkSync(largeCsvPath);
+                }
+            }
+        });
+
+        /**
+         * Tests that parseCSVContent (non-incremental) also maintains correct row numbering.
+         * This ensures consistency between incremental and non-incremental parsing.
+         */
+        test('parseCSVContent should maintain correct row numbering', () => {
+            const csvContent = 'Time,Temperature,Pressure\n1,20,1000\n2,22,1005\n3,21,1010\n4,23,1015\n5,24,1020\n';
+            
+            const result = vsplotter.parseCSVContent(csvContent);
+            
+            // Verify headers include the row number column
+            assert.strictEqual(result.headers[0], vsplotter.ROW_NUM_NAME, 'Row number should be first column');
+            assert.deepStrictEqual(result.headers, [vsplotter.ROW_NUM_NAME, 'Time', 'Temperature', 'Pressure']);
+            
+            // Verify we have the expected number of rows
+            assert.strictEqual(result.rowData.length, 5, 'Should have 5 rows');
+            
+            // Verify row numbers are continuous from 1 to 5
+            for (let i = 0; i < result.rowData.length; i++) {
+                const expectedRowNumber = i + 1;
+                const actualRowNumber = parseInt(result.rowData[i][vsplotter.ROW_NUM_NAME] as string);
+                assert.strictEqual(
+                    actualRowNumber, 
+                    expectedRowNumber, 
+                    `Row ${i} should have row number ${expectedRowNumber}, got ${actualRowNumber}`
+                );
+            }
+            
+            // Verify data integrity
+            assert.strictEqual(result.rowData[0].Time, '1');
+            assert.strictEqual(result.rowData[0].Temperature, '20');
+            assert.strictEqual(result.rowData[0].Pressure, '1000');
+            
+            assert.strictEqual(result.rowData[4].Time, '5');
+            assert.strictEqual(result.rowData[4].Temperature, '24');
+            assert.strictEqual(result.rowData[4].Pressure, '1020');
+        });
+
+        /**
+         * Tests incremental parsing with a very small chunk size to force many chunks.
+         * This is an edge case test to ensure row numbering works even with many small chunks.
+         */
+        test('parseCSVIncremental with very small chunks should maintain continuous row numbering', async () => {
+            const smallChunkCsvPath = path.join(testDataDir, 'small_chunk_test.csv');
+            const rows = 50; // Moderate number of rows
+            
+            // Generate CSV content
+            let csvContent = 'ID,Value,Category\n';
+            for (let i = 1; i <= rows; i++) {
+                csvContent += `${i},${i * 10},Category${i % 3 + 1}\n`;
+            }
+            
+            fs.writeFileSync(smallChunkCsvPath, csvContent);
+            
+            try {
+                let progressReports: vsplotter.ParseProgress[] = [];
+                
+                const result = await vsplotter.parseCSV(smallChunkCsvPath, {
+                    onProgress: (progress) => {
+                        progressReports.push(progress);
+                    },
+                    chunkSize: 64 // Very small chunk size to force many chunks
+                });
+                
+                // Verify we got progress reports
+                assert.ok(progressReports.length > 0, 'Should have received progress reports');
+                
+                // Verify headers
+                assert.strictEqual(result.headers[0], vsplotter.ROW_NUM_NAME, 'Row number should be first column');
+                assert.deepStrictEqual(result.headers, [vsplotter.ROW_NUM_NAME, 'ID', 'Value', 'Category']);
+                
+                // Verify we have the expected number of rows
+                assert.strictEqual(result.rowData.length, rows, `Should have ${rows} rows`);
+                
+                // Verify row numbers are continuous and don't roll over
+                for (let i = 0; i < result.rowData.length; i++) {
+                    const expectedRowNumber = i + 1;
+                    const actualRowNumber = parseInt(result.rowData[i][vsplotter.ROW_NUM_NAME] as string);
+                    assert.strictEqual(
+                        actualRowNumber, 
+                        expectedRowNumber, 
+                        `Row ${i} should have row number ${expectedRowNumber}, got ${actualRowNumber}`
+                    );
+                }
+                
+                // Verify no row number is repeated or skipped
+                const rowNumbers = result.rowData.map(row => parseInt(row[vsplotter.ROW_NUM_NAME] as string));
+                const sortedRowNumbers = [...rowNumbers].sort((a, b) => a - b);
+                assert.deepStrictEqual(rowNumbers, sortedRowNumbers, 'Row numbers should be in ascending order');
+                
+                // Verify no gaps in row numbers
+                for (let i = 0; i < rowNumbers.length; i++) {
+                    assert.strictEqual(rowNumbers[i], i + 1, `Row number at index ${i} should be ${i + 1}`);
+                }
+                
+            } finally {
+                // Clean up
+                if (fs.existsSync(smallChunkCsvPath)) {
+                    fs.unlinkSync(smallChunkCsvPath);
+                }
+            }
+        });
     });
 });

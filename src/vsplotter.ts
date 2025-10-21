@@ -1500,6 +1500,7 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
         let estimatedTotalRows = 0;
         let isFirstChunk = true;
         let lastReportedPercentage = 0;
+        let globalRowCount = 0;
 
         // Get file size for progress calculation
         fs.stat(filename, (err, stats) => {
@@ -1535,7 +1536,8 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                     buffer, 
                     headers, 
                     isFirstChunk,
-                    storeInMemory
+                    storeInMemory,
+                    globalRowCount
                 );
 
                 if (isFirstChunk && completeRows.headers) {
@@ -1552,6 +1554,7 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                 }
                 
                 rowsParsed += completeRows.rows.length;
+                globalRowCount += completeRows.rows.length;
                 buffer = remainingBuffer;
 
                 // Report parsing progress
@@ -1574,7 +1577,8 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                         buffer, 
                         headers, 
                         false,
-                        storeInMemory
+                        storeInMemory,
+                        globalRowCount
                     );
                     
                     if (storeInMemory) {
@@ -1607,13 +1611,15 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
  * @param headers - Already parsed headers (empty for first chunk)
  * @param isFirstChunk - Whether this is the first chunk being processed
  * @param storeInMemory - Whether to store parsed rows in memory
+ * @param globalRowCount - Current global row count for continuous row numbering
  * @returns Object containing complete rows and remaining buffer
  */
 function processBufferIncremental(
     buffer: string, 
     headers: string[], 
     isFirstChunk: boolean,
-    storeInMemory: boolean
+    storeInMemory: boolean,
+    globalRowCount: number = 0
 ): { completeRows: { headers?: string[], rows: Record<string, string>[] }, remainingBuffer: string } {
     const rows: Record<string, string>[] = [];
     let remainingBuffer = buffer;
@@ -1676,7 +1682,7 @@ function processBufferIncremental(
                     const rowObject = Object.fromEntries(
                         headers.map((key, index) => [
                             key,
-                            index === 0 ? String(rows.length + 1) : currentRow[index - 1] ?? "",
+                            index === 0 ? String(globalRowCount + rows.length + 1) : currentRow[index - 1] ?? "",
                         ])
                     );
                     rows.push(rowObject);
