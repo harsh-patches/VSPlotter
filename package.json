@@ -206,6 +206,11 @@
           "default": true,
           "description": "Enable enumeratation of non-numeric data. Disabling may increase performance but will not plot string data"
         },
+        "vsplotter.autoRefreshFileExplorer": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable automatic refresh of the file explorer when supported files change. When disabled, manual refresh is required."
+        },
         "vsplotter.fileExtensions": {
           "type": "array",
           "default": [".csv"],

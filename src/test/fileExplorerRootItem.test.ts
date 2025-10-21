@@ -65,6 +65,12 @@ suite('FileExplorerRootItem Test Suite', () => {
                         }
                         return defaultValue;
                     }
+                }),
+                createFileSystemWatcher: (pattern: any) => ({
+                    onDidChange: () => {},
+                    onDidCreate: () => {},
+                    onDidDelete: () => {},
+                    dispose: () => {}
                 })
             },
             window: {
@@ -105,6 +111,15 @@ suite('FileExplorerRootItem Test Suite', () => {
                 dispose(): void {
                     // Mock dispose
                 }
+            },
+            createFileSystemWatcher: (pattern: any) => ({
+                onDidChange: () => {},
+                onDidCreate: () => {},
+                onDidDelete: () => {},
+                dispose: () => {}
+            }),
+            RelativePattern: class {
+                constructor(public base: any, public pattern: string) {}
             }
         };
     });

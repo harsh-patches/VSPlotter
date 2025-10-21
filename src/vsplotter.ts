@@ -171,63 +171,6 @@ export class PlotTreeItem extends vscode.TreeItem {
         this.children.push(child);
     }
 };
-
-/**
- * @class FileExplorerDirectoryItem
- * @augments PlotTreeItem
- * @description Represents a directory in the file explorer tree view.
- */
-export class FileExplorerDirectoryItem extends PlotTreeItem {
-    /**
-     * @property {FileExplorerDirectoryItem} [parent] - The parent directory item, if any.
-     */
-    parent?: FileExplorerDirectoryItem;
-
-    /**
-     * @constructor
-     * @param {string} directoryPath - The full path of the directory.
-     * @param {string} directoryName - The name of the directory.
-     */
-    constructor(
-        public readonly directoryPath: string,
-        public readonly directoryName: string
-    ) {
-        super(directoryName);
-        this.tooltip = `Directory: ${directoryPath}`;
-        this.iconPath = vscode.ThemeIcon.Folder;
-        this.contextValue = 'fileExplorerDirectory';
-        this.collapsibleState = vscode.TreeItemCollapsibleState.Collapsed;
-    }
-}
-
-/**
- * @class FileExplorerItem
- * @augments PlotTreeItem
- * @description Represents a file in the file explorer tree view.
- */
-export class FileExplorerItem extends PlotTreeItem {
-    /**
-     * @property {FileExplorerDirectoryItem} [parent] - The parent directory item, if any.
-     */
-    parent?: FileExplorerDirectoryItem;
-
-    /**
-     * @constructor
-     * @param {string} filePath - The full path of the file.
-     * @param {string} fileName - The name of the file.
-     */
-    constructor(
-        public readonly filePath: string,
-        public readonly fileName: string
-    ) {
-        super(fileName, filePath);
-        this.tooltip = `File: ${filePath}\nClick to create plot or grid`;
-        this.iconPath = vscode.ThemeIcon.File;
-        this.contextValue = 'fileExplorerItem';
-        this.resourceUri = vscode.Uri.file(filePath);
-    }
-}
-
 /**
  * Special tree item for root of the Saved Plot settings
  */
@@ -248,6 +191,8 @@ export class FileExplorerRootItem extends PlotTreeItem {
     private _statusBarItem: vscode.StatusBarItem | undefined;
     private _onTreeUpdate: (() => void) | undefined;
     private _cancellationToken: vscode.CancellationTokenSource | undefined;
+    private _fileWatchers: vscode.FileSystemWatcher[] = [];
+    private _refreshTimeout: NodeJS.Timeout | undefined;
 
     constructor(onTreeUpdate?: () => void) {
         super("File Explorer");
@@ -513,6 +458,9 @@ export class FileExplorerRootItem extends PlotTreeItem {
                     }
                 }, 2000);
             }
+
+            // Set up file watchers for automatic refresh
+            this.setupFileWatchers(vscode, supportedExtensions);
         }
     }
 
@@ -576,10 +524,97 @@ export class FileExplorerRootItem extends PlotTreeItem {
     }
 
     /**
+     * Sets up file system watchers for supported file extensions with debouncing
+     */
+    private setupFileWatchers(vscode: any, supportedExtensions: string[]): void {
+        // Clear existing watchers
+        this.disposeFileWatchers();
+
+        if (!new UserSettings(vscode).autoRefreshFileExplorer) {
+            return;
+        }
+
+        const workspaceFolders = vscode.workspace.workspaceFolders;
+        if (!workspaceFolders || workspaceFolders.length === 0) {
+            return;
+        }
+
+        for (const folder of workspaceFolders) {
+            // Create watcher for each workspace folder
+            let watcher: vscode.FileSystemWatcher;
+            try {
+                // Try to use RelativePattern if available
+                if (vscode.RelativePattern) {
+                    watcher = vscode.workspace.createFileSystemWatcher(
+                        new vscode.RelativePattern(folder, `**/*{${supportedExtensions.join(',')}}`)
+                    );
+                } else {
+                    // Fallback to simple glob pattern
+                    watcher = vscode.workspace.createFileSystemWatcher(
+                        `**/*{${supportedExtensions.join(',')}}`
+                    );
+                }
+            } catch (error) {
+                // If RelativePattern fails, use simple glob pattern
+                console.warn('Failed to create RelativePattern watcher, using simple glob:', error);
+                watcher = vscode.workspace.createFileSystemWatcher(
+                    `**/*{${supportedExtensions.join(',')}}`
+                );
+            }
+
+            // Debounced refresh function
+            const debouncedRefresh = () => {
+                // Clear existing timeout
+                if (this._refreshTimeout) {
+                    clearTimeout(this._refreshTimeout);
+                }
+
+                // Set new timeout for debounced refresh
+                this._refreshTimeout = setTimeout(async () => {
+                    try {
+                        // Cancel any ongoing scan
+                        this.cancelScan();
+                        
+                        // Re-initialize the explorer
+                        await this.initializeExplorer(vscode);
+                    } catch (error) {
+                        console.warn('Error during debounced file explorer refresh:', error);
+                    }
+                }, 1000); // 1 second debounce
+            };
+
+            // Watch for file changes, additions, and deletions
+            watcher.onDidChange(debouncedRefresh);
+            watcher.onDidCreate(debouncedRefresh);
+            watcher.onDidDelete(debouncedRefresh);
+
+            this._fileWatchers.push(watcher);
+        }
+    }
+
+    /**
+     * Disposes of file system watchers
+     */
+    private disposeFileWatchers(): void {
+        // Clear refresh timeout
+        if (this._refreshTimeout) {
+            clearTimeout(this._refreshTimeout);
+            this._refreshTimeout = undefined;
+        }
+
+        // Dispose of all watchers
+        for (const watcher of this._fileWatchers) {
+            watcher.dispose();
+        }
+        this._fileWatchers = [];
+    }
+
+    /**
      * Disposes of resources
      */
     dispose(): void {
         this.cancelScan();
+        this.disposeFileWatchers();
         if (this._statusBarItem) {
             this._statusBarItem.dispose();
         }
@@ -722,7 +757,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         // Load auto-plot configurations first
         await this.loadAutoPlotConfigs(vscode);
         
-        // Initialize file explorer
+        // Initialize file explorer (this will also set up file watchers if enabled)
         await this.fileExplorerRoot.initializeExplorer(vscode);
         
         // Apply auto-plot configurations to all discovered files
@@ -949,6 +984,7 @@ export class UserSettings {
     public readonly seriesColors: SeriesColor[];
     public readonly fileExtensions: string[];
     public readonly enumerateStrings: boolean;
+    public readonly autoRefreshFileExplorer: boolean;
     public readonly gridOptions: GridOptions;
     public readonly gridUserOptions: GridUserOptions;
 
@@ -966,6 +1002,7 @@ export class UserSettings {
         this.seriesColors = this.getConfigurationValue(vscode, 'seriesColors', DEFAULT_COLORS);
         this.fileExtensions = this.getConfigurationValue(vscode, 'fileExtensions', SUPPORTED_FILE_TYPES);
         this.enumerateStrings = this.getConfigurationValue(vscode, 'enumerateStrings', true);
+        this.autoRefreshFileExplorer = this.getConfigurationValue(vscode, 'autoRefreshFileExplorer', false);
 
         const d = DEFAULT_GRID_OPTIONS;
         this.gridOptions = {

@@ -763,6 +763,285 @@ suite('VSPlotter Test Suite', () => {
 		}
 	});
 
+	test('FileExplorerRootItem should set up file watchers with debouncing', () => {
+		const rootItem = new vsplotter.FileExplorerRootItem();
+		
+		// Mock vscode API
+		const mockWatchers: any[] = [];
+		const mockVSCode = {
+			workspace: {
+				workspaceFolders: [
+					{ uri: { fsPath: '/workspace1' } },
+					{ uri: { fsPath: '/workspace2' } }
+				],
+				createFileSystemWatcher: (pattern: any) => {
+					const mockWatcher = {
+						onDidChange: (callback: () => void) => { mockWatcher._onDidChange = callback; },
+						onDidCreate: (callback: () => void) => { mockWatcher._onDidCreate = callback; },
+						onDidDelete: (callback: () => void) => { mockWatcher._onDidDelete = callback; },
+						dispose: () => { /* mock dispose */ },
+						_onDidChange: () => {},
+						_onDidCreate: () => {},
+						_onDidDelete: () => {}
+					};
+					mockWatchers.push(mockWatcher);
+					return mockWatcher;
+				},
+				getConfiguration: () => ({
+					get: (key: string, defaultValue: any) => {
+						if (key === 'autoRefreshFileExplorer') {
+							return true; // Enabled for this test
+						}
+						return defaultValue;
+					}
+				})
+			}
+		};
+
+		// Mock setTimeout and clearTimeout with proper typing
+		const originalSetTimeout = global.setTimeout;
+		const originalClearTimeout = global.clearTimeout;
+		let timeoutId = 0;
+		const timeouts = new Map<number, () => void>();
+
+		(global as any).setTimeout = (callback: () => void, delay: number) => {
+			timeoutId++;
+			timeouts.set(timeoutId, callback);
+			return timeoutId;
+		};
+
+		(global as any).clearTimeout = (id: number | undefined) => {
+			if (id !== undefined) {
+				timeouts.delete(id);
+			}
+		};
+
+		try {
+			// Call setupFileWatchers
+			(rootItem as any).setupFileWatchers(mockVSCode, ['.csv', '.json']);
+
+			// Should have created watchers for each workspace folder
+			assert.strictEqual(mockWatchers.length, 2);
+
+			// Test debouncing by triggering multiple events quickly
+			const onDidChange = mockWatchers[0]._onDidChange;
+			const onDidCreate = mockWatchers[0]._onDidCreate;
+			const onDidDelete = mockWatchers[0]._onDidDelete;
+
+			// Trigger multiple events
+			onDidChange();
+			onDidCreate();
+			onDidDelete();
+
+			// Should only have one timeout set (debounced)
+			assert.strictEqual(timeouts.size, 1);
+
+			// Test disposal
+			(rootItem as any).disposeFileWatchers();
+			assert.strictEqual(timeouts.size, 0);
+
+		} finally {
+			// Restore original functions
+			global.setTimeout = originalSetTimeout;
+			global.clearTimeout = originalClearTimeout;
+		}
+	});
+
+	test('UserSettings should include autoRefreshFileExplorer setting', () => {
+		// Test with default value (false)
+		const userSettings1 = new vsplotter.UserSettings();
+		assert.strictEqual(userSettings1.autoRefreshFileExplorer, false);
+
+		// Test with custom value
+		const mockVSCode = {
+			workspace: {
+				getConfiguration: () => ({
+					get: (key: string, defaultValue: any) => {
+						if (key === 'autoRefreshFileExplorer') {
+							return true;
+						}
+						return defaultValue;
+					}
+				})
+			}
+		};
+
+		const userSettings2 = new vsplotter.UserSettings(mockVSCode);
+		assert.strictEqual(userSettings2.autoRefreshFileExplorer, true);
+	});
+
+	test('FileExplorerRootItem should respect autoRefreshFileExplorer setting', async () => {
+		const rootItem = new vsplotter.FileExplorerRootItem();
+		let watchersCreated = 0;
+		
+		// Mock vscode API with autoRefreshFileExplorer enabled
+		const mockVSCodeEnabled = {
+			workspace: {
+				workspaceFolders: [{ name: 'test', uri: { fsPath: '/test' } }],
+				fs: {
+					readDirectory: async () => []
+				},
+				createFileSystemWatcher: () => {
+					watchersCreated++;
+					return {
+						onDidChange: () => {},
+						onDidCreate: () => {},
+						onDidDelete: () => {},
+						dispose: () => {}
+					};
+				},
+				getConfiguration: () => ({
+					get: (key: string, defaultValue: any) => {
+						if (key === 'autoRefreshFileExplorer') {
+							return mockUserSettings.autoRefreshFileExplorer;
+						}
+						return defaultValue;
+					}
+				})
+			},
+			window: {
+				createStatusBarItem: () => ({
+					show: () => {},
+					text: '',
+					dispose: () => {}
+				})
+			},
+			FileType: { File: 1, Directory: 2 },
+			Uri: { file: (path: string) => ({ fsPath: path }) },
+			StatusBarAlignment: {},
+			ThemeIcon: {},
+			TreeItemCollapsibleState: {},
+			CancellationTokenSource: class {
+				token = { isCancellationRequested: false };
+				cancel() {}
+				dispose() {}
+			},
+			RelativePattern: class {
+				constructor(public base: any, public pattern: string) {}
+			}
+		};
+
+		// Mock UserSettings with autoRefreshFileExplorer enabled
+		const mockUserSettings = {
+			fileExtensions: ['.csv'],
+			autoRefreshFileExplorer: true
+		};
+
+		// Mock the initializeExplorer method to use our mock settings
+		const originalInitializeExplorer = rootItem.initializeExplorer;
+		(rootItem as any).initializeExplorer = async function(vscode: any) {
+			// Simulate the logic from initializeExplorer
+			const userSettings = mockUserSettings;
+			const supportedExtensions = userSettings.fileExtensions;
+			
+			// Set up file watchers for automatic refresh (if enabled)
+			if (userSettings.autoRefreshFileExplorer) {
+				(rootItem as any).setupFileWatchers(vscode, supportedExtensions);
+			}
+		};
+
+		try {
+			// Test with autoRefreshFileExplorer enabled
+			await rootItem.initializeExplorer(mockVSCodeEnabled);
+			assert.strictEqual(watchersCreated, 1, 'Should create watchers when autoRefreshFileExplorer is enabled');
+
+			// Reset counter
+			watchersCreated = 0;
+
+			// Test with autoRefreshFileExplorer disabled
+			mockUserSettings.autoRefreshFileExplorer = false;
+			await rootItem.initializeExplorer(mockVSCodeEnabled);
+			assert.strictEqual(watchersCreated, 0, 'Should not create watchers when autoRefreshFileExplorer is disabled');
+
+		} finally {
+			// Restore original method
+			rootItem.initializeExplorer = originalInitializeExplorer;
+		}
+	});
+
+	test('setupFileWatchers should return early when autoRefreshFileExplorer is disabled', () => {
+		const rootItem = new vsplotter.FileExplorerRootItem();
+		let watchersCreated = 0;
+		
+		// Mock vscode API with getConfiguration
+		const mockVSCode = {
+			workspace: {
+				workspaceFolders: [{ name: 'test', uri: { fsPath: '/test' } }],
+				createFileSystemWatcher: () => {
+					watchersCreated++;
+					return {
+						onDidChange: () => {},
+						onDidCreate: () => {},
+						onDidDelete: () => {},
+						dispose: () => {}
+					};
+				},
+				getConfiguration: () => ({
+					get: (key: string, defaultValue: any) => {
+						if (key === 'autoRefreshFileExplorer') {
+							return false; // Disabled
+						}
+						return defaultValue;
+					}
+				})
+			}
+		};
+
+		try {
+			// Call setupFileWatchers directly
+			(rootItem as any).setupFileWatchers(mockVSCode, ['.csv', '.json']);
+
+			// Should not create any watchers when autoRefreshFileExplorer is disabled
+			assert.strictEqual(watchersCreated, 0, 'Should not create watchers when autoRefreshFileExplorer is disabled in setupFileWatchers');
+
+		} catch (error) {
+			assert.fail(`Test should not throw error: ${error}`);
+		}
+	});
+
+	test('setupFileWatchers should create watchers when autoRefreshFileExplorer is enabled', () => {
+		const rootItem = new vsplotter.FileExplorerRootItem();
+		let watchersCreated = 0;
+		
+		// Mock vscode API with getConfiguration
+		const mockVSCode = {
+			workspace: {
+				workspaceFolders: [
+					{ name: 'test1', uri: { fsPath: '/test1' } },
+					{ name: 'test2', uri: { fsPath: '/test2' } }
+				],
+				createFileSystemWatcher: () => {
+					watchersCreated++;
+					return {
+						onDidChange: () => {},
+						onDidCreate: () => {},
+						onDidDelete: () => {},
+						dispose: () => {}
+					};
+				},
+				getConfiguration: () => ({
+					get: (key: string, defaultValue: any) => {
+						if (key === 'autoRefreshFileExplorer') {
+							return true; // Enabled
+						}
+						return defaultValue;
+					}
+				})
+			}
+		};
+
+		try {
+			// Call setupFileWatchers directly
+			(rootItem as any).setupFileWatchers(mockVSCode, ['.csv', '.json']);
+
+			// Should create watchers for each workspace folder when autoRefreshFileExplorer is enabled
+			assert.strictEqual(watchersCreated, 2, 'Should create watchers when autoRefreshFileExplorer is enabled in setupFileWatchers');
+
+		} catch (error) {
+			assert.fail(`Test should not throw error: ${error}`);
+		}
+	});
+
 	/**
 	 * Tests the getActiveFile function.
 	 * Note: This test mocks the vscode.window.activeTextEditor.
