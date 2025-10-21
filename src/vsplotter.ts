@@ -330,7 +330,9 @@ export class FileExplorerRootItem extends PlotTreeItem {
         this._statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
         if (this._statusBarItem) {
             this._statusBarItem.show();
-            this._statusBarItem.text = "$(sync~spin) Initializing workspace scan...";
+            this._statusBarItem.text = "$(sync~spin) Initializing workspace scan... (click to cancel)";
+            this._statusBarItem.command = 'vsplotter.cancelRefresh';
+            this._statusBarItem.tooltip = 'Click to cancel file explorer refresh';
         }
 
         const userSettings = new UserSettings(vscode);
@@ -374,7 +376,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
                 // Update status bar with batch progress
                 if (this._statusBarItem) {
                     const folderNames = batch.map(({ folder }) => path.basename(folder.uri.fsPath)).join(', ');
-                    this._statusBarItem.text = `$(sync~spin) Scanning ${folderNames}... (${totalFound} files found)`;
+                    this._statusBarItem.text = `$(sync~spin) Scanning ${folderNames}... (${totalFound} files found) (click to cancel)`;
                 }
 
                 // Process batch in parallel
@@ -448,7 +450,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
                 
                 // Update status bar with overall progress
                 if (this._statusBarItem) {
-                    this._statusBarItem.text = `$(sync~spin) Processed ${totalProcessed} folders, found ${totalFound} files (${queue.length} remaining)`;
+                    this._statusBarItem.text = `$(sync~spin) Processed ${totalProcessed} folders, found ${totalFound} files (${queue.length} remaining) (click to cancel)`;
                 }
                 
                 // Fire tree update event to show progressive updates

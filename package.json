@@ -69,6 +69,11 @@
         "command": "vsplotter.openSettings",
         "title": "VSPlotter: Open Settings",
         "icon": "$(gear)"
+      },
+      {
+        "command": "vsplotter.cancelRefresh",
+        "title": "VSPlotter: Cancel File Explorer Refresh",
+        "icon": "$(close)"
       }
     ],
     "menus": {
@@ -143,6 +148,12 @@
           "when": "view == vsplotterPlots",
           "group": "navigation",
           "order": 4
+        },
+        {
+          "command": "vsplotter.cancelRefresh",
+          "when": "view == vsplotterPlots",
+          "group": "navigation",
+          "order": 5
         }
       ]
     },

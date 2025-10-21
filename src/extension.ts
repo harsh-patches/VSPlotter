@@ -377,6 +377,17 @@ export async function activate(context: vscode.ExtensionContext) {
             }
         })
     );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.cancelRefresh', async () => {
+            try {
+                plotTreeDataProvider.fileExplorerRoot.cancelScan();
+                vscode.window.setStatusBarMessage('File explorer refresh cancelled', 3000);
+            } catch (error) {
+                vscode.window.showErrorMessage(`Failed to cancel refresh: ${error}`);
+            }
+        })
+    );
 }
 
 export function getWebviewContentFromFile(mediaUri: string, htmlFilePath: string) {
