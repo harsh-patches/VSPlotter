@@ -80,7 +80,7 @@ export class PlotSettings {
         }
         this.tooltip = new vscode.MarkdownString(`**X-Axis:** ${this.x}  
                                                   **Y-Axis:** ${this.y.join(', ')}`);
-        this.json = JSON.stringify(this);
+        this.json = JSON.stringify(this.toJSON());
     }
 
     /**
@@ -100,6 +100,19 @@ export class PlotSettings {
      */
     static isValid(settings : PlotSettings | undefined): boolean {
         return Boolean(settings && typeof settings.x === 'string' && Array.isArray(settings.y));
+    }
+
+    /**
+     * Custom JSON serialization method that only serializes constructor parameters.
+     * This ensures that when the object is deserialized, it can be properly reconstructed.
+     * @returns A plain object containing only the constructor parameters
+     */
+    toJSON(): { x: string; y: string[]; opts?: uPlot.Options } {
+        return {
+            x: this.x,
+            y: this.y,
+            opts: this.opts
+        };
     }
 };
 
@@ -825,11 +838,100 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         if (settings && PlotSettings.isValid(settings) && filename !== '') {
             this.fileExplorerRoot.addSavedPlot(filename, settings);
             changed = true;
+            
+            // Add to auto-plot configs for easy saving to JSON files
+            this.addToAutoPlotConfigs(filename, settings);
         }
 
         if (changed) {
             this._onDidChangeTreeData.fire();
         }
+    }
+
+    /**
+     * Adds a plot configuration to the auto-plot configs for easy saving to JSON files.
+     * @param filename - The full path of the file associated with the plot.
+     * @param settings - The PlotSettings for the plot.
+     */
+    private addToAutoPlotConfigs(filename: string, settings: PlotSettings): void {
+        if (!filename || !settings) {
+            return;
+        }
+
+        // Generate a file pattern based on the file extension
+        const filePattern = this.generateFilePattern(filename);
+        
+        // Find existing config for this pattern or create a new one
+        let existingConfig = this._autoPlotConfigs.find(config => config.hasOwnProperty(filePattern));
+        
+        if (existingConfig) {
+            // Add to existing config if not already present
+            const existingSettings = existingConfig[filePattern];
+            const settingsJson = settings.json;
+            const alreadyExists = existingSettings.some(s => s.json === settingsJson);
+            
+            if (!alreadyExists) {
+                existingSettings.push(settings);
+            }
+        } else {
+            // Create new config entry
+            const newConfig: AutoPlotConfig = {
+                [filePattern]: [settings]
+            };
+            this._autoPlotConfigs.push(newConfig);
+        }
+    }
+
+    /**
+     * Removes a plot configuration from the auto-plot configs.
+     * @param filename - The full path of the file associated with the plot.
+     * @param settings - The PlotSettings for the plot.
+     */
+    private removeFromAutoPlotConfigs(filename: string, settings: PlotSettings): void {
+        if (!filename || !settings) {
+            return;
+        }
+
+        // Generate the file pattern for this file
+        const filePattern = this.generateFilePattern(filename);
+        
+        // Find the config for this pattern
+        const configIndex = this._autoPlotConfigs.findIndex(config => config.hasOwnProperty(filePattern));
+        
+        if (configIndex !== -1) {
+            const config = this._autoPlotConfigs[configIndex];
+            const settingsArray = config[filePattern];
+            
+            // Remove the specific settings
+            const updatedSettings = settingsArray.filter(s => s.json !== settings.json);
+            
+            if (updatedSettings.length === 0) {
+                // If no settings left for this pattern, remove the entire config
+                this._autoPlotConfigs.splice(configIndex, 1);
+            } else {
+                // Update the config with the remaining settings
+                config[filePattern] = updatedSettings;
+            }
+        }
+    }
+
+    /**
+     * Generates a file pattern based on the file extension.
+     * @param filename - The full path of the file.
+     * @returns A regex pattern string for matching similar files.
+     */
+    private generateFilePattern(filename: string): string {
+        const ext = path.extname(filename).toLowerCase();
+        
+        // Create a pattern that matches files with the same extension
+        // and similar naming patterns
+        const basename = path.basename(filename, ext);
+        
+        // Escape special regex characters in the basename
+        const escapedBasename = basename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        
+        // Create a pattern that matches files with similar names and the same extension
+        return `.*${escapedBasename}.*\\${ext}$`;
     }
 
     deleteItem(item: PlotTreeItem) {
@@ -843,6 +945,9 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             if (item.filename) {
                 // This is a plot item - remove it from its associated file
                 this.fileExplorerRoot.removeSavedPlot(item.filename, item.settings);
+                
+                // Also remove from auto-plot configs
+                this.removeFromAutoPlotConfigs(item.filename, item.settings);
             } else {
                 // This is a plot settings item
                 this.settingsRoot.children = this.settingsRoot.children.filter(plot => plot.settings?.json !== item.settings?.json);
@@ -850,6 +955,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         }
         this._onDidChangeTreeData.fire();
     }
+
 
     /**
      * Disposes of resources

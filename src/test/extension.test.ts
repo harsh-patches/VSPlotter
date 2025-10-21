@@ -1668,4 +1668,304 @@ suite('VSPlotter Test Suite', () => {
         const headers = await vsplotter.parseCSVHeadersOnly(testQuotedCsvPath);
         assert.deepStrictEqual(headers, [vsplotter.ROW_NUM_NAME, 'Name', 'Description', 'Value']);
     });
+
+    // Tests for new _autoPlotConfigs functionality
+    suite('Auto Plot Configs Integration Tests', () => {
+        test('addItem should populate _autoPlotConfigs with new plot settings', async () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            
+            // Initially _autoPlotConfigs should be empty
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 0);
+            
+            // Add item
+            provider.addItem(testCsvPath, settings);
+            
+            // Should now have one config entry
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 1);
+            
+            const config = (provider as any)._autoPlotConfigs[0];
+            const pattern = Object.keys(config)[0];
+            const settingsArray = config[pattern];
+            
+            // Should have one settings entry
+            assert.strictEqual(settingsArray.length, 1);
+            assert.strictEqual(settingsArray[0].x, 'Time');
+            assert.strictEqual(settingsArray[0].y[0], 'Temperature');
+        });
+
+        test('addItem should not duplicate settings in _autoPlotConfigs', async () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            
+            // Add the same item twice
+            provider.addItem(testCsvPath, settings);
+            provider.addItem(testCsvPath, settings);
+            
+            // Should still have only one config entry with one settings
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 1);
+            const config = (provider as any)._autoPlotConfigs[0];
+            const pattern = Object.keys(config)[0];
+            const settingsArray = config[pattern];
+            assert.strictEqual(settingsArray.length, 1);
+        });
+
+        test('addItem should group multiple settings under same file pattern', async () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const settings1 = new vsplotter.PlotSettings('Time', ['Temperature']);
+            const settings2 = new vsplotter.PlotSettings('Time', ['Pressure']);
+            
+            // Add different settings for the same file
+            provider.addItem(testCsvPath, settings1);
+            provider.addItem(testCsvPath, settings2);
+            
+            // Should have one config entry with two settings
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 1);
+            const config = (provider as any)._autoPlotConfigs[0];
+            const pattern = Object.keys(config)[0];
+            const settingsArray = config[pattern];
+            assert.strictEqual(settingsArray.length, 2);
+        });
+
+        test('deleteItem should remove settings from _autoPlotConfigs', async () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            
+            // Add item first
+            provider.addItem(testCsvPath, settings);
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 1);
+            
+            // Create a tree item to delete
+            const fileItem = new vsplotter.PlotTreeItem(path.basename(testCsvPath), testCsvPath);
+            fileItem.iconPath = new vscode.ThemeIcon('file-text');
+            fileItem.contextValue = 'file';
+            provider.fileExplorerRoot.addChild(fileItem);
+            
+            // Add the plot item to the file
+            const plotItem = new vsplotter.PlotTreeItem(settings.title, testCsvPath, settings);
+            fileItem.addChild(plotItem);
+            
+            // Delete the item
+            provider.deleteItem(plotItem);
+            
+            // Should now have no config entries
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 0);
+        });
+
+        test('deleteItem should remove only specific settings, not entire pattern', async () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const settings1 = new vsplotter.PlotSettings('Time', ['Temperature']);
+            const settings2 = new vsplotter.PlotSettings('Time', ['Pressure']);
+            
+            // Add two different settings
+            provider.addItem(testCsvPath, settings1);
+            provider.addItem(testCsvPath, settings2);
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 1);
+            
+            // Create tree items
+            const fileItem = new vsplotter.PlotTreeItem(path.basename(testCsvPath), testCsvPath);
+            fileItem.iconPath = new vscode.ThemeIcon('file-text');
+            fileItem.contextValue = 'file';
+            provider.fileExplorerRoot.addChild(fileItem);
+            
+            const plotItem1 = new vsplotter.PlotTreeItem(settings1.title, testCsvPath, settings1);
+            const plotItem2 = new vsplotter.PlotTreeItem(settings2.title, testCsvPath, settings2);
+            fileItem.addChild(plotItem1);
+            fileItem.addChild(plotItem2);
+            
+            // Delete only one item
+            provider.deleteItem(plotItem1);
+            
+            // Should still have one config entry but with only one settings
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 1);
+            const config = (provider as any)._autoPlotConfigs[0];
+            const pattern = Object.keys(config)[0];
+            const settingsArray = config[pattern];
+            assert.strictEqual(settingsArray.length, 1);
+            assert.strictEqual(settingsArray[0].y[0], 'Pressure');
+        });
+
+        test('generateFilePattern should create appropriate regex patterns', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            
+            // Test CSV file pattern
+            const csvPattern = (provider as any).generateFilePattern('/path/to/data.csv');
+            assert.ok(csvPattern.includes('data'));
+            assert.ok(csvPattern.includes('\\.csv$'));
+            
+            // Test JSON file pattern
+            const jsonPattern = (provider as any).generateFilePattern('/path/to/sensor_data.json');
+            assert.ok(jsonPattern.includes('sensor_data'));
+            assert.ok(jsonPattern.includes('\\.json$'));
+            
+            // Test file with special characters
+            const specialPattern = (provider as any).generateFilePattern('/path/to/test-data_file.csv');
+            assert.ok(specialPattern.includes('test-data_file'));
+            assert.ok(specialPattern.includes('\\.csv$'));
+        });
+
+        test('generateFilePattern should escape special regex characters', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            
+            // Test file with regex special characters
+            const pattern = (provider as any).generateFilePattern('/path/to/test[data].csv');
+            
+            // Should escape the square brackets
+            assert.ok(pattern.includes('test\\[data\\]'));
+            assert.ok(pattern.includes('\\.csv$'));
+        });
+
+        test('addToAutoPlotConfigs should handle empty filename gracefully', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            
+            // Should not add anything for empty filename
+            (provider as any).addToAutoPlotConfigs('', settings);
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 0);
+        });
+
+        test('addToAutoPlotConfigs should handle null settings gracefully', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            
+            // Should not add anything for null settings
+            (provider as any).addToAutoPlotConfigs(testCsvPath, null);
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 0);
+        });
+
+        test('removeFromAutoPlotConfigs should handle non-existent patterns gracefully', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            
+            // Should not crash when trying to remove from empty configs
+            (provider as any).removeFromAutoPlotConfigs(testCsvPath, settings);
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 0);
+        });
+
+        test('Integration: addItem with different file types should create separate patterns', async () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const csvSettings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            const jsonSettings = new vsplotter.PlotSettings('timestamp', ['value']);
+            
+            // Add settings for different file types
+            provider.addItem(testCsvPath, csvSettings);
+            provider.addItem(testJsonPath, jsonSettings);
+            
+            // Should have two separate config entries
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 2);
+            
+            // Check that patterns are different
+            const patterns = (provider as any)._autoPlotConfigs.map((config: any) => Object.keys(config)[0]);
+            assert.notStrictEqual(patterns[0], patterns[1]);
+            
+            // One should be for CSV, one for JSON
+            const hasCsvPattern = patterns.some((p: string) => p.includes('csv'));
+            const hasJsonPattern = patterns.some((p: string) => p.includes('json'));
+            assert.ok(hasCsvPattern);
+            assert.ok(hasJsonPattern);
+        });
+
+        test('PlotSettings serialization should only include constructor parameters', () => {
+            const settings = new vsplotter.PlotSettings('Time', ['Temperature', 'Pressure']);
+            
+            // Test toJSON method
+            const serialized = settings.toJSON();
+            
+            // Should only contain constructor parameters
+            assert.strictEqual(serialized.x, 'Time');
+            assert.deepStrictEqual(serialized.y, ['Temperature', 'Pressure']);
+            assert.strictEqual(serialized.opts, undefined);
+            
+            // Should not contain computed properties
+            assert.strictEqual((serialized as any).title, undefined);
+            assert.strictEqual((serialized as any).tooltip, undefined);
+            assert.strictEqual((serialized as any).json, undefined);
+        });
+
+        test('PlotSettings JSON property should use custom serialization', () => {
+            const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            
+            // Parse the JSON property
+            const parsed = JSON.parse(settings.json);
+            
+            // Should only contain constructor parameters
+            assert.strictEqual(parsed.x, 'Time');
+            assert.deepStrictEqual(parsed.y, ['Temperature']);
+            assert.strictEqual(parsed.opts, undefined);
+            
+            // Should not contain computed properties
+            assert.strictEqual(parsed.title, undefined);
+            assert.strictEqual(parsed.tooltip, undefined);
+            assert.strictEqual(parsed.json, undefined);
+        });
+
+        test('PlotSettings should be reconstructable from serialized data', () => {
+            const originalSettings = new vsplotter.PlotSettings('Time', ['Temperature', 'Pressure']);
+            
+            // Serialize and deserialize
+            const serialized = JSON.stringify(originalSettings);
+            const deserialized = JSON.parse(serialized);
+            
+            // Create new PlotSettings from deserialized data
+            const reconstructedSettings = new vsplotter.PlotSettings(
+                deserialized.x,
+                deserialized.y,
+                deserialized.opts
+            );
+            
+            // Should have the same constructor parameters
+            assert.strictEqual(reconstructedSettings.x, originalSettings.x);
+            assert.deepStrictEqual(reconstructedSettings.y, originalSettings.y);
+            assert.deepStrictEqual(reconstructedSettings.opts, originalSettings.opts);
+            
+            // Should have the same computed properties
+            assert.strictEqual(reconstructedSettings.title, originalSettings.title);
+            assert.strictEqual(reconstructedSettings.json, originalSettings.json);
+        });
+
+        test('Auto-plot configs should serialize correctly for save/load', async () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const settings1 = new vsplotter.PlotSettings('Time', ['Temperature']);
+            const settings2 = new vsplotter.PlotSettings('Time', ['Pressure']);
+            
+            // Add items to populate _autoPlotConfigs
+            provider.addItem(testCsvPath, settings1);
+            provider.addItem(testCsvPath, settings2);
+            
+            // Get the merged config (simulating saveConfigToFile logic)
+            const currentConfigs = (provider as any)._autoPlotConfigs;
+            const mergedConfig: vsplotter.AutoPlotConfig = {};
+            for (const config of currentConfigs) {
+                Object.assign(mergedConfig, config);
+            }
+            
+            // Serialize the merged config
+            const configJson = JSON.stringify(mergedConfig, null, 2);
+            const parsedConfig = JSON.parse(configJson);
+            
+            // Should be able to reconstruct PlotSettings from the parsed data
+            const pattern = Object.keys(parsedConfig)[0];
+            const settingsArray = parsedConfig[pattern];
+            
+            assert.strictEqual(settingsArray.length, 2);
+            
+            // First settings
+            const reconstructed1 = new vsplotter.PlotSettings(
+                settingsArray[0].x,
+                settingsArray[0].y,
+                settingsArray[0].opts
+            );
+            assert.strictEqual(reconstructed1.x, 'Time');
+            assert.deepStrictEqual(reconstructed1.y, ['Temperature']);
+            
+            // Second settings
+            const reconstructed2 = new vsplotter.PlotSettings(
+                settingsArray[1].x,
+                settingsArray[1].y,
+                settingsArray[1].opts
+            );
+            assert.strictEqual(reconstructed2.x, 'Time');
+            assert.deepStrictEqual(reconstructed2.y, ['Pressure']);
+            assert.strictEqual(reconstructed2.opts, undefined);
+        });
+    });
 });
