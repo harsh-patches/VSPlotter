@@ -197,6 +197,88 @@ export class SettingsRootItem extends PlotTreeItem {
 }
 
 /**
+ * Special tree item for root of the Saved Plots (hierarchical structure)
+ */
+export class SavedPlotsRootItem extends PlotTreeItem {
+    private _fileNodes: Map<string, PlotTreeItem> = new Map();
+
+    constructor() {
+        super("Saved Plots");
+        this.tooltip = "All saved plots organized by file - these can be deleted";
+        this.iconPath = new vscode.ThemeIcon('graph');
+        this.contextValue = 'savedPlotsRootItem';
+    }
+
+    /**
+     * Adds a saved plot to the hierarchical structure
+     */
+    addSavedPlot(filename: string, settings: PlotSettings): void {
+        // Get or create file node
+        let fileNode = this._fileNodes.get(filename);
+        if (!fileNode) {
+            const basename = path.basename(filename);
+            fileNode = new PlotTreeItem(basename, filename);
+            fileNode.tooltip = `Saved plots for ${filename}`;
+            fileNode.iconPath = new vscode.ThemeIcon('file');
+            fileNode.contextValue = 'savedPlotFile';
+            fileNode.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
+            this.addChild(fileNode);
+            this._fileNodes.set(filename, fileNode);
+        }
+
+        // Check if plot already exists in this file
+        const existingPlot = fileNode.children.find(child => 
+            child.settings?.json === settings.json
+        );
+        
+        if (!existingPlot) {
+            const plotItem = new PlotTreeItem(settings.title, filename, settings);
+            plotItem.contextValue = 'savedPlot'; // Make it deletable
+            fileNode.addChild(plotItem);
+        }
+    }
+
+    /**
+     * Removes a saved plot from the hierarchical structure
+     */
+    removeSavedPlot(settings: PlotSettings): void {
+        // Find the file node that contains this plot
+        for (const [filename, fileNode] of this._fileNodes) {
+            const plotIndex = fileNode.children.findIndex(child => 
+                child.settings?.json === settings.json
+            );
+            
+            if (plotIndex !== -1) {
+                fileNode.children.splice(plotIndex, 1);
+                
+                // If this was the last plot for this file, remove the file node
+                if (fileNode.children.length === 0) {
+                    this.children = this.children.filter(child => child !== fileNode);
+                    this._fileNodes.delete(filename);
+                }
+                break;
+            }
+        }
+    }
+
+    /**
+     * Gets all saved plots for a specific file
+     */
+    getSavedPlotsForFile(filename: string): PlotTreeItem[] {
+        const fileNode = this._fileNodes.get(filename);
+        return fileNode ? fileNode.children : [];
+    }
+
+    /**
+     * Checks if a file has any saved plots
+     */
+    hasSavedPlotsForFile(filename: string): boolean {
+        const fileNode = this._fileNodes.get(filename);
+        return fileNode ? fileNode.children.length > 0 : false;
+    }
+}
+
+/**
  * Special tree item for root of the File Explorer
  */
 export class FileExplorerRootItem extends PlotTreeItem {
@@ -217,6 +299,39 @@ export class FileExplorerRootItem extends PlotTreeItem {
     }
 
     /**
+     * Checks if a path matches the include/exclude patterns
+     */
+    private matchesPathPatterns(filePath: string, userSettings: UserSettings): boolean {
+        // If include pattern is specified, file must match it
+        if (userSettings.fileExplorerIncludePattern && userSettings.fileExplorerIncludePattern.trim() !== '') {
+            try {
+                const includeRegex = new RegExp(userSettings.fileExplorerIncludePattern);
+                if (!includeRegex.test(filePath)) {
+                    return false;
+                }
+            } catch (error) {
+                console.warn(`Invalid include pattern: ${userSettings.fileExplorerIncludePattern}`, error);
+                return false; // Return false for invalid patterns
+            }
+        }
+
+        // If exclude pattern is specified, file must not match it
+        if (userSettings.fileExplorerExcludePattern && userSettings.fileExplorerExcludePattern.trim() !== '') {
+            try {
+                const excludeRegex = new RegExp(userSettings.fileExplorerExcludePattern);
+                if (excludeRegex.test(filePath)) {
+                    return false;
+                }
+            } catch (error) {
+                console.warn(`Invalid exclude pattern: ${userSettings.fileExplorerExcludePattern}`, error);
+                return false; // Return false for invalid patterns
+            }
+        }
+
+        return true;
+    }
+
+    /**
      * Checks if a directory contains supported files (optimized with parallel processing and timeout)
      */
     private async hasSupportedFiles(
@@ -227,7 +342,8 @@ export class FileExplorerRootItem extends PlotTreeItem {
         currentDepth: number = 0,
         maxDepth: number = 10,
         startTime: number = Date.now(),
-        maxScanTime: number = 5000 // 5 seconds max per directory check
+        maxScanTime: number = 5000, // 5 seconds max per directory check
+        userSettings?: UserSettings
     ): Promise<boolean> {
         // Check timeout to prevent infinite scanning
         if (Date.now() - startTime > maxScanTime) {
@@ -250,9 +366,13 @@ export class FileExplorerRootItem extends PlotTreeItem {
                 }
                 
                 if (type === vscode.FileType.File) {
+                    const fullPath = path.join(dirUri.fsPath, name);
                     const ext = path.extname(name).toLowerCase();
                     if (supportedExtensions.includes(ext)) {
-                        return true;
+                        // Check path patterns if userSettings is provided
+                        if (!userSettings || this.matchesPathPatterns(fullPath, userSettings)) {
+                            return true;
+                        }
                     }
                 }
             }
@@ -287,7 +407,8 @@ export class FileExplorerRootItem extends PlotTreeItem {
                         currentDepth + 1, 
                         maxDepth, 
                         startTime, 
-                        maxScanTime
+                        maxScanTime,
+                        userSettings
                     );
                 });
 
@@ -404,7 +525,8 @@ export class FileExplorerRootItem extends PlotTreeItem {
                                     0, // currentDepth
                                     10, // maxDepth
                                     Date.now(), // startTime
-                                    3000 // maxScanTime (3 seconds per directory check)
+                                    3000, // maxScanTime (3 seconds per directory check)
+                                    userSettings
                                 );
                                 
                                 if (hasSupportedFiles) {
@@ -421,11 +543,14 @@ export class FileExplorerRootItem extends PlotTreeItem {
                                 // Check if file has supported extension
                                 const ext = path.extname(name).toLowerCase();
                                 if (supportedExtensions.includes(ext)) {
-                                    const fileItem = new PlotTreeItem(name, fullPath);
-                                    fileItem.iconPath = new vscode.ThemeIcon('file-text');
-                                    fileItem.contextValue = 'file';
-                                    parentItem.addChild(fileItem);
-                                    filesFound++;
+                                    // Check path patterns
+                                    if (this.matchesPathPatterns(fullPath, userSettings)) {
+                                        const fileItem = new PlotTreeItem(name, fullPath);
+                                        fileItem.iconPath = new vscode.ThemeIcon('file-text');
+                                        fileItem.contextValue = 'file';
+                                        parentItem.addChild(fileItem);
+                                        filesFound++;
+                                    }
                                 }
                             }
                         }
@@ -655,11 +780,13 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     readonly onDidChangeTreeData: vscode.Event<PlotTreeItem | undefined | null | void> = this._onDidChangeTreeData.event;
 
     public readonly settingsRoot: PlotTreeItem;
+    public readonly savedPlotsRoot: SavedPlotsRootItem;
     public readonly fileExplorerRoot: FileExplorerRootItem;
     private _autoPlotConfigs: AutoPlotConfig[] = [];
 
     constructor() {
         this.settingsRoot = new SettingsRootItem();
+        this.savedPlotsRoot = new SavedPlotsRootItem();
         this.fileExplorerRoot = new FileExplorerRootItem(() => {
             this._onDidChangeTreeData.fire();
         });
@@ -815,7 +942,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         if (element) {
             return element.children;
         }
-        return [this.fileExplorerRoot, this.settingsRoot, ];
+        return [this.fileExplorerRoot, this.savedPlotsRoot, this.settingsRoot];
     }
 
     /**
@@ -839,6 +966,8 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         // Add saved plot under its associated file in the file explorer (only if filename is not empty)
         if (settings && PlotSettings.isValid(settings) && filename !== '') {
             this.fileExplorerRoot.addSavedPlot(filename, settings);
+            // Also add to the flat saved plots structure
+            this.savedPlotsRoot.addSavedPlot(filename, settings);
             changed = true;
             
             // Add to auto-plot configs for easy saving to JSON files
@@ -938,7 +1067,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
     deleteItem(item: PlotTreeItem) {
 
-        if (item === this.settingsRoot || item === this.fileExplorerRoot) {
+        if (item === this.settingsRoot || item === this.fileExplorerRoot || item === this.savedPlotsRoot) {
             // Delete all child items under the root item
             item.children = [];
         }
@@ -947,6 +1076,8 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             if (item.filename) {
                 // This is a plot item - remove it from its associated file
                 this.fileExplorerRoot.removeSavedPlot(item.filename, item.settings);
+                // Also remove from the flat saved plots structure
+                this.savedPlotsRoot.removeSavedPlot(item.settings);
                 
                 // Also remove from auto-plot configs
                 this.removeFromAutoPlotConfigs(item.filename, item.settings);
@@ -1093,6 +1224,8 @@ export class UserSettings {
     public readonly fileExtensions: string[];
     public readonly enumerateStrings: boolean;
     public readonly autoRefreshFileExplorer: boolean;
+    public readonly fileExplorerIncludePattern: string;
+    public readonly fileExplorerExcludePattern: string;
     public readonly gridOptions: GridOptions;
     public readonly gridUserOptions: GridUserOptions;
 
@@ -1111,6 +1244,8 @@ export class UserSettings {
         this.fileExtensions = this.getConfigurationValue(vscode, 'fileExtensions', SUPPORTED_FILE_TYPES);
         this.enumerateStrings = this.getConfigurationValue(vscode, 'enumerateStrings', true);
         this.autoRefreshFileExplorer = this.getConfigurationValue(vscode, 'autoRefreshFileExplorer', false);
+        this.fileExplorerIncludePattern = this.getConfigurationValue(vscode, 'fileExplorerIncludePattern', '');
+        this.fileExplorerExcludePattern = this.getConfigurationValue(vscode, 'fileExplorerExcludePattern', '');
 
         const d = DEFAULT_GRID_OPTIONS;
         this.gridOptions = {
