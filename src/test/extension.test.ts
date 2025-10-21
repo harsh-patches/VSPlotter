@@ -683,7 +683,7 @@ suite('VSPlotter Test Suite', () => {
 		
 		// Mock the load command logic
 		const fileData = await mockVSCode.workspace.fs.readFile({ fsPath: '/test/config.json' });
-		const configText = Buffer.from(fileData).toString('utf8');
+		const configText = fileData.toString('utf8');
 		const config: vsplotter.AutoPlotConfig = JSON.parse(configText);
 		
 		// Verify configuration was parsed correctly
