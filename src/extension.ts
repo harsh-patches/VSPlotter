@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot,
          PlotTreeItem, plotTreeDataProvider, showFileQuickPick,
-         PlotFileData, UserSettings, parseFile, ParseProgress} from './vsplotter';
+         PlotFileData, UserSettings, parseFile, parseCSVHeadersOnly, ParseProgress} from './vsplotter';
 import * as fs from 'fs';
 
 export async function activate(context: vscode.ExtensionContext) {
@@ -129,27 +129,42 @@ export async function activate(context: vscode.ExtensionContext) {
     async function createNewChart(settings: PlotSettings | undefined) {
         const uri: vscode.Uri | undefined = await showFileQuickPick();
         if (uri) {
-            // Use progress reporting for file parsing
-            const fileData: PlotFileData = await parseFile(uri.fsPath, {
-                onProgress: (progress: ParseProgress) => {
-                    vscode.window.setStatusBarMessage(
-                        `Parsing ${path.basename(uri.fsPath)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,
-                        1000
-                    );
-                }
-            });
-            if (fileData) { 
+            try {
+                // First, parse only the headers to validate settings
+                const headers = await parseCSVHeadersOnly(uri.fsPath);
+                const headerData: PlotFileData = { headers, rowData: [] };
+                
                 if (settings && PlotSettings.isValid(settings)) {
-                    if (settings.appliesTo(fileData)) {
+                    // Check if settings apply to the headers before parsing the full file
+                    if (settings.appliesTo(headerData)) {
+                        // Settings are valid, now parse the full file with progress reporting
+                        const fileData: PlotFileData = await parseFile(uri.fsPath, {
+                            onProgress: (progress: ParseProgress) => {
+                                vscode.window.setStatusBarMessage(
+                                    `Parsing ${path.basename(uri.fsPath)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,
+                                    1000
+                                );
+                            }
+                        });
                         createChart(uri, settings, fileData);
                     } else {
                         const basename = path.basename(uri.fsPath);
-                        vscode.window.showErrorMessage(`The selected settings do not apply to ${basename}`);
+                        vscode.window.showErrorMessage(`The selected settings do not apply to ${basename}.\nRequired columns: ${settings.x}, ${settings.y.join(', ')}`);
                     }
                 } else {
-                    // Prompt the user to select the settings
+                    // No settings provided, parse full file and prompt for settings
+                    const fileData: PlotFileData = await parseFile(uri.fsPath, {
+                        onProgress: (progress: ParseProgress) => {
+                            vscode.window.setStatusBarMessage(
+                                `Parsing ${path.basename(uri.fsPath)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,
+                                1000
+                            );
+                        }
+                    });
                     createChart(uri, undefined, fileData);
                 }
+            } catch (error) {
+                vscode.window.showErrorMessage(`Error parsing file: ${error}`);
             }
         }
     }

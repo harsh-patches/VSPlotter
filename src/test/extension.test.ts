@@ -344,6 +344,34 @@ suite('VSPlotter Test Suite', () => {
 		}
 	});
 
+	test('parseCSVHeadersOnly should parse headers efficiently', async () => {
+		const headers = await vsplotter.parseCSVHeadersOnly(testCsvPath);
+		
+		assert.ok(headers);
+		assert.strictEqual(headers.length, 4); // <Row>, Time, Temperature, Pressure
+		assert.ok(headers.includes('<Row>'));
+		assert.ok(headers.includes('Time'));
+		assert.ok(headers.includes('Temperature'));
+		assert.ok(headers.includes('Pressure'));
+	});
+
+	test('PlotSettings.appliesTo should work with header-only data', async () => {
+		const headers = await vsplotter.parseCSVHeadersOnly(testCsvPath);
+		const headerData: vsplotter.PlotFileData = { headers, rowData: [] };
+		
+		// Test valid settings
+		const validSettings = new vsplotter.PlotSettings('Time', ['Temperature']);
+		assert.ok(validSettings.appliesTo(headerData));
+		
+		// Test invalid settings
+		const invalidSettings = new vsplotter.PlotSettings('nonexistent', ['Temperature']);
+		assert.ok(!invalidSettings.appliesTo(headerData));
+		
+		// Test with multiple y columns
+		const multiYSettings = new vsplotter.PlotSettings('Time', ['Temperature', 'nonexistent']);
+		assert.ok(!multiYSettings.appliesTo(headerData));
+	});
+
 	/**
 	 * Tests the getActiveFile function.
 	 * Note: This test mocks the vscode.window.activeTextEditor.
