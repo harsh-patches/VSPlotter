@@ -173,6 +173,62 @@ export class PlotTreeItem extends vscode.TreeItem {
 };
 
 /**
+ * @class FileExplorerDirectoryItem
+ * @augments PlotTreeItem
+ * @description Represents a directory in the file explorer tree view.
+ */
+export class FileExplorerDirectoryItem extends PlotTreeItem {
+    /**
+     * @property {FileExplorerDirectoryItem} [parent] - The parent directory item, if any.
+     */
+    parent?: FileExplorerDirectoryItem;
+
+    /**
+     * @constructor
+     * @param {string} directoryPath - The full path of the directory.
+     * @param {string} directoryName - The name of the directory.
+     */
+    constructor(
+        public readonly directoryPath: string,
+        public readonly directoryName: string
+    ) {
+        super(directoryName);
+        this.tooltip = `Directory: ${directoryPath}`;
+        this.iconPath = vscode.ThemeIcon.Folder;
+        this.contextValue = 'fileExplorerDirectory';
+        this.collapsibleState = vscode.TreeItemCollapsibleState.Collapsed;
+    }
+}
+
+/**
+ * @class FileExplorerItem
+ * @augments PlotTreeItem
+ * @description Represents a file in the file explorer tree view.
+ */
+export class FileExplorerItem extends PlotTreeItem {
+    /**
+     * @property {FileExplorerDirectoryItem} [parent] - The parent directory item, if any.
+     */
+    parent?: FileExplorerDirectoryItem;
+
+    /**
+     * @constructor
+     * @param {string} filePath - The full path of the file.
+     * @param {string} fileName - The name of the file.
+     */
+    constructor(
+        public readonly filePath: string,
+        public readonly fileName: string
+    ) {
+        super(fileName, filePath);
+        this.tooltip = `File: ${filePath}\nClick to create plot or grid`;
+        this.iconPath = vscode.ThemeIcon.File;
+        this.contextValue = 'fileExplorerItem';
+        this.resourceUri = vscode.Uri.file(filePath);
+    }
+}
+
+/**
  * Special tree item for root of the Saved Plot settings
  */
 export class SettingsRootItem extends PlotTreeItem {
@@ -180,19 +236,356 @@ export class SettingsRootItem extends PlotTreeItem {
         super("Saved Plot Settings");
         this.tooltip = "Common plot settings that can be shared between files";
         this.iconPath = new vscode.ThemeIcon('settings');
-        this.contextValue = 'root';
+        this.contextValue = 'settingsRootItem';
     }
 }
 
 /**
- * Special tree item for root of the Saved Plots
+ * Special tree item for root of the File Explorer
  */
-export class SavedPlotsRootItem extends PlotTreeItem {
-    constructor() {
-        super("Saved Plots");
-        this.tooltip = "Saved plots for specific files";
-        this.iconPath = new vscode.ThemeIcon('folder');
+export class FileExplorerRootItem extends PlotTreeItem {
+    public readonly workspaceFolders: Map<string, PlotTreeItem> = new Map();
+    private _statusBarItem: vscode.StatusBarItem | undefined;
+    private _onTreeUpdate: (() => void) | undefined;
+    private _cancellationToken: vscode.CancellationTokenSource | undefined;
+
+    constructor(onTreeUpdate?: () => void) {
+        super("File Explorer");
+        this.tooltip = "Workspace files with saved plots";
+        this.iconPath = new vscode.ThemeIcon('explorer-view-icon');
         this.contextValue = 'root';
+        this.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
+        this._onTreeUpdate = onTreeUpdate;
+    }
+
+    /**
+     * Checks if a directory contains supported files (optimized with parallel processing and timeout)
+     */
+    private async hasSupportedFiles(
+        dirUri: vscode.Uri, 
+        supportedExtensions: string[], 
+        vscode: any,
+        cancellationToken?: vscode.CancellationToken,
+        currentDepth: number = 0,
+        maxDepth: number = 10,
+        startTime: number = Date.now(),
+        maxScanTime: number = 5000 // 5 seconds max per directory check
+    ): Promise<boolean> {
+        // Check timeout to prevent infinite scanning
+        if (Date.now() - startTime > maxScanTime) {
+            console.warn(`Directory scan timeout for ${dirUri.fsPath} after ${maxScanTime}ms`);
+            return false;
+        }
+
+        // Reasonable depth limit to prevent excessive recursion
+        if (currentDepth > maxDepth) {
+            return false;
+        }
+
+        try {
+            const entries = await vscode.workspace.fs.readDirectory(dirUri);
+            
+            // First pass: check files directly in this directory
+            for (const [name, type] of entries) {
+                if (cancellationToken?.isCancellationRequested) {
+                    return false;
+                }
+                
+                if (type === vscode.FileType.File) {
+                    const ext = path.extname(name).toLowerCase();
+                    if (supportedExtensions.includes(ext)) {
+                        return true;
+                    }
+                }
+            }
+
+            // Second pass: check subdirectories in parallel (limited concurrency)
+            const subdirs = entries.filter(([_name, type]: [string, vscode.FileType]) => type === vscode.FileType.Directory);
+            
+            if (subdirs.length === 0) {
+                return false;
+            }
+
+            // Process subdirectories in batches to avoid overwhelming the system
+            const batchSize = Math.min(3, subdirs.length); // Smaller batches for deeper recursion
+            for (let i = 0; i < subdirs.length; i += batchSize) {
+                if (cancellationToken?.isCancellationRequested) {
+                    return false;
+                }
+
+                // Check timeout before each batch
+                if (Date.now() - startTime > maxScanTime) {
+                    return false;
+                }
+
+                const batch = subdirs.slice(i, i + batchSize);
+                const promises = batch.map(async ([name, _type]: [string, vscode.FileType]) => {
+                    const subDirUri = vscode.Uri.joinPath(dirUri, name);
+                    return this.hasSupportedFiles(
+                        subDirUri, 
+                        supportedExtensions, 
+                        vscode, 
+                        cancellationToken, 
+                        currentDepth + 1, 
+                        maxDepth, 
+                        startTime, 
+                        maxScanTime
+                    );
+                });
+
+                const results = await Promise.all(promises);
+                if (results.some(hasFiles => hasFiles)) {
+                    return true;
+                }
+            }
+            
+            return false;
+        } catch (error) {
+            console.warn(`Error checking directory ${dirUri.fsPath}:`, error);
+            return false;
+        }
+    }
+
+    /**
+     * Initializes the file explorer with breadth-first search of workspace folders
+     * Only populates directories that contain supported files
+     */
+    async initializeExplorer(vscode: any = require('vscode')): Promise<void> {
+        const workspaceFolders = vscode.workspace.workspaceFolders;
+        if (!workspaceFolders || workspaceFolders.length === 0) {
+            return;
+        }
+
+        // Cancel any existing scan
+        if (this._cancellationToken) {
+            this._cancellationToken.cancel();
+        }
+
+        // Clear existing workspace folders to prevent duplicates on refresh
+        this.children = [];
+        this.workspaceFolders.clear();
+
+        // Create new cancellation token
+        this._cancellationToken = new vscode.CancellationTokenSource();
+
+        // Create status bar item for progress updates
+        this._statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
+        if (this._statusBarItem) {
+            this._statusBarItem.show();
+            this._statusBarItem.text = "$(sync~spin) Initializing workspace scan...";
+        }
+
+        const userSettings = new UserSettings(vscode);
+        const supportedExtensions = userSettings.fileExtensions;
+        let totalFound = 0;
+
+        try {
+            // Use breadth-first search to populate folders with parallel processing
+            const queue: { folder: vscode.WorkspaceFolder, parentItem: PlotTreeItem }[] = [];
+            let totalProcessed = 0;
+            
+            // Add workspace root folders to queue
+            for (const folder of workspaceFolders) {
+                if (this._cancellationToken && this._cancellationToken.token.isCancellationRequested) {
+                    return;
+                }
+
+                const folderItem = new PlotTreeItem(folder.name, folder.uri.fsPath);
+                folderItem.iconPath = new vscode.ThemeIcon('folder');
+                folderItem.contextValue = 'workspace-folder';
+                this.addChild(folderItem);
+                this.workspaceFolders.set(folder.uri.fsPath, folderItem);
+                queue.push({ folder, parentItem: folderItem });
+            }
+            
+            // Fire initial tree update to show workspace root folders
+            if (this._onTreeUpdate) {
+                this._onTreeUpdate();
+            }
+
+            // Process folders in breadth-first order with parallel processing
+            while (queue.length > 0) {
+                if (this._cancellationToken && this._cancellationToken.token.isCancellationRequested) {
+                    return;
+                }
+
+                // Process multiple folders in parallel (batch processing)
+                const batchSize = Math.min(3, queue.length);
+                const batch = queue.splice(0, batchSize);
+                
+                // Update status bar with batch progress
+                if (this._statusBarItem) {
+                    const folderNames = batch.map(({ folder }) => path.basename(folder.uri.fsPath)).join(', ');
+                    this._statusBarItem.text = `$(sync~spin) Scanning ${folderNames}... (${totalFound} files found)`;
+                }
+
+                // Process batch in parallel
+                const batchPromises = batch.map(async ({ folder, parentItem }) => {
+                    try {
+                        const entries = await vscode.workspace.fs.readDirectory(folder.uri);
+                        const subfolders: { folder: vscode.WorkspaceFolder, parentItem: PlotTreeItem }[] = [];
+                        let filesFound = 0;
+                        
+                        for (const [name, type] of entries) {
+                            if (this._cancellationToken && this._cancellationToken.token.isCancellationRequested) {
+                                return { subfolders: [], filesFound: 0 };
+                            }
+
+                            const fullPath = path.join(folder.uri.fsPath, name);
+                            
+                            if (type === vscode.FileType.Directory) {
+                                // Check if directory contains supported files before adding it
+                                const dirUri = vscode.Uri.file(fullPath);
+                                const hasSupportedFiles = await this.hasSupportedFiles(
+                                    dirUri, 
+                                    supportedExtensions, 
+                                    vscode, 
+                                    this._cancellationToken ? this._cancellationToken.token : undefined,
+                                    0, // currentDepth
+                                    10, // maxDepth
+                                    Date.now(), // startTime
+                                    3000 // maxScanTime (3 seconds per directory check)
+                                );
+                                
+                                if (hasSupportedFiles) {
+                                    const folderItem = new PlotTreeItem(name, fullPath);
+                                    folderItem.iconPath = new vscode.ThemeIcon('folder');
+                                    folderItem.contextValue = 'folder';
+                                    parentItem.addChild(folderItem);
+                                    subfolders.push({ 
+                                        folder: { ...folder, uri: dirUri }, 
+                                        parentItem: folderItem 
+                                    });
+                                }
+                            } else if (type === vscode.FileType.File) {
+                                // Check if file has supported extension
+                                const ext = path.extname(name).toLowerCase();
+                                if (supportedExtensions.includes(ext)) {
+                                    const fileItem = new PlotTreeItem(name, fullPath);
+                                    fileItem.iconPath = new vscode.ThemeIcon('file-text');
+                                    fileItem.contextValue = 'file';
+                                    parentItem.addChild(fileItem);
+                                    filesFound++;
+                                }
+                            }
+                        }
+                        
+                        return { subfolders, filesFound };
+                    } catch (error) {
+                        console.warn(`Error reading directory ${folder.uri.fsPath}:`, error);
+                        return { subfolders: [], filesFound: 0 };
+                    }
+                });
+
+                // Wait for batch to complete
+                const batchResults = await Promise.all(batchPromises);
+                
+                // Process results
+                for (const { subfolders, filesFound } of batchResults) {
+                    queue.push(...subfolders);
+                    totalFound += filesFound;
+                }
+                
+                totalProcessed += batchSize;
+                
+                // Update status bar with overall progress
+                if (this._statusBarItem) {
+                    this._statusBarItem.text = `$(sync~spin) Processed ${totalProcessed} folders, found ${totalFound} files (${queue.length} remaining)`;
+                }
+                
+                // Fire tree update event to show progressive updates
+                if (this._onTreeUpdate) {
+                    this._onTreeUpdate();
+                }
+                
+                // Small delay to keep UI responsive
+                await new Promise(resolve => setTimeout(resolve, 10));
+            }
+
+        } finally {
+            // Show completion status briefly before hiding
+            if (this._statusBarItem) {
+                this._statusBarItem.text = `$(check) Scan complete - ${totalFound} files found`;
+                setTimeout(() => {
+                    if (this._statusBarItem) {
+                        this._statusBarItem.dispose();
+                        this._statusBarItem = undefined;
+                    }
+                }, 2000);
+            }
+        }
+    }
+
+    /**
+     * Finds a file item in the tree by its full path
+     */
+    findFileItem(filePath: string): PlotTreeItem | undefined {
+        const searchInChildren = (item: PlotTreeItem): PlotTreeItem | undefined => {
+            if (item.filename === filePath) {
+                return item;
+            }
+            for (const child of item.children) {
+                const found = searchInChildren(child);
+                if (found) {
+                    return found;
+                }
+            }
+            return undefined;
+        };
+
+        return searchInChildren(this);
+    }
+
+    /**
+     * Adds a saved plot under its associated file
+     */
+    addSavedPlot(filePath: string, settings: PlotSettings): void {
+        const fileItem = this.findFileItem(filePath);
+        if (fileItem) {
+            // Check if plot already exists
+            const existingPlot = fileItem.children.find(child => 
+                child.settings?.json === settings.json
+            );
+            
+            if (!existingPlot) {
+                const plotItem = new PlotTreeItem(settings.title, filePath, settings);
+                fileItem.addChild(plotItem);
+            }
+        }
+    }
+
+    /**
+     * Removes a saved plot from its associated file
+     */
+    removeSavedPlot(filePath: string, settings: PlotSettings): void {
+        const fileItem = this.findFileItem(filePath);
+        if (fileItem) {
+            fileItem.children = fileItem.children.filter(child => 
+                child.settings?.json !== settings.json
+            );
+        }
+    }
+
+    /**
+     * Cancels the current scan operation
+     */
+    cancelScan(): void {
+        if (this._cancellationToken) {
+            this._cancellationToken.cancel();
+        }
+    }
+
+    /**
+     * Disposes of resources
+     */
+    dispose(): void {
+        this.cancelScan();
+        if (this._statusBarItem) {
+            this._statusBarItem.dispose();
+        }
+        if (this._cancellationToken) {
+            this._cancellationToken.dispose();
+        }
     }
 }
 
@@ -200,16 +593,26 @@ export class SavedPlotsRootItem extends PlotTreeItem {
  * Provides data for the plot tree view.
  * Manages the hierarchy of files and their associated plots.
  */
-export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeItem> {
+export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeItem>, vscode.Disposable {
     private _onDidChangeTreeData: vscode.EventEmitter<PlotTreeItem | undefined | null | void> = new vscode.EventEmitter<PlotTreeItem | undefined | null | void>();
     readonly onDidChangeTreeData: vscode.Event<PlotTreeItem | undefined | null | void> = this._onDidChangeTreeData.event;
 
     public readonly settingsRoot: PlotTreeItem;
-    public readonly plotsRoot: PlotTreeItem;
+    public readonly fileExplorerRoot: FileExplorerRootItem;
 
     constructor() {
         this.settingsRoot = new SettingsRootItem();
-        this.plotsRoot = new SavedPlotsRootItem();
+        this.fileExplorerRoot = new FileExplorerRootItem(() => {
+            this._onDidChangeTreeData.fire();
+        });
+    }
+
+    /**
+     * Initializes the file explorer with workspace scanning
+     */
+    async initialize(vscode: any = require('vscode')): Promise<void> {
+        await this.fileExplorerRoot.initializeExplorer(vscode);
+        this._onDidChangeTreeData.fire();
     }
 
     /**
@@ -230,7 +633,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         if (element) {
             return element.children;
         }
-        return [this.settingsRoot, this.plotsRoot];
+        return [this.fileExplorerRoot, this.settingsRoot, ];
     }
 
     /**
@@ -241,8 +644,6 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
      */
     addItem(filename: string, settings : PlotSettings | null = null) {
 
-        // Check if this is a file node or a child node
-        let fileNode = this.plotsRoot.children.find(item => item.filename === filename);
         let settingsNode = this.settingsRoot.children.find(item => settings && item.settings?.json === settings.json);
         let changed = false;
 
@@ -253,19 +654,10 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             changed = true;
         }
 
-        // Add a node for the file
-        if (!fileNode) {
-            fileNode = new PlotTreeItem(path.basename(filename), filename);
-            this.plotsRoot.addChild(fileNode);
-            changed = true;
-        } 
-        
-        // Add a child node for the plot settings
+        // Add saved plot under its associated file in the file explorer
         if (settings && PlotSettings.isValid(settings)) {
-            if (fileNode && !fileNode.children.some(child => settings.json === child.settings?.json)) {
-                fileNode.addChild(new PlotTreeItem(settings.title, filename, settings));
-                changed = true;
-            }
+            this.fileExplorerRoot.addSavedPlot(filename, settings);
+            changed = true;
         }
 
         if (changed) {
@@ -275,31 +667,28 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
     deleteItem(item: PlotTreeItem) {
 
-        if (item === this.settingsRoot || item === this.plotsRoot) {
+        if (item === this.settingsRoot || item === this.fileExplorerRoot) {
             // Delete all child items under the root item
             item.children = [];
         }
 
         if (item.settings && item.settings.x && item.settings.y) {
             if (item.filename) {
-                // This is a plot item
-                const fileNode = this.plotsRoot.children.find(plot => plot.filename === item.filename);
-                if (fileNode) {
-                    fileNode.children = fileNode.children.filter(child => child.settings?.json !== item.settings?.json);
-                    if (fileNode.children.length === 0) {
-                        // If no more plots for this file, remove the file node
-                        this.plotsRoot.children = this.plotsRoot.children.filter(plot => plot.filename !== item.filename);
-                    }
-                }
+                // This is a plot item - remove it from its associated file
+                this.fileExplorerRoot.removeSavedPlot(item.filename, item.settings);
             } else {
                 // This is a plot settings item
                 this.settingsRoot.children = this.settingsRoot.children.filter(plot => plot.settings?.json !== item.settings?.json);
             }
-        } else if (item.filename) {
-            // This is a file item
-            this.plotsRoot.children = this.plotsRoot.children.filter(plot => plot.filename !== item.filename);
         }
         this._onDidChangeTreeData.fire();
+    }
+
+    /**
+     * Disposes of resources
+     */
+    dispose(): void {
+        this.fileExplorerRoot.dispose();
     }
 };
 
@@ -1075,7 +1464,7 @@ export function processFileData(fileData: PlotFileData, settings: PlotSettings,
                     result.data[key] = values
                         .filter(v => v !== null) // Filter out null values
                         .map(v => enumLabels.indexOf(v as string)); // Cast to string
-                    result.labels[key] = enumLabels.filter(label => typeof label === 'string'); // Ensure only strings
+                    result.labels[key] = enumLabels.filter(label => typeof label === 'string').map(label => label as string); // Ensure only strings
                 } else {
                     result.data[key] = new Array(values.length).fill(0);
                     console.warn(`Skipping string data in column ${key}, enumerations not enabled`);

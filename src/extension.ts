@@ -5,7 +5,7 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot,
          PlotFileData, UserSettings, parseFile, ParseProgress} from './vsplotter';
 import * as fs from 'fs';
 
-export function activate(context: vscode.ExtensionContext) {
+export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.showSampleChart', async () => {
             const panel = vscode.window.createWebviewPanel(
@@ -233,18 +233,33 @@ export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.createNewChart',  createNewChart));
 
+    // Initialize the file explorer in the background (non-blocking)
+    plotTreeDataProvider.initialize().catch(error => {
+        console.error('Error initializing file explorer:', error);
+    });
+
     // Register the plotTreeDataProvider
     const treeView = vscode.window.createTreeView('vsplotterPlots', {
         treeDataProvider: plotTreeDataProvider,
-        showCollapseAll: true
+        showCollapseAll: true,
+        manageCheckboxStateManually: false
     });
 
     // Add the treeView to subscriptions so it gets disposed automatically
     context.subscriptions.push(treeView);
+    
+    // Add plotTreeDataProvider to subscriptions for proper disposal
+    context.subscriptions.push(plotTreeDataProvider);
 
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.deleteItem', (item: PlotTreeItem) => {
             plotTreeDataProvider.deleteItem(item);
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.refreshExplorer', async () => {
+            await plotTreeDataProvider.initialize();
         })
     );
 

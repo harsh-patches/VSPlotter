@@ -448,28 +448,51 @@ suite('VSPlotter Test Suite', () => {
 	suite('PlotTreeDataProvider Tests', () => {
 		let provider: vsplotter.PlotTreeDataProvider;
 
-		setup(() => {
+		setup(async () => {
 			provider = new vsplotter.PlotTreeDataProvider();
+			// Mock the file explorer initialization to avoid workspace scanning in tests
+			// We'll manually add files to the explorer for testing
 		});
 
 		test('addItem - Single File', async () => {
 			const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+			
+			// Manually add the file to the file explorer first
+			const fileItem = new vsplotter.PlotTreeItem(path.basename(testCsvPath), testCsvPath);
+			fileItem.iconPath = new vscode.ThemeIcon('file-text');
+			fileItem.contextValue = 'file';
+			provider.fileExplorerRoot.addChild(fileItem);
+			
 			provider.addItem(testCsvPath, settings);
 
 			const roots = await provider.getChildren();
 			assert.notStrictEqual(roots, undefined);
 			assert.strictEqual(roots!.length, 2);
-			assert.strictEqual(roots![0].label, new vsplotter.SettingsRootItem().label);
-			assert.strictEqual(roots![1].label, new vsplotter.SavedPlotsRootItem().label);
-			assert.strictEqual(roots![0].children![0].filename, undefined);
-			assert.strictEqual(roots![0].children![0].label, settings.title);
-			assert.strictEqual(roots![1].children![0].filename, testCsvPath);
-			assert.strictEqual(roots![1].children![0].label, path.basename(testCsvPath));
+			assert.strictEqual(roots![0].label, 'File Explorer');
+			assert.strictEqual(roots![1].label, 'Saved Plot Settings');
+			assert.strictEqual(roots![1].children![0].filename, undefined);
+			assert.strictEqual(roots![1].children![0].label, settings.title);
+			// File explorer structure is different now - files are organized hierarchically
+			// We need to find the file in the file explorer structure
+			const foundFileItem = roots![0].children.find(child => child.filename === testCsvPath);
+			assert.notStrictEqual(foundFileItem, undefined);
+			if (foundFileItem) {
+				assert.strictEqual(foundFileItem.label, path.basename(testCsvPath));
+				// Check that the saved plot was added as a child of the file
+				assert.strictEqual(foundFileItem.children.length, 1);
+				assert.strictEqual(foundFileItem.children[0].label, settings.title);
+			}
 		});
 
 		test('addItem - Single File - Multiple Settings', async () => {
 			const settings1 = new vsplotter.PlotSettings('Time', ['Temperature']);
 			const settings2 = new vsplotter.PlotSettings('Time', ['Pressure']);
+			
+			// Manually add the file to the file explorer first
+			const fileItem = new vsplotter.PlotTreeItem(path.basename(testCsvPath), testCsvPath);
+			fileItem.iconPath = new vscode.ThemeIcon('file-text');
+			fileItem.contextValue = 'file';
+			provider.fileExplorerRoot.addChild(fileItem);
 			
 			provider.addItem(testCsvPath, settings1);
 			provider.addItem(testCsvPath, settings2);
@@ -477,19 +500,24 @@ suite('VSPlotter Test Suite', () => {
 			const roots = await provider.getChildren();
 			assert.strictEqual(roots!.length, 2);
 
-			const settingsRoot = roots![0];
+			// Settings root is now at index 1
+			const settingsRoot = roots![1];
 			assert.strictEqual(settingsRoot.filename, undefined);
 			assert.strictEqual(settingsRoot.children.length, 2);
 			assert.deepStrictEqual(settingsRoot.children[0].settings, settings1);
 			assert.deepStrictEqual(settingsRoot.children[1].settings, settings2);
 
-			const filesRoot = roots![1];
-			assert.strictEqual(filesRoot.children.length, 1);
-
-			const plotsRoot = filesRoot.children[0];
-			assert.strictEqual(plotsRoot.children.length, 2);
-			assert.strictEqual(plotsRoot.children[0].label, 'Temperature vs Time');
-			assert.strictEqual(plotsRoot.children[1].label, 'Pressure vs Time');
+			// File explorer root is now at index 0
+			const fileExplorerRoot = roots![0];
+			// Find the file in the file explorer structure
+			const foundFileItem = fileExplorerRoot.children.find(child => child.filename === testCsvPath);
+			assert.notStrictEqual(foundFileItem, undefined);
+			if (foundFileItem) {
+				// Check that the file has the saved plots as children
+				assert.strictEqual(foundFileItem.children.length, 2);
+				assert.strictEqual(foundFileItem.children[0].label, 'Temperature vs Time');
+				assert.strictEqual(foundFileItem.children[1].label, 'Pressure vs Time');
+			}
 		});
 
 		test('getChildren - No arguments', async () => {
@@ -498,8 +526,8 @@ suite('VSPlotter Test Suite', () => {
 
 			const rootNodes = await provider.getChildren();
 			assert.strictEqual(rootNodes!.length, 2);
-			assert.strictEqual(rootNodes![0].label, new vsplotter.SettingsRootItem().label);
-			assert.strictEqual(rootNodes![1].label, new vsplotter.SavedPlotsRootItem().label);
+			assert.strictEqual(rootNodes![0].label, 'File Explorer');
+			assert.strictEqual(rootNodes![1].label, 'Saved Plot Settings');
 		});
 
 		test('getChildren - Settings Node', async () => {
@@ -507,7 +535,8 @@ suite('VSPlotter Test Suite', () => {
 			provider.addItem(testCsvPath, settings);
 
 			const rootNodes = await provider.getChildren();
-			const plotNodes = await provider.getChildren(rootNodes![0]);
+			// Settings root is now at index 1
+			const plotNodes = await provider.getChildren(rootNodes![1]);
 			
 			assert.strictEqual(plotNodes!.length, 1);
 			assert.strictEqual(plotNodes![0].label, 'Temperature vs Time');
@@ -517,15 +546,27 @@ suite('VSPlotter Test Suite', () => {
 
 		test('getChildren - File Node', async () => {
 			const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+			
+			// Manually add the file to the file explorer first
+			const fileItem = new vsplotter.PlotTreeItem(path.basename(testCsvPath), testCsvPath);
+			fileItem.iconPath = new vscode.ThemeIcon('file-text');
+			fileItem.contextValue = 'file';
+			provider.fileExplorerRoot.addChild(fileItem);
+			
 			provider.addItem(testCsvPath, settings);
 
 			const rootNodes = await provider.getChildren();
-			const fileNodes = await provider.getChildren(rootNodes![1]);
+			// File explorer root is now at index 0
+			const fileExplorerChildren = await provider.getChildren(rootNodes![0]);
 			
-			assert.strictEqual(fileNodes!.length, 1);
-			assert.strictEqual(fileNodes![0].label, path.basename(testCsvPath));
-			assert.strictEqual(fileNodes![0].filename, testCsvPath);
-			assert.strictEqual(fileNodes![0].settings, undefined);
+			// Find the file node in the file explorer structure
+			const fileNode = fileExplorerChildren!.find(child => child.filename === testCsvPath);
+			assert.notStrictEqual(fileNode, undefined);
+			if (fileNode) {
+				assert.strictEqual(fileNode.label, path.basename(testCsvPath));
+				assert.strictEqual(fileNode.filename, testCsvPath);
+				assert.strictEqual(fileNode.settings, undefined);
+			}
 		});
 
 		test('deleteItem - Settings Node', async () => {
@@ -536,46 +577,78 @@ suite('VSPlotter Test Suite', () => {
 			provider.addItem(testCsvPath, settings2);
 
 			const rootNodes = await provider.getChildren();
-			const settingsNodes = await provider.getChildren(rootNodes![0]);
+			// Settings root is now at index 1
+			const settingsNodes = await provider.getChildren(rootNodes![1]);
 			assert.strictEqual(settingsNodes!.length, 2);
 			
 			provider.deleteItem(settingsNodes![0]);
 			
-			const updatedSettingsNodes = await provider.getChildren(rootNodes![0]);
+			const updatedSettingsNodes = await provider.getChildren(rootNodes![1]);
 			assert.strictEqual(updatedSettingsNodes!.length, 1);
 			assert.strictEqual(updatedSettingsNodes![0].label, 'Pressure vs Time');
 		});
 
 		test('deleteItem - File Node', async () => {
 			const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+			
+			// Manually add the file to the file explorer first
+			const fileItem = new vsplotter.PlotTreeItem(path.basename(testCsvPath), testCsvPath);
+			fileItem.iconPath = new vscode.ThemeIcon('file-text');
+			fileItem.contextValue = 'file';
+			provider.fileExplorerRoot.addChild(fileItem);
+			
 			provider.addItem(testCsvPath, settings);
 
 			const rootNodes = await provider.getChildren();
-			assert.strictEqual(rootNodes![1].children.length, 1);
-			provider.deleteItem(rootNodes![1].children[0]);
+			// File explorer root is now at index 0
+			const fileExplorerChildren = await provider.getChildren(rootNodes![0]);
+			const fileNode = fileExplorerChildren!.find(child => child.filename === testCsvPath);
 			
-			const updatedFileNodes = await provider.getChildren(rootNodes![0]);
-			assert.strictEqual(rootNodes![1].children.length, 0);
+			assert.notStrictEqual(fileNode, undefined);
+			if (fileNode) {
+				assert.strictEqual(fileNode.children.length, 1);
+				// Delete the saved plot (child of the file node), not the file node itself
+				provider.deleteItem(fileNode.children[0]);
+				
+				// The file node should still exist in the file explorer, but without the saved plot
+				const updatedFileExplorerChildren = await provider.getChildren(rootNodes![0]);
+				const updatedFileNode = updatedFileExplorerChildren!.find(child => child.filename === testCsvPath);
+				assert.notStrictEqual(updatedFileNode, undefined);
+				if (updatedFileNode) {
+					assert.strictEqual(updatedFileNode.children.length, 0);
+				}
+			}
 		});
 
 		test('deleteItem - Saved Plot Node', async () => {
 			const settings1 = new vsplotter.PlotSettings('Time', ['Temperature']);
 			const settings2 = new vsplotter.PlotSettings('Time', ['Pressure']);
 			
+			// Manually add the file to the file explorer first
+			const fileItem = new vsplotter.PlotTreeItem(path.basename(testCsvPath), testCsvPath);
+			fileItem.iconPath = new vscode.ThemeIcon('file-text');
+			fileItem.contextValue = 'file';
+			provider.fileExplorerRoot.addChild(fileItem);
+			
 			provider.addItem(testCsvPath, settings1);
 			provider.addItem(testCsvPath, settings2);
 
 			const rootNodes = await provider.getChildren();
-			const fileNodes = await provider.getChildren(rootNodes![1]);
-			const plotNodes = await provider.getChildren(fileNodes![0]);
-			assert.strictEqual(fileNodes!.length, 1);
-			assert.strictEqual(plotNodes!.length, 2);
+			// File explorer root is now at index 0
+			const fileExplorerChildren = await provider.getChildren(rootNodes![0]);
+			const fileNode = fileExplorerChildren!.find(child => child.filename === testCsvPath);
 			
-			provider.deleteItem(plotNodes![0]);
-			
-			const updatedPlotNodes = await provider.getChildren(fileNodes![0]);
-			assert.strictEqual(updatedPlotNodes!.length, 1);
-			assert.strictEqual(updatedPlotNodes![0].label, 'Pressure vs Time');
+			assert.notStrictEqual(fileNode, undefined);
+			if (fileNode) {
+				const plotNodes = await provider.getChildren(fileNode);
+				assert.strictEqual(plotNodes!.length, 2);
+				
+				provider.deleteItem(plotNodes![0]);
+				
+				const updatedPlotNodes = await provider.getChildren(fileNode);
+				assert.strictEqual(updatedPlotNodes!.length, 1);
+				assert.strictEqual(updatedPlotNodes![0].label, 'Pressure vs Time');
+			}
 		});
 	});
 

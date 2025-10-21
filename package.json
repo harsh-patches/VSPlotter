@@ -43,6 +43,11 @@
         "command": "vsplotter.createAGGrid",
         "title": "VSPlotter: Create Grid Table from file",
         "icon": "$(table)"
+      },
+      {
+        "command": "vsplotter.refreshExplorer",
+        "title": "Refresh File Explorer",
+        "icon": "$(refresh)"
       }
     ],
     "menus": {
@@ -78,7 +83,7 @@
         },
         {
           "command": "vsplotter.deleteItem",
-          "when": "view == vsplotterPlots",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == settingsRootItem)",
           "group": "inline"
         },
         {
@@ -89,9 +94,16 @@
       ],
       "view/title": [
         {
+          "command": "vsplotter.refreshExplorer",
+          "when": "view == vsplotterPlots",
+          "group": "navigation",
+          "order": 1
+        },
+        {
           "command": "vsplotter.createNewChart",
           "when": "view == vsplotterPlots",
-          "group": "navigation"
+          "group": "navigation",
+          "order": 2
         }
       ]
     },
