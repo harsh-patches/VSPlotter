@@ -590,6 +590,13 @@ export class FileExplorerRootItem extends PlotTreeItem {
 }
 
 /**
+ * Configuration for automatic plot settings based on file patterns
+ */
+export interface AutoPlotConfig {
+    [filePattern: string]: PlotSettings[];
+}
+
+/**
  * Provides data for the plot tree view.
  * Manages the hierarchy of files and their associated plots.
  */
@@ -599,6 +606,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
     public readonly settingsRoot: PlotTreeItem;
     public readonly fileExplorerRoot: FileExplorerRootItem;
+    private _autoPlotConfigs: AutoPlotConfig[] = [];
 
     constructor() {
         this.settingsRoot = new SettingsRootItem();
@@ -608,11 +616,135 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     }
 
     /**
+     * Loads auto-plot configurations from .vscode/vsplotter.json files in the workspace
+     */
+    private async loadAutoPlotConfigs(vscode: any): Promise<void> {
+        this._autoPlotConfigs = [];
+        
+        try {
+            const workspaceFolders = vscode.workspace.workspaceFolders;
+            if (!workspaceFolders) {
+                return;
+            }
+
+            for (const folder of workspaceFolders) {
+                const configPath = vscode.Uri.joinPath(folder.uri, '.vscode', 'vsplotter.json');
+                
+                try {
+                    const configData = await vscode.workspace.fs.readFile(configPath);
+                    const configText = Buffer.from(configData).toString('utf8');
+                    const config: AutoPlotConfig = JSON.parse(configText);
+                    
+                    // Validate the configuration
+                    if (this.validateAutoPlotConfig(config)) {
+                        this._autoPlotConfigs.push(config);
+                        console.log(`Loaded auto-plot config from ${configPath.fsPath}`);
+                    } else {
+                        console.warn(`Invalid auto-plot config in ${configPath.fsPath}`);
+                    }
+                } catch (error: any) {
+                    // File doesn't exist or is invalid - this is normal, not an error
+                    if (error.code !== 'FileNotFound') {
+                        console.warn(`Error reading auto-plot config from ${configPath.fsPath}:`, error);
+                    }
+                }
+            }
+        } catch (error) {
+            console.warn('Error loading auto-plot configs:', error);
+        }
+    }
+
+    /**
+     * Validates an auto-plot configuration object
+     */
+    private validateAutoPlotConfig(config: any): config is AutoPlotConfig {
+        if (!config || typeof config !== 'object') {
+            return false;
+        }
+
+        // Check if it's an array (invalid)
+        if (Array.isArray(config)) {
+            return false;
+        }
+
+        for (const [pattern, settingsArray] of Object.entries(config)) {
+            if (typeof pattern !== 'string') {
+                return false;
+            }
+            
+            if (!Array.isArray(settingsArray)) {
+                return false;
+            }
+
+            for (const settings of settingsArray) {
+                if (!PlotSettings.isValid(settings)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Applies auto-plot configurations to a file if it matches any patterns
+     */
+    private applyAutoPlotConfigs(filePath: string, vscode: any): void {
+        for (const config of this._autoPlotConfigs) {
+            for (const [pattern, settingsArray] of Object.entries(config)) {
+                try {
+                    // Special case: empty pattern adds settings to settingsRoot only
+                    if (pattern === '') {
+                        for (const object of settingsArray) {
+                            const settings = new PlotSettings(object.x, object.y, object.opts);
+                            this.addItem('', settings); // Empty filename for global settings
+                        }
+                    } else {
+                        const regex = new RegExp(pattern);
+                        if (regex.test(filePath)) {
+                            for (const object of settingsArray) {
+                                const settings = new PlotSettings(object.x, object.y, object.opts);
+                                this.addItem(filePath, settings);
+                            }
+                        }
+                    }
+                } catch (error) {
+                    console.warn(`Invalid regex pattern "${pattern}":`, error);
+                }
+            }
+        }
+    }
+
+    /**
      * Initializes the file explorer with workspace scanning
      */
     async initialize(vscode: any = require('vscode')): Promise<void> {
+        // Load auto-plot configurations first
+        await this.loadAutoPlotConfigs(vscode);
+        
+        // Initialize file explorer
         await this.fileExplorerRoot.initializeExplorer(vscode);
+        
+        // Apply auto-plot configurations to all discovered files
+        this.applyAutoPlotConfigsToAllFiles(vscode);
+        
         this._onDidChangeTreeData.fire();
+    }
+
+    /**
+     * Applies auto-plot configurations to all files in the file explorer
+     */
+    private applyAutoPlotConfigsToAllFiles(vscode: any): void {
+        const applyToTreeItem = (item: PlotTreeItem) => {
+            if (item.filename && item.contextValue === 'file') {
+                this.applyAutoPlotConfigs(item.filename, vscode);
+            }
+            for (const child of item.children) {
+                applyToTreeItem(child);
+            }
+        };
+
+        applyToTreeItem(this.fileExplorerRoot);
     }
 
     /**
@@ -639,10 +771,10 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     /**
      * Adds a new plot item to the tree.
      * If a file node doesn't exist for the given filename, it creates one.
-     * @param filename - The full path of the file associated with the plot.
+     * @param filename - The full path of the file associated with the plot. Empty string for global settings.
      * @param settings - The PlotSettings for the new plot.
      */
-    addItem(filename: string, settings : PlotSettings | null = null) {
+    addItem(filename: string, settings : PlotSettings) {
 
         let settingsNode = this.settingsRoot.children.find(item => settings && item.settings?.json === settings.json);
         let changed = false;
@@ -654,8 +786,8 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             changed = true;
         }
 
-        // Add saved plot under its associated file in the file explorer
-        if (settings && PlotSettings.isValid(settings)) {
+        // Add saved plot under its associated file in the file explorer (only if filename is not empty)
+        if (settings && PlotSettings.isValid(settings) && filename !== '') {
             this.fileExplorerRoot.addSavedPlot(filename, settings);
             changed = true;
         }

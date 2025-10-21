@@ -13,6 +13,12 @@
   "activationEvents": [],
   "main": "./out/extension.js",
   "contributes": {
+    "jsonValidation": [
+      {
+        "fileMatch": ".vscode/vsplotter.json",
+        "url": "./schemas/vsplotter.json"
+      }
+    ],
     "commands": [
       {
         "command": "vsplotter.showSampleGrid",
@@ -48,6 +54,16 @@
         "command": "vsplotter.refreshExplorer",
         "title": "Refresh File Explorer",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "vsplotter.saveConfigToFile",
+        "title": "VSPlotter: Save Auto-Plot Configuration",
+        "icon": "$(save)"
+      },
+      {
+        "command": "vsplotter.loadConfigFromFile",
+        "title": "VSPlotter: Load Auto-Plot Configuration",
+        "icon": "$(folder-opened)"
       }
     ],
     "menus": {
@@ -104,6 +120,18 @@
           "when": "view == vsplotterPlots",
           "group": "navigation",
           "order": 2
+        },
+        {
+          "command": "vsplotter.saveConfigToFile",
+          "when": "view == vsplotterPlots",
+          "group": "navigation",
+          "order": 3
+        },
+        {
+          "command": "vsplotter.loadConfigFromFile",
+          "when": "view == vsplotterPlots",
+          "group": "navigation",
+          "order": 4
         }
       ]
     },

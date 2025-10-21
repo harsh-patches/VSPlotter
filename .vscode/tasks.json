@@ -17,12 +17,11 @@
             }
         },
         {
-            "type": "npm",
-            "script": "test",
+            "type": "shell",
+            "command": "xvfb-run -a npm test",
             "group": "build",
             "problemMatcher": ["$tsc"],
-            "label": "npm: run test",
-            "detail": "tsc -p ./"
+            "label": "npm: run test"
         }
     ]
 }

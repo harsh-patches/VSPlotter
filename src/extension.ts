@@ -2,7 +2,8 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot,
          PlotTreeItem, plotTreeDataProvider, showFileQuickPick,
-         PlotFileData, UserSettings, parseFile, parseCSVHeadersOnly, ParseProgress} from './vsplotter';
+         PlotFileData, UserSettings, parseFile, parseCSVHeadersOnly, ParseProgress,
+         AutoPlotConfig} from './vsplotter';
 import * as fs from 'fs';
 
 export async function activate(context: vscode.ExtensionContext) {
@@ -205,7 +206,6 @@ export async function activate(context: vscode.ExtensionContext) {
                     case 'initComplete':
                         try {
                             panel.webview.postMessage({ command: 'createGrid', data: gridInfo });
-                            plotTreeDataProvider.addItem(filePath);
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
                             vscode.window.showErrorMessage(`Error loading Grid: ${errorMessage}`);
@@ -285,7 +285,87 @@ export async function activate(context: vscode.ExtensionContext) {
         vscode.commands.registerCommand('vsplotter.showSampleGrid', async () => {
             createAGGrid(path.join(context.extensionPath, 'media', 'sampledata.csv'));
         }
-    ));    
+    ));
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.saveConfigToFile', async () => {
+            try {
+                // Get current auto-plot configurations
+                const currentConfigs = (plotTreeDataProvider as any)._autoPlotConfigs;
+                
+                if (!currentConfigs || currentConfigs.length === 0) {
+                    vscode.window.showWarningMessage('No auto-plot configurations found to save.');
+                    return;
+                }
+
+                // Merge all configurations into a single object
+                const mergedConfig: AutoPlotConfig = {};
+                for (const config of currentConfigs) {
+                    Object.assign(mergedConfig, config);
+                }
+
+                // Show save dialog
+                const uri = await vscode.window.showSaveDialog({
+                    defaultUri: vscode.Uri.file('vsplotter.json'),
+                    filters: {
+                        'JSON Files': ['json'],
+                        'All Files': ['*']
+                    }
+                });
+
+                if (uri) {
+                    const configJson = JSON.stringify(mergedConfig, null, 2);
+                    await vscode.workspace.fs.writeFile(uri, Buffer.from(configJson, 'utf8'));
+                    vscode.window.showInformationMessage(`Auto-plot configuration saved to ${path.basename(uri.fsPath)}`);
+                }
+            } catch (error) {
+                vscode.window.showErrorMessage(`Failed to save configuration: ${error}`);
+            }
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.loadConfigFromFile', async () => {
+            try {
+                // Show open dialog
+                const uri = await vscode.window.showOpenDialog({
+                    canSelectFiles: true,
+                    canSelectFolders: false,
+                    canSelectMany: false,
+                    filters: {
+                        'JSON Files': ['json'],
+                        'All Files': ['*']
+                    }
+                });
+
+                if (uri && uri.length > 0) {
+                    const fileUri = uri[0];
+                    const fileData = await vscode.workspace.fs.readFile(fileUri);
+                    const configText = Buffer.from(fileData).toString('utf8');
+                    const config: AutoPlotConfig = JSON.parse(configText);
+
+                    // Validate the configuration
+                    const provider = plotTreeDataProvider as any;
+                    if (provider.validateAutoPlotConfig && provider.validateAutoPlotConfig(config)) {
+                        // Load the configuration
+                        provider._autoPlotConfigs = [config];
+                        
+                        // Re-apply configurations to all files
+                        provider.applyAutoPlotConfigsToAllFiles(require('vscode'));
+                        
+                        // Refresh the tree view
+                        provider._onDidChangeTreeData.fire();
+                        
+                        vscode.window.setStatusBarMessage(`Auto-plot configuration loaded from ${path.basename(fileUri.fsPath)}`, 3000);
+                    } else {
+                        vscode.window.setStatusBarMessage('Invalid configuration file format. Please check the JSON structure.', 3000);
+                    }
+                }
+            } catch (error) {
+                vscode.window.showErrorMessage(`Failed to load configuration: ${error}`);
+            }
+        })
+    );
 }
 
 export function getWebviewContentFromFile(mediaUri: string, htmlFilePath: string) {

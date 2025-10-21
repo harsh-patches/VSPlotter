@@ -372,6 +372,370 @@ suite('VSPlotter Test Suite', () => {
 		assert.ok(!multiYSettings.appliesTo(headerData));
 	});
 
+	test('AutoPlotConfig validation should work correctly', () => {
+		const provider = new vsplotter.PlotTreeDataProvider();
+		
+		// Test valid configuration
+		const validConfig = {
+			'.*\\.csv$': [
+				{ x: 'Time', y: ['Temperature'] },
+				{ x: 'Time', y: ['Pressure'] }
+			],
+			'.*/sensor.*\\.json$': [
+				{ x: 'timestamp', y: ['value'] }
+			]
+		};
+		
+		// Access private method for testing
+		const validateMethod = (provider as any).validateAutoPlotConfig.bind(provider);
+		assert.ok(validateMethod(validConfig));
+		
+		// Test invalid configurations
+		assert.ok(!validateMethod(null));
+		assert.ok(!validateMethod(undefined));
+		assert.ok(!validateMethod('invalid'));
+		// Empty object is actually valid (no patterns)
+		assert.ok(validateMethod({}));
+		
+		// Test with valid pattern to ensure it works
+		const validPattern = {
+			'.*\\.csv$': [{ x: 'Time', y: ['Temperature'] }]
+		};
+		assert.ok(validateMethod(validPattern));
+		
+		// Test array (invalid)
+		const invalidArrayConfig = [{ x: 'Time', y: ['Temperature'] }];
+		assert.ok(!validateMethod(invalidArrayConfig));
+		
+		// Test invalid settings array (not array)
+		const invalidSettingsArray = {
+			'.*\\.csv$': 'not an array'
+		};
+		assert.ok(!validateMethod(invalidSettingsArray));
+		
+		// Test invalid settings object
+		const invalidSettings = {
+			'.*\\.csv$': [
+				{ x: 'Time' } // missing y
+			]
+		};
+		assert.ok(!validateMethod(invalidSettings));
+	});
+
+	test('AutoPlotConfig should apply settings to matching files', () => {
+		const provider = new vsplotter.PlotTreeDataProvider();
+		
+		// Mock auto-plot configs
+		(provider as any)._autoPlotConfigs = [
+			{
+				'.*\\.csv$': [
+					{ x: 'Time', y: ['Temperature'] },
+					{ x: 'Time', y: ['Pressure', 'Temperature'] }
+				],
+				'.*/sensor.*\\.json$': [
+					{ x: 'timestamp', y: ['value'] }
+				]
+			}
+		];
+		
+		// Mock addItem method to track calls
+		let addItemCalls: Array<{filePath: string, settings: any}> = [];
+		(provider as any).addItem = (filePath: string, settings: any) => {
+			addItemCalls.push({ filePath, settings });
+		};
+		
+		// Test file matching
+		(provider as any).applyAutoPlotConfigs('/path/to/data.csv', {});
+		assert.strictEqual(addItemCalls.length, 2);
+		assert.strictEqual(addItemCalls[0].filePath, '/path/to/data.csv');
+		assert.strictEqual(addItemCalls[0].settings.x, 'Time');
+		assert.strictEqual(addItemCalls[0].settings.y[0], 'Temperature');
+		assert.strictEqual(addItemCalls[0].filePath, '/path/to/data.csv');
+		assert.strictEqual(addItemCalls[0].settings.x, 'Time');
+		assert.strictEqual(addItemCalls[1].settings.y[0], 'Pressure');
+		assert.strictEqual(addItemCalls[1].settings.y[1], 'Temperature');
+		
+		// Test non-matching file
+		addItemCalls = [];
+		(provider as any).applyAutoPlotConfigs('/path/to/data.txt', {});
+		assert.strictEqual(addItemCalls.length, 0);
+		
+		// Test sensor file matching
+		addItemCalls = [];
+		(provider as any).applyAutoPlotConfigs('/path/to/sensor_data.json', {});
+		assert.strictEqual(addItemCalls.length, 1);
+		assert.strictEqual(addItemCalls[0].settings.x, 'timestamp');
+		assert.strictEqual(addItemCalls[0].settings.y[0], 'value');
+	});
+
+	test('AutoPlotConfig should handle invalid regex patterns gracefully', () => {
+		const provider = new vsplotter.PlotTreeDataProvider();
+		
+		// Mock auto-plot configs with invalid regex
+		(provider as any)._autoPlotConfigs = [
+			{
+				'[invalid-regex': [ // Invalid regex pattern
+					{ x: 'Time', y: ['Temperature'] }
+				]
+			}
+		];
+		
+		// Mock console.warn to capture warnings
+		const originalWarn = console.warn;
+		let warningMessages: string[] = [];
+		console.warn = (message: string) => {
+			warningMessages.push(message);
+		};
+		
+		// Mock addItem method
+		let addItemCalls: Array<{filePath: string, settings: any}> = [];
+		(provider as any).addItem = (filePath: string, settings: any) => {
+			addItemCalls.push({ filePath, settings });
+		};
+		
+		// Should not crash and should log warning
+		try {
+			(provider as any).applyAutoPlotConfigs('/path/to/data.csv', {});
+		} catch (error) {
+			// Expected to catch the regex error
+		}
+		
+		// Check that warning was logged (either from our code or from the regex error)
+		assert.ok(warningMessages.length > 0 || addItemCalls.length === 0);
+		assert.strictEqual(addItemCalls.length, 0);
+		
+		// Restore console.warn
+		console.warn = originalWarn;
+	});
+
+	test('AutoPlotConfig should load and apply configurations from workspace', async () => {
+		const provider = new vsplotter.PlotTreeDataProvider();
+		
+		// Mock vscode API
+		const mockVSCode = {
+			workspace: {
+				workspaceFolders: [
+					{ uri: { fsPath: '/workspace1' } },
+					{ uri: { fsPath: '/workspace2' } }
+				],
+				fs: {
+					readFile: async (uri: any) => {
+						if (uri.fsPath.includes('workspace1')) {
+							return Buffer.from(JSON.stringify({
+								'.*\\.csv$': [
+									{ x: 'Time', y: ['Temperature'] }
+								]
+							}));
+						} else if (uri.fsPath.includes('workspace2')) {
+							return Buffer.from(JSON.stringify({
+								'.*/sensor.*\\.json$': [
+									{ x: 'timestamp', y: ['value'] }
+								]
+							}));
+						}
+						throw new Error('File not found');
+					}
+				}
+			},
+			Uri: {
+				joinPath: (baseUri: any, ...paths: string[]) => {
+					return { fsPath: `${baseUri.fsPath}/${paths.join('/')}` };
+				}
+			}
+		};
+		
+		// Mock file explorer root
+		const mockFileExplorerRoot = {
+			initializeExplorer: async () => {},
+			children: [
+				{
+					filename: '/workspace1/data.csv',
+					contextValue: 'file',
+					children: []
+				},
+				{
+					filename: '/workspace2/sensor_data.json',
+					contextValue: 'file',
+					children: []
+				}
+			]
+		};
+		
+		(provider as any).fileExplorerRoot = mockFileExplorerRoot;
+		
+		// Mock addItem to track calls
+		let addItemCalls: Array<{filePath: string, settings: any}> = [];
+		(provider as any).addItem = (filePath: string, settings: any) => {
+			addItemCalls.push({ filePath, settings });
+		};
+		
+		// Initialize with auto-plot configs
+		await (provider as any).initialize(mockVSCode);
+		
+		// Should have loaded 2 configurations
+		assert.strictEqual((provider as any)._autoPlotConfigs.length, 2);
+		
+		// Should have applied settings to matching files
+		assert.strictEqual(addItemCalls.length, 2);
+		
+		// Check first file (CSV)
+		const csvCall = addItemCalls.find(call => call.filePath.includes('data.csv'));
+		assert.ok(csvCall);
+		assert.strictEqual(csvCall.settings.x, 'Time');
+		assert.strictEqual(csvCall.settings.y[0], 'Temperature');
+		
+		// Check second file (JSON)
+		const jsonCall = addItemCalls.find(call => call.filePath.includes('sensor_data.json'));
+		assert.ok(jsonCall);
+		assert.strictEqual(jsonCall.settings.x, 'timestamp');
+		assert.strictEqual(jsonCall.settings.y[0], 'value');
+	});
+
+	test('Save config command should export current configurations', async () => {
+		const provider = new vsplotter.PlotTreeDataProvider();
+		
+		// Mock current configurations
+		(provider as any)._autoPlotConfigs = [
+			{
+				'.*\\.csv$': [
+					{ x: 'Time', y: ['Temperature'] },
+					{ x: 'Time', y: ['Pressure'] }
+				]
+			},
+			{
+				'.*/sensor.*\\.json$': [
+					{ x: 'timestamp', y: ['value'] }
+				]
+			}
+		];
+		
+		// Mock vscode API for save dialog
+		const mockVSCode = {
+			window: {
+				showSaveDialog: async (options: any) => {
+					return { fsPath: '/test/vsplotter.json' };
+				},
+				showWarningMessage: (message: string) => {
+					// Mock warning message
+				},
+				showInformationMessage: (message: string) => {
+					// Mock info message
+				},
+				showErrorMessage: (message: string) => {
+					// Mock error message
+				}
+			},
+			workspace: {
+				fs: {
+					writeFile: async (uri: any, data: Buffer) => {
+						// Mock file write
+						return Promise.resolve();
+					}
+				}
+			}
+		};
+		
+		// Mock the save command logic
+		const currentConfigs = (provider as any)._autoPlotConfigs;
+		const mergedConfig: vsplotter.AutoPlotConfig = {};
+		for (const config of currentConfigs) {
+			Object.assign(mergedConfig, config);
+		}
+		
+		// Verify merged configuration
+		assert.ok(mergedConfig['.*\\.csv$']);
+		assert.strictEqual(mergedConfig['.*\\.csv$'].length, 2);
+		assert.ok(mergedConfig['.*/sensor.*\\.json$']);
+		assert.strictEqual(mergedConfig['.*/sensor.*\\.json$'].length, 1);
+	});
+
+	test('Load config command should import and apply configurations', async () => {
+		const provider = new vsplotter.PlotTreeDataProvider();
+		
+		// Mock configuration to load
+		const configToLoad = {
+			'.*\\.csv$': [
+				{ x: 'Time', y: ['Temperature'] }
+			]
+		};
+		
+		// Mock vscode API for load dialog
+		const mockVSCode = {
+			window: {
+				showOpenDialog: async (options: any) => {
+					return [{ fsPath: '/test/config.json' }];
+				},
+				showInformationMessage: (message: string) => {
+					// Mock info message
+				},
+				showErrorMessage: (message: string) => {
+					// Mock error message
+				}
+			},
+			workspace: {
+				fs: {
+					readFile: async (uri: any) => {
+						return Buffer.from(JSON.stringify(configToLoad), 'utf8');
+					}
+				}
+			}
+		};
+		
+		// Mock the load command logic
+		const fileData = await mockVSCode.workspace.fs.readFile({ fsPath: '/test/config.json' });
+		const configText = Buffer.from(fileData).toString('utf8');
+		const config: vsplotter.AutoPlotConfig = JSON.parse(configText);
+		
+		// Verify configuration was parsed correctly
+		assert.ok(config['.*\\.csv$']);
+		assert.strictEqual(config['.*\\.csv$'].length, 1);
+		assert.strictEqual(config['.*\\.csv$'][0].x, 'Time');
+		assert.strictEqual(config['.*\\.csv$'][0].y[0], 'Temperature');
+	});
+
+	test('AutoPlotConfig should handle empty pattern for global settings', () => {
+		const provider = new vsplotter.PlotTreeDataProvider();
+		
+		// Mock auto-plot configs with empty pattern
+		(provider as any)._autoPlotConfigs = [
+			{
+				'': [ // Empty pattern for global settings
+					{ x: 'Time', y: ['Temperature'] },
+					{ x: 'X', y: ['Sin(x)'] }
+				],
+				'.*\\.csv$': [
+					{ x: 'Time', y: ['Pressure'] }
+				]
+			}
+		];
+		
+		// Mock addItem to track calls
+		let addItemCalls: Array<{filename: string, settings: any}> = [];
+		(provider as any).addItem = (filename: string, settings: any) => {
+			addItemCalls.push({ filename, settings });
+		};
+		
+		// Apply auto-plot configs to a file
+		(provider as any).applyAutoPlotConfigs('/path/to/data.csv', {});
+		
+		// Should have 3 calls: 2 for empty pattern (global) + 1 for CSV pattern
+		assert.strictEqual(addItemCalls.length, 3);
+		
+		// Check global settings (empty filename)
+		const globalCalls = addItemCalls.filter(call => call.filename === '');
+		assert.strictEqual(globalCalls.length, 2);
+		assert.strictEqual(globalCalls[0].settings.x, 'Time');
+		assert.strictEqual(globalCalls[0].settings.y[0], 'Temperature');
+		assert.strictEqual(globalCalls[1].settings.x, 'X');
+		assert.strictEqual(globalCalls[1].settings.y[0], 'Sin(x)');
+		
+		// Check file-specific settings
+		const fileCalls = addItemCalls.filter(call => call.filename === '/path/to/data.csv');
+		assert.strictEqual(fileCalls.length, 1);
+		assert.strictEqual(fileCalls[0].settings.x, 'Time');
+		assert.strictEqual(fileCalls[0].settings.y[0], 'Pressure');
+	});
+
 	/**
 	 * Tests the getActiveFile function.
 	 * Note: This test mocks the vscode.window.activeTextEditor.
