@@ -2,10 +2,11 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot,
          PlotTreeItem, plotTreeDataProvider, showFileQuickPick,
-         PlotFileData, UserSettings, parseFile} from './vsplotter';
+         PlotFileData, UserSettings, parseFile, parseCSVHeadersOnly, ParseProgress,
+         AutoPlotConfig} from './vsplotter';
 import * as fs from 'fs';
 
-export function activate(context: vscode.ExtensionContext) {
+export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.showSampleChart', async () => {
             const panel = vscode.window.createWebviewPanel(
@@ -41,7 +42,8 @@ export function activate(context: vscode.ExtensionContext) {
                 }
             });
 
-            panel.webview.html = getWebviewContent(mediaUri);
+            const htmlFilePath = path.join(context.extensionPath, 'media', 'chart.html');
+            panel.webview.html = getWebviewContentFromFile(mediaUri, htmlFilePath);
         })
     );
 
@@ -72,10 +74,21 @@ export function activate(context: vscode.ExtensionContext) {
 
                 let plotInfo: PlotInfo | null = null;
                 const userSettings = new UserSettings();
+                
+                // Define progress options for file parsing
+                const progressOptions = {
+                    onProgress: (progress: ParseProgress) => {
+                        vscode.window.setStatusBarMessage(
+                            `Parsing ${path.basename(filePath)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,
+                            1000
+                        );
+                    }
+                };
+                
                 if (settings && settings.x && settings.y) {
-                    plotInfo = await createPlotInfo(filePath, settings, userSettings.enumerateStrings, existingData);
+                    plotInfo = await createPlotInfo(filePath, settings, userSettings.enumerateStrings, existingData, progressOptions);
                 } else {
-                    plotInfo = await createCustomPlot(filePath, userSettings.enumerateStrings, vscode, existingData);
+                    plotInfo = await createCustomPlot(filePath, userSettings.enumerateStrings, vscode, existingData, progressOptions);
                 }
                 const filename = path.basename(filePath);
                 if (plotInfo) {
@@ -105,7 +118,8 @@ export function activate(context: vscode.ExtensionContext) {
                             }
                         });
 
-                        panel.webview.html = getWebviewContent(mediaUri);
+                        const htmlFilePath = path.join(context.extensionPath, 'media', 'chart.html');
+                        panel.webview.html = getWebviewContentFromFile(mediaUri, htmlFilePath);
                 }
             } catch (error) {
                 // Error is already shown to user in createChart
@@ -116,19 +130,42 @@ export function activate(context: vscode.ExtensionContext) {
     async function createNewChart(settings: PlotSettings | undefined) {
         const uri: vscode.Uri | undefined = await showFileQuickPick();
         if (uri) {
-            const fileData: PlotFileData = await parseFile(uri.fsPath);
-            if (fileData) { 
+            try {
+                // First, parse only the headers to validate settings
+                const headers = await parseCSVHeadersOnly(uri.fsPath);
+                const headerData: PlotFileData = { headers, rowData: [] };
+                
                 if (settings && PlotSettings.isValid(settings)) {
-                    if (settings.appliesTo(fileData)) {
+                    // Check if settings apply to the headers before parsing the full file
+                    if (settings.appliesTo(headerData)) {
+                        // Settings are valid, now parse the full file with progress reporting
+                        const fileData: PlotFileData = await parseFile(uri.fsPath, {
+                            onProgress: (progress: ParseProgress) => {
+                                vscode.window.setStatusBarMessage(
+                                    `Parsing ${path.basename(uri.fsPath)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,
+                                    1000
+                                );
+                            }
+                        });
                         createChart(uri, settings, fileData);
                     } else {
                         const basename = path.basename(uri.fsPath);
-                        vscode.window.showErrorMessage(`The selected settings do not apply to ${basename}`);
+                        vscode.window.showErrorMessage(`The selected settings do not apply to ${basename}.\nRequired columns: ${settings.x}, ${settings.y.join(', ')}`);
                     }
                 } else {
-                    // Prompt the user to select the settings
+                    // No settings provided, parse full file and prompt for settings
+                    const fileData: PlotFileData = await parseFile(uri.fsPath, {
+                        onProgress: (progress: ParseProgress) => {
+                            vscode.window.setStatusBarMessage(
+                                `Parsing ${path.basename(uri.fsPath)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,
+                                1000
+                            );
+                        }
+                    });
                     createChart(uri, undefined, fileData);
                 }
+            } catch (error) {
+                vscode.window.showErrorMessage(`Error parsing file: ${error}`);
             }
         }
     }
@@ -136,7 +173,14 @@ export function activate(context: vscode.ExtensionContext) {
     async function createAGGrid(arg: vscode.Uri | string | PlotTreeItem | undefined = undefined, 
                                 existingData: PlotFileData | undefined = undefined) {
         let filePath = getFilePath(arg);
-        const fileData = (filePath.length > 1) ? await parseFile(filePath) : existingData;
+        const fileData = (filePath.length > 1) ? await parseFile(filePath, {
+            onProgress: (progress: ParseProgress) => {
+                vscode.window.setStatusBarMessage(
+                    `Parsing ${path.basename(filePath)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,
+                    1000
+                );
+            }
+        }) : existingData;
 
         if (fileData) { 
             // Create a webview panel with the file data
@@ -162,7 +206,6 @@ export function activate(context: vscode.ExtensionContext) {
                     case 'initComplete':
                         try {
                             panel.webview.postMessage({ command: 'createGrid', data: gridInfo });
-                            plotTreeDataProvider.addItem(filePath);
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
                             vscode.window.showErrorMessage(`Error loading Grid: ${errorMessage}`);
@@ -193,6 +236,7 @@ export function activate(context: vscode.ExtensionContext) {
                 // Replace the media URI in the HTML content
                 let updatedHtmlContent = htmlContent.replace(/.\/lib\//g, mediaUri + '/lib/');
                 updatedHtmlContent = updatedHtmlContent.replace(/.\/darktheme.css/g, mediaUri + '/darktheme.css');
+                updatedHtmlContent = updatedHtmlContent.replace(/.\/plot-standalone.js/g, mediaUri + '/plot-standalone.js');
                 panel.webview.html = updatedHtmlContent;
             });
         }
@@ -204,18 +248,33 @@ export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.createNewChart',  createNewChart));
 
+    // Initialize the file explorer in the background (non-blocking)
+    plotTreeDataProvider.initialize().catch(error => {
+        console.error('Error initializing file explorer:', error);
+    });
+
     // Register the plotTreeDataProvider
     const treeView = vscode.window.createTreeView('vsplotterPlots', {
         treeDataProvider: plotTreeDataProvider,
-        showCollapseAll: true
+        showCollapseAll: true,
+        manageCheckboxStateManually: false
     });
 
     // Add the treeView to subscriptions so it gets disposed automatically
     context.subscriptions.push(treeView);
+    
+    // Add plotTreeDataProvider to subscriptions for proper disposal
+    context.subscriptions.push(plotTreeDataProvider);
 
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.deleteItem', (item: PlotTreeItem) => {
             plotTreeDataProvider.deleteItem(item);
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.refreshExplorer', async () => {
+            await plotTreeDataProvider.initialize();
         })
     );
 
@@ -226,70 +285,119 @@ export function activate(context: vscode.ExtensionContext) {
         vscode.commands.registerCommand('vsplotter.showSampleGrid', async () => {
             createAGGrid(path.join(context.extensionPath, 'media', 'sampledata.csv'));
         }
-    ));    
-}
+    ));
 
-function getWebviewContent(mediaUri: string) { return `
-<!DOCTYPE html>
-<html lang="en">
-    <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Sample Chart</title>
-    <link rel="stylesheet" href="${mediaUri}/lib/uPlot.min.css">
-    <link rel="stylesheet" href="${mediaUri}/darktheme.css">
-</head>
-<body>
-    <div id="chart"></div>
-    <script src="${mediaUri}/lib/uPlot.iife.min.js"></script>
-    <script>
-        let chart = null;
-        const vscode = acquireVsCodeApi();
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.saveConfigToFile', async () => {
+            try {
+                // Get current auto-plot configurations
+                const currentConfigs = (plotTreeDataProvider as any)._autoPlotConfigs;
+                
+                if (!currentConfigs || currentConfigs.length === 0) {
+                    vscode.window.showWarningMessage('No auto-plot configurations found to save.');
+                    return;
+                }
 
-        function configureEnums(info) {
-            if (info.enumLabels) {
-                info.settings.y.forEach((name, index) => {
-                    info.opts.axes[index + 1].scale = name;
-                    info.opts.series[index + 1].scale = name;
-                    info.opts.scales[name] = { values: (u, vals) => vals };
+                // Merge all configurations into a single object
+                const mergedConfig: AutoPlotConfig = {};
+                for (const config of currentConfigs) {
+                    Object.assign(mergedConfig, config);
+                }
 
-                    const enumLabels = info.enumLabels ? info.enumLabels[name] : null;
-                    if (enumLabels) {
-                        const size = Math.max(...enumLabels.map(v => v.length * 10));
-                        const convertFunc = (u, vals) => vals.map(v => enumLabels[v] || "");
-                        info.opts.axes[index + 1].size = size;
-                        info.opts.axes[index + 1].values = convertFunc;
-                        info.opts.scales[name] = {
-                            range: [0, enumLabels.length - 1],
-                            values: convertFunc
-                        };
-                    } else {
-                        const yData = info.data[index + 1].map(v => Number(v));
-                        info.opts.scales[name] = { range: [Math.min(...yData), Math.max(...yData)] };
+                // Show save dialog
+                const uri = await vscode.window.showSaveDialog({
+                    defaultUri: vscode.Uri.file('vsplotter.json'),
+                    filters: {
+                        'JSON Files': ['json'],
+                        'All Files': ['*']
                     }
                 });
-            }
-        }
 
-        function createPlot(info) {
-            if (chart) {
-                chart.destroy();
+                if (uri) {
+                    const configJson = JSON.stringify(mergedConfig, null, 2);
+                    await vscode.workspace.fs.writeFile(uri, Buffer.from(configJson, 'utf8'));
+                    vscode.window.showInformationMessage(`Auto-plot configuration saved to ${path.basename(uri.fsPath)}`);
+                }
+            } catch (error) {
+                vscode.window.showErrorMessage(`Failed to save configuration: ${error}`);
             }
-            configureEnums(info);
-            chart = new uPlot(info.opts, info.data, document.getElementById(info.opts.id));
-        }
-        window.addEventListener('message', event => {
-            const message = event.data;
-            switch (message.command) {
-                case 'createPlot':
-                    createPlot(message.data);
-                    break;
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.loadConfigFromFile', async () => {
+            try {
+                // Show open dialog
+                const uri = await vscode.window.showOpenDialog({
+                    canSelectFiles: true,
+                    canSelectFolders: false,
+                    canSelectMany: false,
+                    filters: {
+                        'JSON Files': ['json'],
+                        'All Files': ['*']
+                    }
+                });
+
+                if (uri && uri.length > 0) {
+                    const fileUri = uri[0];
+                    const fileData = await vscode.workspace.fs.readFile(fileUri);
+                    const configText = Buffer.from(fileData).toString('utf8');
+                    const config: AutoPlotConfig = JSON.parse(configText);
+
+                    // Validate the configuration
+                    const provider = plotTreeDataProvider as any;
+                    if (provider.validateAutoPlotConfig && provider.validateAutoPlotConfig(config)) {
+                        // Load the configuration
+                        provider._autoPlotConfigs = [config];
+                        
+                        // Re-apply configurations to all files
+                        provider.applyAutoPlotConfigsToAllFiles(require('vscode'));
+                        
+                        // Refresh the tree view
+                        provider._onDidChangeTreeData.fire();
+                        
+                        vscode.window.setStatusBarMessage(`Auto-plot configuration loaded from ${path.basename(fileUri.fsPath)}`, 3000);
+                    } else {
+                        vscode.window.setStatusBarMessage('Invalid configuration file format. Please check the JSON structure.', 3000);
+                    }
+                }
+            } catch (error) {
+                vscode.window.showErrorMessage(`Failed to load configuration: ${error}`);
             }
-        });
-        vscode.postMessage({ command: 'initComplete' });
-    </script>
-</body>
-</html>`;
-};
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.openSettings', async () => {
+            try {
+                // Open VS Code settings and filter to VSPlotter settings
+                await vscode.commands.executeCommand('workbench.action.openSettings', 'vsplotter');
+            } catch (error) {
+                vscode.window.showErrorMessage(`Failed to open settings: ${error}`);
+            }
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.cancelRefresh', async () => {
+            try {
+                plotTreeDataProvider.fileExplorerRoot.cancelScan();
+                vscode.window.setStatusBarMessage('File explorer refresh cancelled', 3000);
+            } catch (error) {
+                vscode.window.showErrorMessage(`Failed to cancel refresh: ${error}`);
+            }
+        })
+    );
+}
+
+export function getWebviewContentFromFile(mediaUri: string, htmlFilePath: string) {
+    const filePath = path.resolve(htmlFilePath);
+    let html = fs.readFileSync(filePath, { encoding: 'utf-8' });
+
+    // Replace the placeholder with the actual media URI
+    html = html.replace(/{{MEDIA_URI}}/g, mediaUri);
+
+    return html;
+}
 
 export function deactivate() {}

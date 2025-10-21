@@ -80,7 +80,7 @@ export class PlotSettings {
         }
         this.tooltip = new vscode.MarkdownString(`**X-Axis:** ${this.x}  
                                                   **Y-Axis:** ${this.y.join(', ')}`);
-        this.json = JSON.stringify(this);
+        this.json = JSON.stringify(this.toJSON());
     }
 
     /**
@@ -100,6 +100,19 @@ export class PlotSettings {
      */
     static isValid(settings : PlotSettings | undefined): boolean {
         return Boolean(settings && typeof settings.x === 'string' && Array.isArray(settings.y));
+    }
+
+    /**
+     * Custom JSON serialization method that only serializes constructor parameters.
+     * This ensures that when the object is deserialized, it can be properly reconstructed.
+     * @returns A plain object containing only the constructor parameters
+     */
+    toJSON(): { x: string; y: string[]; opts?: uPlot.Options } {
+        return {
+            x: this.x,
+            y: this.y,
+            opts: this.opts
+        };
     }
 };
 
@@ -171,7 +184,6 @@ export class PlotTreeItem extends vscode.TreeItem {
         this.children.push(child);
     }
 };
-
 /**
  * Special tree item for root of the Saved Plot settings
  */
@@ -180,36 +192,609 @@ export class SettingsRootItem extends PlotTreeItem {
         super("Saved Plot Settings");
         this.tooltip = "Common plot settings that can be shared between files";
         this.iconPath = new vscode.ThemeIcon('settings');
-        this.contextValue = 'root';
+        this.contextValue = 'settingsRootItem';
     }
 }
 
 /**
- * Special tree item for root of the Saved Plots
+ * Special tree item for root of the File Explorer
  */
-export class SavedPlotsRootItem extends PlotTreeItem {
-    constructor() {
-        super("Saved Plots");
-        this.tooltip = "Saved plots for specific files";
-        this.iconPath = new vscode.ThemeIcon('folder');
+export class FileExplorerRootItem extends PlotTreeItem {
+    public readonly workspaceFolders: Map<string, PlotTreeItem> = new Map();
+    private _statusBarItem: vscode.StatusBarItem | undefined;
+    private _onTreeUpdate: (() => void) | undefined;
+    private _cancellationToken: vscode.CancellationTokenSource | undefined;
+    private _fileWatchers: vscode.FileSystemWatcher[] = [];
+    private _refreshTimeout: NodeJS.Timeout | undefined;
+
+    constructor(onTreeUpdate?: () => void) {
+        super("File Explorer");
+        this.tooltip = "Workspace files with saved plots";
+        this.iconPath = new vscode.ThemeIcon('explorer-view-icon');
         this.contextValue = 'root';
+        this.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
+        this._onTreeUpdate = onTreeUpdate;
     }
+
+    /**
+     * Checks if a directory contains supported files (optimized with parallel processing and timeout)
+     */
+    private async hasSupportedFiles(
+        dirUri: vscode.Uri, 
+        supportedExtensions: string[], 
+        vscode: any,
+        cancellationToken?: vscode.CancellationToken,
+        currentDepth: number = 0,
+        maxDepth: number = 10,
+        startTime: number = Date.now(),
+        maxScanTime: number = 5000 // 5 seconds max per directory check
+    ): Promise<boolean> {
+        // Check timeout to prevent infinite scanning
+        if (Date.now() - startTime > maxScanTime) {
+            console.warn(`Directory scan timeout for ${dirUri.fsPath} after ${maxScanTime}ms`);
+            return false;
+        }
+
+        // Reasonable depth limit to prevent excessive recursion
+        if (currentDepth > maxDepth) {
+            return false;
+        }
+
+        try {
+            const entries = await vscode.workspace.fs.readDirectory(dirUri);
+            
+            // First pass: check files directly in this directory
+            for (const [name, type] of entries) {
+                if (cancellationToken?.isCancellationRequested) {
+                    return false;
+                }
+                
+                if (type === vscode.FileType.File) {
+                    const ext = path.extname(name).toLowerCase();
+                    if (supportedExtensions.includes(ext)) {
+                        return true;
+                    }
+                }
+            }
+
+            // Second pass: check subdirectories in parallel (limited concurrency)
+            const subdirs = entries.filter(([_name, type]: [string, vscode.FileType]) => type === vscode.FileType.Directory);
+            
+            if (subdirs.length === 0) {
+                return false;
+            }
+
+            // Process subdirectories in batches to avoid overwhelming the system
+            const batchSize = Math.min(3, subdirs.length); // Smaller batches for deeper recursion
+            for (let i = 0; i < subdirs.length; i += batchSize) {
+                if (cancellationToken?.isCancellationRequested) {
+                    return false;
+                }
+
+                // Check timeout before each batch
+                if (Date.now() - startTime > maxScanTime) {
+                    return false;
+                }
+
+                const batch = subdirs.slice(i, i + batchSize);
+                const promises = batch.map(async ([name, _type]: [string, vscode.FileType]) => {
+                    const subDirUri = vscode.Uri.joinPath(dirUri, name);
+                    return this.hasSupportedFiles(
+                        subDirUri, 
+                        supportedExtensions, 
+                        vscode, 
+                        cancellationToken, 
+                        currentDepth + 1, 
+                        maxDepth, 
+                        startTime, 
+                        maxScanTime
+                    );
+                });
+
+                const results = await Promise.all(promises);
+                if (results.some(hasFiles => hasFiles)) {
+                    return true;
+                }
+            }
+            
+            return false;
+        } catch (error) {
+            console.warn(`Error checking directory ${dirUri.fsPath}:`, error);
+            return false;
+        }
+    }
+
+    /**
+     * Initializes the file explorer with breadth-first search of workspace folders
+     * Only populates directories that contain supported files
+     */
+    async initializeExplorer(vscode: any = require('vscode')): Promise<void> {
+        const workspaceFolders = vscode.workspace.workspaceFolders;
+        if (!workspaceFolders || workspaceFolders.length === 0) {
+            return;
+        }
+
+        // Cancel any existing scan
+        if (this._cancellationToken) {
+            this._cancellationToken.cancel();
+        }
+
+        // Clear existing workspace folders to prevent duplicates on refresh
+        this.children = [];
+        this.workspaceFolders.clear();
+
+        // Create new cancellation token
+        this._cancellationToken = new vscode.CancellationTokenSource();
+
+        // Create status bar item for progress updates
+        this._statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
+        if (this._statusBarItem) {
+            this._statusBarItem.show();
+            this._statusBarItem.text = "$(sync~spin) Initializing workspace scan... (click to cancel)";
+            this._statusBarItem.command = 'vsplotter.cancelRefresh';
+            this._statusBarItem.tooltip = 'Click to cancel file explorer refresh';
+        }
+
+        const userSettings = new UserSettings(vscode);
+        const supportedExtensions = userSettings.fileExtensions;
+        let totalFound = 0;
+
+        try {
+            // Use breadth-first search to populate folders with parallel processing
+            const queue: { folder: vscode.WorkspaceFolder, parentItem: PlotTreeItem }[] = [];
+            let totalProcessed = 0;
+            
+            // Add workspace root folders to queue
+            for (const folder of workspaceFolders) {
+                if (this._cancellationToken && this._cancellationToken.token.isCancellationRequested) {
+                    return;
+                }
+
+                const folderItem = new PlotTreeItem(folder.name, folder.uri.fsPath);
+                folderItem.iconPath = new vscode.ThemeIcon('folder');
+                folderItem.contextValue = 'workspace-folder';
+                this.addChild(folderItem);
+                this.workspaceFolders.set(folder.uri.fsPath, folderItem);
+                queue.push({ folder, parentItem: folderItem });
+            }
+            
+            // Fire initial tree update to show workspace root folders
+            if (this._onTreeUpdate) {
+                this._onTreeUpdate();
+            }
+
+            // Process folders in breadth-first order with parallel processing
+            while (queue.length > 0) {
+                if (this._cancellationToken && this._cancellationToken.token.isCancellationRequested) {
+                    return;
+                }
+
+                // Process multiple folders in parallel (batch processing)
+                const batchSize = Math.min(3, queue.length);
+                const batch = queue.splice(0, batchSize);
+                
+                // Update status bar with batch progress
+                if (this._statusBarItem) {
+                    const folderNames = batch.map(({ folder }) => path.basename(folder.uri.fsPath)).join(', ');
+                    this._statusBarItem.text = `$(sync~spin) Scanning ${folderNames}... (${totalFound} files found) (click to cancel)`;
+                }
+
+                // Process batch in parallel
+                const batchPromises = batch.map(async ({ folder, parentItem }) => {
+                    try {
+                        const entries = await vscode.workspace.fs.readDirectory(folder.uri);
+                        const subfolders: { folder: vscode.WorkspaceFolder, parentItem: PlotTreeItem }[] = [];
+                        let filesFound = 0;
+                        
+                        for (const [name, type] of entries) {
+                            if (this._cancellationToken && this._cancellationToken.token.isCancellationRequested) {
+                                return { subfolders: [], filesFound: 0 };
+                            }
+
+                            const fullPath = path.join(folder.uri.fsPath, name);
+                            
+                            if (type === vscode.FileType.Directory) {
+                                // Check if directory contains supported files before adding it
+                                const dirUri = vscode.Uri.file(fullPath);
+                                const hasSupportedFiles = await this.hasSupportedFiles(
+                                    dirUri, 
+                                    supportedExtensions, 
+                                    vscode, 
+                                    this._cancellationToken ? this._cancellationToken.token : undefined,
+                                    0, // currentDepth
+                                    10, // maxDepth
+                                    Date.now(), // startTime
+                                    3000 // maxScanTime (3 seconds per directory check)
+                                );
+                                
+                                if (hasSupportedFiles) {
+                                    const folderItem = new PlotTreeItem(name, fullPath);
+                                    folderItem.iconPath = new vscode.ThemeIcon('folder');
+                                    folderItem.contextValue = 'folder';
+                                    parentItem.addChild(folderItem);
+                                    subfolders.push({ 
+                                        folder: { ...folder, uri: dirUri }, 
+                                        parentItem: folderItem 
+                                    });
+                                }
+                            } else if (type === vscode.FileType.File) {
+                                // Check if file has supported extension
+                                const ext = path.extname(name).toLowerCase();
+                                if (supportedExtensions.includes(ext)) {
+                                    const fileItem = new PlotTreeItem(name, fullPath);
+                                    fileItem.iconPath = new vscode.ThemeIcon('file-text');
+                                    fileItem.contextValue = 'file';
+                                    parentItem.addChild(fileItem);
+                                    filesFound++;
+                                }
+                            }
+                        }
+                        
+                        return { subfolders, filesFound };
+                    } catch (error) {
+                        console.warn(`Error reading directory ${folder.uri.fsPath}:`, error);
+                        return { subfolders: [], filesFound: 0 };
+                    }
+                });
+
+                // Wait for batch to complete
+                const batchResults = await Promise.all(batchPromises);
+                
+                // Process results
+                for (const { subfolders, filesFound } of batchResults) {
+                    queue.push(...subfolders);
+                    totalFound += filesFound;
+                }
+                
+                totalProcessed += batchSize;
+                
+                // Update status bar with overall progress
+                if (this._statusBarItem) {
+                    this._statusBarItem.text = `$(sync~spin) Processed ${totalProcessed} folders, found ${totalFound} files (${queue.length} remaining) (click to cancel)`;
+                }
+                
+                // Fire tree update event to show progressive updates
+                if (this._onTreeUpdate) {
+                    this._onTreeUpdate();
+                }
+                
+                // Small delay to keep UI responsive
+                await new Promise(resolve => setTimeout(resolve, 10));
+            }
+
+        } finally {
+            // Show completion status briefly before hiding
+            if (this._statusBarItem) {
+                this._statusBarItem.text = `$(check) Scan complete - ${totalFound} files found`;
+                setTimeout(() => {
+                    if (this._statusBarItem) {
+                        this._statusBarItem.dispose();
+                        this._statusBarItem = undefined;
+                    }
+                }, 2000);
+            }
+
+            // Set up file watchers for automatic refresh
+            this.setupFileWatchers(vscode, supportedExtensions);
+        }
+    }
+
+    /**
+     * Finds a file item in the tree by its full path
+     */
+    findFileItem(filePath: string): PlotTreeItem | undefined {
+        const searchInChildren = (item: PlotTreeItem): PlotTreeItem | undefined => {
+            if (item.filename === filePath) {
+                return item;
+            }
+            for (const child of item.children) {
+                const found = searchInChildren(child);
+                if (found) {
+                    return found;
+                }
+            }
+            return undefined;
+        };
+
+        return searchInChildren(this);
+    }
+
+    /**
+     * Adds a saved plot under its associated file
+     */
+    addSavedPlot(filePath: string, settings: PlotSettings): void {
+        const fileItem = this.findFileItem(filePath);
+        if (fileItem) {
+            // Check if plot already exists
+            const existingPlot = fileItem.children.find(child => 
+                child.settings?.json === settings.json
+            );
+            
+            if (!existingPlot) {
+                const plotItem = new PlotTreeItem(settings.title, filePath, settings);
+                fileItem.addChild(plotItem);
+            }
+        }
+    }
+
+    /**
+     * Removes a saved plot from its associated file
+     */
+    removeSavedPlot(filePath: string, settings: PlotSettings): void {
+        const fileItem = this.findFileItem(filePath);
+        if (fileItem) {
+            fileItem.children = fileItem.children.filter(child => 
+                child.settings?.json !== settings.json
+            );
+        }
+    }
+
+    /**
+     * Cancels the current scan operation
+     */
+    cancelScan(): void {
+        if (this._cancellationToken) {
+            this._cancellationToken.cancel();
+        }
+    }
+
+    /**
+     * Sets up file system watchers for supported file extensions with debouncing
+     */
+    private setupFileWatchers(vscode: any, supportedExtensions: string[]): void {
+        // Clear existing watchers
+        this.disposeFileWatchers();
+
+        if (!new UserSettings(vscode).autoRefreshFileExplorer) {
+            return;
+        }
+
+        const workspaceFolders = vscode.workspace.workspaceFolders;
+        if (!workspaceFolders || workspaceFolders.length === 0) {
+            return;
+        }
+
+        for (const folder of workspaceFolders) {
+            // Create watcher for each workspace folder
+            let watcher: vscode.FileSystemWatcher;
+            try {
+                // Try to use RelativePattern if available
+                if (vscode.RelativePattern) {
+                    watcher = vscode.workspace.createFileSystemWatcher(
+                        new vscode.RelativePattern(folder, `**/*{${supportedExtensions.join(',')}}`)
+                    );
+                } else {
+                    // Fallback to simple glob pattern
+                    watcher = vscode.workspace.createFileSystemWatcher(
+                        `**/*{${supportedExtensions.join(',')}}`
+                    );
+                }
+            } catch (error) {
+                // If RelativePattern fails, use simple glob pattern
+                console.warn('Failed to create RelativePattern watcher, using simple glob:', error);
+                watcher = vscode.workspace.createFileSystemWatcher(
+                    `**/*{${supportedExtensions.join(',')}}`
+                );
+            }
+
+            // Debounced refresh function
+            const debouncedRefresh = () => {
+                // Clear existing timeout
+                if (this._refreshTimeout) {
+                    clearTimeout(this._refreshTimeout);
+                }
+
+                // Set new timeout for debounced refresh
+                this._refreshTimeout = setTimeout(async () => {
+                    try {
+                        // Cancel any ongoing scan
+                        this.cancelScan();
+                        
+                        // Re-initialize the explorer
+                        await this.initializeExplorer(vscode);
+                    } catch (error) {
+                        console.warn('Error during debounced file explorer refresh:', error);
+                    }
+                }, 1000); // 1 second debounce
+            };
+
+            // Watch for file changes, additions, and deletions
+            watcher.onDidChange(debouncedRefresh);
+            watcher.onDidCreate(debouncedRefresh);
+            watcher.onDidDelete(debouncedRefresh);
+
+            this._fileWatchers.push(watcher);
+        }
+    }
+
+    /**
+     * Disposes of file system watchers
+     */
+    private disposeFileWatchers(): void {
+        // Clear refresh timeout
+        if (this._refreshTimeout) {
+            clearTimeout(this._refreshTimeout);
+            this._refreshTimeout = undefined;
+        }
+
+        // Dispose of all watchers
+        for (const watcher of this._fileWatchers) {
+            watcher.dispose();
+        }
+        this._fileWatchers = [];
+    }
+
+    /**
+     * Disposes of resources
+     */
+    dispose(): void {
+        this.cancelScan();
+        this.disposeFileWatchers();
+        if (this._statusBarItem) {
+            this._statusBarItem.dispose();
+        }
+        if (this._cancellationToken) {
+            this._cancellationToken.dispose();
+        }
+    }
+}
+
+/**
+ * Configuration for automatic plot settings based on file patterns
+ */
+export interface AutoPlotConfig {
+    [filePattern: string]: PlotSettings[];
 }
 
 /**
  * Provides data for the plot tree view.
  * Manages the hierarchy of files and their associated plots.
  */
-export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeItem> {
+export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeItem>, vscode.Disposable {
     private _onDidChangeTreeData: vscode.EventEmitter<PlotTreeItem | undefined | null | void> = new vscode.EventEmitter<PlotTreeItem | undefined | null | void>();
     readonly onDidChangeTreeData: vscode.Event<PlotTreeItem | undefined | null | void> = this._onDidChangeTreeData.event;
 
     public readonly settingsRoot: PlotTreeItem;
-    public readonly plotsRoot: PlotTreeItem;
+    public readonly fileExplorerRoot: FileExplorerRootItem;
+    private _autoPlotConfigs: AutoPlotConfig[] = [];
 
     constructor() {
         this.settingsRoot = new SettingsRootItem();
-        this.plotsRoot = new SavedPlotsRootItem();
+        this.fileExplorerRoot = new FileExplorerRootItem(() => {
+            this._onDidChangeTreeData.fire();
+        });
+    }
+
+    /**
+     * Loads auto-plot configurations from .vscode/vsplotter.json files in the workspace
+     */
+    private async loadAutoPlotConfigs(vscode: any): Promise<void> {
+        this._autoPlotConfigs = [];
+        
+        try {
+            const workspaceFolders = vscode.workspace.workspaceFolders;
+            if (!workspaceFolders) {
+                return;
+            }
+
+            for (const folder of workspaceFolders) {
+                const configPath = vscode.Uri.joinPath(folder.uri, '.vscode', 'vsplotter.json');
+                
+                try {
+                    const configData = await vscode.workspace.fs.readFile(configPath);
+                    const configText = Buffer.from(configData).toString('utf8');
+                    const config: AutoPlotConfig = JSON.parse(configText);
+                    
+                    // Validate the configuration
+                    if (this.validateAutoPlotConfig(config)) {
+                        this._autoPlotConfigs.push(config);
+                        console.log(`Loaded auto-plot config from ${configPath.fsPath}`);
+                    } else {
+                        console.warn(`Invalid auto-plot config in ${configPath.fsPath}`);
+                    }
+                } catch (error: any) {
+                    // File doesn't exist or is invalid - this is normal, not an error
+                    if (error.code !== 'FileNotFound') {
+                        console.warn(`Error reading auto-plot config from ${configPath.fsPath}:`, error);
+                    }
+                }
+            }
+        } catch (error) {
+            console.warn('Error loading auto-plot configs:', error);
+        }
+    }
+
+    /**
+     * Validates an auto-plot configuration object
+     */
+    private validateAutoPlotConfig(config: any): config is AutoPlotConfig {
+        if (!config || typeof config !== 'object') {
+            return false;
+        }
+
+        // Check if it's an array (invalid)
+        if (Array.isArray(config)) {
+            return false;
+        }
+
+        for (const [pattern, settingsArray] of Object.entries(config)) {
+            if (typeof pattern !== 'string') {
+                return false;
+            }
+            
+            if (!Array.isArray(settingsArray)) {
+                return false;
+            }
+
+            for (const settings of settingsArray) {
+                if (!PlotSettings.isValid(settings)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Applies auto-plot configurations to a file if it matches any patterns
+     */
+    private applyAutoPlotConfigs(filePath: string, vscode: any): void {
+        for (const config of this._autoPlotConfigs) {
+            for (const [pattern, settingsArray] of Object.entries(config)) {
+                try {
+                    // Special case: empty pattern adds settings to settingsRoot only
+                    if (pattern === '') {
+                        for (const object of settingsArray) {
+                            const settings = new PlotSettings(object.x, object.y, object.opts);
+                            this.addItem('', settings); // Empty filename for global settings
+                        }
+                    } else {
+                        const regex = new RegExp(pattern);
+                        if (regex.test(filePath)) {
+                            for (const object of settingsArray) {
+                                const settings = new PlotSettings(object.x, object.y, object.opts);
+                                this.addItem(filePath, settings);
+                            }
+                        }
+                    }
+                } catch (error) {
+                    console.warn(`Invalid regex pattern "${pattern}":`, error);
+                }
+            }
+        }
+    }
+
+    /**
+     * Initializes the file explorer with workspace scanning
+     */
+    async initialize(vscode: any = require('vscode')): Promise<void> {
+        // Load auto-plot configurations first
+        await this.loadAutoPlotConfigs(vscode);
+        
+        // Initialize file explorer (this will also set up file watchers if enabled)
+        await this.fileExplorerRoot.initializeExplorer(vscode);
+        
+        // Apply auto-plot configurations to all discovered files
+        this.applyAutoPlotConfigsToAllFiles(vscode);
+        
+        this._onDidChangeTreeData.fire();
+    }
+
+    /**
+     * Applies auto-plot configurations to all files in the file explorer
+     */
+    private applyAutoPlotConfigsToAllFiles(vscode: any): void {
+        const applyToTreeItem = (item: PlotTreeItem) => {
+            if (item.filename && item.contextValue === 'file') {
+                this.applyAutoPlotConfigs(item.filename, vscode);
+            }
+            for (const child of item.children) {
+                applyToTreeItem(child);
+            }
+        };
+
+        applyToTreeItem(this.fileExplorerRoot);
     }
 
     /**
@@ -230,19 +815,17 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         if (element) {
             return element.children;
         }
-        return [this.settingsRoot, this.plotsRoot];
+        return [this.fileExplorerRoot, this.settingsRoot, ];
     }
 
     /**
      * Adds a new plot item to the tree.
      * If a file node doesn't exist for the given filename, it creates one.
-     * @param filename - The full path of the file associated with the plot.
+     * @param filename - The full path of the file associated with the plot. Empty string for global settings.
      * @param settings - The PlotSettings for the new plot.
      */
-    addItem(filename: string, settings : PlotSettings | null = null) {
+    addItem(filename: string, settings : PlotSettings) {
 
-        // Check if this is a file node or a child node
-        let fileNode = this.plotsRoot.children.find(item => item.filename === filename);
         let settingsNode = this.settingsRoot.children.find(item => settings && item.settings?.json === settings.json);
         let changed = false;
 
@@ -253,19 +836,13 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             changed = true;
         }
 
-        // Add a node for the file
-        if (!fileNode) {
-            fileNode = new PlotTreeItem(path.basename(filename), filename);
-            this.plotsRoot.addChild(fileNode);
+        // Add saved plot under its associated file in the file explorer (only if filename is not empty)
+        if (settings && PlotSettings.isValid(settings) && filename !== '') {
+            this.fileExplorerRoot.addSavedPlot(filename, settings);
             changed = true;
-        } 
-        
-        // Add a child node for the plot settings
-        if (settings && PlotSettings.isValid(settings)) {
-            if (fileNode && !fileNode.children.some(child => settings.json === child.settings?.json)) {
-                fileNode.addChild(new PlotTreeItem(settings.title, filename, settings));
-                changed = true;
-            }
+            
+            // Add to auto-plot configs for easy saving to JSON files
+            this.addToAutoPlotConfigs(filename, settings);
         }
 
         if (changed) {
@@ -273,33 +850,120 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         }
     }
 
+    /**
+     * Adds a plot configuration to the auto-plot configs for easy saving to JSON files.
+     * @param filename - The full path of the file associated with the plot.
+     * @param settings - The PlotSettings for the plot.
+     */
+    private addToAutoPlotConfigs(filename: string, settings: PlotSettings): void {
+        if (!filename || !settings) {
+            return;
+        }
+
+        // Generate a file pattern based on the file extension
+        const filePattern = this.generateFilePattern(filename);
+        
+        // Find existing config for this pattern or create a new one
+        let existingConfig = this._autoPlotConfigs.find(config => config.hasOwnProperty(filePattern));
+        
+        if (existingConfig) {
+            // Add to existing config if not already present
+            const existingSettings = existingConfig[filePattern];
+            const settingsJson = settings.json;
+            const alreadyExists = existingSettings.some(s => s.json === settingsJson);
+            
+            if (!alreadyExists) {
+                existingSettings.push(settings);
+            }
+        } else {
+            // Create new config entry
+            const newConfig: AutoPlotConfig = {
+                [filePattern]: [settings]
+            };
+            this._autoPlotConfigs.push(newConfig);
+        }
+    }
+
+    /**
+     * Removes a plot configuration from the auto-plot configs.
+     * @param filename - The full path of the file associated with the plot.
+     * @param settings - The PlotSettings for the plot.
+     */
+    private removeFromAutoPlotConfigs(filename: string, settings: PlotSettings): void {
+        if (!filename || !settings) {
+            return;
+        }
+
+        // Generate the file pattern for this file
+        const filePattern = this.generateFilePattern(filename);
+        
+        // Find the config for this pattern
+        const configIndex = this._autoPlotConfigs.findIndex(config => config.hasOwnProperty(filePattern));
+        
+        if (configIndex !== -1) {
+            const config = this._autoPlotConfigs[configIndex];
+            const settingsArray = config[filePattern];
+            
+            // Remove the specific settings
+            const updatedSettings = settingsArray.filter(s => s.json !== settings.json);
+            
+            if (updatedSettings.length === 0) {
+                // If no settings left for this pattern, remove the entire config
+                this._autoPlotConfigs.splice(configIndex, 1);
+            } else {
+                // Update the config with the remaining settings
+                config[filePattern] = updatedSettings;
+            }
+        }
+    }
+
+    /**
+     * Generates a file pattern based on the file extension.
+     * @param filename - The full path of the file.
+     * @returns A regex pattern string for matching similar files.
+     */
+    private generateFilePattern(filename: string): string {
+        const ext = path.extname(filename).toLowerCase();
+        
+        // Create a pattern that matches files with the same extension
+        // and similar naming patterns
+        const basename = path.basename(filename, ext);
+        
+        // Escape special regex characters in the basename
+        const escapedBasename = basename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        
+        // Create a pattern that matches files with similar names and the same extension
+        return `.*${escapedBasename}.*\\${ext}$`;
+    }
+
     deleteItem(item: PlotTreeItem) {
 
-        if (item === this.settingsRoot || item === this.plotsRoot) {
+        if (item === this.settingsRoot || item === this.fileExplorerRoot) {
             // Delete all child items under the root item
             item.children = [];
         }
 
         if (item.settings && item.settings.x && item.settings.y) {
             if (item.filename) {
-                // This is a plot item
-                const fileNode = this.plotsRoot.children.find(plot => plot.filename === item.filename);
-                if (fileNode) {
-                    fileNode.children = fileNode.children.filter(child => child.settings?.json !== item.settings?.json);
-                    if (fileNode.children.length === 0) {
-                        // If no more plots for this file, remove the file node
-                        this.plotsRoot.children = this.plotsRoot.children.filter(plot => plot.filename !== item.filename);
-                    }
-                }
+                // This is a plot item - remove it from its associated file
+                this.fileExplorerRoot.removeSavedPlot(item.filename, item.settings);
+                
+                // Also remove from auto-plot configs
+                this.removeFromAutoPlotConfigs(item.filename, item.settings);
             } else {
                 // This is a plot settings item
                 this.settingsRoot.children = this.settingsRoot.children.filter(plot => plot.settings?.json !== item.settings?.json);
             }
-        } else if (item.filename) {
-            // This is a file item
-            this.plotsRoot.children = this.plotsRoot.children.filter(plot => plot.filename !== item.filename);
         }
         this._onDidChangeTreeData.fire();
+    }
+
+
+    /**
+     * Disposes of resources
+     */
+    dispose(): void {
+        this.fileExplorerRoot.dispose();
     }
 };
 
@@ -392,8 +1056,8 @@ export const DEFAULT_GRID_OPTIONS : GridOptions = {
     domLayout: 'normal',
     enableCellTextSelection: false,
     rowBuffer: 10,
-    pagination: true,
-    paginationPageSize: 100,
+    pagination: false,
+    paginationPageSize: 100000,
     suppressAnimationFrame: true,
     suppressColumnMoveAnimation: true,
     suppressCellFocus: true,
@@ -428,6 +1092,7 @@ export class UserSettings {
     public readonly seriesColors: SeriesColor[];
     public readonly fileExtensions: string[];
     public readonly enumerateStrings: boolean;
+    public readonly autoRefreshFileExplorer: boolean;
     public readonly gridOptions: GridOptions;
     public readonly gridUserOptions: GridUserOptions;
 
@@ -445,6 +1110,7 @@ export class UserSettings {
         this.seriesColors = this.getConfigurationValue(vscode, 'seriesColors', DEFAULT_COLORS);
         this.fileExtensions = this.getConfigurationValue(vscode, 'fileExtensions', SUPPORTED_FILE_TYPES);
         this.enumerateStrings = this.getConfigurationValue(vscode, 'enumerateStrings', true);
+        this.autoRefreshFileExplorer = this.getConfigurationValue(vscode, 'autoRefreshFileExplorer', false);
 
         const d = DEFAULT_GRID_OPTIONS;
         this.gridOptions = {
@@ -508,22 +1174,20 @@ export class UserSettings {
  * @param y - An array of labels for the y-axis series
  * @returns PlotOptions object for uPlot
  */
-export function defaultPlotOptions(
-    title: string, 
-    x: string, 
-    y: string[]
-): uPlot.Options{
+export function toPlotOptions(
+    settings: PlotSettings
+): uPlot.Options {
 
     const userSettings : UserSettings = new UserSettings();
 
     let axes : uPlot.Axis[] = [
         { 
-            label: x,
+            label: settings.x,
             stroke: '#fff',
             ticks: { stroke: '#fff' },
             side: uPlot.Axis.Side.Bottom
         },
-        ...y.map((name, index) => ({
+        ...settings.y.map((name, index) => ({
             label: name,
             stroke: '#fff',
             ticks: { stroke: '#fff', font: userSettings.tickFont },
@@ -537,8 +1201,8 @@ export function defaultPlotOptions(
     };
 
     let series: uPlot.Series[] = [
-        { label: x }, // X axis
-        ...y.map((name, index) => {
+        { label: settings.x }, // X axis
+        ...settings.y.map((name, index) => {
             const colorIndex = index % userSettings.seriesColors.length;
             return {
                 label: name,
@@ -548,14 +1212,16 @@ export function defaultPlotOptions(
             };
         })
     ];
-    
+
+    const opts : uPlot.Options | undefined = settings.opts;
+
     return {
-        title: title,
-        id: 'chart',
+        title: settings.title,
+        id: opts?.id || 'chart',
         width: userSettings.plotWidth,
         height: userSettings.plotHeight,
-        scales: scales,
-        series: series,
+        scales: opts?.scales || scales,
+        series: opts?.series || series,
         axes: axes,
         legend: { show: true }
     };
@@ -598,103 +1264,455 @@ export function parseJSON(filename: string): Promise<PlotFileData> {
 }
 
 /**
+ * Progress callback interface for incremental CSV parsing.
+ */
+export interface ParseProgress {
+    /** Current progress percentage (0-100) */
+    percentage: number;
+    /** Number of rows parsed so far */
+    rowsParsed: number;
+    /** Estimated total rows (may be undefined if not yet determined) */
+    estimatedTotalRows?: number;
+    /** Current parsing phase */
+    phase: 'reading' | 'parsing' | 'complete';
+}
+
+/**
+ * Progress callback function type for CSV parsing.
+ */
+export type ParseProgressCallback = (progress: ParseProgress) => void;
+
+/**
+ * Options for CSV parsing.
+ */
+export interface ParseOptions {
+    /** Progress callback for incremental parsing */
+    onProgress?: ParseProgressCallback;
+    /** Chunk size for reading large files (default: 64KB) */
+    chunkSize?: number;
+    /** Whether to store all data in memory (default: true) */
+    storeInMemory?: boolean;
+}
+
+/**
  * Parses a CSV file and returns its contents as a PlotFileData object.
  * @param filename - The path to the CSV file
+ * @param options - Optional parsing options including progress callback
  * @returns A Promise that resolves to a PlotFileData object
  */
-export function parseCSV(filename: string): Promise<PlotFileData> {
+export function parseCSV(filename: string, options?: ParseOptions): Promise<PlotFileData> {
     return new Promise((resolve, reject) => {
-        fs.readFile(filename, 'utf8', (err, data) => {
-            if (err) {
-                reject(err);
+        // If no progress callback is provided, use the simple synchronous approach
+        if (!options?.onProgress) {
+            fs.readFile(filename, 'utf8', (err, data) => {
+                if (err) {
+                    reject(err);
+                    return;
+                }
+
+                let result: PlotFileData = parseCSVContent(data);
+                resolve(result);
+            });
+            return;
+        }
+
+        // Use incremental parsing with progress reporting
+        parseCSVIncremental(filename, options)
+            .then(resolve)
+            .catch(reject);
+    });
+}
+
+
+/**
+ * Parses only the header line of a CSV file.
+ * @param filename - The path to the CSV file
+ * @returns A Promise that resolves to an array of header strings
+ */
+export function parseCSVHeadersOnly(filename: string): Promise<string[]> {
+    return new Promise((resolve, reject) => {
+        const stream = fs.createReadStream(filename, { 
+            encoding: 'utf8',
+            highWaterMark: 1024 // Small chunk size for header reading
+        });
+
+        let buffer = '';
+        let headers: string[] = [];
+        let foundHeaders = false;
+
+        stream.on('data', (chunk: string) => {
+            if (foundHeaders) {
                 return;
             }
+            
+            buffer += chunk;
+            
+            // Look for the first newline to get the header row
+            const newlineIndex = buffer.indexOf('\n');
+            if (newlineIndex !== -1) {
+                const headerLine = buffer.substring(0, newlineIndex);
+                headers = parseCSVHeaders(headerLine);
+                foundHeaders = true;
+                stream.destroy(); // Stop reading the file
+                resolve(headers);
+            }
+        });
 
-            let result: PlotFileData = parseCSVContent(data);
-            resolve(result);
+        stream.on('end', () => {
+            if (!foundHeaders) {
+                // If no newline found, treat the entire content as header
+                headers = parseCSVHeaders(buffer);
+                resolve(headers);
+            }
+        });
+
+        stream.on('error', (err) => {
+            reject(err);
         });
     });
 }
 
 /**
- * Parses the content of a CSV string into headers and rows.
- * @param content - The CSV content as a string
- * @returns An object containing headers and rows parsed from the CSV content
+ * Parses only the header line of a CSV string.
+ */
+export function parseCSVHeaders(content: string): string[] {
+	let currentValue = '';
+	let insideQuotes = false;
+	const headers: string[] = [];
+
+	for (let i = 0; i < content.length; i++) {
+		const char = content[i];
+		if (char === '"') {
+			if (insideQuotes && content[i + 1] === '"') {
+				currentValue += '"';
+				i++;
+			} else {
+				insideQuotes = !insideQuotes;
+			}
+		} else if (char === ',' && !insideQuotes) {
+			headers.push(currentValue);
+			currentValue = '';
+		} else if ((char === '\n' || char === '\r') && !insideQuotes) {
+			headers.push(currentValue);
+			return [ROW_NUM_NAME, ...headers];
+		} else {
+			currentValue += char;
+		}
+	}
+	headers.push(currentValue);
+	return [ROW_NUM_NAME, ...headers];
+}
+
+/**
+ * Parses rows of a CSV file, handling line breaks inside quoted cells.
+ */
+export function parseCSVRows(content: string, headers: string[]): Record<string, string>[] {
+	let rows: Record<string, string>[] = [];
+
+	let currentRow: string[] = [];
+	let currentValue = '';
+	let insideQuotes = false;
+	let lineIndex = 0;
+	let i = 0;
+
+	// Skip header line
+	while (i < content.length && content[i] !== '\n') {
+		i++;
+	}
+	i++;
+
+	for (; i < content.length; i++) {
+		const char = content[i];
+
+		if (char === '"') {
+			if (insideQuotes && content[i + 1] === '"') {
+				currentValue += '"';
+				i++;
+			} else {
+				insideQuotes = !insideQuotes;
+			}
+		} else if (char === ',' && !insideQuotes) {
+			currentRow.push(currentValue);
+			currentValue = '';
+		} else if ((char === '\n' || char === '\r') && !insideQuotes) {
+			currentRow.push(currentValue);
+			currentValue = '';
+
+			if (currentRow.length > 0 && currentRow.some(v => v !== '')) {
+				const rowObject = Object.fromEntries(
+					headers.map((key, index) => [
+						key,
+						index === 0 ? String(rows.length + 1) : currentRow[index - 1] ?? "",
+					])
+				);
+				rows.push(rowObject);
+			}
+
+			currentRow = [];
+			lineIndex++;
+		} else {
+			currentValue += char;
+		}
+	}
+
+	// Handle last row (if no newline at end)
+	if (currentValue !== '' || currentRow.length > 0) {
+		currentRow.push(currentValue);
+		const rowObject = Object.fromEntries(
+			headers.map((key, index) => [
+				key,
+				index === 0 ? String(rows.length + 1) : currentRow[index - 1] ?? "",
+			])
+		);
+		rows.push(rowObject);
+	}
+
+	return rows;
+}
+
+/**
+ * Parses the entire CSV content (headers + rows).
  */
 export function parseCSVContent(content: string): PlotFileData {
-    let result : PlotFileData = {
-        headers : [],
-        rowData :[]
-    };
+	const headers = parseCSVHeaders(content);
+	const rowData = parseCSVRows(content, headers);
+	return { headers, rowData };
+}
+
+/**
+ * Incremental CSV parser that reads files in chunks and reports progress.
+ * @param filename - The path to the CSV file
+ * @param options - Parsing options including progress callback
+ * @returns A Promise that resolves to a PlotFileData object
+ */
+export function parseCSVIncremental(filename: string, options: ParseOptions): Promise<PlotFileData> {
+    return new Promise((resolve, reject) => {
+        const chunkSize = options.chunkSize || 64 * 1024; // 64KB default
+        const storeInMemory = options.storeInMemory !== false; // Default to true
+        const onProgress = options.onProgress!;
+
+        let headers: string[] = [];
+        let rowData: Record<string, string>[] = [];
+        let buffer = '';
+        let position = 0;
+        let fileSize = 0;
+        let rowsParsed = 0;
+        let estimatedTotalRows = 0;
+        let isFirstChunk = true;
+        let lastReportedPercentage = 0;
+
+        // Get file size for progress calculation
+        fs.stat(filename, (err, stats) => {
+            if (err) {
+                reject(err);
+                return;
+            }
+            fileSize = stats.size;
+
+            const stream = fs.createReadStream(filename, { 
+                encoding: 'utf8',
+                highWaterMark: chunkSize 
+            });
+
+            stream.on('data', (chunk: string) => {
+                buffer += chunk;
+                position += chunk.length;
+
+                // Report reading progress
+                const readPercentage = Math.min(90, (position / fileSize) * 100);
+                if (readPercentage > lastReportedPercentage) {
+                    lastReportedPercentage = readPercentage;
+                    onProgress({
+                        percentage: readPercentage,
+                        rowsParsed,
+                        estimatedTotalRows,
+                        phase: 'reading'
+                    });
+                }
+
+                // Process complete rows from buffer
+                const { completeRows, remainingBuffer } = processBufferIncremental(
+                    buffer, 
+                    headers, 
+                    isFirstChunk,
+                    storeInMemory
+                );
+
+                if (isFirstChunk && completeRows.headers) {
+                    headers = completeRows.headers;
+                    isFirstChunk = false;
+                    
+                    // Estimate total rows based on file size and average row length
+                    const avgRowLength = position / Math.max(1, completeRows.rows.length);
+                    estimatedTotalRows = Math.floor(fileSize / avgRowLength);
+                }
+
+                if (storeInMemory) {
+                    rowData.push(...completeRows.rows);
+                }
+                
+                rowsParsed += completeRows.rows.length;
+                buffer = remainingBuffer;
+
+                // Report parsing progress
+                const parsePercentage = Math.min(95, (position / fileSize) * 100);
+                if (parsePercentage > lastReportedPercentage) {
+                    lastReportedPercentage = parsePercentage;
+                    onProgress({
+                        percentage: parsePercentage,
+                        rowsParsed,
+                        estimatedTotalRows,
+                        phase: 'parsing'
+                    });
+                }
+            });
+
+            stream.on('end', () => {
+                // Process any remaining data in buffer
+                if (buffer.trim()) {
+                    const { completeRows } = processBufferIncremental(
+                        buffer, 
+                        headers, 
+                        false,
+                        storeInMemory
+                    );
+                    
+                    if (storeInMemory) {
+                        rowData.push(...completeRows.rows);
+                    }
+                    rowsParsed += completeRows.rows.length;
+                }
+
+                // Final progress report
+                onProgress({
+                    percentage: 100,
+                    rowsParsed,
+                    estimatedTotalRows: rowsParsed,
+                    phase: 'complete'
+                });
+
+                resolve({ headers, rowData });
+            });
+
+            stream.on('error', (err) => {
+                reject(err);
+            });
+        });
+    });
+}
+
+/**
+ * Processes a buffer of CSV data incrementally, extracting complete rows.
+ * @param buffer - The current buffer content
+ * @param headers - Already parsed headers (empty for first chunk)
+ * @param isFirstChunk - Whether this is the first chunk being processed
+ * @param storeInMemory - Whether to store parsed rows in memory
+ * @returns Object containing complete rows and remaining buffer
+ */
+function processBufferIncremental(
+    buffer: string, 
+    headers: string[], 
+    isFirstChunk: boolean,
+    storeInMemory: boolean
+): { completeRows: { headers?: string[], rows: Record<string, string>[] }, remainingBuffer: string } {
+    const rows: Record<string, string>[] = [];
+    let remainingBuffer = buffer;
     let currentRow: string[] = [];
     let currentValue = '';
     let insideQuotes = false;
+    let i = 0;
 
-    for (let i = 0; i < content.length; i++) {
-        const char = content[i];
+    // If this is the first chunk, try to parse headers
+    if (isFirstChunk && headers.length === 0) {
+        for (; i < buffer.length; i++) {
+            const char = buffer[i];
+            if (char === '"') {
+                if (insideQuotes && buffer[i + 1] === '"') {
+                    currentValue += '"';
+                    i++;
+                } else {
+                    insideQuotes = !insideQuotes;
+                }
+            } else if (char === ',' && !insideQuotes) {
+                currentRow.push(currentValue);
+                currentValue = '';
+            } else if ((char === '\n' || char === '\r') && !insideQuotes) {
+                currentRow.push(currentValue);
+                headers = [ROW_NUM_NAME, ...currentRow];
+                i++;
+                break;
+            } else {
+                currentValue += char;
+            }
+        }
+        remainingBuffer = buffer.substring(i);
+    }
 
+    // Parse remaining rows
+    currentRow = [];
+    currentValue = '';
+    insideQuotes = false;
+    let lastCompleteRowEnd = 0;
+
+    for (i = 0; i < remainingBuffer.length; i++) {
+        const char = remainingBuffer[i];
+        
         if (char === '"') {
-            if (insideQuotes && content[i + 1] === '"') {
-                // Handle escaped quotes
+            if (insideQuotes && remainingBuffer[i + 1] === '"') {
                 currentValue += '"';
                 i++;
             } else {
                 insideQuotes = !insideQuotes;
             }
         } else if (char === ',' && !insideQuotes) {
-            // Handle automatic row number row
-            if (currentRow.length === 0) {
-                if (result.headers.length === 0) {
-                    currentRow.push(ROW_NUM_NAME);
-                } else {
-                    currentRow.push(String(result.rowData.length+1));
+            currentRow.push(currentValue);
+            currentValue = '';
+        } else if ((char === '\n' || char === '\r') && !insideQuotes) {
+            currentRow.push(currentValue);
+            currentValue = '';
+
+            if (currentRow.length > 0 && currentRow.some(v => v !== '')) {
+                if (storeInMemory) {
+                    const rowObject = Object.fromEntries(
+                        headers.map((key, index) => [
+                            key,
+                            index === 0 ? String(rows.length + 1) : currentRow[index - 1] ?? "",
+                        ])
+                    );
+                    rows.push(rowObject);
                 }
+                lastCompleteRowEnd = i + 1;
             }
-            currentRow.push(currentValue);
-            currentValue = '';
-        } else if (char === '\n' && !insideQuotes) {
-            currentRow.push(currentValue);
-            if (result.headers.length === 0) {
-                result.headers.push(...currentRow);
-            } else {
-                // Convert currentRow to an object with header keys
-                const rowObject = Object.fromEntries(
-                    result.headers.map((key, index) => [key, currentRow[index] ?? ""])
-                );
-                result.rowData.push(rowObject);
-            }
+
             currentRow = [];
-            currentValue = '';
         } else {
             currentValue += char;
         }
     }
 
-    // Handle the last row if it doesn't end with a newline
-    if (currentValue !== '' || currentRow.length > 0) {
-        currentRow.push(currentValue);
-        const rowObject = Object.fromEntries(
-            result.headers.map((key, index) => [key, currentRow[index] ?? ""])
-        );
-        result.rowData.push(rowObject);
-    }
+    // Update remaining buffer to exclude processed complete rows
+    remainingBuffer = remainingBuffer.substring(lastCompleteRowEnd);
 
-    return result;
+    return {
+        completeRows: { headers: isFirstChunk ? headers : undefined, rows },
+        remainingBuffer
+    };
 }
 
 /**
  * Parses a file based on its extension (JSON or CSV).
  * Defaults to CSV if the extension is not recognized.
  * @param filename - The path to the file
+ * @param options - Optional parsing options for CSV files
  * @returns A Promise that resolves to a PlotFileData object
  */
-export function parseFile(filename: string): Promise<PlotFileData> {
+export function parseFile(filename: string, options?: ParseOptions): Promise<PlotFileData> {
     const ext = path.extname(filename).toLowerCase();
     if (ext === '.json') {
         return parseJSON(filename);
     }
     // Default to CSV for all other extensions
-    return parseCSV(filename);
+    return parseCSV(filename, options);
 }
 
 /**
@@ -723,7 +1741,7 @@ export function processFileData(fileData: PlotFileData, settings: PlotSettings,
                     result.data[key] = values
                         .filter(v => v !== null) // Filter out null values
                         .map(v => enumLabels.indexOf(v as string)); // Cast to string
-                    result.labels[key] = enumLabels.filter(label => typeof label === 'string'); // Ensure only strings
+                    result.labels[key] = enumLabels.filter(label => typeof label === 'string').map(label => label as string); // Ensure only strings
                 } else {
                     result.data[key] = new Array(values.length).fill(0);
                     console.warn(`Skipping string data in column ${key}, enumerations not enabled`);
@@ -756,14 +1774,11 @@ export async function createPlotInfo(
     settings: PlotSettings, 
     generateEnumLabels: boolean = true,
     existingData?: PlotFileData,
+    parseOptions?: ParseOptions,
 ): Promise<PlotInfo> {
-    const fileData: PlotFileData = (existingData) ? existingData : await parseFile(filename);
+    const fileData: PlotFileData = (existingData) ? existingData : await parseFile(filename, parseOptions);
     const enumData: EnumeratedData = processFileData(fileData, settings, generateEnumLabels);
-    const options: uPlot.Options = settings.opts || defaultPlotOptions(
-        settings.title,
-        settings.x,
-        settings.y
-    );
+    const options: uPlot.Options = toPlotOptions(settings);
 
     // Filter enumerations based on settings
     const columns = [settings.x, ...settings.y];
@@ -861,9 +1876,24 @@ export async function createCustomPlot(
     filename: string,
     generateEnumLabels: boolean = true,
     vscode: any = require('vscode'),
-    existingData?: PlotFileData
+    existingData?: PlotFileData,
+    parseOptions?: ParseOptions
 ): Promise<PlotInfo> {
-    const fileData = (existingData) ? existingData : await parseFile(filename);
+    let fileData: PlotFileData;
+    let backgroundParsePromise: Promise<PlotFileData> | undefined;
+
+    if (existingData) {
+        // Use existing data if provided
+        fileData = existingData;
+    } else {
+        // Parse headers first to show column selection immediately
+        const headers = await parseCSVHeadersOnly(filename);
+        fileData = { headers, rowData: [] };
+        
+        // Start parsing the rest of the file in the background
+        backgroundParsePromise = parseFile(filename, parseOptions);
+    }
+
     const columns = fileData.headers;
     
     if (columns.length < 2) {
@@ -889,9 +1919,14 @@ export async function createCustomPlot(
         throw new Error("At least one y-axis column must be selected.");
     } 
 
+    // Wait for background parsing to complete if it was started
+    if (backgroundParsePromise) {
+        fileData = await backgroundParsePromise;
+    }
+
     const settings: PlotSettings = new PlotSettings(xColumn, yColumns);
 
-    return createPlotInfo(filename, settings, generateEnumLabels, fileData);
+    return createPlotInfo(filename, settings, generateEnumLabels, fileData, parseOptions);
 }
 
 /**

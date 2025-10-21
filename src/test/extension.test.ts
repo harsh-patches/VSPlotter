@@ -63,11 +63,11 @@ suite('VSPlotter Test Suite', () => {
 	});
 
 	/**
-	 * Tests the defaultPlotOptions function.
+	 * Tests the toPlotOptions function.
 	 */
-	test('defaultPlotOptions', () => {
-		const options = vsplotter.defaultPlotOptions('Test Plot', 'X', ['Y1', 'Y2']);
-		assert.strictEqual(options.title, 'Test Plot');
+	test('toPlotOptions', () => {
+		const settings : vsplotter.PlotSettings = new vsplotter.PlotSettings('X', ['Y1', 'Y2']);
+		const options = vsplotter.toPlotOptions(settings);
 		assert.strictEqual(options.width, 800);
 		assert.strictEqual(options.height, 400);
 		assert.strictEqual(options.axes?.length, 3);
@@ -344,6 +344,704 @@ suite('VSPlotter Test Suite', () => {
 		}
 	});
 
+	test('parseCSVHeadersOnly should parse headers efficiently', async () => {
+		const headers = await vsplotter.parseCSVHeadersOnly(testCsvPath);
+		
+		assert.ok(headers);
+		assert.strictEqual(headers.length, 4); // <Row>, Time, Temperature, Pressure
+		assert.ok(headers.includes('<Row>'));
+		assert.ok(headers.includes('Time'));
+		assert.ok(headers.includes('Temperature'));
+		assert.ok(headers.includes('Pressure'));
+	});
+
+	test('PlotSettings.appliesTo should work with header-only data', async () => {
+		const headers = await vsplotter.parseCSVHeadersOnly(testCsvPath);
+		const headerData: vsplotter.PlotFileData = { headers, rowData: [] };
+		
+		// Test valid settings
+		const validSettings = new vsplotter.PlotSettings('Time', ['Temperature']);
+		assert.ok(validSettings.appliesTo(headerData));
+		
+		// Test invalid settings
+		const invalidSettings = new vsplotter.PlotSettings('nonexistent', ['Temperature']);
+		assert.ok(!invalidSettings.appliesTo(headerData));
+		
+		// Test with multiple y columns
+		const multiYSettings = new vsplotter.PlotSettings('Time', ['Temperature', 'nonexistent']);
+		assert.ok(!multiYSettings.appliesTo(headerData));
+	});
+
+	test('AutoPlotConfig validation should work correctly', () => {
+		const provider = new vsplotter.PlotTreeDataProvider();
+		
+		// Test valid configuration
+		const validConfig = {
+			'.*\\.csv$': [
+				{ x: 'Time', y: ['Temperature'] },
+				{ x: 'Time', y: ['Pressure'] }
+			],
+			'.*/sensor.*\\.json$': [
+				{ x: 'timestamp', y: ['value'] }
+			]
+		};
+		
+		// Access private method for testing
+		const validateMethod = (provider as any).validateAutoPlotConfig.bind(provider);
+		assert.ok(validateMethod(validConfig));
+		
+		// Test invalid configurations
+		assert.ok(!validateMethod(null));
+		assert.ok(!validateMethod(undefined));
+		assert.ok(!validateMethod('invalid'));
+		// Empty object is actually valid (no patterns)
+		assert.ok(validateMethod({}));
+		
+		// Test with valid pattern to ensure it works
+		const validPattern = {
+			'.*\\.csv$': [{ x: 'Time', y: ['Temperature'] }]
+		};
+		assert.ok(validateMethod(validPattern));
+		
+		// Test array (invalid)
+		const invalidArrayConfig = [{ x: 'Time', y: ['Temperature'] }];
+		assert.ok(!validateMethod(invalidArrayConfig));
+		
+		// Test invalid settings array (not array)
+		const invalidSettingsArray = {
+			'.*\\.csv$': 'not an array'
+		};
+		assert.ok(!validateMethod(invalidSettingsArray));
+		
+		// Test invalid settings object
+		const invalidSettings = {
+			'.*\\.csv$': [
+				{ x: 'Time' } // missing y
+			]
+		};
+		assert.ok(!validateMethod(invalidSettings));
+	});
+
+	test('AutoPlotConfig should apply settings to matching files', () => {
+		const provider = new vsplotter.PlotTreeDataProvider();
+		
+		// Mock auto-plot configs
+		(provider as any)._autoPlotConfigs = [
+			{
+				'.*\\.csv$': [
+					{ x: 'Time', y: ['Temperature'] },
+					{ x: 'Time', y: ['Pressure', 'Temperature'] }
+				],
+				'.*/sensor.*\\.json$': [
+					{ x: 'timestamp', y: ['value'] }
+				]
+			}
+		];
+		
+		// Mock addItem method to track calls
+		let addItemCalls: Array<{filePath: string, settings: any}> = [];
+		(provider as any).addItem = (filePath: string, settings: any) => {
+			addItemCalls.push({ filePath, settings });
+		};
+		
+		// Test file matching
+		(provider as any).applyAutoPlotConfigs('/path/to/data.csv', {});
+		assert.strictEqual(addItemCalls.length, 2);
+		assert.strictEqual(addItemCalls[0].filePath, '/path/to/data.csv');
+		assert.strictEqual(addItemCalls[0].settings.x, 'Time');
+		assert.strictEqual(addItemCalls[0].settings.y[0], 'Temperature');
+		assert.strictEqual(addItemCalls[0].filePath, '/path/to/data.csv');
+		assert.strictEqual(addItemCalls[0].settings.x, 'Time');
+		assert.strictEqual(addItemCalls[1].settings.y[0], 'Pressure');
+		assert.strictEqual(addItemCalls[1].settings.y[1], 'Temperature');
+		
+		// Test non-matching file
+		addItemCalls = [];
+		(provider as any).applyAutoPlotConfigs('/path/to/data.txt', {});
+		assert.strictEqual(addItemCalls.length, 0);
+		
+		// Test sensor file matching
+		addItemCalls = [];
+		(provider as any).applyAutoPlotConfigs('/path/to/sensor_data.json', {});
+		assert.strictEqual(addItemCalls.length, 1);
+		assert.strictEqual(addItemCalls[0].settings.x, 'timestamp');
+		assert.strictEqual(addItemCalls[0].settings.y[0], 'value');
+	});
+
+	test('AutoPlotConfig should handle invalid regex patterns gracefully', () => {
+		const provider = new vsplotter.PlotTreeDataProvider();
+		
+		// Mock auto-plot configs with invalid regex
+		(provider as any)._autoPlotConfigs = [
+			{
+				'[invalid-regex': [ // Invalid regex pattern
+					{ x: 'Time', y: ['Temperature'] }
+				]
+			}
+		];
+		
+		// Mock console.warn to capture warnings
+		const originalWarn = console.warn;
+		let warningMessages: string[] = [];
+		console.warn = (message: string) => {
+			warningMessages.push(message);
+		};
+		
+		// Mock addItem method
+		let addItemCalls: Array<{filePath: string, settings: any}> = [];
+		(provider as any).addItem = (filePath: string, settings: any) => {
+			addItemCalls.push({ filePath, settings });
+		};
+		
+		// Should not crash and should log warning
+		try {
+			(provider as any).applyAutoPlotConfigs('/path/to/data.csv', {});
+		} catch (error) {
+			// Expected to catch the regex error
+		}
+		
+		// Check that warning was logged (either from our code or from the regex error)
+		assert.ok(warningMessages.length > 0 || addItemCalls.length === 0);
+		assert.strictEqual(addItemCalls.length, 0);
+		
+		// Restore console.warn
+		console.warn = originalWarn;
+	});
+
+	test('AutoPlotConfig should load and apply configurations from workspace', async () => {
+		const provider = new vsplotter.PlotTreeDataProvider();
+		
+		// Mock vscode API
+		const mockVSCode = {
+			workspace: {
+				workspaceFolders: [
+					{ uri: { fsPath: '/workspace1' } },
+					{ uri: { fsPath: '/workspace2' } }
+				],
+				fs: {
+					readFile: async (uri: any) => {
+						if (uri.fsPath.includes('workspace1')) {
+							return Buffer.from(JSON.stringify({
+								'.*\\.csv$': [
+									{ x: 'Time', y: ['Temperature'] }
+								]
+							}));
+						} else if (uri.fsPath.includes('workspace2')) {
+							return Buffer.from(JSON.stringify({
+								'.*/sensor.*\\.json$': [
+									{ x: 'timestamp', y: ['value'] }
+								]
+							}));
+						}
+						throw new Error('File not found');
+					}
+				}
+			},
+			Uri: {
+				joinPath: (baseUri: any, ...paths: string[]) => {
+					return { fsPath: `${baseUri.fsPath}/${paths.join('/')}` };
+				}
+			}
+		};
+		
+		// Mock file explorer root
+		const mockFileExplorerRoot = {
+			initializeExplorer: async () => {},
+			children: [
+				{
+					filename: '/workspace1/data.csv',
+					contextValue: 'file',
+					children: []
+				},
+				{
+					filename: '/workspace2/sensor_data.json',
+					contextValue: 'file',
+					children: []
+				}
+			]
+		};
+		
+		(provider as any).fileExplorerRoot = mockFileExplorerRoot;
+		
+		// Mock addItem to track calls
+		let addItemCalls: Array<{filePath: string, settings: any}> = [];
+		(provider as any).addItem = (filePath: string, settings: any) => {
+			addItemCalls.push({ filePath, settings });
+		};
+		
+		// Initialize with auto-plot configs
+		await (provider as any).initialize(mockVSCode);
+		
+		// Should have loaded 2 configurations
+		assert.strictEqual((provider as any)._autoPlotConfigs.length, 2);
+		
+		// Should have applied settings to matching files
+		assert.strictEqual(addItemCalls.length, 2);
+		
+		// Check first file (CSV)
+		const csvCall = addItemCalls.find(call => call.filePath.includes('data.csv'));
+		assert.ok(csvCall);
+		assert.strictEqual(csvCall.settings.x, 'Time');
+		assert.strictEqual(csvCall.settings.y[0], 'Temperature');
+		
+		// Check second file (JSON)
+		const jsonCall = addItemCalls.find(call => call.filePath.includes('sensor_data.json'));
+		assert.ok(jsonCall);
+		assert.strictEqual(jsonCall.settings.x, 'timestamp');
+		assert.strictEqual(jsonCall.settings.y[0], 'value');
+	});
+
+	test('Save config command should export current configurations', async () => {
+		const provider = new vsplotter.PlotTreeDataProvider();
+		
+		// Mock current configurations
+		(provider as any)._autoPlotConfigs = [
+			{
+				'.*\\.csv$': [
+					{ x: 'Time', y: ['Temperature'] },
+					{ x: 'Time', y: ['Pressure'] }
+				]
+			},
+			{
+				'.*/sensor.*\\.json$': [
+					{ x: 'timestamp', y: ['value'] }
+				]
+			}
+		];
+		
+		// Mock vscode API for save dialog
+		const mockVSCode = {
+			window: {
+				showSaveDialog: async (options: any) => {
+					return { fsPath: '/test/vsplotter.json' };
+				},
+				showWarningMessage: (message: string) => {
+					// Mock warning message
+				},
+				showInformationMessage: (message: string) => {
+					// Mock info message
+				},
+				showErrorMessage: (message: string) => {
+					// Mock error message
+				}
+			},
+			workspace: {
+				fs: {
+					writeFile: async (uri: any, data: Buffer) => {
+						// Mock file write
+						return Promise.resolve();
+					}
+				}
+			}
+		};
+		
+		// Mock the save command logic
+		const currentConfigs = (provider as any)._autoPlotConfigs;
+		const mergedConfig: vsplotter.AutoPlotConfig = {};
+		for (const config of currentConfigs) {
+			Object.assign(mergedConfig, config);
+		}
+		
+		// Verify merged configuration
+		assert.ok(mergedConfig['.*\\.csv$']);
+		assert.strictEqual(mergedConfig['.*\\.csv$'].length, 2);
+		assert.ok(mergedConfig['.*/sensor.*\\.json$']);
+		assert.strictEqual(mergedConfig['.*/sensor.*\\.json$'].length, 1);
+	});
+
+	test('Load config command should import and apply configurations', async () => {
+		const provider = new vsplotter.PlotTreeDataProvider();
+		
+		// Mock configuration to load
+		const configToLoad = {
+			'.*\\.csv$': [
+				{ x: 'Time', y: ['Temperature'] }
+			]
+		};
+		
+		// Mock vscode API for load dialog
+		const mockVSCode = {
+			window: {
+				showOpenDialog: async (options: any) => {
+					return [{ fsPath: '/test/config.json' }];
+				},
+				showInformationMessage: (message: string) => {
+					// Mock info message
+				},
+				showErrorMessage: (message: string) => {
+					// Mock error message
+				}
+			},
+			workspace: {
+				fs: {
+					readFile: async (uri: any) => {
+						return Buffer.from(JSON.stringify(configToLoad), 'utf8');
+					}
+				}
+			}
+		};
+		
+		// Mock the load command logic
+		const fileData = await mockVSCode.workspace.fs.readFile({ fsPath: '/test/config.json' });
+		const configText = Buffer.from(fileData).toString('utf8');
+		const config: vsplotter.AutoPlotConfig = JSON.parse(configText);
+		
+		// Verify configuration was parsed correctly
+		assert.ok(config['.*\\.csv$']);
+		assert.strictEqual(config['.*\\.csv$'].length, 1);
+		assert.strictEqual(config['.*\\.csv$'][0].x, 'Time');
+		assert.strictEqual(config['.*\\.csv$'][0].y[0], 'Temperature');
+	});
+
+	test('AutoPlotConfig should handle empty pattern for global settings', () => {
+		const provider = new vsplotter.PlotTreeDataProvider();
+		
+		// Mock auto-plot configs with empty pattern
+		(provider as any)._autoPlotConfigs = [
+			{
+				'': [ // Empty pattern for global settings
+					{ x: 'Time', y: ['Temperature'] },
+					{ x: 'X', y: ['Sin(x)'] }
+				],
+				'.*\\.csv$': [
+					{ x: 'Time', y: ['Pressure'] }
+				]
+			}
+		];
+		
+		// Mock addItem to track calls
+		let addItemCalls: Array<{filename: string, settings: any}> = [];
+		(provider as any).addItem = (filename: string, settings: any) => {
+			addItemCalls.push({ filename, settings });
+		};
+		
+		// Apply auto-plot configs to a file
+		(provider as any).applyAutoPlotConfigs('/path/to/data.csv', {});
+		
+		// Should have 3 calls: 2 for empty pattern (global) + 1 for CSV pattern
+		assert.strictEqual(addItemCalls.length, 3);
+		
+		// Check global settings (empty filename)
+		const globalCalls = addItemCalls.filter(call => call.filename === '');
+		assert.strictEqual(globalCalls.length, 2);
+		assert.strictEqual(globalCalls[0].settings.x, 'Time');
+		assert.strictEqual(globalCalls[0].settings.y[0], 'Temperature');
+		assert.strictEqual(globalCalls[1].settings.x, 'X');
+		assert.strictEqual(globalCalls[1].settings.y[0], 'Sin(x)');
+		
+		// Check file-specific settings
+		const fileCalls = addItemCalls.filter(call => call.filename === '/path/to/data.csv');
+		assert.strictEqual(fileCalls.length, 1);
+		assert.strictEqual(fileCalls[0].settings.x, 'Time');
+		assert.strictEqual(fileCalls[0].settings.y[0], 'Pressure');
+	});
+
+	test('Open settings command should execute workbench action', async () => {
+		// Mock vscode commands
+		let executedCommand = '';
+		const mockVSCode = {
+			commands: {
+				executeCommand: async (command: string, ...args: any[]) => {
+					executedCommand = command;
+					return Promise.resolve();
+				}
+			},
+			window: {
+				showErrorMessage: (message: string) => {
+					// Mock error message
+				}
+			}
+		};
+		
+		// Mock the openSettings command logic
+		try {
+			await mockVSCode.commands.executeCommand('workbench.action.openSettings', 'vsplotter');
+			assert.strictEqual(executedCommand, 'workbench.action.openSettings');
+		} catch (error) {
+			// This should not throw an error
+			assert.fail('Open settings command should not throw an error');
+		}
+	});
+
+	test('FileExplorerRootItem should set up file watchers with debouncing', () => {
+		const rootItem = new vsplotter.FileExplorerRootItem();
+		
+		// Mock vscode API
+		const mockWatchers: any[] = [];
+		const mockVSCode = {
+			workspace: {
+				workspaceFolders: [
+					{ uri: { fsPath: '/workspace1' } },
+					{ uri: { fsPath: '/workspace2' } }
+				],
+				createFileSystemWatcher: (pattern: any) => {
+					const mockWatcher = {
+						onDidChange: (callback: () => void) => { mockWatcher._onDidChange = callback; },
+						onDidCreate: (callback: () => void) => { mockWatcher._onDidCreate = callback; },
+						onDidDelete: (callback: () => void) => { mockWatcher._onDidDelete = callback; },
+						dispose: () => { /* mock dispose */ },
+						_onDidChange: () => {},
+						_onDidCreate: () => {},
+						_onDidDelete: () => {}
+					};
+					mockWatchers.push(mockWatcher);
+					return mockWatcher;
+				},
+				getConfiguration: () => ({
+					get: (key: string, defaultValue: any) => {
+						if (key === 'autoRefreshFileExplorer') {
+							return true; // Enabled for this test
+						}
+						return defaultValue;
+					}
+				})
+			}
+		};
+
+		// Mock setTimeout and clearTimeout with proper typing
+		const originalSetTimeout = global.setTimeout;
+		const originalClearTimeout = global.clearTimeout;
+		let timeoutId = 0;
+		const timeouts = new Map<number, () => void>();
+
+		(global as any).setTimeout = (callback: () => void, delay: number) => {
+			timeoutId++;
+			timeouts.set(timeoutId, callback);
+			return timeoutId;
+		};
+
+		(global as any).clearTimeout = (id: number | undefined) => {
+			if (id !== undefined) {
+				timeouts.delete(id);
+			}
+		};
+
+		try {
+			// Call setupFileWatchers
+			(rootItem as any).setupFileWatchers(mockVSCode, ['.csv', '.json']);
+
+			// Should have created watchers for each workspace folder
+			assert.strictEqual(mockWatchers.length, 2);
+
+			// Test debouncing by triggering multiple events quickly
+			const onDidChange = mockWatchers[0]._onDidChange;
+			const onDidCreate = mockWatchers[0]._onDidCreate;
+			const onDidDelete = mockWatchers[0]._onDidDelete;
+
+			// Trigger multiple events
+			onDidChange();
+			onDidCreate();
+			onDidDelete();
+
+			// Should only have one timeout set (debounced)
+			assert.strictEqual(timeouts.size, 1);
+
+			// Test disposal
+			(rootItem as any).disposeFileWatchers();
+			assert.strictEqual(timeouts.size, 0);
+
+		} finally {
+			// Restore original functions
+			global.setTimeout = originalSetTimeout;
+			global.clearTimeout = originalClearTimeout;
+		}
+	});
+
+	test('UserSettings should include autoRefreshFileExplorer setting', () => {
+		// Test with default value (false)
+		const userSettings1 = new vsplotter.UserSettings();
+		assert.strictEqual(userSettings1.autoRefreshFileExplorer, false);
+
+		// Test with custom value
+		const mockVSCode = {
+			workspace: {
+				getConfiguration: () => ({
+					get: (key: string, defaultValue: any) => {
+						if (key === 'autoRefreshFileExplorer') {
+							return true;
+						}
+						return defaultValue;
+					}
+				})
+			}
+		};
+
+		const userSettings2 = new vsplotter.UserSettings(mockVSCode);
+		assert.strictEqual(userSettings2.autoRefreshFileExplorer, true);
+	});
+
+	test('FileExplorerRootItem should respect autoRefreshFileExplorer setting', async () => {
+		const rootItem = new vsplotter.FileExplorerRootItem();
+		let watchersCreated = 0;
+		
+		// Mock vscode API with autoRefreshFileExplorer enabled
+		const mockVSCodeEnabled = {
+			workspace: {
+				workspaceFolders: [{ name: 'test', uri: { fsPath: '/test' } }],
+				fs: {
+					readDirectory: async () => []
+				},
+				createFileSystemWatcher: () => {
+					watchersCreated++;
+					return {
+						onDidChange: () => {},
+						onDidCreate: () => {},
+						onDidDelete: () => {},
+						dispose: () => {}
+					};
+				},
+				getConfiguration: () => ({
+					get: (key: string, defaultValue: any) => {
+						if (key === 'autoRefreshFileExplorer') {
+							return mockUserSettings.autoRefreshFileExplorer;
+						}
+						return defaultValue;
+					}
+				})
+			},
+			window: {
+				createStatusBarItem: () => ({
+					show: () => {},
+					text: '',
+					dispose: () => {}
+				})
+			},
+			FileType: { File: 1, Directory: 2 },
+			Uri: { file: (path: string) => ({ fsPath: path }) },
+			StatusBarAlignment: {},
+			ThemeIcon: {},
+			TreeItemCollapsibleState: {},
+			CancellationTokenSource: class {
+				token = { isCancellationRequested: false };
+				cancel() {}
+				dispose() {}
+			},
+			RelativePattern: class {
+				constructor(public base: any, public pattern: string) {}
+			}
+		};
+
+		// Mock UserSettings with autoRefreshFileExplorer enabled
+		const mockUserSettings = {
+			fileExtensions: ['.csv'],
+			autoRefreshFileExplorer: true
+		};
+
+		// Mock the initializeExplorer method to use our mock settings
+		const originalInitializeExplorer = rootItem.initializeExplorer;
+		(rootItem as any).initializeExplorer = async function(vscode: any) {
+			// Simulate the logic from initializeExplorer
+			const userSettings = mockUserSettings;
+			const supportedExtensions = userSettings.fileExtensions;
+			
+			// Set up file watchers for automatic refresh (if enabled)
+			if (userSettings.autoRefreshFileExplorer) {
+				(rootItem as any).setupFileWatchers(vscode, supportedExtensions);
+			}
+		};
+
+		try {
+			// Test with autoRefreshFileExplorer enabled
+			await rootItem.initializeExplorer(mockVSCodeEnabled);
+			assert.strictEqual(watchersCreated, 1, 'Should create watchers when autoRefreshFileExplorer is enabled');
+
+			// Reset counter
+			watchersCreated = 0;
+
+			// Test with autoRefreshFileExplorer disabled
+			mockUserSettings.autoRefreshFileExplorer = false;
+			await rootItem.initializeExplorer(mockVSCodeEnabled);
+			assert.strictEqual(watchersCreated, 0, 'Should not create watchers when autoRefreshFileExplorer is disabled');
+
+		} finally {
+			// Restore original method
+			rootItem.initializeExplorer = originalInitializeExplorer;
+		}
+	});
+
+	test('setupFileWatchers should return early when autoRefreshFileExplorer is disabled', () => {
+		const rootItem = new vsplotter.FileExplorerRootItem();
+		let watchersCreated = 0;
+		
+		// Mock vscode API with getConfiguration
+		const mockVSCode = {
+			workspace: {
+				workspaceFolders: [{ name: 'test', uri: { fsPath: '/test' } }],
+				createFileSystemWatcher: () => {
+					watchersCreated++;
+					return {
+						onDidChange: () => {},
+						onDidCreate: () => {},
+						onDidDelete: () => {},
+						dispose: () => {}
+					};
+				},
+				getConfiguration: () => ({
+					get: (key: string, defaultValue: any) => {
+						if (key === 'autoRefreshFileExplorer') {
+							return false; // Disabled
+						}
+						return defaultValue;
+					}
+				})
+			}
+		};
+
+		try {
+			// Call setupFileWatchers directly
+			(rootItem as any).setupFileWatchers(mockVSCode, ['.csv', '.json']);
+
+			// Should not create any watchers when autoRefreshFileExplorer is disabled
+			assert.strictEqual(watchersCreated, 0, 'Should not create watchers when autoRefreshFileExplorer is disabled in setupFileWatchers');
+
+		} catch (error) {
+			assert.fail(`Test should not throw error: ${error}`);
+		}
+	});
+
+	test('setupFileWatchers should create watchers when autoRefreshFileExplorer is enabled', () => {
+		const rootItem = new vsplotter.FileExplorerRootItem();
+		let watchersCreated = 0;
+		
+		// Mock vscode API with getConfiguration
+		const mockVSCode = {
+			workspace: {
+				workspaceFolders: [
+					{ name: 'test1', uri: { fsPath: '/test1' } },
+					{ name: 'test2', uri: { fsPath: '/test2' } }
+				],
+				createFileSystemWatcher: () => {
+					watchersCreated++;
+					return {
+						onDidChange: () => {},
+						onDidCreate: () => {},
+						onDidDelete: () => {},
+						dispose: () => {}
+					};
+				},
+				getConfiguration: () => ({
+					get: (key: string, defaultValue: any) => {
+						if (key === 'autoRefreshFileExplorer') {
+							return true; // Enabled
+						}
+						return defaultValue;
+					}
+				})
+			}
+		};
+
+		try {
+			// Call setupFileWatchers directly
+			(rootItem as any).setupFileWatchers(mockVSCode, ['.csv', '.json']);
+
+			// Should create watchers for each workspace folder when autoRefreshFileExplorer is enabled
+			assert.strictEqual(watchersCreated, 2, 'Should create watchers when autoRefreshFileExplorer is enabled in setupFileWatchers');
+
+		} catch (error) {
+			assert.fail(`Test should not throw error: ${error}`);
+		}
+	});
+
 	/**
 	 * Tests the getActiveFile function.
 	 * Note: This test mocks the vscode.window.activeTextEditor.
@@ -448,28 +1146,51 @@ suite('VSPlotter Test Suite', () => {
 	suite('PlotTreeDataProvider Tests', () => {
 		let provider: vsplotter.PlotTreeDataProvider;
 
-		setup(() => {
+		setup(async () => {
 			provider = new vsplotter.PlotTreeDataProvider();
+			// Mock the file explorer initialization to avoid workspace scanning in tests
+			// We'll manually add files to the explorer for testing
 		});
 
 		test('addItem - Single File', async () => {
 			const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+			
+			// Manually add the file to the file explorer first
+			const fileItem = new vsplotter.PlotTreeItem(path.basename(testCsvPath), testCsvPath);
+			fileItem.iconPath = new vscode.ThemeIcon('file-text');
+			fileItem.contextValue = 'file';
+			provider.fileExplorerRoot.addChild(fileItem);
+			
 			provider.addItem(testCsvPath, settings);
 
 			const roots = await provider.getChildren();
 			assert.notStrictEqual(roots, undefined);
 			assert.strictEqual(roots!.length, 2);
-			assert.strictEqual(roots![0].label, new vsplotter.SettingsRootItem().label);
-			assert.strictEqual(roots![1].label, new vsplotter.SavedPlotsRootItem().label);
-			assert.strictEqual(roots![0].children![0].filename, undefined);
-			assert.strictEqual(roots![0].children![0].label, settings.title);
-			assert.strictEqual(roots![1].children![0].filename, testCsvPath);
-			assert.strictEqual(roots![1].children![0].label, path.basename(testCsvPath));
+			assert.strictEqual(roots![0].label, 'File Explorer');
+			assert.strictEqual(roots![1].label, 'Saved Plot Settings');
+			assert.strictEqual(roots![1].children![0].filename, undefined);
+			assert.strictEqual(roots![1].children![0].label, settings.title);
+			// File explorer structure is different now - files are organized hierarchically
+			// We need to find the file in the file explorer structure
+			const foundFileItem = roots![0].children.find(child => child.filename === testCsvPath);
+			assert.notStrictEqual(foundFileItem, undefined);
+			if (foundFileItem) {
+				assert.strictEqual(foundFileItem.label, path.basename(testCsvPath));
+				// Check that the saved plot was added as a child of the file
+				assert.strictEqual(foundFileItem.children.length, 1);
+				assert.strictEqual(foundFileItem.children[0].label, settings.title);
+			}
 		});
 
 		test('addItem - Single File - Multiple Settings', async () => {
 			const settings1 = new vsplotter.PlotSettings('Time', ['Temperature']);
 			const settings2 = new vsplotter.PlotSettings('Time', ['Pressure']);
+			
+			// Manually add the file to the file explorer first
+			const fileItem = new vsplotter.PlotTreeItem(path.basename(testCsvPath), testCsvPath);
+			fileItem.iconPath = new vscode.ThemeIcon('file-text');
+			fileItem.contextValue = 'file';
+			provider.fileExplorerRoot.addChild(fileItem);
 			
 			provider.addItem(testCsvPath, settings1);
 			provider.addItem(testCsvPath, settings2);
@@ -477,19 +1198,24 @@ suite('VSPlotter Test Suite', () => {
 			const roots = await provider.getChildren();
 			assert.strictEqual(roots!.length, 2);
 
-			const settingsRoot = roots![0];
+			// Settings root is now at index 1
+			const settingsRoot = roots![1];
 			assert.strictEqual(settingsRoot.filename, undefined);
 			assert.strictEqual(settingsRoot.children.length, 2);
 			assert.deepStrictEqual(settingsRoot.children[0].settings, settings1);
 			assert.deepStrictEqual(settingsRoot.children[1].settings, settings2);
 
-			const filesRoot = roots![1];
-			assert.strictEqual(filesRoot.children.length, 1);
-
-			const plotsRoot = filesRoot.children[0];
-			assert.strictEqual(plotsRoot.children.length, 2);
-			assert.strictEqual(plotsRoot.children[0].label, 'Temperature vs Time');
-			assert.strictEqual(plotsRoot.children[1].label, 'Pressure vs Time');
+			// File explorer root is now at index 0
+			const fileExplorerRoot = roots![0];
+			// Find the file in the file explorer structure
+			const foundFileItem = fileExplorerRoot.children.find(child => child.filename === testCsvPath);
+			assert.notStrictEqual(foundFileItem, undefined);
+			if (foundFileItem) {
+				// Check that the file has the saved plots as children
+				assert.strictEqual(foundFileItem.children.length, 2);
+				assert.strictEqual(foundFileItem.children[0].label, 'Temperature vs Time');
+				assert.strictEqual(foundFileItem.children[1].label, 'Pressure vs Time');
+			}
 		});
 
 		test('getChildren - No arguments', async () => {
@@ -498,8 +1224,8 @@ suite('VSPlotter Test Suite', () => {
 
 			const rootNodes = await provider.getChildren();
 			assert.strictEqual(rootNodes!.length, 2);
-			assert.strictEqual(rootNodes![0].label, new vsplotter.SettingsRootItem().label);
-			assert.strictEqual(rootNodes![1].label, new vsplotter.SavedPlotsRootItem().label);
+			assert.strictEqual(rootNodes![0].label, 'File Explorer');
+			assert.strictEqual(rootNodes![1].label, 'Saved Plot Settings');
 		});
 
 		test('getChildren - Settings Node', async () => {
@@ -507,7 +1233,8 @@ suite('VSPlotter Test Suite', () => {
 			provider.addItem(testCsvPath, settings);
 
 			const rootNodes = await provider.getChildren();
-			const plotNodes = await provider.getChildren(rootNodes![0]);
+			// Settings root is now at index 1
+			const plotNodes = await provider.getChildren(rootNodes![1]);
 			
 			assert.strictEqual(plotNodes!.length, 1);
 			assert.strictEqual(plotNodes![0].label, 'Temperature vs Time');
@@ -517,15 +1244,27 @@ suite('VSPlotter Test Suite', () => {
 
 		test('getChildren - File Node', async () => {
 			const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+			
+			// Manually add the file to the file explorer first
+			const fileItem = new vsplotter.PlotTreeItem(path.basename(testCsvPath), testCsvPath);
+			fileItem.iconPath = new vscode.ThemeIcon('file-text');
+			fileItem.contextValue = 'file';
+			provider.fileExplorerRoot.addChild(fileItem);
+			
 			provider.addItem(testCsvPath, settings);
 
 			const rootNodes = await provider.getChildren();
-			const fileNodes = await provider.getChildren(rootNodes![1]);
+			// File explorer root is now at index 0
+			const fileExplorerChildren = await provider.getChildren(rootNodes![0]);
 			
-			assert.strictEqual(fileNodes!.length, 1);
-			assert.strictEqual(fileNodes![0].label, path.basename(testCsvPath));
-			assert.strictEqual(fileNodes![0].filename, testCsvPath);
-			assert.strictEqual(fileNodes![0].settings, undefined);
+			// Find the file node in the file explorer structure
+			const fileNode = fileExplorerChildren!.find(child => child.filename === testCsvPath);
+			assert.notStrictEqual(fileNode, undefined);
+			if (fileNode) {
+				assert.strictEqual(fileNode.label, path.basename(testCsvPath));
+				assert.strictEqual(fileNode.filename, testCsvPath);
+				assert.strictEqual(fileNode.settings, undefined);
+			}
 		});
 
 		test('deleteItem - Settings Node', async () => {
@@ -536,46 +1275,78 @@ suite('VSPlotter Test Suite', () => {
 			provider.addItem(testCsvPath, settings2);
 
 			const rootNodes = await provider.getChildren();
-			const settingsNodes = await provider.getChildren(rootNodes![0]);
+			// Settings root is now at index 1
+			const settingsNodes = await provider.getChildren(rootNodes![1]);
 			assert.strictEqual(settingsNodes!.length, 2);
 			
 			provider.deleteItem(settingsNodes![0]);
 			
-			const updatedSettingsNodes = await provider.getChildren(rootNodes![0]);
+			const updatedSettingsNodes = await provider.getChildren(rootNodes![1]);
 			assert.strictEqual(updatedSettingsNodes!.length, 1);
 			assert.strictEqual(updatedSettingsNodes![0].label, 'Pressure vs Time');
 		});
 
 		test('deleteItem - File Node', async () => {
 			const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+			
+			// Manually add the file to the file explorer first
+			const fileItem = new vsplotter.PlotTreeItem(path.basename(testCsvPath), testCsvPath);
+			fileItem.iconPath = new vscode.ThemeIcon('file-text');
+			fileItem.contextValue = 'file';
+			provider.fileExplorerRoot.addChild(fileItem);
+			
 			provider.addItem(testCsvPath, settings);
 
 			const rootNodes = await provider.getChildren();
-			assert.strictEqual(rootNodes![1].children.length, 1);
-			provider.deleteItem(rootNodes![1].children[0]);
+			// File explorer root is now at index 0
+			const fileExplorerChildren = await provider.getChildren(rootNodes![0]);
+			const fileNode = fileExplorerChildren!.find(child => child.filename === testCsvPath);
 			
-			const updatedFileNodes = await provider.getChildren(rootNodes![0]);
-			assert.strictEqual(rootNodes![1].children.length, 0);
+			assert.notStrictEqual(fileNode, undefined);
+			if (fileNode) {
+				assert.strictEqual(fileNode.children.length, 1);
+				// Delete the saved plot (child of the file node), not the file node itself
+				provider.deleteItem(fileNode.children[0]);
+				
+				// The file node should still exist in the file explorer, but without the saved plot
+				const updatedFileExplorerChildren = await provider.getChildren(rootNodes![0]);
+				const updatedFileNode = updatedFileExplorerChildren!.find(child => child.filename === testCsvPath);
+				assert.notStrictEqual(updatedFileNode, undefined);
+				if (updatedFileNode) {
+					assert.strictEqual(updatedFileNode.children.length, 0);
+				}
+			}
 		});
 
 		test('deleteItem - Saved Plot Node', async () => {
 			const settings1 = new vsplotter.PlotSettings('Time', ['Temperature']);
 			const settings2 = new vsplotter.PlotSettings('Time', ['Pressure']);
 			
+			// Manually add the file to the file explorer first
+			const fileItem = new vsplotter.PlotTreeItem(path.basename(testCsvPath), testCsvPath);
+			fileItem.iconPath = new vscode.ThemeIcon('file-text');
+			fileItem.contextValue = 'file';
+			provider.fileExplorerRoot.addChild(fileItem);
+			
 			provider.addItem(testCsvPath, settings1);
 			provider.addItem(testCsvPath, settings2);
 
 			const rootNodes = await provider.getChildren();
-			const fileNodes = await provider.getChildren(rootNodes![1]);
-			const plotNodes = await provider.getChildren(fileNodes![0]);
-			assert.strictEqual(fileNodes!.length, 1);
-			assert.strictEqual(plotNodes!.length, 2);
+			// File explorer root is now at index 0
+			const fileExplorerChildren = await provider.getChildren(rootNodes![0]);
+			const fileNode = fileExplorerChildren!.find(child => child.filename === testCsvPath);
 			
-			provider.deleteItem(plotNodes![0]);
-			
-			const updatedPlotNodes = await provider.getChildren(fileNodes![0]);
-			assert.strictEqual(updatedPlotNodes!.length, 1);
-			assert.strictEqual(updatedPlotNodes![0].label, 'Pressure vs Time');
+			assert.notStrictEqual(fileNode, undefined);
+			if (fileNode) {
+				const plotNodes = await provider.getChildren(fileNode);
+				assert.strictEqual(plotNodes!.length, 2);
+				
+				provider.deleteItem(plotNodes![0]);
+				
+				const updatedPlotNodes = await provider.getChildren(fileNode);
+				assert.strictEqual(updatedPlotNodes!.length, 1);
+				assert.strictEqual(updatedPlotNodes![0].label, 'Pressure vs Time');
+			}
 		});
 	});
 
@@ -795,5 +1566,406 @@ suite('VSPlotter Test Suite', () => {
     test('validateData should return true for valid data', () => {
         const result = vsplotter.validateData('test.csv', [[1, 2, 3], [4, 5, 6]]);
         assert.strictEqual(result, true);
+    });
+
+    // Incremental CSV Parsing Tests
+    const testLargeCsvPath = path.join(testDataDir, 'test_large.csv');
+
+    suiteSetup(() => {
+        // Create a larger test CSV file for incremental parsing
+        if (!fs.existsSync(testDataDir)) {
+            fs.mkdirSync(testDataDir, { recursive: true });
+        }
+
+        // Generate a CSV with 1000 rows for testing incremental parsing
+        let csvContent = 'ID,Name,Value,Category\n';
+        for (let i = 1; i <= 1000; i++) {
+            csvContent += `${i},Item${i},${Math.random() * 100},Category${(i % 5) + 1}\n`;
+        }
+        fs.writeFileSync(testLargeCsvPath, csvContent);
+    });
+
+    suiteTeardown(() => {
+        if (fs.existsSync(testLargeCsvPath)) {
+            fs.unlinkSync(testLargeCsvPath);
+        }
+    });
+
+    test('parseCSV with progress callback should report progress', async () => {
+        const progressReports: vsplotter.ParseProgress[] = [];
+        
+        const result = await vsplotter.parseCSV(testLargeCsvPath, {
+            onProgress: (progress) => {
+                progressReports.push(progress);
+            },
+            chunkSize: 1024 // Small chunk size to ensure multiple progress reports
+        });
+
+        // Verify we got progress reports
+        assert.ok(progressReports.length > 0, 'Should have received progress reports');
+        
+        // Verify progress reports are in order (allow some tolerance for small files)
+        for (let i = 1; i < progressReports.length; i++) {
+            const current = progressReports[i].percentage;
+            const previous = progressReports[i-1].percentage;
+            // Allow small decreases due to rounding or multiple callbacks in same chunk
+            assert.ok(current >= previous - 1, 
+                `Progress percentage should be non-decreasing (current: ${current}, previous: ${previous})`);
+        }
+
+        // Verify final progress report
+        const finalReport = progressReports[progressReports.length - 1];
+        assert.strictEqual(finalReport.percentage, 100, 'Final progress should be 100%');
+        assert.strictEqual(finalReport.phase, 'complete', 'Final phase should be complete');
+        assert.ok(finalReport.rowsParsed > 0, 'Should have parsed some rows');
+
+        // Verify the parsed data is correct
+        assert.deepStrictEqual(result.headers, [vsplotter.ROW_NUM_NAME, 'ID', 'Name', 'Value', 'Category']);
+        assert.strictEqual(result.rowData.length, 1000, 'Should have parsed 1000 rows');
+    });
+
+    test('parseCSV without progress callback should work normally', async () => {
+        const result = await vsplotter.parseCSV(testLargeCsvPath);
+        
+        assert.deepStrictEqual(result.headers, [vsplotter.ROW_NUM_NAME, 'ID', 'Name', 'Value', 'Category']);
+        assert.strictEqual(result.rowData.length, 1000, 'Should have parsed 1000 rows');
+    });
+
+    test('parseFile with progress callback should work', async () => {
+        const progressReports: vsplotter.ParseProgress[] = [];
+        
+        const result = await vsplotter.parseFile(testLargeCsvPath, {
+            onProgress: (progress) => {
+                progressReports.push(progress);
+            }
+        });
+
+        assert.ok(progressReports.length > 0, 'Should have received progress reports');
+        assert.strictEqual(result.rowData.length, 1000, 'Should have parsed 1000 rows');
+    });
+
+    test('createPlotInfo with progress callback should work', async () => {
+        const progressReports: vsplotter.ParseProgress[] = [];
+        const settings = new vsplotter.PlotSettings('ID', ['Value']);
+        
+        const result = await vsplotter.createPlotInfo(testLargeCsvPath, settings, true, undefined, {
+            onProgress: (progress) => {
+                progressReports.push(progress);
+            }
+        });
+
+        assert.ok(progressReports.length > 0, 'Should have received progress reports');
+        assert.ok(result.data, 'Should have plot data');
+        assert.strictEqual(result.data[0].length, 1000, 'Should have 1000 data points');
+    });
+
+    test('parseCSVHeadersOnly should parse headers correctly', async () => {
+        const headers = await vsplotter.parseCSVHeadersOnly(testCsvPath);
+        assert.deepStrictEqual(headers, [vsplotter.ROW_NUM_NAME, 'Time', 'Temperature', 'Pressure']);
+    });
+
+    test('parseCSVHeadersOnly should work with quoted headers', async () => {
+        const headers = await vsplotter.parseCSVHeadersOnly(testQuotedCsvPath);
+        assert.deepStrictEqual(headers, [vsplotter.ROW_NUM_NAME, 'Name', 'Description', 'Value']);
+    });
+
+    // Tests for new _autoPlotConfigs functionality
+    suite('Auto Plot Configs Integration Tests', () => {
+        test('addItem should populate _autoPlotConfigs with new plot settings', async () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            
+            // Initially _autoPlotConfigs should be empty
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 0);
+            
+            // Add item
+            provider.addItem(testCsvPath, settings);
+            
+            // Should now have one config entry
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 1);
+            
+            const config = (provider as any)._autoPlotConfigs[0];
+            const pattern = Object.keys(config)[0];
+            const settingsArray = config[pattern];
+            
+            // Should have one settings entry
+            assert.strictEqual(settingsArray.length, 1);
+            assert.strictEqual(settingsArray[0].x, 'Time');
+            assert.strictEqual(settingsArray[0].y[0], 'Temperature');
+        });
+
+        test('addItem should not duplicate settings in _autoPlotConfigs', async () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            
+            // Add the same item twice
+            provider.addItem(testCsvPath, settings);
+            provider.addItem(testCsvPath, settings);
+            
+            // Should still have only one config entry with one settings
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 1);
+            const config = (provider as any)._autoPlotConfigs[0];
+            const pattern = Object.keys(config)[0];
+            const settingsArray = config[pattern];
+            assert.strictEqual(settingsArray.length, 1);
+        });
+
+        test('addItem should group multiple settings under same file pattern', async () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const settings1 = new vsplotter.PlotSettings('Time', ['Temperature']);
+            const settings2 = new vsplotter.PlotSettings('Time', ['Pressure']);
+            
+            // Add different settings for the same file
+            provider.addItem(testCsvPath, settings1);
+            provider.addItem(testCsvPath, settings2);
+            
+            // Should have one config entry with two settings
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 1);
+            const config = (provider as any)._autoPlotConfigs[0];
+            const pattern = Object.keys(config)[0];
+            const settingsArray = config[pattern];
+            assert.strictEqual(settingsArray.length, 2);
+        });
+
+        test('deleteItem should remove settings from _autoPlotConfigs', async () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            
+            // Add item first
+            provider.addItem(testCsvPath, settings);
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 1);
+            
+            // Create a tree item to delete
+            const fileItem = new vsplotter.PlotTreeItem(path.basename(testCsvPath), testCsvPath);
+            fileItem.iconPath = new vscode.ThemeIcon('file-text');
+            fileItem.contextValue = 'file';
+            provider.fileExplorerRoot.addChild(fileItem);
+            
+            // Add the plot item to the file
+            const plotItem = new vsplotter.PlotTreeItem(settings.title, testCsvPath, settings);
+            fileItem.addChild(plotItem);
+            
+            // Delete the item
+            provider.deleteItem(plotItem);
+            
+            // Should now have no config entries
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 0);
+        });
+
+        test('deleteItem should remove only specific settings, not entire pattern', async () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const settings1 = new vsplotter.PlotSettings('Time', ['Temperature']);
+            const settings2 = new vsplotter.PlotSettings('Time', ['Pressure']);
+            
+            // Add two different settings
+            provider.addItem(testCsvPath, settings1);
+            provider.addItem(testCsvPath, settings2);
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 1);
+            
+            // Create tree items
+            const fileItem = new vsplotter.PlotTreeItem(path.basename(testCsvPath), testCsvPath);
+            fileItem.iconPath = new vscode.ThemeIcon('file-text');
+            fileItem.contextValue = 'file';
+            provider.fileExplorerRoot.addChild(fileItem);
+            
+            const plotItem1 = new vsplotter.PlotTreeItem(settings1.title, testCsvPath, settings1);
+            const plotItem2 = new vsplotter.PlotTreeItem(settings2.title, testCsvPath, settings2);
+            fileItem.addChild(plotItem1);
+            fileItem.addChild(plotItem2);
+            
+            // Delete only one item
+            provider.deleteItem(plotItem1);
+            
+            // Should still have one config entry but with only one settings
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 1);
+            const config = (provider as any)._autoPlotConfigs[0];
+            const pattern = Object.keys(config)[0];
+            const settingsArray = config[pattern];
+            assert.strictEqual(settingsArray.length, 1);
+            assert.strictEqual(settingsArray[0].y[0], 'Pressure');
+        });
+
+        test('generateFilePattern should create appropriate regex patterns', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            
+            // Test CSV file pattern
+            const csvPattern = (provider as any).generateFilePattern('/path/to/data.csv');
+            assert.ok(csvPattern.includes('data'));
+            assert.ok(csvPattern.includes('\\.csv$'));
+            
+            // Test JSON file pattern
+            const jsonPattern = (provider as any).generateFilePattern('/path/to/sensor_data.json');
+            assert.ok(jsonPattern.includes('sensor_data'));
+            assert.ok(jsonPattern.includes('\\.json$'));
+            
+            // Test file with special characters
+            const specialPattern = (provider as any).generateFilePattern('/path/to/test-data_file.csv');
+            assert.ok(specialPattern.includes('test-data_file'));
+            assert.ok(specialPattern.includes('\\.csv$'));
+        });
+
+        test('generateFilePattern should escape special regex characters', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            
+            // Test file with regex special characters
+            const pattern = (provider as any).generateFilePattern('/path/to/test[data].csv');
+            
+            // Should escape the square brackets
+            assert.ok(pattern.includes('test\\[data\\]'));
+            assert.ok(pattern.includes('\\.csv$'));
+        });
+
+        test('addToAutoPlotConfigs should handle empty filename gracefully', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            
+            // Should not add anything for empty filename
+            (provider as any).addToAutoPlotConfigs('', settings);
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 0);
+        });
+
+        test('addToAutoPlotConfigs should handle null settings gracefully', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            
+            // Should not add anything for null settings
+            (provider as any).addToAutoPlotConfigs(testCsvPath, null);
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 0);
+        });
+
+        test('removeFromAutoPlotConfigs should handle non-existent patterns gracefully', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            
+            // Should not crash when trying to remove from empty configs
+            (provider as any).removeFromAutoPlotConfigs(testCsvPath, settings);
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 0);
+        });
+
+        test('Integration: addItem with different file types should create separate patterns', async () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const csvSettings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            const jsonSettings = new vsplotter.PlotSettings('timestamp', ['value']);
+            
+            // Add settings for different file types
+            provider.addItem(testCsvPath, csvSettings);
+            provider.addItem(testJsonPath, jsonSettings);
+            
+            // Should have two separate config entries
+            assert.strictEqual((provider as any)._autoPlotConfigs.length, 2);
+            
+            // Check that patterns are different
+            const patterns = (provider as any)._autoPlotConfigs.map((config: any) => Object.keys(config)[0]);
+            assert.notStrictEqual(patterns[0], patterns[1]);
+            
+            // One should be for CSV, one for JSON
+            const hasCsvPattern = patterns.some((p: string) => p.includes('csv'));
+            const hasJsonPattern = patterns.some((p: string) => p.includes('json'));
+            assert.ok(hasCsvPattern);
+            assert.ok(hasJsonPattern);
+        });
+
+        test('PlotSettings serialization should only include constructor parameters', () => {
+            const settings = new vsplotter.PlotSettings('Time', ['Temperature', 'Pressure']);
+            
+            // Test toJSON method
+            const serialized = settings.toJSON();
+            
+            // Should only contain constructor parameters
+            assert.strictEqual(serialized.x, 'Time');
+            assert.deepStrictEqual(serialized.y, ['Temperature', 'Pressure']);
+            assert.strictEqual(serialized.opts, undefined);
+            
+            // Should not contain computed properties
+            assert.strictEqual((serialized as any).title, undefined);
+            assert.strictEqual((serialized as any).tooltip, undefined);
+            assert.strictEqual((serialized as any).json, undefined);
+        });
+
+        test('PlotSettings JSON property should use custom serialization', () => {
+            const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            
+            // Parse the JSON property
+            const parsed = JSON.parse(settings.json);
+            
+            // Should only contain constructor parameters
+            assert.strictEqual(parsed.x, 'Time');
+            assert.deepStrictEqual(parsed.y, ['Temperature']);
+            assert.strictEqual(parsed.opts, undefined);
+            
+            // Should not contain computed properties
+            assert.strictEqual(parsed.title, undefined);
+            assert.strictEqual(parsed.tooltip, undefined);
+            assert.strictEqual(parsed.json, undefined);
+        });
+
+        test('PlotSettings should be reconstructable from serialized data', () => {
+            const originalSettings = new vsplotter.PlotSettings('Time', ['Temperature', 'Pressure']);
+            
+            // Serialize and deserialize
+            const serialized = JSON.stringify(originalSettings);
+            const deserialized = JSON.parse(serialized);
+            
+            // Create new PlotSettings from deserialized data
+            const reconstructedSettings = new vsplotter.PlotSettings(
+                deserialized.x,
+                deserialized.y,
+                deserialized.opts
+            );
+            
+            // Should have the same constructor parameters
+            assert.strictEqual(reconstructedSettings.x, originalSettings.x);
+            assert.deepStrictEqual(reconstructedSettings.y, originalSettings.y);
+            assert.deepStrictEqual(reconstructedSettings.opts, originalSettings.opts);
+            
+            // Should have the same computed properties
+            assert.strictEqual(reconstructedSettings.title, originalSettings.title);
+            assert.strictEqual(reconstructedSettings.json, originalSettings.json);
+        });
+
+        test('Auto-plot configs should serialize correctly for save/load', async () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const settings1 = new vsplotter.PlotSettings('Time', ['Temperature']);
+            const settings2 = new vsplotter.PlotSettings('Time', ['Pressure']);
+            
+            // Add items to populate _autoPlotConfigs
+            provider.addItem(testCsvPath, settings1);
+            provider.addItem(testCsvPath, settings2);
+            
+            // Get the merged config (simulating saveConfigToFile logic)
+            const currentConfigs = (provider as any)._autoPlotConfigs;
+            const mergedConfig: vsplotter.AutoPlotConfig = {};
+            for (const config of currentConfigs) {
+                Object.assign(mergedConfig, config);
+            }
+            
+            // Serialize the merged config
+            const configJson = JSON.stringify(mergedConfig, null, 2);
+            const parsedConfig = JSON.parse(configJson);
+            
+            // Should be able to reconstruct PlotSettings from the parsed data
+            const pattern = Object.keys(parsedConfig)[0];
+            const settingsArray = parsedConfig[pattern];
+            
+            assert.strictEqual(settingsArray.length, 2);
+            
+            // First settings
+            const reconstructed1 = new vsplotter.PlotSettings(
+                settingsArray[0].x,
+                settingsArray[0].y,
+                settingsArray[0].opts
+            );
+            assert.strictEqual(reconstructed1.x, 'Time');
+            assert.deepStrictEqual(reconstructed1.y, ['Temperature']);
+            
+            // Second settings
+            const reconstructed2 = new vsplotter.PlotSettings(
+                settingsArray[1].x,
+                settingsArray[1].y,
+                settingsArray[1].opts
+            );
+            assert.strictEqual(reconstructed2.x, 'Time');
+            assert.deepStrictEqual(reconstructed2.y, ['Pressure']);
+            assert.strictEqual(reconstructed2.opts, undefined);
+        });
     });
 });

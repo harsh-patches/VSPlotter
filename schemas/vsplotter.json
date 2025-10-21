@@ -1,0 +1,98 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "VSPlotter Auto-Plot Configuration",
+  "description": "Configuration file for automatically applying plot settings to files based on patterns",
+  "type": "object",
+  "patternProperties": {
+    "^.*$": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "string",
+            "description": "The column name for the x-axis",
+            "examples": ["Time", "X", "timestamp", "index", "<Row>"]
+          },
+          "y": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "description": "Array of column names for the y-axis",
+            "examples": [["Temperature"], ["Temperature", "Pressure"], ["value"]]
+          },
+          "opts": {
+            "type": "object",
+            "description": "Optional uPlot options",
+            "properties": {
+              "title": {
+                "type": "string",
+                "description": "Plot title",
+                "examples": ["Sensor Data", "Temperature vs Time", "My Plot"]
+              },
+              "width": {
+                "type": "number",
+                "description": "Plot width in pixels",
+                "minimum": 100,
+                "maximum": 2000,
+                "default": 800
+              },
+              "height": {
+                "type": "number",
+                "description": "Plot height in pixels",
+                "minimum": 100,
+                "maximum": 2000,
+                "default": 400
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "required": ["x", "y"],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "description": "Array of plot settings to apply to files matching the pattern. Use empty string \"\" for global settings that appear in Saved Plot Settings only."
+    }
+  },
+  "additionalProperties": false,
+  "examples": [
+    {
+      ".*\\.csv$": [
+        {
+          "x": "Time",
+          "y": ["Temperature", "Pressure"],
+          "opts": {
+            "title": "Sensor Data"
+          }
+        }
+      ],
+      ".*/sensor.*\\.json$": [
+        {
+          "x": "timestamp",
+          "y": ["value"]
+        }
+      ],
+      "sampledata.csv": [
+        {
+          "x": "X",
+          "y": ["Sin(x)"],
+          "opts": {
+            "title": "Sample Plot"
+          }
+        }
+      ],
+      "": [
+        {
+          "x": "Time",
+          "y": ["Temperature"],
+          "opts": {
+            "title": "Global Temperature Plot"
+          }
+        }
+      ]
+    }
+  ]
+}
