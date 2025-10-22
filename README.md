@@ -94,12 +94,14 @@ Each unique X and Y-Axis combination is saved under the `Saved Plot Settings` se
 
 > Selecting Saved Plots
 
-Each time a plot is created, it is saved under the `File Explorer` section of the `VSPlotter Plots` Tree View within the `Explorer` tab.  
+Each time a plot is created, it is saved under both `File Explorer` and `Saved Plots` section of the `VSPlotter Plots` Tree View within the `Explorer` tab.  
 
   - Click on the ✚ symbol to create a new plot from the same file
   - Click on the 🗂️ symbol to open the file in a Grid Table.
   - Click on the 📈 symbol to restore a previously created plot.
   - Click on the 🗑️ symbol to delete a saved plot.
+
+![Select Saved Plot](media/gifs/saved-plots.gif)
 
 ---
 
