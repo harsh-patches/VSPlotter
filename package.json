@@ -74,6 +74,11 @@
         "command": "vsplotter.cancelRefresh",
         "title": "VSPlotter: Cancel File Explorer Refresh",
         "icon": "$(close)"
+      },
+      {
+        "command": "vsplotter.openAllSavedPlots",
+        "title": "VSPlotter: Open All Saved Plots for File",
+        "icon": "$(search-expand-results)"
       }
     ],
     "menus": {
@@ -104,6 +109,11 @@
       "view/item/context": [
         {
           "command": "vsplotter.createChart",
+          "when": "view == vsplotterPlots && viewItem == file",
+          "group": "inline"
+        },
+        {
+          "command": "vsplotter.openAllSavedPlots",
           "when": "view == vsplotterPlots && viewItem == file",
           "group": "inline"
         },

@@ -2151,3 +2151,67 @@ export function getActiveFile(vscode: any = require('vscode')): vscode.Uri | und
 
     return fileUri;
 }
+
+/**
+ * Creates multiple PlotInfo objects for all saved plots of a given file.
+ * The file is parsed once and the data is reused for all plot settings.
+ * 
+ * @param filename - The path to the file to be plotted
+ * @param generateEnumLabels - Flag to control whether enum labels are generated for non-numeric data. Default is true.
+ * @param vscode - Global VSCode import, optional parameter for unit test support
+ * @returns A Promise that resolves to an array of PlotInfo objects for all saved plots of the file
+ * 
+ * @throws Will throw an error if the file cannot be read or parsed, or if no saved plots exist for the file.
+ * 
+ * @example
+ * const plotInfos = await createAllSavedPlotsForFile('data.csv');
+ * // Creates multiple plots using the same parsed file data
+ */
+export async function createAllSavedPlotsForFile(
+    filename: string,
+    generateEnumLabels: boolean = true,
+    vscode: any = require('vscode')
+): Promise<PlotInfo[]> {
+    // Get all saved plots for this file
+    const savedPlots = plotTreeDataProvider.savedPlotsRoot.getSavedPlotsForFile(filename);
+    
+    if (savedPlots.length === 0) {
+        throw new Error(`No saved plots found for file: ${path.basename(filename)}`);
+    }
+
+    // Parse the file once
+    const fileData: PlotFileData = await parseFile(filename, {
+        onProgress: (progress: ParseProgress) => {
+            vscode.window.setStatusBarMessage(
+                `Parsing ${path.basename(filename)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,
+                1000
+            );
+        }
+    });
+
+    // Create PlotInfo objects for each saved plot using the same parsed data
+    const plotInfos: PlotInfo[] = [];
+    
+    for (const plotItem of savedPlots) {
+        if (plotItem.settings) {
+            try {
+                const plotInfo = await createPlotInfo(
+                    filename, 
+                    plotItem.settings, 
+                    generateEnumLabels, 
+                    fileData // Reuse the parsed data
+                );
+                plotInfos.push(plotInfo);
+            } catch (error) {
+                console.warn(`Failed to create plot for settings ${plotItem.settings.title}: ${error}`);
+                // Continue with other plots even if one fails
+            }
+        }
+    }
+
+    if (plotInfos.length === 0) {
+        throw new Error(`Failed to create any plots for file: ${path.basename(filename)}`);
+    }
+
+    return plotInfos;
+}

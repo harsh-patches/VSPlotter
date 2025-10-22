@@ -3,7 +3,7 @@ import * as path from 'path';
 import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot,
          PlotTreeItem, plotTreeDataProvider, showFileQuickPick,
          PlotFileData, UserSettings, parseFile, parseCSVHeadersOnly, ParseProgress,
-         AutoPlotConfig} from './vsplotter';
+         AutoPlotConfig, createAllSavedPlotsForFile} from './vsplotter';
 import * as fs from 'fs';
 
 export async function activate(context: vscode.ExtensionContext) {
@@ -385,6 +385,76 @@ export async function activate(context: vscode.ExtensionContext) {
                 vscode.window.setStatusBarMessage('File explorer refresh cancelled', 3000);
             } catch (error) {
                 vscode.window.showErrorMessage(`Failed to cancel refresh: ${error}`);
+            }
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.openAllSavedPlots', async (arg: vscode.Uri | string | PlotTreeItem | undefined = undefined) => {
+            try {
+                let filePath = getFilePath(arg);
+                
+                // If no file path provided, show file picker
+                if (filePath.length < 1) {
+                    const uri = await showFileQuickPick();
+                    if (uri) {
+                        filePath = uri.fsPath;
+                    } else {
+                        return;
+                    }
+                }
+
+                // Check if there are saved plots for this file
+                if (!plotTreeDataProvider.savedPlotsRoot.hasSavedPlotsForFile(filePath)) {
+                    vscode.window.showWarningMessage(`No saved plots found for file: ${path.basename(filePath)}`);
+                    return;
+                }
+
+                // Get all saved plots for this file
+                const plotInfos = await createAllSavedPlotsForFile(filePath, new UserSettings().enumerateStrings, vscode);
+                
+                if (plotInfos.length === 0) {
+                    vscode.window.showWarningMessage(`No valid plots could be created for file: ${path.basename(filePath)}`);
+                    return;
+                }
+
+                // Create a webview panel for each plot
+                for (let i = 0; i < plotInfos.length; i++) {
+                    const plotInfo = plotInfos[i];
+                    const panel = vscode.window.createWebviewPanel(
+                        'uPlotChart',
+                        `${path.basename(filePath)}: ${plotInfo.settings.title}`,
+                        vscode.ViewColumn.One,
+                        {
+                            enableScripts: true,
+                            localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))]
+                        }
+                    );
+
+                    const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
+                        path.join(context.extensionPath, 'media'))).toString();
+
+                    panel.webview.onDidReceiveMessage(async message => {
+                        switch (message.command) {
+                            case 'initComplete':
+                                try {
+                                    panel.webview.postMessage({ command: 'createPlot', data: plotInfo });
+                                } catch (error) {
+                                    const errorMessage = error instanceof Error ? error.message : String(error);
+                                    vscode.window.showErrorMessage(`Error loading plot: ${errorMessage}`);
+                                }
+                                break;
+                        }
+                    });
+
+                    const htmlFilePath = path.join(context.extensionPath, 'media', 'chart.html');
+                    panel.webview.html = getWebviewContentFromFile(mediaUri, htmlFilePath);
+                }
+
+                vscode.window.setStatusBarMessage(`Opened ${plotInfos.length} saved plot(s) for ${path.basename(filePath)}`);
+            } catch (error) {
+                const errorMessage = error instanceof Error ? error.message : String(error);
+                vscode.window.showErrorMessage(`Error opening saved plots: ${errorMessage}`);
             }
         })
     );
