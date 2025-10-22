@@ -4,6 +4,16 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.2.0] - 2025-10-21
+
+### Added
+- File Explorer Include and Exclude patterns to settings UI
+- Enhanced file filtering capabilities for better workspace organization
+- Restored Saved Plots view under File Explorer in Tree View
+
+### Fixed
+- Automatic row number computation fixed
+
 ## [1.1.0] - 2025-10-21
 
 ### Added
