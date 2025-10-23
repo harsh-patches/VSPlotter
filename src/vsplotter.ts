@@ -233,7 +233,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
         
         if (!existingPlot) {
             const plotItem = new PlotTreeItem(settings.title, filename, settings);
-            plotItem.contextValue = 'savedPlot'; // Make it deletable
+            plotItem.contextValue = 'plot'; // Make it deletable
             fileNode.addChild(plotItem);
         }
     }

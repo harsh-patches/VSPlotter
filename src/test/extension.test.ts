@@ -2197,7 +2197,7 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(plotItem.label, settings.title);
             assert.strictEqual(plotItem.filename, filename);
             assert.strictEqual(plotItem.settings, settings);
-            assert.strictEqual(plotItem.contextValue, 'savedPlot');
+            assert.strictEqual(plotItem.contextValue, 'plot');
         });
 
         test('addSavedPlot should not duplicate existing plots', () => {
@@ -2525,7 +2525,7 @@ suite('VSPlotter Test Suite', () => {
             const fileNodeChildren = await provider.getChildren(savedPlotsChildren![0]);
             assert.strictEqual(fileNodeChildren!.length, 1);
             assert.strictEqual(fileNodeChildren![0].label, settings.title);
-            assert.strictEqual(fileNodeChildren![0].contextValue, 'savedPlot');
+            assert.strictEqual(fileNodeChildren![0].contextValue, 'plot');
         });
     });
 
@@ -2682,7 +2682,7 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(fileNode.contextValue, 'savedPlotFile');
             assert.strictEqual(fileNode.children.length, 1);
             assert.strictEqual(fileNode.children[0].label, settings.title);
-            assert.strictEqual(fileNode.children[0].contextValue, 'savedPlot');
+            assert.strictEqual(fileNode.children[0].contextValue, 'plot');
             
             // Settings structure
             assert.strictEqual(provider.settingsRoot.children.length, 1);
