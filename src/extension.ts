@@ -3,7 +3,7 @@ import * as path from 'path';
 import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot,
          PlotTreeItem, plotTreeDataProvider, showFileQuickPick,
          PlotFileData, UserSettings, parseFile, parseCSVHeadersOnly, ParseProgress,
-         AutoPlotConfig, createAllSavedPlotsForFile} from './vsplotter';
+         AutoPlotConfig, createAllSavedPlotsForFile, getWorkspaceFilenames} from './vsplotter';
 import * as fs from 'fs';
 
 export async function activate(context: vscode.ExtensionContext) {
@@ -142,9 +142,41 @@ export async function activate(context: vscode.ExtensionContext) {
         };
 
     async function createNewChart(settings: PlotSettings | undefined) {
-        const uri: vscode.Uri | undefined = await showFileQuickPick();
-        if (uri) {
+        // Get all available files
+        const filenames = await getWorkspaceFilenames(vscode);
+        
+        if (filenames.length === 0) {
+            vscode.window.showWarningMessage('No supported files found in workspace.');
+            return;
+        }
+
+        // Create file items for multi-select
+        const fileItems = filenames.map(filename => ({
+            label: path.basename(filename),
+            description: filename,
+            filename: filename
+        }));
+
+        // Show multi-select dialog
+        const selectedItems = await vscode.window.showQuickPick(fileItems, {
+            placeHolder: 'Select one or more files to create plots from',
+            canPickMany: true,
+            matchOnDescription: true
+        });
+
+        if (!selectedItems || selectedItems.length === 0) {
+            return;
+        }
+
+        // Process each selected file
+        let successCount = 0;
+        let errorCount = 0;
+        const errors: string[] = [];
+
+        for (const item of selectedItems) {
             try {
+                const uri = vscode.Uri.file(item.filename);
+                
                 // First, parse only the headers to validate settings
                 const headers = await parseCSVHeadersOnly(uri.fsPath);
                 const headerData: PlotFileData = { headers, rowData: [] };
@@ -162,9 +194,12 @@ export async function activate(context: vscode.ExtensionContext) {
                             }
                         });
                         createChart(uri, settings, fileData);
+                        successCount++;
                     } else {
                         const basename = path.basename(uri.fsPath);
-                        vscode.window.showErrorMessage(`The selected settings do not apply to ${basename}.\nRequired columns: ${settings.x}, ${settings.y.join(', ')}`);
+                        const errorMsg = `Settings do not apply to ${basename}. Required columns: ${settings.x}, ${settings.y.join(', ')}`;
+                        errors.push(errorMsg);
+                        errorCount++;
                     }
                 } else {
                     // No settings provided, parse full file and prompt for settings
@@ -177,10 +212,28 @@ export async function activate(context: vscode.ExtensionContext) {
                         }
                     });
                     createChart(uri, undefined, fileData);
+                    successCount++;
                 }
             } catch (error) {
-                vscode.window.showErrorMessage(`Error parsing file: ${error}`);
+                const errorMsg = `Error parsing ${path.basename(item.filename)}: ${error}`;
+                errors.push(errorMsg);
+                errorCount++;
             }
+        }
+
+        // Show summary message
+        if (successCount > 0 && errorCount === 0) {
+            vscode.window.setStatusBarMessage(`Successfully created plots for ${successCount} file(s).`, 3000);
+        } else if (successCount > 0 && errorCount > 0) {
+            vscode.window.showWarningMessage(`Created plots for ${successCount} file(s), but ${errorCount} file(s) had errors.`);
+        } else {
+            vscode.window.showErrorMessage(`Failed to create plots for all ${selectedItems.length} selected file(s).`);
+        }
+
+        // Show detailed errors if any
+        if (errors.length > 0) {
+            const errorDetails = errors.join('\n');
+            vscode.window.showErrorMessage(`Errors encountered:\n${errorDetails}`);
         }
     }
 
@@ -312,10 +365,26 @@ export async function activate(context: vscode.ExtensionContext) {
                     return;
                 }
 
-                // Merge all configurations into a single object
+                // Merge all configurations into a single object and deduplicate settings
                 const mergedConfig: AutoPlotConfig = {};
                 for (const config of currentConfigs) {
-                    Object.assign(mergedConfig, config);
+                    for (const [pattern, settingsArray] of Object.entries(config)) {
+                        if (!mergedConfig[pattern]) {
+                            mergedConfig[pattern] = [];
+                        }
+                        
+                        // Add settings that don't already exist (deduplicate by JSON string)
+                        for (const settings of settingsArray as any[]) {
+                            const settingsJson = JSON.stringify(settings);
+                            const alreadyExists = mergedConfig[pattern].some(existing => 
+                                JSON.stringify(existing) === settingsJson
+                            );
+                            
+                            if (!alreadyExists) {
+                                mergedConfig[pattern].push(settings);
+                            }
+                        }
+                    }
                 }
 
                 // Show save dialog

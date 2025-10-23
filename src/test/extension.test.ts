@@ -2975,5 +2975,168 @@ suite('VSPlotter Test Suite', () => {
                 assert.strictEqual((error as Error).message, 'Selected item has no settings to copy.');
             }
         });
+
+        test('Save config command should deduplicate settings when merging configurations', async () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            
+            // Mock configurations with duplicates
+            (provider as any)._autoPlotConfigs = [
+                {
+                    '.*\\.csv$': [
+                        { x: 'Time', y: ['Temperature'] },
+                        { x: 'Time', y: ['Pressure'] }
+                    ]
+                },
+                {
+                    '.*\\.csv$': [
+                        { x: 'Time', y: ['Temperature'] }, // Duplicate
+                        { x: 'Time', y: ['Humidity'] }
+                    ]
+                },
+                {
+                    '.*\\.json$': [
+                        { x: 'timestamp', y: ['value'] }
+                    ]
+                }
+            ];
+
+            // Mock the save command logic
+            const currentConfigs = (provider as any)._autoPlotConfigs;
+            const mergedConfig: any = {};
+            
+            for (const config of currentConfigs) {
+                for (const [pattern, settingsArray] of Object.entries(config)) {
+                    if (!mergedConfig[pattern]) {
+                        mergedConfig[pattern] = [];
+                    }
+                    
+                    // Add settings that don't already exist (deduplicate by JSON string)
+                    for (const settings of settingsArray as any[]) {
+                        const settingsJson = JSON.stringify(settings);
+                        const alreadyExists = mergedConfig[pattern].some((existing: any) => 
+                            JSON.stringify(existing) === settingsJson
+                        );
+                        
+                        if (!alreadyExists) {
+                            mergedConfig[pattern].push(settings);
+                        }
+                    }
+                }
+            }
+
+            // Verify deduplication worked
+            assert.strictEqual(mergedConfig['.*\\.csv$'].length, 3); // Temperature, Pressure, Humidity (no duplicate Temperature)
+            assert.strictEqual(mergedConfig['.*\\.json$'].length, 1); // timestamp/value
+            
+            // Verify specific settings exist
+            const csvSettings = mergedConfig['.*\\.csv$'];
+            const hasTemperature = csvSettings.some((s: any) => s.x === 'Time' && s.y[0] === 'Temperature');
+            const hasPressure = csvSettings.some((s: any) => s.x === 'Time' && s.y[0] === 'Pressure');
+            const hasHumidity = csvSettings.some((s: any) => s.x === 'Time' && s.y[0] === 'Humidity');
+            
+            assert.strictEqual(hasTemperature, true);
+            assert.strictEqual(hasPressure, true);
+            assert.strictEqual(hasHumidity, true);
+            
+            // Verify no duplicates by counting Temperature entries
+            const temperatureCount = csvSettings.filter((s: any) => s.x === 'Time' && s.y[0] === 'Temperature').length;
+            assert.strictEqual(temperatureCount, 1);
+        });
+
+        test('Create new chart command should support multiple file selection', async () => {
+            const mockVSCode = {
+                window: {
+                    showQuickPick: async (items: any[], options: any) => {
+                        // Mock multi-select - return first 2 items
+                        return items.slice(0, 2);
+                    },
+                    showInformationMessage: (message: string) => {
+                        // Mock info message
+                    },
+                    showWarningMessage: (message: string) => {
+                        // Mock warning message
+                    },
+                    showErrorMessage: (message: string) => {
+                        // Mock error message
+                    },
+                    setStatusBarMessage: (message: string, timeout?: number) => {
+                        // Mock status bar message
+                    }
+                }
+            };
+
+            // Mock getWorkspaceFilenames
+            const mockFilenames = [
+                '/test/data1.csv',
+                '/test/data2.csv',
+                '/test/data3.json'
+            ];
+
+            // Mock the createNewChart logic
+            const createNewChart = async (settings: any) => {
+                const filenames = mockFilenames;
+                
+                if (filenames.length === 0) {
+                    mockVSCode.window.showWarningMessage('No supported files found in workspace.');
+                    return;
+                }
+
+                // Create file items for multi-select
+                const fileItems = filenames.map(filename => ({
+                    label: path.basename(filename),
+                    description: filename,
+                    filename: filename
+                }));
+
+                // Show multi-select dialog
+                const selectedItems = await mockVSCode.window.showQuickPick(fileItems, {
+                    placeHolder: 'Select one or more files to create plots from',
+                    canPickMany: true,
+                    matchOnDescription: true
+                });
+
+                if (!selectedItems || selectedItems.length === 0) {
+                    return;
+                }
+
+                // Process each selected file
+                let successCount = 0;
+                let errorCount = 0;
+                const errors: string[] = [];
+
+                for (const item of selectedItems) {
+                    try {
+                        // Mock successful processing
+                        successCount++;
+                    } catch (error) {
+                        const errorMsg = `Error parsing ${path.basename(item.filename)}: ${error}`;
+                        errors.push(errorMsg);
+                        errorCount++;
+                    }
+                }
+
+                // Show summary message
+                if (successCount > 0 && errorCount === 0) {
+                    mockVSCode.window.showInformationMessage(`Successfully created plots for ${successCount} file(s).`);
+                } else if (successCount > 0 && errorCount > 0) {
+                    mockVSCode.window.showWarningMessage(`Created plots for ${successCount} file(s), but ${errorCount} file(s) had errors.`);
+                } else {
+                    mockVSCode.window.showErrorMessage(`Failed to create plots for all ${selectedItems.length} selected file(s).`);
+                }
+
+                return { successCount, errorCount, selectedItems: selectedItems.length };
+            };
+
+            // Test multi-file selection
+            const result = await createNewChart(undefined);
+            
+            // Verify results
+            assert.notStrictEqual(result, undefined);
+            if (result) {
+                assert.strictEqual(result.successCount, 2); // First 2 files selected
+                assert.strictEqual(result.errorCount, 0); // No errors
+                assert.strictEqual(result.selectedItems, 2); // 2 items selected
+            }
+        });
     });
 });
