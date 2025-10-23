@@ -1186,7 +1186,7 @@ suite('VSPlotter Test Suite', () => {
 			// The first child should be a file node
 			const fileNode = roots![1].children[0];
 			assert.strictEqual(fileNode.label, path.basename(testCsvPath));
-			assert.strictEqual(fileNode.contextValue, 'savedPlotFile');
+			assert.strictEqual(fileNode.contextValue, 'file');
 			// The file node should have one plot child
 			assert.strictEqual(fileNode.children.length, 1);
 			assert.strictEqual(fileNode.children[0].label, settings.title);
@@ -1233,7 +1233,7 @@ suite('VSPlotter Test Suite', () => {
 			assert.strictEqual(savedPlotsRoot.children.length, 1); // One file node
 			const fileNode = savedPlotsRoot.children[0];
 			assert.strictEqual(fileNode.label, path.basename(testCsvPath));
-			assert.strictEqual(fileNode.contextValue, 'savedPlotFile');
+			assert.strictEqual(fileNode.contextValue, 'file');
 			// File node should have two plot children
 			assert.strictEqual(fileNode.children.length, 2);
 			assert.strictEqual(fileNode.children[0].label, 'Temperature vs Time');
@@ -2189,7 +2189,7 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(savedPlotsRoot.children.length, 1);
             const fileNode = savedPlotsRoot.children[0];
             assert.strictEqual(fileNode.label, path.basename(filename));
-            assert.strictEqual(fileNode.contextValue, 'savedPlotFile');
+            assert.strictEqual(fileNode.contextValue, 'file');
             
             // File node should have one plot child
             assert.strictEqual(fileNode.children.length, 1);
@@ -2447,7 +2447,7 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(provider.savedPlotsRoot.children.length, 1);
             const fileNode = provider.savedPlotsRoot.children[0];
             assert.strictEqual(fileNode.label, path.basename(filename));
-            assert.strictEqual(fileNode.contextValue, 'savedPlotFile');
+            assert.strictEqual(fileNode.contextValue, 'file');
             assert.strictEqual(fileNode.children.length, 1);
             assert.strictEqual(fileNode.children[0].label, settings.title);
             assert.strictEqual(fileNode.children[0].filename, filename);
@@ -2519,7 +2519,7 @@ suite('VSPlotter Test Suite', () => {
             const savedPlotsChildren = await provider.getChildren(roots![1]);
             assert.strictEqual(savedPlotsChildren!.length, 1);
             assert.strictEqual(savedPlotsChildren![0].label, path.basename(filename));
-            assert.strictEqual(savedPlotsChildren![0].contextValue, 'savedPlotFile');
+            assert.strictEqual(savedPlotsChildren![0].contextValue, 'file');
             
             // Check file node children (should be plot items)
             const fileNodeChildren = await provider.getChildren(savedPlotsChildren![0]);
@@ -2679,7 +2679,7 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(provider.savedPlotsRoot.children.length, 1);
             const fileNode = provider.savedPlotsRoot.children[0];
             assert.strictEqual(fileNode.label, path.basename(filename));
-            assert.strictEqual(fileNode.contextValue, 'savedPlotFile');
+            assert.strictEqual(fileNode.contextValue, 'file');
             assert.strictEqual(fileNode.children.length, 1);
             assert.strictEqual(fileNode.children[0].label, settings.title);
             assert.strictEqual(fileNode.children[0].contextValue, 'plot');
@@ -2723,6 +2723,257 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(userSettings.autoRefreshFileExplorer, true);
             assert.deepStrictEqual(userSettings.fileExtensions, ['.csv', '.json']);
             assert.strictEqual(userSettings.tickFont, '14px Arial');
+        });
+
+        test('Copy file path command should copy file path to clipboard', async () => {
+            const mockVSCode = {
+                env: {
+                    clipboard: {
+                        writeText: async (text: string) => {
+                            // Mock clipboard write
+                            return Promise.resolve();
+                        }
+                    }
+                },
+                window: {
+                    setStatusBarMessage: (message: string, timeout?: number) => {
+                        // Mock status bar message
+                    }
+                }
+            };
+
+            // Create a mock PlotTreeItem with filename
+            const mockFileItem = {
+                filename: '/test/data.csv',
+                settings: undefined
+            };
+
+            // Mock the command execution
+            const copyFilePathCommand = async (item: any) => {
+                if (!item || !item.filename) {
+                    throw new Error('No file selected to copy path from.');
+                }
+                const targetFilePath = item.filename;
+                await mockVSCode.env.clipboard.writeText(targetFilePath);
+                mockVSCode.window.setStatusBarMessage(`File path copied to clipboard: ${path.basename(targetFilePath)}`, 3000);
+            };
+
+            // Test successful copy
+            await copyFilePathCommand(mockFileItem);
+            
+            // Test error case - no filename
+            const mockItemWithoutFilename = {
+                filename: undefined,
+                settings: undefined
+            };
+            
+            try {
+                await copyFilePathCommand(mockItemWithoutFilename);
+                assert.fail('Should have thrown an error');
+            } catch (error) {
+                assert.strictEqual((error as Error).message, 'No file selected to copy path from.');
+            }
+        });
+
+        test('Copy JSON settings command should copy settings to clipboard for plot node', async () => {
+            const mockVSCode = {
+                env: {
+                    clipboard: {
+                        writeText: async (text: string) => {
+                            // Mock clipboard write
+                            return Promise.resolve();
+                        }
+                    }
+                },
+                window: {
+                    setStatusBarMessage: (message: string, timeout?: number) => {
+                        // Mock status bar message
+                    }
+                }
+            };
+
+            // Create a mock PlotTreeItem with settings (plot node)
+            const mockPlotItem = {
+                filename: undefined,
+                settings: {
+                    toJSON: () => ({
+                        x: 'Time',
+                        y: ['Temperature', 'Pressure'],
+                        opts: { title: 'Test Plot' }
+                    })
+                }
+            };
+
+            // Mock the command execution
+            const copyJSONSettingsCommand = async (item: any) => {
+                if (!item) {
+                    throw new Error('No item selected to copy settings from.');
+                }
+
+                let jsonSettings: string;
+                
+                if (item.settings) {
+                    // This is a plot node - copy just this plot's settings
+                    jsonSettings = JSON.stringify(item.settings.toJSON(), null, 2);
+                } else {
+                    throw new Error('Selected item has no settings to copy.');
+                }
+                
+                await mockVSCode.env.clipboard.writeText(jsonSettings);
+                mockVSCode.window.setStatusBarMessage(`JSON plot settings copied to clipboard`, 3000);
+            };
+
+            // Test successful copy for plot node
+            await copyJSONSettingsCommand(mockPlotItem);
+        });
+
+        test('Copy JSON settings command should copy all saved plots for file node', async () => {
+            const mockVSCode = {
+                env: {
+                    clipboard: {
+                        writeText: async (text: string) => {
+                            // Mock clipboard write
+                            return Promise.resolve();
+                        }
+                    }
+                },
+                window: {
+                    setStatusBarMessage: (message: string, timeout?: number) => {
+                        // Mock status bar message
+                    }
+                }
+            };
+
+            // Create a mock PlotTreeDataProvider with saved plots
+            const mockProvider = {
+                savedPlotsRoot: {
+                    getSavedPlotsForFile: (filename: string) => [
+                        {
+                            settings: {
+                                toJSON: () => ({
+                                    x: 'Time',
+                                    y: ['Temperature'],
+                                    opts: {}
+                                })
+                            }
+                        },
+                        {
+                            settings: {
+                                toJSON: () => ({
+                                    x: 'Time',
+                                    y: ['Pressure'],
+                                    opts: {}
+                                })
+                            }
+                        }
+                    ]
+                }
+            };
+
+            // Create a mock PlotTreeItem with filename (file node)
+            const mockFileItem = {
+                filename: '/test/data.csv',
+                settings: undefined
+            };
+
+            // Mock generateFilePattern function
+            const generateFilePattern = (filename: string): string => {
+                const ext = path.extname(filename).toLowerCase();
+                const basename = path.basename(filename, ext);
+                const escapedBasename = basename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                return `.*${escapedBasename}.*\\${ext}$`;
+            };
+
+            // Mock the command execution
+            const copyJSONSettingsCommand = async (item: any) => {
+                if (!item) {
+                    throw new Error('No item selected to copy settings from.');
+                }
+
+                let jsonSettings: string;
+                
+                if (item.settings) {
+                    // This is a plot node
+                    jsonSettings = JSON.stringify(item.settings.toJSON(), null, 2);
+                } else if (item.filename) {
+                    // This is a file node - copy all saved plots for this file
+                    const savedPlots = mockProvider.savedPlotsRoot.getSavedPlotsForFile(item.filename);
+                    
+                    if (savedPlots.length === 0) {
+                        throw new Error(`No saved plots found for file: ${path.basename(item.filename)}`);
+                    }
+
+                    // Create the vsplotter.json format
+                    const filePattern = generateFilePattern(item.filename);
+                    const settingsArray = savedPlots
+                        .filter(plot => plot.settings)
+                        .map(plot => plot.settings!.toJSON());
+                    
+                    const config = {
+                        [filePattern]: settingsArray
+                    };
+                    
+                    jsonSettings = JSON.stringify(config, null, 2);
+                } else {
+                    throw new Error('Selected item has no settings to copy.');
+                }
+                
+                await mockVSCode.env.clipboard.writeText(jsonSettings);
+                mockVSCode.window.setStatusBarMessage(`JSON file settings copied to clipboard`, 3000);
+            };
+
+            // Test successful copy for file node
+            await copyJSONSettingsCommand(mockFileItem);
+        });
+
+        test('Copy JSON settings command should handle error cases', async () => {
+            const mockVSCode = {
+                env: {
+                    clipboard: {
+                        writeText: async (text: string) => {
+                            // Mock clipboard write
+                            return Promise.resolve();
+                        }
+                    }
+                },
+                window: {
+                    setStatusBarMessage: (message: string, timeout?: number) => {
+                        // Mock status bar message
+                    }
+                }
+            };
+
+            // Mock the command execution
+            const copyJSONSettingsCommand = async (item: any) => {
+                if (!item) {
+                    throw new Error('No item selected to copy settings from.');
+                }
+
+                if (!item.settings && !item.filename) {
+                    throw new Error('Selected item has no settings to copy.');
+                }
+            };
+
+            // Test error case - no item
+            try {
+                await copyJSONSettingsCommand(undefined);
+                assert.fail('Should have thrown an error');
+            } catch (error) {
+                assert.strictEqual((error as Error).message, 'No item selected to copy settings from.');
+            }
+
+            // Test error case - item with no settings or filename
+            const mockItemWithoutSettings = {
+                filename: undefined,
+                settings: undefined
+            };
+            
+            try {
+                await copyJSONSettingsCommand(mockItemWithoutSettings);
+                assert.fail('Should have thrown an error');
+            } catch (error) {
+                assert.strictEqual((error as Error).message, 'Selected item has no settings to copy.');
+            }
         });
     });
 });

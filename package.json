@@ -84,6 +84,11 @@
         "command": "vsplotter.copyFilePath",
         "title": "VSPlotter: Copy File Path to Clipboard",
         "icon": "$(copy)"
+      },
+      {
+        "command": "vsplotter.copyJSONSettings",
+        "title": "VSPlotter: Copy JSON Settings to Clipboard",
+        "icon": "$(json)"
       }
     ],
     "menus": {
@@ -135,6 +140,11 @@
         {
           "command": "vsplotter.copyFilePath",
           "when": "view == vsplotterPlots && viewItem == file",
+          "group": "context"
+        },
+        {
+          "command": "vsplotter.copyJSONSettings",
+          "when": "view == vsplotterPlots && (viewItem == file || viewItem == plot)",
           "group": "context"
         }
       ],

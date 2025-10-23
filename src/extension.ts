@@ -61,6 +61,20 @@ export async function activate(context: vscode.ExtensionContext) {
         }
         return filePath;   
     }
+
+    function generateFilePattern(filename: string): string {
+        const ext = path.extname(filename).toLowerCase();
+        
+        // Create a pattern that matches files with the same extension
+        // and similar naming patterns
+        const basename = path.basename(filename, ext);
+        
+        // Escape special regex characters in the basename
+        const escapedBasename = basename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        
+        // Create a pattern that matches files with similar names and the same extension
+        return `.*${escapedBasename}.*\\${ext}$`;
+    }
     
     // Create a chart with different possible arguments
     async function createChart(arg: vscode.Uri | string | PlotTreeItem | undefined = undefined, 
@@ -474,6 +488,53 @@ export async function activate(context: vscode.ExtensionContext) {
                 vscode.window.setStatusBarMessage(`File path copied to clipboard: ${path.basename(targetFilePath)}`, 3000);
             } catch (error) {
                 vscode.window.setStatusBarMessage(`Failed to copy file path to clipboard: ${error}`, 3000);
+            }
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.copyJSONSettings', async (item: PlotTreeItem) => {
+            if (!item) {
+                vscode.window.showWarningMessage('No item selected to copy settings from.');
+                return;
+            }
+
+            let jsonSettings: string;
+            
+            if (item.settings) {
+                // This is a plot node - copy just this plot's settings
+                jsonSettings = JSON.stringify(item.settings.toJSON(), null, 2);
+            } else if (item.filename) {
+                // This is a file node - copy all saved plots for this file
+                const savedPlots = plotTreeDataProvider.savedPlotsRoot.getSavedPlotsForFile(item.filename);
+                
+                if (savedPlots.length === 0) {
+                    vscode.window.showWarningMessage(`No saved plots found for file: ${path.basename(item.filename)}`);
+                    return;
+                }
+
+                // Create the vsplotter.json format
+                const filePattern = generateFilePattern(item.filename);
+                const settingsArray = savedPlots
+                    .filter(plot => plot.settings)
+                    .map(plot => plot.settings!.toJSON());
+                
+                const config = {
+                    [filePattern]: settingsArray
+                };
+                
+                jsonSettings = JSON.stringify(config, null, 2);
+            } else {
+                vscode.window.showWarningMessage('Selected item has no settings to copy.');
+                return;
+            }
+            
+            try {
+                await vscode.env.clipboard.writeText(jsonSettings);
+                const itemType = item.settings ? 'plot settings' : 'file settings';
+                vscode.window.setStatusBarMessage(`JSON ${itemType} copied to clipboard`, 3000);
+            } catch (error) {
+                vscode.window.setStatusBarMessage(`Failed to copy JSON settings: ${error}`, 3000);
             }
         })
     );
