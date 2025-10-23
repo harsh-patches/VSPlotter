@@ -36,14 +36,14 @@
                 "type": "number",
                 "description": "Plot width in pixels",
                 "minimum": 100,
-                "maximum": 2000,
+                "maximum": 5000,
                 "default": 800
               },
               "height": {
                 "type": "number",
                 "description": "Plot height in pixels",
                 "minimum": 100,
-                "maximum": 2000,
+                "maximum": 5000,
                 "default": 400
               }
             },
@@ -80,7 +80,9 @@
           "x": "X",
           "y": ["Sin(x)"],
           "opts": {
-            "title": "Sample Plot"
+            "title": "Sample Plot",
+            "width": 1000,
+            "height": 500
           }
         }
       ],

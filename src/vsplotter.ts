@@ -1353,8 +1353,8 @@ export function toPlotOptions(
     return {
         title: settings.title,
         id: opts?.id || 'chart',
-        width: userSettings.plotWidth,
-        height: userSettings.plotHeight,
+        width: opts?.width || userSettings.plotWidth,
+        height: opts?.height || userSettings.plotHeight,
         scales: opts?.scales || scales,
         series: opts?.series || series,
         axes: axes,
