@@ -220,7 +220,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
             fileNode = new PlotTreeItem(basename, filename);
             fileNode.tooltip = `Saved plots for ${filename}`;
             fileNode.iconPath = new vscode.ThemeIcon('file');
-            fileNode.contextValue = 'file';
+            fileNode.contextValue = 'savedPlotFile';
             fileNode.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
             this.addChild(fileNode);
             this._fileNodes.set(filename, fileNode);

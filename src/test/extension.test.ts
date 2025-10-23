@@ -1186,7 +1186,7 @@ suite('VSPlotter Test Suite', () => {
 			// The first child should be a file node
 			const fileNode = roots![1].children[0];
 			assert.strictEqual(fileNode.label, path.basename(testCsvPath));
-			assert.strictEqual(fileNode.contextValue, 'file');
+			assert.strictEqual(fileNode.contextValue, 'savedPlotFile');
 			// The file node should have one plot child
 			assert.strictEqual(fileNode.children.length, 1);
 			assert.strictEqual(fileNode.children[0].label, settings.title);
@@ -1233,7 +1233,7 @@ suite('VSPlotter Test Suite', () => {
 			assert.strictEqual(savedPlotsRoot.children.length, 1); // One file node
 			const fileNode = savedPlotsRoot.children[0];
 			assert.strictEqual(fileNode.label, path.basename(testCsvPath));
-			assert.strictEqual(fileNode.contextValue, 'file');
+			assert.strictEqual(fileNode.contextValue, 'savedPlotFile');
 			// File node should have two plot children
 			assert.strictEqual(fileNode.children.length, 2);
 			assert.strictEqual(fileNode.children[0].label, 'Temperature vs Time');
@@ -1761,7 +1761,7 @@ suite('VSPlotter Test Suite', () => {
             // Create a tree item to delete
             const fileItem = new vsplotter.PlotTreeItem(path.basename(testCsvPath), testCsvPath);
             fileItem.iconPath = new vscode.ThemeIcon('file-text');
-            fileItem.contextValue = 'file';
+            fileItem.contextValue = 'savedPlotFile';
             provider.fileExplorerRoot.addChild(fileItem);
             
             // Add the plot item to the file
@@ -1788,7 +1788,7 @@ suite('VSPlotter Test Suite', () => {
             // Create tree items
             const fileItem = new vsplotter.PlotTreeItem(path.basename(testCsvPath), testCsvPath);
             fileItem.iconPath = new vscode.ThemeIcon('file-text');
-            fileItem.contextValue = 'file';
+            fileItem.contextValue = 'savedPlotFile';
             provider.fileExplorerRoot.addChild(fileItem);
             
             const plotItem1 = new vsplotter.PlotTreeItem(settings1.title, testCsvPath, settings1);
@@ -2189,7 +2189,7 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(savedPlotsRoot.children.length, 1);
             const fileNode = savedPlotsRoot.children[0];
             assert.strictEqual(fileNode.label, path.basename(filename));
-            assert.strictEqual(fileNode.contextValue, 'file');
+            assert.strictEqual(fileNode.contextValue, 'savedPlotFile');
             
             // File node should have one plot child
             assert.strictEqual(fileNode.children.length, 1);
@@ -2447,7 +2447,7 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(provider.savedPlotsRoot.children.length, 1);
             const fileNode = provider.savedPlotsRoot.children[0];
             assert.strictEqual(fileNode.label, path.basename(filename));
-            assert.strictEqual(fileNode.contextValue, 'file');
+            assert.strictEqual(fileNode.contextValue, 'savedPlotFile');
             assert.strictEqual(fileNode.children.length, 1);
             assert.strictEqual(fileNode.children[0].label, settings.title);
             assert.strictEqual(fileNode.children[0].filename, filename);
@@ -2519,7 +2519,7 @@ suite('VSPlotter Test Suite', () => {
             const savedPlotsChildren = await provider.getChildren(roots![1]);
             assert.strictEqual(savedPlotsChildren!.length, 1);
             assert.strictEqual(savedPlotsChildren![0].label, path.basename(filename));
-            assert.strictEqual(savedPlotsChildren![0].contextValue, 'file');
+            assert.strictEqual(savedPlotsChildren![0].contextValue, 'savedPlotFile');
             
             // Check file node children (should be plot items)
             const fileNodeChildren = await provider.getChildren(savedPlotsChildren![0]);
@@ -2679,7 +2679,7 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(provider.savedPlotsRoot.children.length, 1);
             const fileNode = provider.savedPlotsRoot.children[0];
             assert.strictEqual(fileNode.label, path.basename(filename));
-            assert.strictEqual(fileNode.contextValue, 'file');
+            assert.strictEqual(fileNode.contextValue, 'savedPlotFile');
             assert.strictEqual(fileNode.children.length, 1);
             assert.strictEqual(fileNode.children[0].label, settings.title);
             assert.strictEqual(fileNode.children[0].contextValue, 'plot');

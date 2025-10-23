@@ -119,32 +119,32 @@
       "view/item/context": [
         {
           "command": "vsplotter.createChart",
-          "when": "view == vsplotterPlots && viewItem == file",
+          "when": "view == vsplotterPlots && (viewItem == file || viewItem == savedPlotFile)",
           "group": "inline"
         },
         {
           "command": "vsplotter.openAllSavedPlots",
-          "when": "view == vsplotterPlots && viewItem == file",
+          "when": "view == vsplotterPlots && (viewItem == file || viewItem == savedPlotFile)",
           "group": "inline"
         },
         {
           "command": "vsplotter.deleteItem",
-          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == settingsRootItem)",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == savedPlotFile || viewItem == settingsRootItem || viewItem == savedPlotsRootItem)",
           "group": "inline"
         },
         {
           "command": "vsplotter.createAGGrid",
-          "when": "view == vsplotterPlots && viewItem == file",
+          "when": "view == vsplotterPlots && (viewItem == file || viewItem == savedPlotFile)",
           "group": "inline"
         },
         {
           "command": "vsplotter.copyFilePath",
-          "when": "view == vsplotterPlots && viewItem == file",
+          "when": "view == vsplotterPlots && (viewItem == file || viewItem == savedPlotFile)",
           "group": "context"
         },
         {
           "command": "vsplotter.copyJSONSettings",
-          "when": "view == vsplotterPlots && (viewItem == file || viewItem == plot)",
+          "when": "view == vsplotterPlots && (viewItem == file || viewItem == plot || viewItem == savedPlotFile)",
           "group": "context"
         }
       ],
