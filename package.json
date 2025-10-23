@@ -79,6 +79,11 @@
         "command": "vsplotter.openAllSavedPlots",
         "title": "VSPlotter: Open All Saved Plots for File",
         "icon": "$(search-expand-results)"
+      },
+      {
+        "command": "vsplotter.copyFilePath",
+        "title": "VSPlotter: Copy File Path to Clipboard",
+        "icon": "$(copy)"
       }
     ],
     "menus": {
@@ -126,6 +131,11 @@
           "command": "vsplotter.createAGGrid",
           "when": "view == vsplotterPlots && viewItem == file",
           "group": "inline"
+        },
+        {
+          "command": "vsplotter.copyFilePath",
+          "when": "view == vsplotterPlots && viewItem == file",
+          "group": "context"
         }
       ],
       "view/title": [

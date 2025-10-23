@@ -458,6 +458,25 @@ export async function activate(context: vscode.ExtensionContext) {
             }
         })
     );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.copyFilePath', async (item: PlotTreeItem) => {
+            // This command should only be called from tree view context menu with a file node
+            if (!item || !item.filename) {
+                vscode.window.showWarningMessage('No file selected to copy path from.');
+                return;
+            }
+
+            const targetFilePath = item.filename;
+            
+            try {
+                await vscode.env.clipboard.writeText(targetFilePath);
+                vscode.window.setStatusBarMessage(`File path copied to clipboard: ${path.basename(targetFilePath)}`, 3000);
+            } catch (error) {
+                vscode.window.setStatusBarMessage(`Failed to copy file path to clipboard: ${error}`, 3000);
+            }
+        })
+    );
 }
 
 export function getWebviewContentFromFile(mediaUri: string, htmlFilePath: string) {
@@ -469,5 +488,3 @@ export function getWebviewContentFromFile(mediaUri: string, htmlFilePath: string
 
     return html;
 }
-
-export function deactivate() {}
