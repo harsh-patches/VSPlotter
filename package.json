@@ -89,6 +89,11 @@
         "command": "vsplotter.copyJSONSettings",
         "title": "VSPlotter: Copy JSON Settings to Clipboard",
         "icon": "$(json)"
+      },
+      {
+        "command": "vsplotter.editPlotSettings",
+        "title": "VSPlotter: Edit Plot Settings",
+        "icon": "$(edit)"
       }
     ],
     "menus": {
@@ -145,6 +150,11 @@
         {
           "command": "vsplotter.copyJSONSettings",
           "when": "view == vsplotterPlots && (viewItem == file || viewItem == plot || viewItem == savedPlotFile)",
+          "group": "context"
+        },
+        {
+          "command": "vsplotter.editPlotSettings",
+          "when": "view == vsplotterPlots && viewItem == plot",
           "group": "context"
         }
       ],

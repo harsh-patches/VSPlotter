@@ -460,8 +460,10 @@ suite('FileExplorerRootItem Test Suite', () => {
         
         fileExplorerRoot.removeSavedPlot(filePath, settings);
         
+        // After removing the plot, the file item should be removed from the map
+        // because it has no children
         fileItem = fileExplorerRoot.findFileItem(filePath);
-        assert.strictEqual(fileItem!.children.length, 0);
+        assert.strictEqual(fileItem, undefined);
     });
 
     test('removeSavedPlot should handle non-existent file', () => {

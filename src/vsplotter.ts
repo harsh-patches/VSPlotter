@@ -194,6 +194,18 @@ export class SettingsRootItem extends PlotTreeItem {
         this.iconPath = new vscode.ThemeIcon('settings');
         this.contextValue = 'settingsRootItem';
     }
+
+    /**
+     * Updates a specific plot item by replacing it with new settings
+     */
+    updatePlotItem(oldPlotItem: PlotTreeItem, newSettings: PlotSettings): void {
+        const plotIndex = this.children.findIndex(child => child === oldPlotItem);
+        if (plotIndex !== -1) {
+            const newPlotItem = new PlotTreeItem(newSettings.title, undefined, newSettings);
+            newPlotItem.contextValue = oldPlotItem.contextValue;
+            this.children[plotIndex] = newPlotItem;
+        }
+    }
 }
 
 /**
@@ -276,6 +288,32 @@ export class SavedPlotsRootItem extends PlotTreeItem {
         const fileNode = this._fileNodes.get(filename);
         return fileNode ? fileNode.children.length > 0 : false;
     }
+
+    /**
+     * Gets a file node by filename
+     */
+    getFileNode(filename: string): PlotTreeItem | undefined {
+        return this._fileNodes.get(filename);
+    }
+
+    /**
+     * Updates a specific plot item by replacing it with new settings
+     */
+    updatePlotItem(oldPlotItem: PlotTreeItem, newSettings: PlotSettings): void {
+        if (!oldPlotItem.filename) {
+            return;
+        }
+        
+        const fileNode = this.getFileNode(oldPlotItem.filename);
+        if (fileNode) {
+            const plotIndex = fileNode.children.findIndex(child => child === oldPlotItem);
+            if (plotIndex !== -1) {
+                const newPlotItem = new PlotTreeItem(newSettings.title, oldPlotItem.filename, newSettings);
+                newPlotItem.contextValue = oldPlotItem.contextValue;
+                fileNode.children[plotIndex] = newPlotItem;
+            }
+        }
+    }
 }
 
 /**
@@ -283,6 +321,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
  */
 export class FileExplorerRootItem extends PlotTreeItem {
     public readonly workspaceFolders: Map<string, PlotTreeItem> = new Map();
+    private _fileItemMap: Map<string, PlotTreeItem> = new Map();
     private _statusBarItem: vscode.StatusBarItem | undefined;
     private _onTreeUpdate: (() => void) | undefined;
     private _cancellationToken: vscode.CancellationTokenSource | undefined;
@@ -549,6 +588,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
                                         fileItem.iconPath = new vscode.ThemeIcon('file-text');
                                         fileItem.contextValue = 'file';
                                         parentItem.addChild(fileItem);
+                                        this._fileItemMap.set(fullPath, fileItem);
                                         filesFound++;
                                     }
                                 }
@@ -608,36 +648,53 @@ export class FileExplorerRootItem extends PlotTreeItem {
      * Finds a file item in the tree by its full path
      */
     findFileItem(filePath: string): PlotTreeItem | undefined {
-        const searchInChildren = (item: PlotTreeItem): PlotTreeItem | undefined => {
-            if (item.filename === filePath) {
-                return item;
-            }
-            for (const child of item.children) {
-                const found = searchInChildren(child);
-                if (found) {
-                    return found;
-                }
-            }
-            return undefined;
-        };
-
-        return searchInChildren(this);
+        return this._fileItemMap.get(filePath);
     }
 
     /**
      * Adds a saved plot under its associated file
      */
     addSavedPlot(filePath: string, settings: PlotSettings): void {
-        const fileItem = this.findFileItem(filePath);
+        let fileItem = this.findFileItem(filePath);
+        
+        // Create file item if it doesn't exist
+        if (!fileItem) {
+            const basename = path.basename(filePath);
+            fileItem = new PlotTreeItem(basename, filePath);
+            fileItem.tooltip = `Saved plots for ${filePath}`;
+            fileItem.iconPath = new vscode.ThemeIcon('file');
+            fileItem.contextValue = 'file';
+            fileItem.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
+            this.addChild(fileItem);
+            this._fileItemMap.set(filePath, fileItem);
+        }
+        
+        // Check if plot already exists
+        const existingPlot = fileItem.children.find(child => 
+            child.settings?.json === settings.json
+        );
+        
+        if (!existingPlot) {
+            const plotItem = new PlotTreeItem(settings.title, filePath, settings);
+            fileItem.addChild(plotItem);
+        }
+    }
+
+    /**
+     * Updates a specific plot item by replacing it with new settings
+     */
+    updatePlotItem(oldPlotItem: PlotTreeItem, newSettings: PlotSettings): void {
+        if (!oldPlotItem.filename) {
+            return;
+        }
+        
+        const fileItem = this.findFileItem(oldPlotItem.filename);
         if (fileItem) {
-            // Check if plot already exists
-            const existingPlot = fileItem.children.find(child => 
-                child.settings?.json === settings.json
-            );
-            
-            if (!existingPlot) {
-                const plotItem = new PlotTreeItem(settings.title, filePath, settings);
-                fileItem.addChild(plotItem);
+            const plotIndex = fileItem.children.findIndex(child => child === oldPlotItem);
+            if (plotIndex !== -1) {
+                const newPlotItem = new PlotTreeItem(newSettings.title, oldPlotItem.filename, newSettings);
+                newPlotItem.contextValue = oldPlotItem.contextValue;
+                fileItem.children[plotIndex] = newPlotItem;
             }
         }
     }
@@ -651,6 +708,12 @@ export class FileExplorerRootItem extends PlotTreeItem {
             fileItem.children = fileItem.children.filter(child => 
                 child.settings?.json !== settings.json
             );
+            
+            // If no more plots for this file, remove the file item
+            if (fileItem.children.length === 0) {
+                this.children = this.children.filter(child => child !== fileItem);
+                this._fileItemMap.delete(filePath);
+            }
         }
     }
 
@@ -779,7 +842,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     private _onDidChangeTreeData: vscode.EventEmitter<PlotTreeItem | undefined | null | void> = new vscode.EventEmitter<PlotTreeItem | undefined | null | void>();
     readonly onDidChangeTreeData: vscode.Event<PlotTreeItem | undefined | null | void> = this._onDidChangeTreeData.event;
 
-    public readonly settingsRoot: PlotTreeItem;
+    public readonly settingsRoot: SettingsRootItem;
     public readonly savedPlotsRoot: SavedPlotsRootItem;
     public readonly fileExplorerRoot: FileExplorerRootItem;
     private _autoPlotConfigs: AutoPlotConfig[] = [];
@@ -1089,6 +1152,13 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         this._onDidChangeTreeData.fire();
     }
 
+
+    /**
+     * Triggers a tree data update
+     */
+    refresh(): void {
+        this._onDidChangeTreeData.fire();
+    }
 
     /**
      * Disposes of resources
