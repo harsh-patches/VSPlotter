@@ -15,7 +15,8 @@ export async function activate(context: vscode.ExtensionContext) {
                 vscode.ViewColumn.One,
                 {
                     enableScripts: true,
-                    localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))]
+                    localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))],
+                    retainContextWhenHidden: new UserSettings().retainPlotContextWhenHidden
                 }
             );
 
@@ -113,7 +114,7 @@ export async function activate(context: vscode.ExtensionContext) {
                             {
                                 enableScripts: true,
                                 localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))],
-                                retainContextWhenHidden: false
+                                retainContextWhenHidden: userSettings.retainPlotContextWhenHidden
                             }
                         );
                     
@@ -254,6 +255,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
         if (fileData) { 
             // Create a webview panel with the file data
+            const userSettings = new UserSettings();
             const panelTitle = (filePath.length > 1) ? path.basename(filePath) : "New Grid Table";
             const panel = vscode.window.createWebviewPanel(
                 'AGGrid',
@@ -262,11 +264,9 @@ export async function activate(context: vscode.ExtensionContext) {
                 {
                     enableScripts: true,
                     localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))],
-                    retainContextWhenHidden: false
+                    retainContextWhenHidden: userSettings.retainGridContextWhenHidden
                 }
             );
-            
-            const userSettings = new UserSettings();
             const gridInfo : GridInfo = {
                 data : fileData,
                 gridOptions : userSettings.gridOptions,
@@ -477,6 +477,40 @@ export async function activate(context: vscode.ExtensionContext) {
         })
     );
 
+    // Helper function to create a plot panel
+    async function createPlotPanel(plotInfo: PlotInfo, filePath: string, userSettings: UserSettings) {
+        const panelTitle = `${path.basename(filePath)}: ${plotInfo.settings.title}`;
+        const panel = vscode.window.createWebviewPanel(
+            'uPlotChart',
+            panelTitle,
+            vscode.ViewColumn.One,
+            {
+                enableScripts: true,
+                localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))],
+                retainContextWhenHidden: userSettings.retainPlotContextWhenHidden
+            }
+        );
+        
+        const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
+            path.join(context.extensionPath, 'media'))).toString();
+
+        panel.webview.onDidReceiveMessage(async message => {
+            switch (message.command) {
+                case 'initComplete':
+                    try {
+                        panel.webview.postMessage({ command: 'createPlot', data: plotInfo });
+                    } catch (error) {
+                        const errorMessage = error instanceof Error ? error.message : String(error);
+                        vscode.window.showErrorMessage(`Error loading plot: ${errorMessage}`);
+                    }
+                    break;
+            }
+        });
+
+        const htmlFilePath = path.join(context.extensionPath, 'media', 'chart.html');
+        panel.webview.html = getWebviewContentFromFile(mediaUri, htmlFilePath);
+    }
+
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.openAllSavedPlots', async (arg: vscode.Uri | string | PlotTreeItem | undefined = undefined) => {
             try {
@@ -499,48 +533,42 @@ export async function activate(context: vscode.ExtensionContext) {
                 }
 
                 // Get all saved plots for this file
-                const plotInfos = await createAllSavedPlotsForFile(filePath, new UserSettings().enumerateStrings, vscode);
+                const userSettings = new UserSettings();
+                const plotInfos = await createAllSavedPlotsForFile(filePath, userSettings.enumerateStrings, vscode);
                 
                 if (plotInfos.length === 0) {
                     vscode.window.showWarningMessage(`No valid plots could be created for file: ${path.basename(filePath)}`);
                     return;
                 }
 
-                // Create a webview panel for each plot
-                for (let i = 0; i < plotInfos.length; i++) {
-                    const plotInfo = plotInfos[i];
-                    const panelTitle = `${path.basename(filePath)}: ${plotInfo.settings.title}`;
-                    const panel = vscode.window.createWebviewPanel(
-                        'uPlotChart',
-                        panelTitle,
-                        vscode.ViewColumn.One,
-                        {
-                            enableScripts: true,
-                            localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))]
-                        }
-                    );
-                    
-                    const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
-                        path.join(context.extensionPath, 'media'))).toString();
+                // If there are more plots than the max, show a quick pick
+                let plotsToOpen = plotInfos;
+                if (plotInfos.length > userSettings.defaultOpenAllPlotsMax) {
+                    const plotItems = plotInfos.map((plot, index) => ({
+                        label: plot.settings.title,
+                        description: `X: ${plot.settings.x}, Y: ${plot.settings.y.join(', ')}`,
+                        index: index
+                    }));
 
-                    panel.webview.onDidReceiveMessage(async message => {
-                        switch (message.command) {
-                            case 'initComplete':
-                                try {
-                                    panel.webview.postMessage({ command: 'createPlot', data: plotInfo });
-                                } catch (error) {
-                                    const errorMessage = error instanceof Error ? error.message : String(error);
-                                    vscode.window.showErrorMessage(`Error loading plot: ${errorMessage}`);
-                                }
-                                break;
-                        }
+                    const selected = await vscode.window.showQuickPick(plotItems, {
+                        canPickMany: true,
+                        placeHolder: `Select one or more plots to open (${plotInfos.length} total)`
                     });
 
-                    const htmlFilePath = path.join(context.extensionPath, 'media', 'chart.html');
-                    panel.webview.html = getWebviewContentFromFile(mediaUri, htmlFilePath);
+                    if (!selected || selected.length === 0) {
+                        return; // User cancelled or selected nothing
+                    }
+
+                    // Filter to only selected plots
+                    plotsToOpen = selected.map(item => plotInfos[item.index]);
                 }
 
-                vscode.window.setStatusBarMessage(`Opened ${plotInfos.length} saved plot(s) for ${path.basename(filePath)}`);
+                // Create a webview panel for each plot
+                for (const plotInfo of plotsToOpen) {
+                    await createPlotPanel(plotInfo, filePath, userSettings);
+                }
+
+                vscode.window.setStatusBarMessage(`Opened ${plotsToOpen.length} saved plot(s) for ${path.basename(filePath)}`);
             } catch (error) {
                 const errorMessage = error instanceof Error ? error.message : String(error);
                 vscode.window.showErrorMessage(`Error opening saved plots: ${errorMessage}`);

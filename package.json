@@ -406,6 +406,21 @@
           "type": "string",
           "default": "",
           "description": "Regex pattern to exclude files from the file explorer. Files matching this pattern will be hidden. Leave empty to exclude no files."
+        },
+        "vsplotter.retainPlotContextWhenHidden": {
+          "type": "boolean",
+          "default": true,
+          "description": "Retain the plot context when the panel is hidden. When false, the webview will be destroyed when hidden to save resources."
+        },
+        "vsplotter.retainGridContextWhenHidden": {
+          "type": "boolean",
+          "default": true,
+          "description": "Retain the grid context when the panel is hidden. When false, the webview will be destroyed when hidden to save resources."
+        },
+        "vsplotter.defaultOpenAllPlotsMax": {
+          "type": "number",
+          "default": 4,
+          "description": "Maximum number of plots to automatically open without prompting. If there are more than this number of saved plots, a selection dialog will be shown."
         }
       }
     }

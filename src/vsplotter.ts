@@ -1298,6 +1298,9 @@ export class UserSettings {
     public readonly fileExplorerExcludePattern: string;
     public readonly gridOptions: GridOptions;
     public readonly gridUserOptions: GridUserOptions;
+    public readonly retainPlotContextWhenHidden: boolean;
+    public readonly retainGridContextWhenHidden: boolean;
+    public readonly defaultOpenAllPlotsMax: number;
 
     /**
      * Constructs a UserSettings instance, retrieving configuration values from the VS Code workspace settings.
@@ -1342,6 +1345,9 @@ export class UserSettings {
             enableColumnQuickFilter: this.getConfigurationValue(vscode, 'gridUserOptions.enableColumnQuickFilter', false),
             enableAutofitOnLoad: this.getConfigurationValue(vscode, 'gridUserOptions.enableAutofitOnLoad', true)
         };
+        this.retainPlotContextWhenHidden = this.getConfigurationValue(vscode, 'retainPlotContextWhenHidden', true);
+        this.retainGridContextWhenHidden = this.getConfigurationValue(vscode, 'retainGridContextWhenHidden', true);
+        this.defaultOpenAllPlotsMax = this.getConfigurationValue(vscode, 'defaultOpenAllPlotsMax', 4);
     }
 
     /**
