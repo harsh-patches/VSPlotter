@@ -194,6 +194,18 @@ export class SettingsRootItem extends PlotTreeItem {
         this.iconPath = new vscode.ThemeIcon('settings');
         this.contextValue = 'settingsRootItem';
     }
+
+    /**
+     * Updates a specific plot item by replacing it with new settings
+     */
+    updatePlotItem(oldPlotItem: PlotTreeItem, newSettings: PlotSettings): void {
+        const plotIndex = this.children.findIndex(child => child === oldPlotItem);
+        if (plotIndex !== -1) {
+            const newPlotItem = new PlotTreeItem(newSettings.title, undefined, newSettings);
+            newPlotItem.contextValue = oldPlotItem.contextValue;
+            this.children[plotIndex] = newPlotItem;
+        }
+    }
 }
 
 /**
@@ -204,7 +216,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
 
     constructor() {
         super("Saved Plots");
-        this.tooltip = "All saved plots organized by file - these can be deleted";
+        this.tooltip = "All saved plots organized by file";
         this.iconPath = new vscode.ThemeIcon('graph');
         this.contextValue = 'savedPlotsRootItem';
     }
@@ -233,7 +245,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
         
         if (!existingPlot) {
             const plotItem = new PlotTreeItem(settings.title, filename, settings);
-            plotItem.contextValue = 'savedPlot'; // Make it deletable
+            plotItem.contextValue = 'plot'; // Make it deletable
             fileNode.addChild(plotItem);
         }
     }
@@ -276,6 +288,32 @@ export class SavedPlotsRootItem extends PlotTreeItem {
         const fileNode = this._fileNodes.get(filename);
         return fileNode ? fileNode.children.length > 0 : false;
     }
+
+    /**
+     * Gets a file node by filename
+     */
+    getFileNode(filename: string): PlotTreeItem | undefined {
+        return this._fileNodes.get(filename);
+    }
+
+    /**
+     * Updates a specific plot item by replacing it with new settings
+     */
+    updatePlotItem(oldPlotItem: PlotTreeItem, newSettings: PlotSettings): void {
+        if (!oldPlotItem.filename) {
+            return;
+        }
+        
+        const fileNode = this.getFileNode(oldPlotItem.filename);
+        if (fileNode) {
+            const plotIndex = fileNode.children.findIndex(child => child === oldPlotItem);
+            if (plotIndex !== -1) {
+                const newPlotItem = new PlotTreeItem(newSettings.title, oldPlotItem.filename, newSettings);
+                newPlotItem.contextValue = oldPlotItem.contextValue;
+                fileNode.children[plotIndex] = newPlotItem;
+            }
+        }
+    }
 }
 
 /**
@@ -283,6 +321,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
  */
 export class FileExplorerRootItem extends PlotTreeItem {
     public readonly workspaceFolders: Map<string, PlotTreeItem> = new Map();
+    private _fileItemMap: Map<string, PlotTreeItem> = new Map();
     private _statusBarItem: vscode.StatusBarItem | undefined;
     private _onTreeUpdate: (() => void) | undefined;
     private _cancellationToken: vscode.CancellationTokenSource | undefined;
@@ -549,6 +588,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
                                         fileItem.iconPath = new vscode.ThemeIcon('file-text');
                                         fileItem.contextValue = 'file';
                                         parentItem.addChild(fileItem);
+                                        this._fileItemMap.set(fullPath, fileItem);
                                         filesFound++;
                                     }
                                 }
@@ -608,36 +648,53 @@ export class FileExplorerRootItem extends PlotTreeItem {
      * Finds a file item in the tree by its full path
      */
     findFileItem(filePath: string): PlotTreeItem | undefined {
-        const searchInChildren = (item: PlotTreeItem): PlotTreeItem | undefined => {
-            if (item.filename === filePath) {
-                return item;
-            }
-            for (const child of item.children) {
-                const found = searchInChildren(child);
-                if (found) {
-                    return found;
-                }
-            }
-            return undefined;
-        };
-
-        return searchInChildren(this);
+        return this._fileItemMap.get(filePath);
     }
 
     /**
      * Adds a saved plot under its associated file
      */
     addSavedPlot(filePath: string, settings: PlotSettings): void {
-        const fileItem = this.findFileItem(filePath);
+        let fileItem = this.findFileItem(filePath);
+        
+        // Create file item if it doesn't exist
+        if (!fileItem) {
+            const basename = path.basename(filePath);
+            fileItem = new PlotTreeItem(basename, filePath);
+            fileItem.tooltip = `Saved plots for ${filePath}`;
+            fileItem.iconPath = new vscode.ThemeIcon('file');
+            fileItem.contextValue = 'file';
+            fileItem.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
+            this.addChild(fileItem);
+            this._fileItemMap.set(filePath, fileItem);
+        }
+        
+        // Check if plot already exists
+        const existingPlot = fileItem.children.find(child => 
+            child.settings?.json === settings.json
+        );
+        
+        if (!existingPlot) {
+            const plotItem = new PlotTreeItem(settings.title, filePath, settings);
+            fileItem.addChild(plotItem);
+        }
+    }
+
+    /**
+     * Updates a specific plot item by replacing it with new settings
+     */
+    updatePlotItem(oldPlotItem: PlotTreeItem, newSettings: PlotSettings): void {
+        if (!oldPlotItem.filename) {
+            return;
+        }
+        
+        const fileItem = this.findFileItem(oldPlotItem.filename);
         if (fileItem) {
-            // Check if plot already exists
-            const existingPlot = fileItem.children.find(child => 
-                child.settings?.json === settings.json
-            );
-            
-            if (!existingPlot) {
-                const plotItem = new PlotTreeItem(settings.title, filePath, settings);
-                fileItem.addChild(plotItem);
+            const plotIndex = fileItem.children.findIndex(child => child === oldPlotItem);
+            if (plotIndex !== -1) {
+                const newPlotItem = new PlotTreeItem(newSettings.title, oldPlotItem.filename, newSettings);
+                newPlotItem.contextValue = oldPlotItem.contextValue;
+                fileItem.children[plotIndex] = newPlotItem;
             }
         }
     }
@@ -651,6 +708,12 @@ export class FileExplorerRootItem extends PlotTreeItem {
             fileItem.children = fileItem.children.filter(child => 
                 child.settings?.json !== settings.json
             );
+            
+            // If no more plots for this file, remove the file item
+            if (fileItem.children.length === 0) {
+                this.children = this.children.filter(child => child !== fileItem);
+                this._fileItemMap.delete(filePath);
+            }
         }
     }
 
@@ -779,7 +842,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     private _onDidChangeTreeData: vscode.EventEmitter<PlotTreeItem | undefined | null | void> = new vscode.EventEmitter<PlotTreeItem | undefined | null | void>();
     readonly onDidChangeTreeData: vscode.Event<PlotTreeItem | undefined | null | void> = this._onDidChangeTreeData.event;
 
-    public readonly settingsRoot: PlotTreeItem;
+    public readonly settingsRoot: SettingsRootItem;
     public readonly savedPlotsRoot: SavedPlotsRootItem;
     public readonly fileExplorerRoot: FileExplorerRootItem;
     private _autoPlotConfigs: AutoPlotConfig[] = [];
@@ -1091,6 +1154,13 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
 
     /**
+     * Triggers a tree data update
+     */
+    refresh(): void {
+        this._onDidChangeTreeData.fire();
+    }
+
+    /**
      * Disposes of resources
      */
     dispose(): void {
@@ -1228,6 +1298,9 @@ export class UserSettings {
     public readonly fileExplorerExcludePattern: string;
     public readonly gridOptions: GridOptions;
     public readonly gridUserOptions: GridUserOptions;
+    public readonly retainPlotContextWhenHidden: boolean;
+    public readonly retainGridContextWhenHidden: boolean;
+    public readonly defaultOpenAllPlotsMax: number;
 
     /**
      * Constructs a UserSettings instance, retrieving configuration values from the VS Code workspace settings.
@@ -1272,6 +1345,9 @@ export class UserSettings {
             enableColumnQuickFilter: this.getConfigurationValue(vscode, 'gridUserOptions.enableColumnQuickFilter', false),
             enableAutofitOnLoad: this.getConfigurationValue(vscode, 'gridUserOptions.enableAutofitOnLoad', true)
         };
+        this.retainPlotContextWhenHidden = this.getConfigurationValue(vscode, 'retainPlotContextWhenHidden', true);
+        this.retainGridContextWhenHidden = this.getConfigurationValue(vscode, 'retainGridContextWhenHidden', true);
+        this.defaultOpenAllPlotsMax = this.getConfigurationValue(vscode, 'defaultOpenAllPlotsMax', 4);
     }
 
     /**
@@ -1353,8 +1429,8 @@ export function toPlotOptions(
     return {
         title: settings.title,
         id: opts?.id || 'chart',
-        width: userSettings.plotWidth,
-        height: userSettings.plotHeight,
+        width: opts?.width || userSettings.plotWidth,
+        height: opts?.height || userSettings.plotHeight,
         scales: opts?.scales || scales,
         series: opts?.series || series,
         axes: axes,
@@ -2150,4 +2226,68 @@ export function getActiveFile(vscode: any = require('vscode')): vscode.Uri | und
     }
 
     return fileUri;
+}
+
+/**
+ * Creates multiple PlotInfo objects for all saved plots of a given file.
+ * The file is parsed once and the data is reused for all plot settings.
+ * 
+ * @param filename - The path to the file to be plotted
+ * @param generateEnumLabels - Flag to control whether enum labels are generated for non-numeric data. Default is true.
+ * @param vscode - Global VSCode import, optional parameter for unit test support
+ * @returns A Promise that resolves to an array of PlotInfo objects for all saved plots of the file
+ * 
+ * @throws Will throw an error if the file cannot be read or parsed, or if no saved plots exist for the file.
+ * 
+ * @example
+ * const plotInfos = await createAllSavedPlotsForFile('data.csv');
+ * // Creates multiple plots using the same parsed file data
+ */
+export async function createAllSavedPlotsForFile(
+    filename: string,
+    generateEnumLabels: boolean = true,
+    vscode: any = require('vscode')
+): Promise<PlotInfo[]> {
+    // Get all saved plots for this file
+    const savedPlots = plotTreeDataProvider.savedPlotsRoot.getSavedPlotsForFile(filename);
+    
+    if (savedPlots.length === 0) {
+        throw new Error(`No saved plots found for file: ${path.basename(filename)}`);
+    }
+
+    // Parse the file once
+    const fileData: PlotFileData = await parseFile(filename, {
+        onProgress: (progress: ParseProgress) => {
+            vscode.window.setStatusBarMessage(
+                `Parsing ${path.basename(filename)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,
+                1000
+            );
+        }
+    });
+
+    // Create PlotInfo objects for each saved plot using the same parsed data
+    const plotInfos: PlotInfo[] = [];
+    
+    for (const plotItem of savedPlots) {
+        if (plotItem.settings) {
+            try {
+                const plotInfo = await createPlotInfo(
+                    filename, 
+                    plotItem.settings, 
+                    generateEnumLabels, 
+                    fileData // Reuse the parsed data
+                );
+                plotInfos.push(plotInfo);
+            } catch (error) {
+                console.warn(`Failed to create plot for settings ${plotItem.settings.title}: ${error}`);
+                // Continue with other plots even if one fails
+            }
+        }
+    }
+
+    if (plotInfos.length === 0) {
+        throw new Error(`Failed to create any plots for file: ${path.basename(filename)}`);
+    }
+
+    return plotInfos;
 }

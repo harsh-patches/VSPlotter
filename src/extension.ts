@@ -3,7 +3,7 @@ import * as path from 'path';
 import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot,
          PlotTreeItem, plotTreeDataProvider, showFileQuickPick,
          PlotFileData, UserSettings, parseFile, parseCSVHeadersOnly, ParseProgress,
-         AutoPlotConfig} from './vsplotter';
+         AutoPlotConfig, createAllSavedPlotsForFile, getWorkspaceFilenames} from './vsplotter';
 import * as fs from 'fs';
 
 export async function activate(context: vscode.ExtensionContext) {
@@ -15,15 +15,14 @@ export async function activate(context: vscode.ExtensionContext) {
                 vscode.ViewColumn.One,
                 {
                     enableScripts: true,
-                    localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))]
+                    localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))],
+                    retainContextWhenHidden: new UserSettings().retainPlotContextWhenHidden
                 }
             );
 
+            panel.iconPath = vscode.Uri.file(path.join(context.extensionPath, 'vsplotter-icon.png'));
             const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
                 path.join(context.extensionPath, 'media'))).toString();
-
-            const sampleDataUri = panel.webview.asWebviewUri(vscode.Uri.file(
-                path.join(mediaUri, 'sampledata.csv'))).toString();
 
             // Handle messages sent from the webview
             panel.webview.onDidReceiveMessage(async message => {
@@ -61,6 +60,20 @@ export async function activate(context: vscode.ExtensionContext) {
         }
         return filePath;   
     }
+
+    function generateFilePattern(filename: string): string {
+        const ext = path.extname(filename).toLowerCase();
+        
+        // Create a pattern that matches files with the same extension
+        // and similar naming patterns
+        const basename = path.basename(filename, ext);
+        
+        // Escape special regex characters in the basename
+        const escapedBasename = basename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        
+        // Create a pattern that matches files with similar names and the same extension
+        return `.*${escapedBasename}.*\\${ext}$`;
+    }
     
     // Create a chart with different possible arguments
     async function createChart(arg: vscode.Uri | string | PlotTreeItem | undefined = undefined, 
@@ -92,16 +105,21 @@ export async function activate(context: vscode.ExtensionContext) {
                 }
                 const filename = path.basename(filePath);
                 if (plotInfo) {
+                    // Create panel with title and tooltip
+                    const panelTitle = `${filename}: ${plotInfo.settings.title}`;
                     const panel = vscode.window.createWebviewPanel(
                             'uPlotChart',
-                            `${filename}: ${plotInfo.settings.title}`,
+                            panelTitle,
                             vscode.ViewColumn.One,
                             {
                                 enableScripts: true,
-                                localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))]
+                                localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))],
+                                retainContextWhenHidden: userSettings.retainPlotContextWhenHidden
                             }
                         );
-
+                    
+                    panel.iconPath = vscode.Uri.file(path.join(context.extensionPath, 'vsplotter-icon.png'));
+                    
                         const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
                             path.join(context.extensionPath, 'media'))).toString();
 
@@ -128,9 +146,41 @@ export async function activate(context: vscode.ExtensionContext) {
         };
 
     async function createNewChart(settings: PlotSettings | undefined) {
-        const uri: vscode.Uri | undefined = await showFileQuickPick();
-        if (uri) {
+        // Get all available files
+        const filenames = await getWorkspaceFilenames(vscode);
+        
+        if (filenames.length === 0) {
+            vscode.window.showWarningMessage('No supported files found in workspace.');
+            return;
+        }
+
+        // Create file items for multi-select
+        const fileItems = filenames.map(filename => ({
+            label: path.basename(filename),
+            description: filename,
+            filename: filename
+        }));
+
+        // Show multi-select dialog
+        const selectedItems = await vscode.window.showQuickPick(fileItems, {
+            placeHolder: 'Select one or more files to create plots from',
+            canPickMany: true,
+            matchOnDescription: true
+        });
+
+        if (!selectedItems || selectedItems.length === 0) {
+            return;
+        }
+
+        // Process each selected file
+        let successCount = 0;
+        let errorCount = 0;
+        const errors: string[] = [];
+
+        for (const item of selectedItems) {
             try {
+                const uri = vscode.Uri.file(item.filename);
+                
                 // First, parse only the headers to validate settings
                 const headers = await parseCSVHeadersOnly(uri.fsPath);
                 const headerData: PlotFileData = { headers, rowData: [] };
@@ -148,9 +198,12 @@ export async function activate(context: vscode.ExtensionContext) {
                             }
                         });
                         createChart(uri, settings, fileData);
+                        successCount++;
                     } else {
                         const basename = path.basename(uri.fsPath);
-                        vscode.window.showErrorMessage(`The selected settings do not apply to ${basename}.\nRequired columns: ${settings.x}, ${settings.y.join(', ')}`);
+                        const errorMsg = `Settings do not apply to ${basename}. Required columns: ${settings.x}, ${settings.y.join(', ')}`;
+                        errors.push(errorMsg);
+                        errorCount++;
                     }
                 } else {
                     // No settings provided, parse full file and prompt for settings
@@ -163,10 +216,28 @@ export async function activate(context: vscode.ExtensionContext) {
                         }
                     });
                     createChart(uri, undefined, fileData);
+                    successCount++;
                 }
             } catch (error) {
-                vscode.window.showErrorMessage(`Error parsing file: ${error}`);
+                const errorMsg = `Error parsing ${path.basename(item.filename)}: ${error}`;
+                errors.push(errorMsg);
+                errorCount++;
             }
+        }
+
+        // Show summary message
+        if (successCount > 0 && errorCount === 0) {
+            vscode.window.setStatusBarMessage(`Successfully created plots for ${successCount} file(s).`, 3000);
+        } else if (successCount > 0 && errorCount > 0) {
+            vscode.window.showWarningMessage(`Created plots for ${successCount} file(s), but ${errorCount} file(s) had errors.`);
+        } else {
+            vscode.window.showErrorMessage(`Failed to create plots for all ${selectedItems.length} selected file(s).`);
+        }
+
+        // Show detailed errors if any
+        if (errors.length > 0) {
+            const errorDetails = errors.join('\n');
+            vscode.window.showErrorMessage(`Errors encountered:\n${errorDetails}`);
         }
     }
 
@@ -184,17 +255,18 @@ export async function activate(context: vscode.ExtensionContext) {
 
         if (fileData) { 
             // Create a webview panel with the file data
+            const userSettings = new UserSettings();
+            const panelTitle = (filePath.length > 1) ? path.basename(filePath) : "New Grid Table";
             const panel = vscode.window.createWebviewPanel(
                 'AGGrid',
-                (filePath.length > 1) ? path.basename(filePath) : "New Grid Table",
+                panelTitle,
                 vscode.ViewColumn.One,
                 {
                     enableScripts: true,
-                    localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))]
+                    localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))],
+                    retainContextWhenHidden: userSettings.retainGridContextWhenHidden
                 }
             );
-
-            const userSettings = new UserSettings();
             const gridInfo : GridInfo = {
                 data : fileData,
                 gridOptions : userSettings.gridOptions,
@@ -298,10 +370,26 @@ export async function activate(context: vscode.ExtensionContext) {
                     return;
                 }
 
-                // Merge all configurations into a single object
+                // Merge all configurations into a single object and deduplicate settings
                 const mergedConfig: AutoPlotConfig = {};
                 for (const config of currentConfigs) {
-                    Object.assign(mergedConfig, config);
+                    for (const [pattern, settingsArray] of Object.entries(config)) {
+                        if (!mergedConfig[pattern]) {
+                            mergedConfig[pattern] = [];
+                        }
+                        
+                        // Add settings that don't already exist (deduplicate by JSON string)
+                        for (const settings of settingsArray as any[]) {
+                            const settingsJson = JSON.stringify(settings);
+                            const alreadyExists = mergedConfig[pattern].some(existing => 
+                                JSON.stringify(existing) === settingsJson
+                            );
+                            
+                            if (!alreadyExists) {
+                                mergedConfig[pattern].push(settings);
+                            }
+                        }
+                    }
                 }
 
                 // Show save dialog
@@ -388,6 +476,496 @@ export async function activate(context: vscode.ExtensionContext) {
             }
         })
     );
+
+    // Helper function to create a plot panel
+    async function createPlotPanel(plotInfo: PlotInfo, filePath: string, userSettings: UserSettings) {
+        const panelTitle = `${path.basename(filePath)}: ${plotInfo.settings.title}`;
+        const panel = vscode.window.createWebviewPanel(
+            'uPlotChart',
+            panelTitle,
+            vscode.ViewColumn.One,
+            {
+                enableScripts: true,
+                localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))],
+                retainContextWhenHidden: userSettings.retainPlotContextWhenHidden
+            }
+        );
+        
+        const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
+            path.join(context.extensionPath, 'media'))).toString();
+
+        panel.webview.onDidReceiveMessage(async message => {
+            switch (message.command) {
+                case 'initComplete':
+                    try {
+                        panel.webview.postMessage({ command: 'createPlot', data: plotInfo });
+                    } catch (error) {
+                        const errorMessage = error instanceof Error ? error.message : String(error);
+                        vscode.window.showErrorMessage(`Error loading plot: ${errorMessage}`);
+                    }
+                    break;
+            }
+        });
+
+        const htmlFilePath = path.join(context.extensionPath, 'media', 'chart.html');
+        panel.webview.html = getWebviewContentFromFile(mediaUri, htmlFilePath);
+    }
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.openAllSavedPlots', async (arg: vscode.Uri | string | PlotTreeItem | undefined = undefined) => {
+            try {
+                let filePath = getFilePath(arg);
+                
+                // If no file path provided, show file picker
+                if (filePath.length < 1) {
+                    const uri = await showFileQuickPick();
+                    if (uri) {
+                        filePath = uri.fsPath;
+                    } else {
+                        return;
+                    }
+                }
+
+                // Check if there are saved plots for this file
+                if (!plotTreeDataProvider.savedPlotsRoot.hasSavedPlotsForFile(filePath)) {
+                    vscode.window.showWarningMessage(`No saved plots found for file: ${path.basename(filePath)}`);
+                    return;
+                }
+
+                // Get all saved plots for this file
+                const userSettings = new UserSettings();
+                const plotInfos = await createAllSavedPlotsForFile(filePath, userSettings.enumerateStrings, vscode);
+                
+                if (plotInfos.length === 0) {
+                    vscode.window.showWarningMessage(`No valid plots could be created for file: ${path.basename(filePath)}`);
+                    return;
+                }
+
+                // If there are more plots than the max, show a quick pick
+                let plotsToOpen = plotInfos;
+                if (plotInfos.length > userSettings.defaultOpenAllPlotsMax) {
+                    const plotItems = plotInfos.map((plot, index) => ({
+                        label: plot.settings.title,
+                        description: `X: ${plot.settings.x}, Y: ${plot.settings.y.join(', ')}`,
+                        index: index
+                    }));
+
+                    const selected = await vscode.window.showQuickPick(plotItems, {
+                        canPickMany: true,
+                        placeHolder: `Select one or more plots to open (${plotInfos.length} total)`
+                    });
+
+                    if (!selected || selected.length === 0) {
+                        return; // User cancelled or selected nothing
+                    }
+
+                    // Filter to only selected plots
+                    plotsToOpen = selected.map(item => plotInfos[item.index]);
+                }
+
+                // Create a webview panel for each plot
+                for (const plotInfo of plotsToOpen) {
+                    await createPlotPanel(plotInfo, filePath, userSettings);
+                }
+
+                vscode.window.setStatusBarMessage(`Opened ${plotsToOpen.length} saved plot(s) for ${path.basename(filePath)}`);
+            } catch (error) {
+                const errorMessage = error instanceof Error ? error.message : String(error);
+                vscode.window.showErrorMessage(`Error opening saved plots: ${errorMessage}`);
+            }
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.copyFilePath', async (item: PlotTreeItem) => {
+            // This command should only be called from tree view context menu with a file node
+            if (!item || !item.filename) {
+                vscode.window.showWarningMessage('No file selected to copy path from.');
+                return;
+            }
+
+            const targetFilePath = item.filename;
+            
+            try {
+                await vscode.env.clipboard.writeText(targetFilePath);
+                vscode.window.setStatusBarMessage(`File path copied to clipboard: ${path.basename(targetFilePath)}`, 3000);
+            } catch (error) {
+                vscode.window.setStatusBarMessage(`Failed to copy file path to clipboard: ${error}`, 3000);
+            }
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.copyJSONSettings', async (item: PlotTreeItem) => {
+            if (!item) {
+                vscode.window.showWarningMessage('No item selected to copy settings from.');
+                return;
+            }
+
+            let jsonSettings: string;
+            
+            if (item.settings) {
+                // This is a plot node - copy just this plot's settings
+                jsonSettings = JSON.stringify(item.settings.toJSON(), null, 2);
+            } else if (item.filename) {
+                // This is a file node - copy all saved plots for this file
+                const savedPlots = plotTreeDataProvider.savedPlotsRoot.getSavedPlotsForFile(item.filename);
+                
+                if (savedPlots.length === 0) {
+                    vscode.window.showWarningMessage(`No saved plots found for file: ${path.basename(item.filename)}`);
+                    return;
+                }
+
+                // Create the vsplotter.json format
+                const filePattern = generateFilePattern(item.filename);
+                const settingsArray = savedPlots
+                    .filter(plot => plot.settings)
+                    .map(plot => plot.settings!.toJSON());
+                
+                const config = {
+                    [filePattern]: settingsArray
+                };
+                
+                jsonSettings = JSON.stringify(config, null, 2);
+            } else {
+                vscode.window.showWarningMessage('Selected item has no settings to copy.');
+                return;
+            }
+            
+            try {
+                await vscode.env.clipboard.writeText(jsonSettings);
+                const itemType = item.settings ? 'plot settings' : 'file settings';
+                vscode.window.setStatusBarMessage(`JSON ${itemType} copied to clipboard`, 3000);
+            } catch (error) {
+                vscode.window.setStatusBarMessage(`Failed to copy JSON settings: ${error}`, 3000);
+            }
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.editPlotSettings', async (item: PlotTreeItem) => {
+            if (!item || !item.settings) {
+                vscode.window.showWarningMessage('No plot settings to edit.');
+                return;
+            }
+
+            const settings = item.settings;
+            let currentSettings = { ...settings.toJSON() };
+            let hasChanges = false;
+
+            try {
+                // Main editing loop - continue until user saves or cancels
+                while (true) {
+                    // Create the main menu with current values
+                    const editOptions: Array<{label: string, value: string, description: string, detail: string}> = [
+                        { 
+                            label: '$(settings-editor-label-icon) X-Axis Column', 
+                            value: 'x', 
+                            description: `Current: ${currentSettings.x}`,
+                            detail: 'Change the column used for the X-axis'
+                        },
+                        { 
+                            label: '$(symbol-array) Y-Axis Column(s)', 
+                            value: 'y', 
+                            description: `Current: ${currentSettings.y.join(', ')}`,
+                            detail: 'Change the columns used for the Y-axis'
+                        },
+                        { 
+                            label: '$(tag) Plot Title', 
+                            value: 'title', 
+                            description: `Current: ${currentSettings.opts?.title || '<Auto-generated>'}`,
+                            detail: 'Change the plot title'
+                        },
+                        { 
+                            label: '$(symbol-object) Plot Options', 
+                            value: 'opts', 
+                            description: 'Advanced plot configuration',
+                            detail: 'Edit advanced uPlot options'
+                        },
+                        { 
+                            label: hasChanges ? '$(check) Save Changes' : '$(save) Save Changes', 
+                            value: 'save', 
+                            description: hasChanges ? 'Save all changes made' : 'No changes to save',
+                            detail: hasChanges ? 'Apply all changes and exit' : 'Exit without changes'
+                        },
+                        { 
+                            label: '$(close) Cancel', 
+                            value: 'cancel', 
+                            description: 'Discard all changes and exit',
+                            detail: 'Exit without saving any changes'
+                        }
+                    ];
+
+                    const selectedOption: {value: string} | undefined = await vscode.window.showQuickPick(editOptions, {
+                        placeHolder: '$(edit) What would you like to edit? (Changes are shown in real-time)',
+                        matchOnDescription: true
+                    });
+
+                    if (!selectedOption) {
+                        return; // User cancelled
+                    }
+
+                    // Handle the selected option
+                    if (selectedOption.value === 'save') {
+                        // Save changes and exit
+                        const updatedSettings = new PlotSettings(
+                            currentSettings.x,
+                            currentSettings.y,
+                            currentSettings.opts
+                        );
+
+                        // Update the tree item by finding and replacing it in each root where it exists
+                        if (item.filename) {
+                            // Find and update in savedPlotsRoot
+                            const savedPlotsFileNode = plotTreeDataProvider.savedPlotsRoot.getFileNode(item.filename);
+                            if (savedPlotsFileNode) {
+                                const savedPlotsPlotItem = savedPlotsFileNode.children.find(child => 
+                                    child.settings?.json === item.settings?.json
+                                );
+                                if (savedPlotsPlotItem) {
+                                    plotTreeDataProvider.savedPlotsRoot.updatePlotItem(savedPlotsPlotItem, updatedSettings);
+                                }
+                            }
+                            
+                            // Find and update in fileExplorerRoot
+                            const fileExplorerFileNode = plotTreeDataProvider.fileExplorerRoot.findFileItem(item.filename);
+                            if (fileExplorerFileNode) {
+                                const fileExplorerPlotItem = fileExplorerFileNode.children.find(child => 
+                                    child.settings?.json === item.settings?.json
+                                );
+                                if (fileExplorerPlotItem) {
+                                    plotTreeDataProvider.fileExplorerRoot.updatePlotItem(fileExplorerPlotItem, updatedSettings);
+                                }
+                            }
+                            
+                            // Find and update in settingsRoot (only if it's a global settings item)
+                            const settingsPlotItem = plotTreeDataProvider.settingsRoot.children.find(child => 
+                                child.settings?.json === item.settings?.json
+                            );
+                            if (settingsPlotItem) {
+                                plotTreeDataProvider.settingsRoot.updatePlotItem(settingsPlotItem, updatedSettings);
+                            }
+                            
+                            // Refresh the tree
+                            plotTreeDataProvider.refresh();
+                        } else {
+                            // This is a global settings item (no filename), only update in settingsRoot
+                            const settingsPlotItem = plotTreeDataProvider.settingsRoot.children.find(child => 
+                                child.settings?.json === item.settings?.json
+                            );
+                            if (settingsPlotItem) {
+                                plotTreeDataProvider.settingsRoot.updatePlotItem(settingsPlotItem, updatedSettings);
+                                plotTreeDataProvider.refresh();
+                            }
+                        }
+
+                        vscode.window.setStatusBarMessage('Plot settings updated successfully', 3000);
+                        return; // Exit the loop
+                    }
+
+                    if (selectedOption.value === 'cancel') {
+                        // Cancel without saving
+                        return; // Exit the loop
+                    }
+
+                    // Edit the selected property
+                    let newValue: any = null;
+                    
+                    switch (selectedOption.value) {
+                        case 'x':
+                            // Get available columns from the file
+                            if (item.filename) {
+                                try {
+                                    const headers = await parseCSVHeadersOnly(item.filename);
+                                const xColumn = await vscode.window.showQuickPick(headers, {
+                                    placeHolder: '$(settings-editor-label-icon) Select new X-axis column',
+                                    matchOnDescription: true
+                                });
+                                    if (xColumn) {
+                                        newValue = xColumn;
+                                    }
+                                } catch (error) {
+                                    vscode.window.showErrorMessage(`Error reading file headers: ${error}`);
+                                    continue; // Continue the loop
+                                }
+                            } else {
+                                const xColumn = await vscode.window.showInputBox({
+                                    prompt: '$(settings-edit) Enter new X-axis column name',
+                                    value: currentSettings.x,
+                                    validateInput: (value) => value.trim() ? null : 'Column name cannot be empty'
+                                });
+                                if (xColumn) {
+                                    newValue = xColumn;
+                                }
+                            }
+                            break;
+
+                        case 'y':
+                            // Get available columns from the file
+                            if (item.filename) {
+                                try {
+                                    const headers = await parseCSVHeadersOnly(item.filename);
+                                const yColumns = await vscode.window.showQuickPick(headers, {
+                                    placeHolder: '$(symbol-array) Select Y-axis column(s)',
+                                    canPickMany: true,
+                                    matchOnDescription: true
+                                });
+                                    if (yColumns && yColumns.length > 0) {
+                                        newValue = yColumns;
+                                    }
+                                } catch (error) {
+                                    vscode.window.showErrorMessage(`Error reading file headers: ${error}`);
+                                    continue; // Continue the loop
+                                }
+                            } else {
+                                const yColumnsInput = await vscode.window.showInputBox({
+                                    prompt: '$(settings-edit) Enter Y-axis column name(s) (comma-separated)',
+                                    value: currentSettings.y.join(', '),
+                                    validateInput: (value) => value.trim() ? null : 'At least one column name is required'
+                                });
+                                if (yColumnsInput) {
+                                    newValue = yColumnsInput.split(',').map(col => col.trim()).filter(col => col);
+                                }
+                            }
+                            break;
+
+                        case 'title':
+                            const newTitle = await vscode.window.showInputBox({
+                                prompt: '$(settings-edit) Enter new plot title',
+                                value: currentSettings.opts?.title || '',
+                            });
+                            if (newTitle) {
+                                newValue = newTitle;
+                            } else if (newTitle === '') {
+                                newValue = undefined; // Use auto-generated title
+                            }
+
+                            break;
+
+                        case 'opts':
+                            // For advanced options, show a JSON editor
+                            const currentOpts = JSON.stringify(currentSettings.opts || {}, null, 2);
+                        const newOptsJson = await vscode.window.showInputBox({
+                            prompt: '$(symbol-object) Edit plot options (JSON format)',
+                            value: currentOpts,
+                            validateInput: (value) => {
+                                try {
+                                    JSON.parse(value);
+                                    return null;
+                                } catch {
+                                    return 'Invalid JSON format';
+                                }
+                            }
+                        });
+                            if (newOptsJson) {
+                                try {
+                                    newValue = JSON.parse(newOptsJson);
+                                } catch (error) {
+                                    vscode.window.showErrorMessage(`Invalid JSON: ${error}`);
+                                    continue; // Continue the loop
+                                }
+                            }
+                            break;
+                    }
+
+                    // Update the current settings if a new value was provided
+                    if (newValue !== null || selectedOption.value === 'title') {
+                        switch (selectedOption.value) {
+                            case 'x':
+                                currentSettings.x = newValue;
+                                hasChanges = true;
+                                break;
+                            case 'y':
+                                currentSettings.y = newValue;
+                                hasChanges = true;
+                                break;
+                            case 'title':
+                                currentSettings.opts = { ...currentSettings.opts, title: newValue } as uPlot.Options;
+                                hasChanges = true;
+                                break;
+                            case 'opts':
+                                currentSettings.opts = newValue;
+                                hasChanges = true;
+                                break;
+                        }
+                    }
+                }
+
+            } catch (error) {
+                vscode.window.showErrorMessage(`Error editing plot settings: ${error}`);
+            }
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.duplicatePlotSettings', async (item: PlotTreeItem) => {
+            if (!item || !item.settings) {
+                vscode.window.showWarningMessage('No plot settings to duplicate.');
+                return;
+            }
+
+            try {
+                const settings = item.settings;
+                const originalTitle = settings.opts?.title || settings.title;
+                
+                // Helper function to generate a unique title
+                const generateUniqueTitle = (baseTitle: string, existingTitles: string[]): string => {
+                    let counter = 1;
+                    let newTitle = `${baseTitle} (${counter})`;
+                    
+                    // Check if the title already exists
+                    while (existingTitles.includes(newTitle)) {
+                        counter++;
+                        newTitle = `${baseTitle} (${counter})`;
+                    }
+                    
+                    return newTitle;
+                };
+
+                // Get existing titles from the parent's children
+                const existingTitles: string[] = [];
+                
+                if (item.filename) {
+                    // For plots with a filename, check titles in savedPlotsRoot
+                    const savedPlotsFileNode = plotTreeDataProvider.savedPlotsRoot.getFileNode(item.filename);
+                    if (savedPlotsFileNode) {
+                        existingTitles.push(...savedPlotsFileNode.children
+                            .filter(child => child.settings)
+                            .map(child => child.settings!.opts?.title || child.settings!.title));
+                    }
+                } else {
+                    // For global settings, check titles in settingsRoot
+                    existingTitles.push(...plotTreeDataProvider.settingsRoot.children
+                        .filter(child => child.settings)
+                        .map(child => child.settings!.opts?.title || child.settings!.title));
+                }
+
+                // Generate unique title
+                const newTitle = generateUniqueTitle(originalTitle, existingTitles);
+
+                // Create new settings with the duplicated values but new title
+                const newOpts = settings.opts ? { ...settings.opts, title: newTitle } : { title: newTitle } as uPlot.Options;
+                const duplicatedSettings = new PlotSettings(
+                    settings.x,
+                    settings.y,
+                    newOpts
+                );
+
+                // Add the duplicated plot to the tree
+                if (item.filename) {
+                    plotTreeDataProvider.addItem(item.filename, duplicatedSettings);
+                } else {
+                    // For global settings (no filename)
+                    plotTreeDataProvider.addItem('', duplicatedSettings);
+                }
+
+                vscode.window.setStatusBarMessage(`Plot Settings duplicated: ${newTitle}`, 3000);
+
+            } catch (error) {
+                vscode.window.showErrorMessage(`Error duplicating plot settings: ${error}`);
+            }
+        })
+    );
 }
 
 export function getWebviewContentFromFile(mediaUri: string, htmlFilePath: string) {
@@ -399,5 +977,3 @@ export function getWebviewContentFromFile(mediaUri: string, htmlFilePath: string
 
     return html;
 }
-
-export function deactivate() {}

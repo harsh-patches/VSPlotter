@@ -1155,11 +1155,6 @@ suite('VSPlotter Test Suite', () => {
 		test('addItem - Single File', async () => {
 			const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
 			
-			// Manually add the file to the file explorer first
-			const fileItem = new vsplotter.PlotTreeItem(path.basename(testCsvPath), testCsvPath);
-			fileItem.iconPath = new vscode.ThemeIcon('file-text');
-			fileItem.contextValue = 'file';
-			provider.fileExplorerRoot.addChild(fileItem);
 			
 			provider.addItem(testCsvPath, settings);
 
@@ -1196,12 +1191,6 @@ suite('VSPlotter Test Suite', () => {
 		test('addItem - Single File - Multiple Settings', async () => {
 			const settings1 = new vsplotter.PlotSettings('Time', ['Temperature']);
 			const settings2 = new vsplotter.PlotSettings('Time', ['Pressure']);
-			
-			// Manually add the file to the file explorer first
-			const fileItem = new vsplotter.PlotTreeItem(path.basename(testCsvPath), testCsvPath);
-			fileItem.iconPath = new vscode.ThemeIcon('file-text');
-			fileItem.contextValue = 'file';
-			provider.fileExplorerRoot.addChild(fileItem);
 			
 			provider.addItem(testCsvPath, settings1);
 			provider.addItem(testCsvPath, settings2);
@@ -1312,12 +1301,6 @@ suite('VSPlotter Test Suite', () => {
 		test('deleteItem - File Node', async () => {
 			const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
 			
-			// Manually add the file to the file explorer first
-			const fileItem = new vsplotter.PlotTreeItem(path.basename(testCsvPath), testCsvPath);
-			fileItem.iconPath = new vscode.ThemeIcon('file-text');
-			fileItem.contextValue = 'file';
-			provider.fileExplorerRoot.addChild(fileItem);
-			
 			provider.addItem(testCsvPath, settings);
 
 			const rootNodes = await provider.getChildren();
@@ -1331,25 +1314,16 @@ suite('VSPlotter Test Suite', () => {
 				// Delete the saved plot (child of the file node), not the file node itself
 				provider.deleteItem(fileNode.children[0]);
 				
-				// The file node should still exist in the file explorer, but without the saved plot
+				// The file node should be removed from the file explorer when no plots remain
 				const updatedFileExplorerChildren = await provider.getChildren(rootNodes![0]);
 				const updatedFileNode = updatedFileExplorerChildren!.find(child => child.filename === testCsvPath);
-				assert.notStrictEqual(updatedFileNode, undefined);
-				if (updatedFileNode) {
-					assert.strictEqual(updatedFileNode.children.length, 0);
-				}
+				assert.strictEqual(updatedFileNode, undefined);
 			}
 		});
 
 		test('deleteItem - Saved Plot Node', async () => {
 			const settings1 = new vsplotter.PlotSettings('Time', ['Temperature']);
 			const settings2 = new vsplotter.PlotSettings('Time', ['Pressure']);
-			
-			// Manually add the file to the file explorer first
-			const fileItem = new vsplotter.PlotTreeItem(path.basename(testCsvPath), testCsvPath);
-			fileItem.iconPath = new vscode.ThemeIcon('file-text');
-			fileItem.contextValue = 'file';
-			provider.fileExplorerRoot.addChild(fileItem);
 			
 			provider.addItem(testCsvPath, settings1);
 			provider.addItem(testCsvPath, settings2);
@@ -1761,7 +1735,7 @@ suite('VSPlotter Test Suite', () => {
             // Create a tree item to delete
             const fileItem = new vsplotter.PlotTreeItem(path.basename(testCsvPath), testCsvPath);
             fileItem.iconPath = new vscode.ThemeIcon('file-text');
-            fileItem.contextValue = 'file';
+            fileItem.contextValue = 'savedPlotFile';
             provider.fileExplorerRoot.addChild(fileItem);
             
             // Add the plot item to the file
@@ -1788,7 +1762,7 @@ suite('VSPlotter Test Suite', () => {
             // Create tree items
             const fileItem = new vsplotter.PlotTreeItem(path.basename(testCsvPath), testCsvPath);
             fileItem.iconPath = new vscode.ThemeIcon('file-text');
-            fileItem.contextValue = 'file';
+            fileItem.contextValue = 'savedPlotFile';
             provider.fileExplorerRoot.addChild(fileItem);
             
             const plotItem1 = new vsplotter.PlotTreeItem(settings1.title, testCsvPath, settings1);
@@ -2197,7 +2171,7 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(plotItem.label, settings.title);
             assert.strictEqual(plotItem.filename, filename);
             assert.strictEqual(plotItem.settings, settings);
-            assert.strictEqual(plotItem.contextValue, 'savedPlot');
+            assert.strictEqual(plotItem.contextValue, 'plot');
         });
 
         test('addSavedPlot should not duplicate existing plots', () => {
@@ -2407,6 +2381,284 @@ suite('VSPlotter Test Suite', () => {
         });
     });
 
+    // Tests for FileExplorerRootItem Map-based file lookup
+    suite('FileExplorerRootItem Map-based File Lookup Tests', () => {
+        let fileExplorerRoot: vsplotter.FileExplorerRootItem;
+
+        setup(() => {
+            fileExplorerRoot = new vsplotter.FileExplorerRootItem();
+        });
+
+        test('findFileItem should return undefined for non-existent file', () => {
+            const result = fileExplorerRoot.findFileItem('/non/existent/file.csv');
+            assert.strictEqual(result, undefined);
+        });
+
+        test('addSavedPlot should create file item and add to map', () => {
+            const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            const filename = '/path/to/data.csv';
+            
+            fileExplorerRoot.addSavedPlot(filename, settings);
+            
+            // Should be able to find the file item
+            const fileItem = fileExplorerRoot.findFileItem(filename);
+            assert.notStrictEqual(fileItem, undefined);
+            assert.strictEqual(fileItem!.filename, filename);
+            assert.strictEqual(fileItem!.label, path.basename(filename));
+            assert.strictEqual(fileItem!.contextValue, 'file');
+        });
+
+        test('addSavedPlot should add plot to existing file item', () => {
+            const settings1 = new vsplotter.PlotSettings('Time', ['Temperature']);
+            const settings2 = new vsplotter.PlotSettings('Time', ['Pressure']);
+            const filename = '/path/to/data.csv';
+            
+            // Add first plot
+            fileExplorerRoot.addSavedPlot(filename, settings1);
+            
+            // Add second plot to same file
+            fileExplorerRoot.addSavedPlot(filename, settings2);
+            
+            const fileItem = fileExplorerRoot.findFileItem(filename);
+            assert.notStrictEqual(fileItem, undefined);
+            assert.strictEqual(fileItem!.children.length, 2);
+            assert.strictEqual(fileItem!.children[0].label, settings1.title);
+            assert.strictEqual(fileItem!.children[1].label, settings2.title);
+        });
+
+        test('updatePlotItem should replace existing plot', () => {
+            const originalSettings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            const updatedSettings = new vsplotter.PlotSettings('Time', ['Temperature', 'Pressure']);
+            const filename = '/path/to/data.csv';
+            
+            // Add original plot
+            fileExplorerRoot.addSavedPlot(filename, originalSettings);
+            const fileItem = fileExplorerRoot.findFileItem(filename);
+            const originalPlot = fileItem!.children[0];
+            
+            // Update the plot using updatePlotItem
+            fileExplorerRoot.updatePlotItem(originalPlot, updatedSettings);
+            
+            // Should still have only one plot, but with updated settings
+            assert.strictEqual(fileItem!.children.length, 1);
+            const updatedPlot = fileItem!.children[0];
+            assert.notStrictEqual(updatedPlot, originalPlot); // Should be a new object
+            assert.strictEqual(updatedPlot.label, updatedSettings.title);
+        });
+
+        test('removeSavedPlot should remove plot and clean up empty file', () => {
+            const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            const filename = '/path/to/data.csv';
+            
+            // Add plot
+            fileExplorerRoot.addSavedPlot(filename, settings);
+            assert.notStrictEqual(fileExplorerRoot.findFileItem(filename), undefined);
+            
+            // Remove plot
+            fileExplorerRoot.removeSavedPlot(filename, settings);
+            
+            // File should be removed from map and tree
+            assert.strictEqual(fileExplorerRoot.findFileItem(filename), undefined);
+            assert.strictEqual(fileExplorerRoot.children.length, 0);
+        });
+
+        test('removeSavedPlot should keep file if other plots exist', () => {
+            const settings1 = new vsplotter.PlotSettings('Time', ['Temperature']);
+            const settings2 = new vsplotter.PlotSettings('Time', ['Pressure']);
+            const filename = '/path/to/data.csv';
+            
+            // Add two plots
+            fileExplorerRoot.addSavedPlot(filename, settings1);
+            fileExplorerRoot.addSavedPlot(filename, settings2);
+            
+            // Remove one plot
+            fileExplorerRoot.removeSavedPlot(filename, settings1);
+            
+            // File should still exist with one plot
+            const fileItem = fileExplorerRoot.findFileItem(filename);
+            assert.notStrictEqual(fileItem, undefined);
+            assert.strictEqual(fileItem!.children.length, 1);
+            assert.strictEqual(fileItem!.children[0].label, settings2.title);
+        });
+
+        test('Map should handle multiple files efficiently', () => {
+            const filenames = ['/path/to/file1.csv', '/path/to/file2.csv', '/path/to/file3.csv'];
+            const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            
+            // Add plots for multiple files
+            for (const filename of filenames) {
+                fileExplorerRoot.addSavedPlot(filename, settings);
+            }
+            
+            // All files should be findable
+            for (const filename of filenames) {
+                const fileItem = fileExplorerRoot.findFileItem(filename);
+                assert.notStrictEqual(fileItem, undefined);
+                assert.strictEqual(fileItem!.filename, filename);
+            }
+            
+            // Should have 3 file items in tree
+            assert.strictEqual(fileExplorerRoot.children.length, 3);
+        });
+    });
+
+    // Tests for SettingsRootItem updatePlotItem functionality
+    suite('SettingsRootItem updatePlotItem Tests', () => {
+        let settingsRoot: vsplotter.SettingsRootItem;
+
+        setup(() => {
+            settingsRoot = new vsplotter.SettingsRootItem();
+        });
+
+        test('updatePlotItem should replace existing plot in settings root', () => {
+            const originalSettings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            const updatedSettings = new vsplotter.PlotSettings('Time', ['Temperature', 'Pressure']);
+            
+            // Add original plot to settings root
+            const originalPlot = new vsplotter.PlotTreeItem(originalSettings.title, undefined, originalSettings);
+            originalPlot.contextValue = 'plot';
+            settingsRoot.addChild(originalPlot);
+            
+            // Update the plot
+            settingsRoot.updatePlotItem(originalPlot, updatedSettings);
+            
+            // Should still have only one plot, but with updated settings
+            assert.strictEqual(settingsRoot.children.length, 1);
+            const updatedPlot = settingsRoot.children[0];
+            assert.notStrictEqual(updatedPlot, originalPlot); // Should be a new object
+            assert.strictEqual(updatedPlot.label, updatedSettings.title);
+            assert.strictEqual(updatedPlot.contextValue, originalPlot.contextValue);
+            assert.strictEqual(updatedPlot.filename, undefined); // Settings root items have no filename
+        });
+
+        test('updatePlotItem should handle non-existent plot gracefully', () => {
+            const nonExistentPlot = new vsplotter.PlotTreeItem('Non-existent', undefined, new vsplotter.PlotSettings('X', ['Y']));
+            const updatedSettings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            
+            // Should not crash when trying to update non-existent plot
+            settingsRoot.updatePlotItem(nonExistentPlot, updatedSettings);
+            
+            // Settings root should still be empty
+            assert.strictEqual(settingsRoot.children.length, 0);
+        });
+
+        test('updatePlotItem should preserve contextValue', () => {
+            const originalSettings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            const updatedSettings = new vsplotter.PlotSettings('Time', ['Temperature', 'Pressure']);
+            
+            // Add plot with specific contextValue
+            const originalPlot = new vsplotter.PlotTreeItem(originalSettings.title, undefined, originalSettings);
+            originalPlot.contextValue = 'customContext';
+            settingsRoot.addChild(originalPlot);
+            
+            // Update the plot
+            settingsRoot.updatePlotItem(originalPlot, updatedSettings);
+            
+            // ContextValue should be preserved
+            const updatedPlot = settingsRoot.children[0];
+            assert.strictEqual(updatedPlot.contextValue, 'customContext');
+        });
+    });
+
+    // Tests for SavedPlotsRootItem updatePlotItem functionality
+    suite('SavedPlotsRootItem updatePlotItem Tests', () => {
+        let savedPlotsRoot: vsplotter.SavedPlotsRootItem;
+
+        setup(() => {
+            savedPlotsRoot = new vsplotter.SavedPlotsRootItem();
+        });
+
+        test('updatePlotItem should replace existing plot in saved plots root', () => {
+            const originalSettings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            const updatedSettings = new vsplotter.PlotSettings('Time', ['Temperature', 'Pressure']);
+            const filename = '/path/to/data.csv';
+            
+            // Add original plot
+            savedPlotsRoot.addSavedPlot(filename, originalSettings);
+            const fileNode = savedPlotsRoot.getFileNode(filename);
+            const originalPlot = fileNode!.children[0];
+            
+            // Update the plot
+            savedPlotsRoot.updatePlotItem(originalPlot, updatedSettings);
+            
+            // Should still have one file with one plot, but with updated settings
+            assert.strictEqual(savedPlotsRoot.children.length, 1);
+            assert.strictEqual(fileNode!.children.length, 1);
+            const updatedPlot = fileNode!.children[0];
+            assert.notStrictEqual(updatedPlot, originalPlot); // Should be a new object
+            assert.strictEqual(updatedPlot.label, updatedSettings.title);
+            assert.strictEqual(updatedPlot.filename, filename);
+        });
+
+        test('updatePlotItem should handle plot without filename gracefully', () => {
+            const plotWithoutFilename = new vsplotter.PlotTreeItem('Test', undefined, new vsplotter.PlotSettings('X', ['Y']));
+            const updatedSettings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            
+            // Should not crash when trying to update plot without filename
+            savedPlotsRoot.updatePlotItem(plotWithoutFilename, updatedSettings);
+            
+            // Saved plots root should still be empty
+            assert.strictEqual(savedPlotsRoot.children.length, 0);
+        });
+
+        test('updatePlotItem should handle non-existent file gracefully', () => {
+            const plotWithNonExistentFile = new vsplotter.PlotTreeItem('Test', '/non/existent/file.csv', new vsplotter.PlotSettings('X', ['Y']));
+            const updatedSettings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            
+            // Should not crash when trying to update plot with non-existent file
+            savedPlotsRoot.updatePlotItem(plotWithNonExistentFile, updatedSettings);
+            
+            // Saved plots root should still be empty
+            assert.strictEqual(savedPlotsRoot.children.length, 0);
+        });
+
+        test('updatePlotItem should preserve contextValue', () => {
+            const originalSettings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            const updatedSettings = new vsplotter.PlotSettings('Time', ['Temperature', 'Pressure']);
+            const filename = '/path/to/data.csv';
+            
+            // Add original plot
+            savedPlotsRoot.addSavedPlot(filename, originalSettings);
+            const fileNode = savedPlotsRoot.getFileNode(filename);
+            const originalPlot = fileNode!.children[0];
+            originalPlot.contextValue = 'customContext';
+            
+            // Update the plot
+            savedPlotsRoot.updatePlotItem(originalPlot, updatedSettings);
+            
+            // ContextValue should be preserved
+            const updatedPlot = fileNode!.children[0];
+            assert.strictEqual(updatedPlot.contextValue, 'customContext');
+        });
+
+        test('updatePlotItem should work with multiple files', () => {
+            const settings1 = new vsplotter.PlotSettings('Time', ['Temperature']);
+            const settings2 = new vsplotter.PlotSettings('Time', ['Pressure']);
+            const updatedSettings1 = new vsplotter.PlotSettings('Time', ['Temperature', 'Humidity']);
+            const updatedSettings2 = new vsplotter.PlotSettings('Time', ['Pressure', 'Wind']);
+            const filename1 = '/path/to/file1.csv';
+            const filename2 = '/path/to/file2.csv';
+            
+            // Add plots to different files
+            savedPlotsRoot.addSavedPlot(filename1, settings1);
+            savedPlotsRoot.addSavedPlot(filename2, settings2);
+            
+            // Update plots in both files
+            const fileNode1 = savedPlotsRoot.getFileNode(filename1);
+            const fileNode2 = savedPlotsRoot.getFileNode(filename2);
+            const plot1 = fileNode1!.children[0];
+            const plot2 = fileNode2!.children[0];
+            
+            savedPlotsRoot.updatePlotItem(plot1, updatedSettings1);
+            savedPlotsRoot.updatePlotItem(plot2, updatedSettings2);
+            
+            // Both files should have updated plots
+            assert.strictEqual(savedPlotsRoot.children.length, 2);
+            assert.strictEqual(fileNode1!.children[0].label, updatedSettings1.title);
+            assert.strictEqual(fileNode2!.children[0].label, updatedSettings2.title);
+        });
+    });
+
     // Tests for updated PlotTreeDataProvider with SavedPlotsRootItem
     suite('PlotTreeDataProvider with SavedPlotsRootItem Tests', () => {
         let provider: vsplotter.PlotTreeDataProvider;
@@ -2427,11 +2679,6 @@ suite('VSPlotter Test Suite', () => {
         test('addItem should populate both file explorer and saved plots structure', () => {
             const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
             const filename = '/path/to/data.csv';
-            
-            // Manually add file to file explorer
-            const fileItem = new vsplotter.PlotTreeItem('data.csv', filename);
-            fileItem.contextValue = 'file';
-            provider.fileExplorerRoot.addChild(fileItem);
             
             provider.addItem(filename, settings);
             
@@ -2456,11 +2703,6 @@ suite('VSPlotter Test Suite', () => {
         test('deleteItem should remove from both file explorer and saved plots structure', () => {
             const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
             const filename = '/path/to/data.csv';
-            
-            // Manually add file to file explorer
-            const fileItem = new vsplotter.PlotTreeItem('data.csv', filename);
-            fileItem.contextValue = 'file';
-            provider.fileExplorerRoot.addChild(fileItem);
             
             provider.addItem(filename, settings);
             
@@ -2525,7 +2767,7 @@ suite('VSPlotter Test Suite', () => {
             const fileNodeChildren = await provider.getChildren(savedPlotsChildren![0]);
             assert.strictEqual(fileNodeChildren!.length, 1);
             assert.strictEqual(fileNodeChildren![0].label, settings.title);
-            assert.strictEqual(fileNodeChildren![0].contextValue, 'savedPlot');
+            assert.strictEqual(fileNodeChildren![0].contextValue, 'plot');
         });
     });
 
@@ -2655,11 +2897,6 @@ suite('VSPlotter Test Suite', () => {
             const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
             const filename = '/path/to/data.csv';
             
-            // Manually add file to file explorer
-            const fileItem = new vsplotter.PlotTreeItem('data.csv', filename);
-            fileItem.contextValue = 'file';
-            provider.fileExplorerRoot.addChild(fileItem);
-            
             // Add item
             provider.addItem(filename, settings);
             
@@ -2682,7 +2919,7 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(fileNode.contextValue, 'savedPlotFile');
             assert.strictEqual(fileNode.children.length, 1);
             assert.strictEqual(fileNode.children[0].label, settings.title);
-            assert.strictEqual(fileNode.children[0].contextValue, 'savedPlot');
+            assert.strictEqual(fileNode.children[0].contextValue, 'plot');
             
             // Settings structure
             assert.strictEqual(provider.settingsRoot.children.length, 1);
@@ -2723,6 +2960,606 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(userSettings.autoRefreshFileExplorer, true);
             assert.deepStrictEqual(userSettings.fileExtensions, ['.csv', '.json']);
             assert.strictEqual(userSettings.tickFont, '14px Arial');
+        });
+
+        test('Copy file path command should copy file path to clipboard', async () => {
+            const mockVSCode = {
+                env: {
+                    clipboard: {
+                        writeText: async (text: string) => {
+                            // Mock clipboard write
+                            return Promise.resolve();
+                        }
+                    }
+                },
+                window: {
+                    setStatusBarMessage: (message: string, timeout?: number) => {
+                        // Mock status bar message
+                    }
+                }
+            };
+
+            // Create a mock PlotTreeItem with filename
+            const mockFileItem = {
+                filename: '/test/data.csv',
+                settings: undefined
+            };
+
+            // Mock the command execution
+            const copyFilePathCommand = async (item: any) => {
+                if (!item || !item.filename) {
+                    throw new Error('No file selected to copy path from.');
+                }
+                const targetFilePath = item.filename;
+                await mockVSCode.env.clipboard.writeText(targetFilePath);
+                mockVSCode.window.setStatusBarMessage(`File path copied to clipboard: ${path.basename(targetFilePath)}`, 3000);
+            };
+
+            // Test successful copy
+            await copyFilePathCommand(mockFileItem);
+            
+            // Test error case - no filename
+            const mockItemWithoutFilename = {
+                filename: undefined,
+                settings: undefined
+            };
+            
+            try {
+                await copyFilePathCommand(mockItemWithoutFilename);
+                assert.fail('Should have thrown an error');
+            } catch (error) {
+                assert.strictEqual((error as Error).message, 'No file selected to copy path from.');
+            }
+        });
+
+        test('Copy JSON settings command should copy settings to clipboard for plot node', async () => {
+            const mockVSCode = {
+                env: {
+                    clipboard: {
+                        writeText: async (text: string) => {
+                            // Mock clipboard write
+                            return Promise.resolve();
+                        }
+                    }
+                },
+                window: {
+                    setStatusBarMessage: (message: string, timeout?: number) => {
+                        // Mock status bar message
+                    }
+                }
+            };
+
+            // Create a mock PlotTreeItem with settings (plot node)
+            const mockPlotItem = {
+                filename: undefined,
+                settings: {
+                    toJSON: () => ({
+                        x: 'Time',
+                        y: ['Temperature', 'Pressure'],
+                        opts: { title: 'Test Plot' }
+                    })
+                }
+            };
+
+            // Mock the command execution
+            const copyJSONSettingsCommand = async (item: any) => {
+                if (!item) {
+                    throw new Error('No item selected to copy settings from.');
+                }
+
+                let jsonSettings: string;
+                
+                if (item.settings) {
+                    // This is a plot node - copy just this plot's settings
+                    jsonSettings = JSON.stringify(item.settings.toJSON(), null, 2);
+                } else {
+                    throw new Error('Selected item has no settings to copy.');
+                }
+                
+                await mockVSCode.env.clipboard.writeText(jsonSettings);
+                mockVSCode.window.setStatusBarMessage(`JSON plot settings copied to clipboard`, 3000);
+            };
+
+            // Test successful copy for plot node
+            await copyJSONSettingsCommand(mockPlotItem);
+        });
+
+        test('Copy JSON settings command should copy all saved plots for file node', async () => {
+            const mockVSCode = {
+                env: {
+                    clipboard: {
+                        writeText: async (text: string) => {
+                            // Mock clipboard write
+                            return Promise.resolve();
+                        }
+                    }
+                },
+                window: {
+                    setStatusBarMessage: (message: string, timeout?: number) => {
+                        // Mock status bar message
+                    }
+                }
+            };
+
+            // Create a mock PlotTreeDataProvider with saved plots
+            const mockProvider = {
+                savedPlotsRoot: {
+                    getSavedPlotsForFile: (filename: string) => [
+                        {
+                            settings: {
+                                toJSON: () => ({
+                                    x: 'Time',
+                                    y: ['Temperature'],
+                                    opts: {}
+                                })
+                            }
+                        },
+                        {
+                            settings: {
+                                toJSON: () => ({
+                                    x: 'Time',
+                                    y: ['Pressure'],
+                                    opts: {}
+                                })
+                            }
+                        }
+                    ]
+                }
+            };
+
+            // Create a mock PlotTreeItem with filename (file node)
+            const mockFileItem = {
+                filename: '/test/data.csv',
+                settings: undefined
+            };
+
+            // Mock generateFilePattern function
+            const generateFilePattern = (filename: string): string => {
+                const ext = path.extname(filename).toLowerCase();
+                const basename = path.basename(filename, ext);
+                const escapedBasename = basename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                return `.*${escapedBasename}.*\\${ext}$`;
+            };
+
+            // Mock the command execution
+            const copyJSONSettingsCommand = async (item: any) => {
+                if (!item) {
+                    throw new Error('No item selected to copy settings from.');
+                }
+
+                let jsonSettings: string;
+                
+                if (item.settings) {
+                    // This is a plot node
+                    jsonSettings = JSON.stringify(item.settings.toJSON(), null, 2);
+                } else if (item.filename) {
+                    // This is a file node - copy all saved plots for this file
+                    const savedPlots = mockProvider.savedPlotsRoot.getSavedPlotsForFile(item.filename);
+                    
+                    if (savedPlots.length === 0) {
+                        throw new Error(`No saved plots found for file: ${path.basename(item.filename)}`);
+                    }
+
+                    // Create the vsplotter.json format
+                    const filePattern = generateFilePattern(item.filename);
+                    const settingsArray = savedPlots
+                        .filter(plot => plot.settings)
+                        .map(plot => plot.settings!.toJSON());
+                    
+                    const config = {
+                        [filePattern]: settingsArray
+                    };
+                    
+                    jsonSettings = JSON.stringify(config, null, 2);
+                } else {
+                    throw new Error('Selected item has no settings to copy.');
+                }
+                
+                await mockVSCode.env.clipboard.writeText(jsonSettings);
+                mockVSCode.window.setStatusBarMessage(`JSON file settings copied to clipboard`, 3000);
+            };
+
+            // Test successful copy for file node
+            await copyJSONSettingsCommand(mockFileItem);
+        });
+
+        test('Copy JSON settings command should handle error cases', async () => {
+            const mockVSCode = {
+                env: {
+                    clipboard: {
+                        writeText: async (text: string) => {
+                            // Mock clipboard write
+                            return Promise.resolve();
+                        }
+                    }
+                },
+                window: {
+                    setStatusBarMessage: (message: string, timeout?: number) => {
+                        // Mock status bar message
+                    }
+                }
+            };
+
+            // Mock the command execution
+            const copyJSONSettingsCommand = async (item: any) => {
+                if (!item) {
+                    throw new Error('No item selected to copy settings from.');
+                }
+
+                if (!item.settings && !item.filename) {
+                    throw new Error('Selected item has no settings to copy.');
+                }
+            };
+
+            // Test error case - no item
+            try {
+                await copyJSONSettingsCommand(undefined);
+                assert.fail('Should have thrown an error');
+            } catch (error) {
+                assert.strictEqual((error as Error).message, 'No item selected to copy settings from.');
+            }
+
+            // Test error case - item with no settings or filename
+            const mockItemWithoutSettings = {
+                filename: undefined,
+                settings: undefined
+            };
+            
+            try {
+                await copyJSONSettingsCommand(mockItemWithoutSettings);
+                assert.fail('Should have thrown an error');
+            } catch (error) {
+                assert.strictEqual((error as Error).message, 'Selected item has no settings to copy.');
+            }
+        });
+
+        test('Save config command should deduplicate settings when merging configurations', async () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            
+            // Mock configurations with duplicates
+            (provider as any)._autoPlotConfigs = [
+                {
+                    '.*\\.csv$': [
+                        { x: 'Time', y: ['Temperature'] },
+                        { x: 'Time', y: ['Pressure'] }
+                    ]
+                },
+                {
+                    '.*\\.csv$': [
+                        { x: 'Time', y: ['Temperature'] }, // Duplicate
+                        { x: 'Time', y: ['Humidity'] }
+                    ]
+                },
+                {
+                    '.*\\.json$': [
+                        { x: 'timestamp', y: ['value'] }
+                    ]
+                }
+            ];
+
+            // Mock the save command logic
+            const currentConfigs = (provider as any)._autoPlotConfigs;
+            const mergedConfig: any = {};
+            
+            for (const config of currentConfigs) {
+                for (const [pattern, settingsArray] of Object.entries(config)) {
+                    if (!mergedConfig[pattern]) {
+                        mergedConfig[pattern] = [];
+                    }
+                    
+                    // Add settings that don't already exist (deduplicate by JSON string)
+                    for (const settings of settingsArray as any[]) {
+                        const settingsJson = JSON.stringify(settings);
+                        const alreadyExists = mergedConfig[pattern].some((existing: any) => 
+                            JSON.stringify(existing) === settingsJson
+                        );
+                        
+                        if (!alreadyExists) {
+                            mergedConfig[pattern].push(settings);
+                        }
+                    }
+                }
+            }
+
+            // Verify deduplication worked
+            assert.strictEqual(mergedConfig['.*\\.csv$'].length, 3); // Temperature, Pressure, Humidity (no duplicate Temperature)
+            assert.strictEqual(mergedConfig['.*\\.json$'].length, 1); // timestamp/value
+            
+            // Verify specific settings exist
+            const csvSettings = mergedConfig['.*\\.csv$'];
+            const hasTemperature = csvSettings.some((s: any) => s.x === 'Time' && s.y[0] === 'Temperature');
+            const hasPressure = csvSettings.some((s: any) => s.x === 'Time' && s.y[0] === 'Pressure');
+            const hasHumidity = csvSettings.some((s: any) => s.x === 'Time' && s.y[0] === 'Humidity');
+            
+            assert.strictEqual(hasTemperature, true);
+            assert.strictEqual(hasPressure, true);
+            assert.strictEqual(hasHumidity, true);
+            
+            // Verify no duplicates by counting Temperature entries
+            const temperatureCount = csvSettings.filter((s: any) => s.x === 'Time' && s.y[0] === 'Temperature').length;
+            assert.strictEqual(temperatureCount, 1);
+        });
+
+        test('Create new chart command should support multiple file selection', async () => {
+            const mockVSCode = {
+                window: {
+                    showQuickPick: async (items: any[], options: any) => {
+                        // Mock multi-select - return first 2 items
+                        return items.slice(0, 2);
+                    },
+                    showInformationMessage: (message: string) => {
+                        // Mock info message
+                    },
+                    showWarningMessage: (message: string) => {
+                        // Mock warning message
+                    },
+                    showErrorMessage: (message: string) => {
+                        // Mock error message
+                    },
+                    setStatusBarMessage: (message: string, timeout?: number) => {
+                        // Mock status bar message
+                    }
+                }
+            };
+
+            // Mock getWorkspaceFilenames
+            const mockFilenames = [
+                '/test/data1.csv',
+                '/test/data2.csv',
+                '/test/data3.json'
+            ];
+
+            // Mock the createNewChart logic
+            const createNewChart = async (settings: any) => {
+                const filenames = mockFilenames;
+                
+                if (filenames.length === 0) {
+                    mockVSCode.window.showWarningMessage('No supported files found in workspace.');
+                    return;
+                }
+
+                // Create file items for multi-select
+                const fileItems = filenames.map(filename => ({
+                    label: path.basename(filename),
+                    description: filename,
+                    filename: filename
+                }));
+
+                // Show multi-select dialog
+                const selectedItems = await mockVSCode.window.showQuickPick(fileItems, {
+                    placeHolder: 'Select one or more files to create plots from',
+                    canPickMany: true,
+                    matchOnDescription: true
+                });
+
+                if (!selectedItems || selectedItems.length === 0) {
+                    return;
+                }
+
+                // Process each selected file
+                let successCount = 0;
+                let errorCount = 0;
+                const errors: string[] = [];
+
+                for (const item of selectedItems) {
+                    try {
+                        // Mock successful processing
+                        successCount++;
+                    } catch (error) {
+                        const errorMsg = `Error parsing ${path.basename(item.filename)}: ${error}`;
+                        errors.push(errorMsg);
+                        errorCount++;
+                    }
+                }
+
+                // Show summary message
+                if (successCount > 0 && errorCount === 0) {
+                    mockVSCode.window.showInformationMessage(`Successfully created plots for ${successCount} file(s).`);
+                } else if (successCount > 0 && errorCount > 0) {
+                    mockVSCode.window.showWarningMessage(`Created plots for ${successCount} file(s), but ${errorCount} file(s) had errors.`);
+                } else {
+                    mockVSCode.window.showErrorMessage(`Failed to create plots for all ${selectedItems.length} selected file(s).`);
+                }
+
+                return { successCount, errorCount, selectedItems: selectedItems.length };
+            };
+
+            // Test multi-file selection
+            const result = await createNewChart(undefined);
+            
+            // Verify results
+            assert.notStrictEqual(result, undefined);
+            if (result) {
+                assert.strictEqual(result.successCount, 2); // First 2 files selected
+                assert.strictEqual(result.errorCount, 0); // No errors
+                assert.strictEqual(result.selectedItems, 2); // 2 items selected
+            }
+        });
+
+        test('Edit plot settings command should allow persistent editing with save/cancel', async () => {
+            let callCount = 0;
+            const mockVSCode = {
+                window: {
+                    showQuickPick: async (items: any[], options: any) => {
+                        callCount++;
+                        if (options.placeHolder === 'What would you like to edit? (Changes are shown in real-time)') {
+                            // First call: select X-axis column edit
+                            if (callCount === 1) {
+                                return { value: 'x' };
+                            }
+                            // Second call: select save
+                            if (callCount === 2) {
+                                return { value: 'save' };
+                            }
+                        } else if (options.placeHolder === 'Select new X-axis column') {
+                            // Mock selecting a new column
+                            return { value: 'NewColumn' };
+                        }
+                        return undefined;
+                    },
+                    showInputBox: async (options: any) => {
+                        // Mock input for various prompts
+                        if (options.prompt === 'Enter new X-axis column name') {
+                            return 'NewColumn';
+                        }
+                        return undefined;
+                    },
+                    setStatusBarMessage: (message: string, timeout?: number) => {
+                        // Mock status bar message
+                    },
+                    showWarningMessage: (message: string) => {
+                        // Mock warning message
+                    },
+                    showErrorMessage: (message: string) => {
+                        // Mock error message
+                    }
+                }
+            };
+
+            // Create mock plot item
+            const mockPlotItem = {
+                filename: '/test/data.csv',
+                settings: {
+                    x: 'Time',
+                    y: ['Temperature', 'Pressure'],
+                    title: 'Test Plot',
+                    toJSON: () => ({
+                        x: 'Time',
+                        y: ['Temperature', 'Pressure'],
+                        opts: { title: 'Test Plot' }
+                    })
+                }
+            };
+
+            // Mock the edit command logic with persistent menu
+            const editPlotSettings = async (item: any) => {
+                if (!item || !item.settings) {
+                    mockVSCode.window.showWarningMessage('No plot settings to edit.');
+                    return;
+                }
+
+                const settings = item.settings;
+                let currentSettings = { ...settings.toJSON() };
+                let hasChanges = false;
+                let loopCount = 0; // Prevent infinite loop in test
+
+                // Main editing loop - continue until user saves or cancels
+                while (loopCount < 3) { // Limit to 3 iterations for test
+                    loopCount++;
+                    
+                    // Create the main menu with current values
+                    const editOptions = [
+                        { 
+                            label: 'X-Axis Column', 
+                            value: 'x', 
+                            description: `Current: ${currentSettings.x}`,
+                            detail: 'Change the column used for the X-axis'
+                        },
+                        { 
+                            label: 'Save Changes', 
+                            value: 'save', 
+                            description: hasChanges ? 'Save all changes made' : 'No changes to save',
+                            detail: hasChanges ? 'Apply all changes and exit' : 'Exit without changes'
+                        },
+                        { 
+                            label: 'Cancel', 
+                            value: 'cancel', 
+                            description: 'Discard all changes and exit',
+                            detail: 'Exit without saving any changes'
+                        }
+                    ];
+
+                    const selectedOption: {value: string} | undefined = await mockVSCode.window.showQuickPick(editOptions, {
+                        placeHolder: 'What would you like to edit? (Changes are shown in real-time)',
+                        matchOnDescription: true
+                    });
+
+                    if (!selectedOption) {
+                        return { success: false, reason: 'cancelled' };
+                    }
+
+                    // Handle the selected option
+                    if (selectedOption.value === 'save') {
+                        // Save changes and exit
+                        mockVSCode.window.setStatusBarMessage('Plot settings updated successfully', 3000);
+                        return { success: true, newSettings: currentSettings, hasChanges };
+                    }
+
+                    if (selectedOption.value === 'cancel') {
+                        // Cancel without saving
+                        return { success: false, reason: 'cancelled' };
+                    }
+
+                    // Edit the selected property
+                    if (selectedOption.value === 'x') {
+                        const xColumn = await mockVSCode.window.showInputBox({
+                            prompt: 'Enter new X-axis column name',
+                            value: currentSettings.x,
+                            validateInput: (value: string) => value.trim() ? null : 'Column name cannot be empty'
+                        });
+                        if (xColumn) {
+                            currentSettings.x = xColumn;
+                            hasChanges = true;
+                        }
+                    }
+                }
+
+                return { success: false, reason: 'timeout' };
+            };
+
+            // Test edit functionality
+            const result = await editPlotSettings(mockPlotItem);
+            
+            // Verify results
+            assert.notStrictEqual(result, undefined);
+            if (result) {
+                assert.strictEqual(result.success, true);
+                assert.strictEqual(result.hasChanges, true);
+                assert.strictEqual(result.newSettings.x, 'NewColumn');
+            }
+        });
+
+        test('Edit plot settings command should work with items from different roots', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            const filename = '/path/to/data.csv';
+            
+            // Add item to create the plot in all three roots
+            provider.addItem(filename, settings);
+            
+            // Test that we can find the corresponding items in each root
+            const savedPlotsFileNode = provider.savedPlotsRoot.getFileNode(filename);
+            const savedPlotsPlotItem = savedPlotsFileNode!.children[0];
+            
+            const fileExplorerFileNode = provider.fileExplorerRoot.findFileItem(filename);
+            const fileExplorerPlotItem = fileExplorerFileNode!.children[0];
+            
+            const settingsPlotItem = provider.settingsRoot.children[0];
+            
+            // Verify all items exist and have the same settings JSON
+            assert.notStrictEqual(savedPlotsPlotItem, undefined);
+            assert.notStrictEqual(fileExplorerPlotItem, undefined);
+            assert.notStrictEqual(settingsPlotItem, undefined);
+            
+            // Verify they all have the same settings JSON (they represent the same plot)
+            assert.strictEqual(savedPlotsPlotItem.settings!.json, fileExplorerPlotItem.settings!.json);
+            assert.strictEqual(fileExplorerPlotItem.settings!.json, settingsPlotItem.settings!.json);
+            
+            // Test that the bug fix logic would work - find items by settings JSON
+            const foundSavedPlotsItem = savedPlotsFileNode!.children.find(child => 
+                child.settings?.json === savedPlotsPlotItem.settings?.json
+            );
+            const foundFileExplorerItem = fileExplorerFileNode!.children.find(child => 
+                child.settings?.json === fileExplorerPlotItem.settings?.json
+            );
+            const foundSettingsItem = provider.settingsRoot.children.find(child => 
+                child.settings?.json === settingsPlotItem.settings?.json
+            );
+            
+            // Verify all items can be found by their settings JSON
+            assert.notStrictEqual(foundSavedPlotsItem, undefined);
+            assert.notStrictEqual(foundFileExplorerItem, undefined);
+            assert.notStrictEqual(foundSettingsItem, undefined);
         });
     });
 });

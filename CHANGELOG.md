@@ -4,6 +4,20 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.3.0] - 2025-10-27
+
+### Added
+- Support for opening multiple plots at once for a single file
+- New setting `retainPlotContextWhenHidden` to control whether plot webviews retain context when hidden (defaults to true)
+- New setting `retainGridContextWhenHidden` to control whether grid webviews retain context when hidden (defaults to true)
+- New setting `defaultOpenAllPlotsMax` to configure the maximum number of plots to automatically open without prompting (defaults to 4)
+- Edit plot settings command: Right-click any saved plot to modify its X/Y axis configuration, title, or uPlot options
+- Duplicate plot settings command: Easily create variations of existing plot settings with automatic naming
+
+### Changed
+- When opening saved plots, if there are more than `defaultOpenAllPlotsMax` plots, a multi-select dialog will appear to choose which plots to open
+- Updated plot panel creation to use configurable context retention settings
+
 ## [1.2.0] - 2025-10-21
 
 ### Added
