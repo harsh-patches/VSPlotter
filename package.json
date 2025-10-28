@@ -94,6 +94,11 @@
         "command": "vsplotter.editPlotSettings",
         "title": "VSPlotter: Edit Plot Settings",
         "icon": "$(edit)"
+      },
+      {
+        "command": "vsplotter.duplicatePlotSettings",
+        "title": "VSPlotter: Duplicate Plot Settings",
+        "icon": "$(copy)"
       }
     ],
     "menus": {
@@ -133,11 +138,6 @@
           "group": "inline"
         },
         {
-          "command": "vsplotter.deleteItem",
-          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == savedPlotFile || viewItem == settingsRootItem || viewItem == savedPlotsRootItem)",
-          "group": "inline"
-        },
-        {
           "command": "vsplotter.createAGGrid",
           "when": "view == vsplotterPlots && (viewItem == file || viewItem == savedPlotFile)",
           "group": "inline"
@@ -148,13 +148,26 @@
           "group": "context"
         },
         {
-          "command": "vsplotter.copyJSONSettings",
-          "when": "view == vsplotterPlots && (viewItem == file || viewItem == plot || viewItem == savedPlotFile)",
-          "group": "context"
-        },
-        {
           "command": "vsplotter.editPlotSettings",
           "when": "view == vsplotterPlots && viewItem == plot",
+          "group": "inline",
+          "order": 1
+        },
+        {
+          "command": "vsplotter.duplicatePlotSettings",
+          "when": "view == vsplotterPlots && viewItem == plot",
+          "group": "inline",
+          "order": 2
+        },
+        {
+          "command": "vsplotter.deleteItem",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == savedPlotFile || viewItem == settingsRootItem || viewItem == savedPlotsRootItem)",
+          "group": "inline",
+          "order": 3
+        },
+        {
+          "command": "vsplotter.copyJSONSettings",
+          "when": "view == vsplotterPlots && (viewItem == file || viewItem == plot || viewItem == savedPlotFile)",
           "group": "context"
         }
       ],

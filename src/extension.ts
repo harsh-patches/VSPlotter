@@ -19,11 +19,9 @@ export async function activate(context: vscode.ExtensionContext) {
                 }
             );
 
+            panel.iconPath = vscode.Uri.file(path.join(context.extensionPath, 'vsplotter-icon.png'));
             const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
                 path.join(context.extensionPath, 'media'))).toString();
-
-            const sampleDataUri = panel.webview.asWebviewUri(vscode.Uri.file(
-                path.join(mediaUri, 'sampledata.csv'))).toString();
 
             // Handle messages sent from the webview
             panel.webview.onDidReceiveMessage(async message => {
@@ -106,16 +104,21 @@ export async function activate(context: vscode.ExtensionContext) {
                 }
                 const filename = path.basename(filePath);
                 if (plotInfo) {
+                    // Create panel with title and tooltip
+                    const panelTitle = `${filename}: ${plotInfo.settings.title}`;
                     const panel = vscode.window.createWebviewPanel(
                             'uPlotChart',
-                            `${filename}: ${plotInfo.settings.title}`,
+                            panelTitle,
                             vscode.ViewColumn.One,
                             {
                                 enableScripts: true,
-                                localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))]
+                                localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))],
+                                retainContextWhenHidden: false
                             }
                         );
-
+                    
+                    panel.iconPath = vscode.Uri.file(path.join(context.extensionPath, 'vsplotter-icon.png'));
+                    
                         const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
                             path.join(context.extensionPath, 'media'))).toString();
 
@@ -251,16 +254,18 @@ export async function activate(context: vscode.ExtensionContext) {
 
         if (fileData) { 
             // Create a webview panel with the file data
+            const panelTitle = (filePath.length > 1) ? path.basename(filePath) : "New Grid Table";
             const panel = vscode.window.createWebviewPanel(
                 'AGGrid',
-                (filePath.length > 1) ? path.basename(filePath) : "New Grid Table",
+                panelTitle,
                 vscode.ViewColumn.One,
                 {
                     enableScripts: true,
-                    localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))]
+                    localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))],
+                    retainContextWhenHidden: false
                 }
             );
-
+            
             const userSettings = new UserSettings();
             const gridInfo : GridInfo = {
                 data : fileData,
@@ -504,16 +509,17 @@ export async function activate(context: vscode.ExtensionContext) {
                 // Create a webview panel for each plot
                 for (let i = 0; i < plotInfos.length; i++) {
                     const plotInfo = plotInfos[i];
+                    const panelTitle = `${path.basename(filePath)}: ${plotInfo.settings.title}`;
                     const panel = vscode.window.createWebviewPanel(
                         'uPlotChart',
-                        `${path.basename(filePath)}: ${plotInfo.settings.title}`,
+                        panelTitle,
                         vscode.ViewColumn.One,
                         {
                             enableScripts: true,
                             localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))]
                         }
                     );
-
+                    
                     const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
                         path.join(context.extensionPath, 'media'))).toString();
 
@@ -796,14 +802,14 @@ export async function activate(context: vscode.ExtensionContext) {
                             break;
 
                         case 'title':
-                        const newTitle = await vscode.window.showInputBox({
-                            prompt: '$(settings-edit) Enter new plot title',
-                            value: currentSettings.opts?.title || '',
-                        });
+                            const newTitle = await vscode.window.showInputBox({
+                                prompt: '$(settings-edit) Enter new plot title',
+                                value: currentSettings.opts?.title || '',
+                            });
                             if (newTitle) {
                                 newValue = newTitle;
                             } else if (newTitle === '') {
-                                newValue = null; // Use auto-generated title
+                                newValue = undefined; // Use auto-generated title
                             }
 
                             break;
@@ -835,7 +841,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     }
 
                     // Update the current settings if a new value was provided
-                    if (newValue !== null) {
+                    if (newValue !== null || selectedOption.value === 'title') {
                         switch (selectedOption.value) {
                             case 'x':
                                 currentSettings.x = newValue;
@@ -859,6 +865,76 @@ export async function activate(context: vscode.ExtensionContext) {
 
             } catch (error) {
                 vscode.window.showErrorMessage(`Error editing plot settings: ${error}`);
+            }
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.duplicatePlotSettings', async (item: PlotTreeItem) => {
+            if (!item || !item.settings) {
+                vscode.window.showWarningMessage('No plot settings to duplicate.');
+                return;
+            }
+
+            try {
+                const settings = item.settings;
+                const originalTitle = settings.opts?.title || settings.title;
+                
+                // Helper function to generate a unique title
+                const generateUniqueTitle = (baseTitle: string, existingTitles: string[]): string => {
+                    let counter = 1;
+                    let newTitle = `${baseTitle} (${counter})`;
+                    
+                    // Check if the title already exists
+                    while (existingTitles.includes(newTitle)) {
+                        counter++;
+                        newTitle = `${baseTitle} (${counter})`;
+                    }
+                    
+                    return newTitle;
+                };
+
+                // Get existing titles from the parent's children
+                const existingTitles: string[] = [];
+                
+                if (item.filename) {
+                    // For plots with a filename, check titles in savedPlotsRoot
+                    const savedPlotsFileNode = plotTreeDataProvider.savedPlotsRoot.getFileNode(item.filename);
+                    if (savedPlotsFileNode) {
+                        existingTitles.push(...savedPlotsFileNode.children
+                            .filter(child => child.settings)
+                            .map(child => child.settings!.opts?.title || child.settings!.title));
+                    }
+                } else {
+                    // For global settings, check titles in settingsRoot
+                    existingTitles.push(...plotTreeDataProvider.settingsRoot.children
+                        .filter(child => child.settings)
+                        .map(child => child.settings!.opts?.title || child.settings!.title));
+                }
+
+                // Generate unique title
+                const newTitle = generateUniqueTitle(originalTitle, existingTitles);
+
+                // Create new settings with the duplicated values but new title
+                const newOpts = settings.opts ? { ...settings.opts, title: newTitle } : { title: newTitle } as uPlot.Options;
+                const duplicatedSettings = new PlotSettings(
+                    settings.x,
+                    settings.y,
+                    newOpts
+                );
+
+                // Add the duplicated plot to the tree
+                if (item.filename) {
+                    plotTreeDataProvider.addItem(item.filename, duplicatedSettings);
+                } else {
+                    // For global settings (no filename)
+                    plotTreeDataProvider.addItem('', duplicatedSettings);
+                }
+
+                vscode.window.setStatusBarMessage(`Plot Settings duplicated: ${newTitle}`, 3000);
+
+            } catch (error) {
+                vscode.window.showErrorMessage(`Error duplicating plot settings: ${error}`);
             }
         })
     );

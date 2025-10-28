@@ -216,7 +216,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
 
     constructor() {
         super("Saved Plots");
-        this.tooltip = "All saved plots organized by file - these can be deleted";
+        this.tooltip = "All saved plots organized by file";
         this.iconPath = new vscode.ThemeIcon('graph');
         this.contextValue = 'savedPlotsRootItem';
     }
