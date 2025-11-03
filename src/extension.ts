@@ -570,7 +570,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     await createPlotPanel(plotInfo, filePath, userSettings);
                 }
 
-                vscode.window.setStatusBarMessage(`Opened ${plotsToOpen.length} saved plot(s) for ${path.basename(filePath)}`);
+                vscode.window.setStatusBarMessage(`Opened ${plotsToOpen.length} saved plot(s) for ${path.basename(filePath)}`, 3000);
             } catch (error) {
                 const errorMessage = error instanceof Error ? error.message : String(error);
                 vscode.window.showErrorMessage(`Error opening saved plots: ${errorMessage}`);

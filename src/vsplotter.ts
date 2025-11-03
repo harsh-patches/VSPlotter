@@ -1380,49 +1380,91 @@ export class UserSettings {
 
 /**
  * Generates default plot options for uPlot.
- * @param title - The title of the plot
- * @param x - The label for the x-axis
- * @param y - An array of labels for the y-axis series
+ * @param settings - The plot settings containing x/y axis labels and options
+ * @param enumLabels - Optional map of enumerated labels for y-axes
  * @returns PlotOptions object for uPlot
  */
 export function toPlotOptions(
-    settings: PlotSettings
+    settings: PlotSettings,
+    enumLabels?: EnumMap
 ): uPlot.Options {
 
     const userSettings : UserSettings = new UserSettings();
 
+    // Identify which y-axes are enumerated and which are numeric
+    const enumeratedAxes = new Set(enumLabels ? Object.keys(enumLabels) : []);
+    const numericAxes = settings.y.filter(name => !enumeratedAxes.has(name));
+    const enumeratedAxisList = settings.y.filter(name => enumeratedAxes.has(name));
+
+    // Build axes array
     let axes : uPlot.Axis[] = [
         { 
             label: settings.x,
             stroke: '#fff',
             ticks: { stroke: '#fff' },
             side: uPlot.Axis.Side.Bottom
-        },
-        ...settings.y.map((name, index) => ({
+        }
+    ];
+
+    // Add a single axis for all numeric (non-enumerated) y-axes with comma-separated labels
+    if (numericAxes.length > 0) {
+        axes.push({
+            label: numericAxes.join(', '),
+            stroke: '#fff',
+            ticks: { stroke: '#fff', font: userSettings.tickFont } as any,
+            grid: { stroke: userSettings.gridStroke },
+            side: uPlot.Axis.Side.Left,
+            scale: 'numeric'
+        } as uPlot.Axis);
+    }
+
+    // Add individual axes for each enumerated y-axis
+    enumeratedAxisList.forEach((name, index) => {
+        axes.push({
             label: name,
             stroke: '#fff',
-            ticks: { stroke: '#fff', font: userSettings.tickFont },
+            ticks: { stroke: '#fff', font: userSettings.tickFont } as any,
             grid: { stroke: userSettings.gridStroke },
-            side: index % 2 === 0 ? uPlot.Axis.Side.Left : uPlot.Axis.Side.Right
-        }))
-    ];
+            side: index % 2 === 0 ? uPlot.Axis.Side.Right : uPlot.Axis.Side.Left,
+            scale: name
+        } as uPlot.Axis);
+    });
 
+    // Build scales
     let scales: ScalesConfig = {
         x: { time: false },
+        numeric: { auto: true } as uPlot.Scale  // Shared scale for numeric data
     };
 
+    // Add scales for enumerated axes with their ranges
+    // Note: values functions will be added in configureEnums (functions can't be serialized to webview)
+    enumeratedAxisList.forEach(name => {
+        if (enumLabels && enumLabels[name]) {
+            scales[name] = {
+                range: [0, enumLabels[name].length - 1]
+            } as any;
+        } else {
+            scales[name] = {} as any;
+        }
+    });
+
+    // Build series array
     let series: uPlot.Series[] = [
-        { label: settings.x }, // X axis
-        ...settings.y.map((name, index) => {
-            const colorIndex = index % userSettings.seriesColors.length;
-            return {
-                label: name,
-                stroke: userSettings.seriesColors[colorIndex][0],
-                fill: userSettings.seriesColors[colorIndex][1],
-                width: userSettings.seriesWidth
-            };
-        })
+        { label: settings.x } // X axis
     ];
+
+    settings.y.forEach((name, index) => {
+        const colorIndex = index % userSettings.seriesColors.length;
+        const isEnumerated = enumeratedAxes.has(name);
+        
+        series.push({
+            label: name,
+            stroke: userSettings.seriesColors[colorIndex][0],
+            fill: userSettings.seriesColors[colorIndex][1],
+            width: userSettings.seriesWidth,
+            scale: isEnumerated ? name : 'numeric'
+        });
+    });
 
     const opts : uPlot.Options | undefined = settings.opts;
 
@@ -1433,7 +1475,7 @@ export function toPlotOptions(
         height: opts?.height || userSettings.plotHeight,
         scales: opts?.scales || scales,
         series: opts?.series || series,
-        axes: axes,
+        axes: opts?.axes || axes as uPlot.Axis[],
         legend: { show: true }
     };
 }
@@ -1995,12 +2037,15 @@ export async function createPlotInfo(
 ): Promise<PlotInfo> {
     const fileData: PlotFileData = (existingData) ? existingData : await parseFile(filename, parseOptions);
     const enumData: EnumeratedData = processFileData(fileData, settings, generateEnumLabels);
-    const options: uPlot.Options = toPlotOptions(settings);
 
     // Filter enumerations based on settings
     const columns = [settings.x, ...settings.y];
     const enumLabels : EnumMap = Object.fromEntries(
         Object.entries(enumData.labels).filter(([key]) => columns.includes(key)));
+
+    // Generate plot options with enum information
+    const enumLabelsOrUndefined = (Object.keys(enumLabels).length > 0) ? enumLabels : undefined;
+    const options: uPlot.Options = toPlotOptions(settings, enumLabelsOrUndefined);
 
     // Convert the data to uPlot format
     const plotData: uPlot.AlignedData = [
@@ -2012,7 +2057,7 @@ export async function createPlotInfo(
         data: plotData,
         opts: options,
         settings: settings,
-        enumLabels: (Object.keys(enumLabels).length > 0) ? enumLabels : undefined
+        enumLabels: enumLabelsOrUndefined
     };
 
     // Add the new plot to the tree

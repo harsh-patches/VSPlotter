@@ -63,33 +63,137 @@ suite('VSPlotter Test Suite', () => {
 	});
 
 	/**
-	 * Tests the toPlotOptions function.
+	 * Tests the toPlotOptions function without enumeration.
 	 */
-	test('toPlotOptions', () => {
+	test('toPlotOptions - numeric only', () => {
 		const settings : vsplotter.PlotSettings = new vsplotter.PlotSettings('X', ['Y1', 'Y2']);
 		const options = vsplotter.toPlotOptions(settings);
 		assert.strictEqual(options.width, 800);
 		assert.strictEqual(options.height, 400);
-		assert.strictEqual(options.axes?.length, 3);
+		
+		// Should have 2 axes: X-axis and one consolidated numeric Y-axis
+		assert.strictEqual(options.axes?.length, 2);
 		assert.strictEqual(options.series?.length, 3);
 
 		// Check X-axis options
 		assert.strictEqual(options.axes?.[0].label, 'X');
 		assert.strictEqual(options.axes?.[0].scale, undefined);
 
-		// Check Y-axes options
-		assert.strictEqual(options.axes?.[1].label, 'Y1');
-		assert.strictEqual(options.axes?.[1].scale, undefined);
-		assert.strictEqual(options.axes?.[2].label, 'Y2');
-		assert.strictEqual(options.axes?.[2].scale, undefined);
+		// Check consolidated Y-axis options (both Y1 and Y2 share one axis)
+		assert.strictEqual(options.axes?.[1].label, 'Y1, Y2');
+		assert.strictEqual(options.axes?.[1].scale, 'numeric');
 
 		// Check series options
 		assert.strictEqual(options.series?.[0].label, 'X');
 		assert.strictEqual(options.series?.[0].scale, undefined);
 		assert.strictEqual(options.series?.[1].label, 'Y1');
-		assert.strictEqual(options.series?.[1].scale, undefined);
+		assert.strictEqual(options.series?.[1].scale, 'numeric');
 		assert.strictEqual(options.series?.[2].label, 'Y2');
-		assert.strictEqual(options.series?.[2].scale, undefined);
+		assert.strictEqual(options.series?.[2].scale, 'numeric');
+
+		// Check scales
+		assert.ok(options.scales?.numeric);
+		assert.strictEqual(options.scales?.x.time, false);
+	});
+
+	/**
+	 * Tests the toPlotOptions function with enumerated data.
+	 */
+	test('toPlotOptions - with enums', () => {
+		const settings : vsplotter.PlotSettings = new vsplotter.PlotSettings('X', ['Status', 'Temperature']);
+		const enumLabels = {
+			'Status': ['Idle', 'Running', 'Error']
+		};
+		const options = vsplotter.toPlotOptions(settings, enumLabels);
+		
+		// Should have 3 axes: X-axis, one numeric Y-axis, one enum Y-axis
+		assert.strictEqual(options.axes?.length, 3);
+		assert.strictEqual(options.series?.length, 3);
+
+		// Check X-axis
+		assert.strictEqual(options.axes?.[0].label, 'X');
+
+		// Check numeric Y-axis (only Temperature)
+		assert.strictEqual(options.axes?.[1].label, 'Temperature');
+		assert.strictEqual(options.axes?.[1].scale, 'numeric');
+
+		// Check enumerated Y-axis (Status)
+		assert.strictEqual(options.axes?.[2].label, 'Status');
+		assert.strictEqual(options.axes?.[2].scale, 'Status');
+
+		// Check series scales
+		assert.strictEqual(options.series?.[1].label, 'Status');
+		assert.strictEqual(options.series?.[1].scale, 'Status');
+		assert.strictEqual(options.series?.[2].label, 'Temperature');
+		assert.strictEqual(options.series?.[2].scale, 'numeric');
+
+		// Check scales configuration
+		assert.ok(options.scales?.numeric);
+		assert.ok(options.scales?.Status);
+		assert.deepStrictEqual((options.scales?.Status as any).range, [0, 2]);
+	});
+
+	/**
+	 * Tests the toPlotOptions function with multiple enumerated series.
+	 */
+	test('toPlotOptions - multiple enums', () => {
+		const settings : vsplotter.PlotSettings = new vsplotter.PlotSettings('Time', ['Status', 'Mode']);
+		const enumLabels = {
+			'Status': ['Idle', 'Running', 'Error'],
+			'Mode': ['Auto', 'Manual']
+		};
+		const options = vsplotter.toPlotOptions(settings, enumLabels);
+		
+		// Should have 3 axes: X-axis and 2 enum Y-axes (no numeric axis)
+		assert.strictEqual(options.axes?.length, 3);
+		assert.strictEqual(options.series?.length, 3);
+
+		// Check axes
+		assert.strictEqual(options.axes?.[0].label, 'Time');
+		assert.strictEqual(options.axes?.[1].label, 'Status');
+		assert.strictEqual(options.axes?.[1].scale, 'Status');
+		assert.strictEqual(options.axes?.[2].label, 'Mode');
+		assert.strictEqual(options.axes?.[2].scale, 'Mode');
+
+		// Check series
+		assert.strictEqual(options.series?.[1].scale, 'Status');
+		assert.strictEqual(options.series?.[2].scale, 'Mode');
+
+		// Check scales
+		assert.deepStrictEqual((options.scales?.Status as any).range, [0, 2]);
+		assert.deepStrictEqual((options.scales?.Mode as any).range, [0, 1]);
+	});
+
+	/**
+	 * Tests the toPlotOptions function with mixed numeric and enumerated data.
+	 */
+	test('toPlotOptions - mixed numeric and enum', () => {
+		const settings : vsplotter.PlotSettings = new vsplotter.PlotSettings('Time', ['Temp', 'Pressure', 'Status', 'Humidity']);
+		const enumLabels = {
+			'Status': ['OK', 'Warning', 'Critical']
+		};
+		const options = vsplotter.toPlotOptions(settings, enumLabels);
+		
+		// Should have 3 axes: X-axis, one consolidated numeric axis (Temp, Pressure, Humidity), one enum axis
+		assert.strictEqual(options.axes?.length, 3);
+
+		// Check numeric axis has comma-separated labels
+		assert.strictEqual(options.axes?.[1].label, 'Temp, Pressure, Humidity');
+		assert.strictEqual(options.axes?.[1].scale, 'numeric');
+
+		// Check enum axis
+		assert.strictEqual(options.axes?.[2].label, 'Status');
+		assert.strictEqual(options.axes?.[2].scale, 'Status');
+
+		// Check all series have correct scales
+		assert.strictEqual(options.series?.[1].label, 'Temp');
+		assert.strictEqual(options.series?.[1].scale, 'numeric');
+		assert.strictEqual(options.series?.[2].label, 'Pressure');
+		assert.strictEqual(options.series?.[2].scale, 'numeric');
+		assert.strictEqual(options.series?.[3].label, 'Status');
+		assert.strictEqual(options.series?.[3].scale, 'Status');
+		assert.strictEqual(options.series?.[4].label, 'Humidity');
+		assert.strictEqual(options.series?.[4].scale, 'numeric');
 	});
 
 	/**
@@ -868,6 +972,43 @@ suite('VSPlotter Test Suite', () => {
 
 		const userSettings2 = new vsplotter.UserSettings(mockVSCode);
 		assert.strictEqual(userSettings2.autoRefreshFileExplorer, true);
+	});
+
+	test('UserSettings should include retainPlotContextWhenHidden setting', () => {
+		// Test with default value (true)
+		const userSettings = new vsplotter.UserSettings();
+		assert.strictEqual(userSettings.retainPlotContextWhenHidden, true);
+		assert.strictEqual(typeof userSettings.retainPlotContextWhenHidden, 'boolean');
+	});
+
+	test('UserSettings should include retainGridContextWhenHidden setting', () => {
+		// Test with default value (true)
+		const userSettings = new vsplotter.UserSettings();
+		assert.strictEqual(userSettings.retainGridContextWhenHidden, true);
+		assert.strictEqual(typeof userSettings.retainGridContextWhenHidden, 'boolean');
+	});
+
+	test('UserSettings should include defaultOpenAllPlotsMax setting', () => {
+		// Test with default value (4)
+		const userSettings1 = new vsplotter.UserSettings();
+		assert.strictEqual(userSettings1.defaultOpenAllPlotsMax, 4);
+
+		// Test with custom value (10)
+		const mockVSCode = {
+			workspace: {
+				getConfiguration: () => ({
+					get: (key: string, defaultValue: any) => {
+						if (key === 'defaultOpenAllPlotsMax') {
+							return 10;
+						}
+						return defaultValue;
+					}
+				})
+			}
+		};
+
+		const userSettings2 = new vsplotter.UserSettings(mockVSCode);
+		assert.strictEqual(userSettings2.defaultOpenAllPlotsMax, 10);
 	});
 
 	test('FileExplorerRootItem should respect autoRefreshFileExplorer setting', async () => {

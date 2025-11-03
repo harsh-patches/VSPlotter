@@ -15,28 +15,29 @@
         const vscode = acquireVsCodeApi();
 
         function configureEnums(info) {
-            if (info.enumLabels) {
-                info.settings.y.forEach((name, index) => {
-                    info.opts.axes[index + 1].scale = name;
-                    info.opts.series[index + 1].scale = name;
-                    info.opts.scales[name] = { values: (u, vals) => vals };
-
-                    const enumLabels = info.enumLabels ? info.enumLabels[name] : null;
-                    if (enumLabels) {
+            if (!info.enumLabels) {
+                return;
+            }
+            
+            info.settings.y.forEach((name) => {
+                const enumLabels = info.enumLabels[name];
+                
+                if (enumLabels) {
+                    // Configure enumerated axis
+                    const axisIndex = info.opts.axes.findIndex(axis => axis.scale === name);
+                    if (axisIndex !== -1) {
                         const size = Math.max(...enumLabels.map(v => v.length * 10));
                         const convertFunc = (u, vals) => vals.map(v => enumLabels[v] || "");
-                        info.opts.axes[index + 1].size = size;
-                        info.opts.axes[index + 1].values = convertFunc;
-                        info.opts.scales[name] = {
-                            range: [0, enumLabels.length - 1],
-                            values: convertFunc
-                        };
-                    } else {
-                        const yData = info.data[index + 1].map(v => Number(v));
-                        info.opts.scales[name] = { range: [Math.min(...yData), Math.max(...yData)] };
+                        
+                        // Set axis display properties
+                        info.opts.axes[axisIndex].size = size;
+                        info.opts.axes[axisIndex].values = convertFunc;
+                        
+                        // Add values function to scale (range is already set in toPlotOptions)
+                        info.opts.scales[name].values = convertFunc;
                     }
-                });
-            }
+                }
+            });
         }
 
         function createPlot(info) {
