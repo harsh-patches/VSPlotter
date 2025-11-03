@@ -491,6 +491,8 @@ export async function activate(context: vscode.ExtensionContext) {
             }
         );
         
+        panel.iconPath = vscode.Uri.file(path.join(context.extensionPath, 'vsplotter-icon.png'));
+
         const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
             path.join(context.extensionPath, 'media'))).toString();
 
