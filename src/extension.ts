@@ -534,36 +534,45 @@ export async function activate(context: vscode.ExtensionContext) {
                     return;
                 }
 
-                // Get all saved plots for this file
                 const userSettings = new UserSettings();
-                const plotInfos = await createAllSavedPlotsForFile(filePath, userSettings.enumerateStrings, vscode);
+                const savedPlots = plotTreeDataProvider.savedPlotsRoot.getSavedPlotsForFile(filePath);
                 
-                if (plotInfos.length === 0) {
-                    vscode.window.showWarningMessage(`No valid plots could be created for file: ${path.basename(filePath)}`);
-                    return;
-                }
+                // Start parsing file in the background (don't await yet)
+                const plotInfosPromise = createAllSavedPlotsForFile(filePath, userSettings.enumerateStrings, vscode);
 
-                // If there are more plots than the max, show a quick pick
-                let plotsToOpen = plotInfos;
-                if (plotInfos.length > userSettings.defaultOpenAllPlotsMax) {
-                    const plotItems = plotInfos.map((plot, index) => ({
-                        label: plot.settings.title,
-                        description: `X: ${plot.settings.x}, Y: ${plot.settings.y.join(', ')}`,
+                // If there are more plots than the max, show quick pick while parsing happens in background
+                let selectedIndices: number[] | undefined;
+                if (savedPlots.length > userSettings.defaultOpenAllPlotsMax) {
+                    const plotItems = savedPlots.map((plot, index) => ({
+                        label: plot.settings?.title || `Plot ${index + 1}`,
+                        description: plot.settings ? `X: ${plot.settings.x}, Y: ${plot.settings.y.join(', ')}` : '',
                         index: index
                     }));
 
                     const selected = await vscode.window.showQuickPick(plotItems, {
                         canPickMany: true,
-                        placeHolder: `Select one or more plots to open (${plotInfos.length} total)`
+                        placeHolder: `Select one or more plots to open (${savedPlots.length} total)`
                     });
 
                     if (!selected || selected.length === 0) {
                         return; // User cancelled or selected nothing
                     }
 
-                    // Filter to only selected plots
-                    plotsToOpen = selected.map(item => plotInfos[item.index]);
+                    selectedIndices = selected.map(item => item.index);
                 }
+
+                // Now wait for the parsing to complete
+                const plotInfos = await plotInfosPromise;
+                
+                if (plotInfos.length === 0) {
+                    vscode.window.showWarningMessage(`No valid plots could be created for file: ${path.basename(filePath)}`);
+                    return;
+                }
+
+                // Filter to only selected plots (or all if no selection was needed)
+                const plotsToOpen = selectedIndices 
+                    ? selectedIndices.map(i => plotInfos[i]).filter(p => p !== undefined)
+                    : plotInfos;
 
                 // Create a webview panel for each plot
                 for (const plotInfo of plotsToOpen) {
