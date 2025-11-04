@@ -160,6 +160,8 @@ export type PlotInfo = {
     enumAxisConfigs?: EnumAxisConfig[];
     subplots?: SubplotConfig[];
     subplotLayout?: SubplotLayout;
+    filename?: string;
+    rowCount?: number;
 };
 
 /**
@@ -1317,6 +1319,8 @@ export type GridInfo = {
     data: PlotFileData;
     gridOptions: GridOptions;
     userOptions: GridUserOptions;
+    filename?: string;
+    rowCount?: number;
 };
 
 // Type to define the settings available by the user
@@ -2208,6 +2212,8 @@ export async function createPlotInfo(
         opts: options,
         settings: settings,
         enumLabels: enumLabelsOrUndefined,
+        filename: filename,
+        rowCount: plotData[0]?.length || 0,
         enumAxisConfigs: enumAxisConfigs.length > 0 ? enumAxisConfigs : undefined,
         subplots: subplotConfigs,
         subplotLayout: subplotLayout !== 'none' ? subplotLayout : undefined

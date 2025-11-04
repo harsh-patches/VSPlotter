@@ -456,6 +456,13 @@ function handleVSCodeMessage(message) {
     if (isVsCodeEnvironment()) {
         switch (message.command) {
             case 'createGrid':
+                // Update file info display
+                if (message.data.filename) {
+                    document.getElementById('file-path-text').textContent = message.data.filename;
+                }
+                if (message.data.rowCount !== undefined) {
+                    document.getElementById('row-count-text').textContent = message.data.rowCount.toLocaleString();
+                }
                 applyUserOptions(message.data.userOptions);
                 createGrid(message.data.data, message.data.gridOptions);
                 break;

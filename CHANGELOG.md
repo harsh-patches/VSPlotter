@@ -4,6 +4,20 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.4.0] - 2025-11-04
+
+### Added
+- New setting `openInSubPlots` to display multiple Y-axes as separate stacked subplots with synced cursors and X-axis zoom (defaults to shared y-axis)
+- Explicit width and height options in the plot settings editor for easy dimension control
+- File info label to chart webview to display file path
+
+### Changed
+- Charts automatically resize when the webview panel is resized using ResizeObserver for proper VSCode webview support
+- Non-enumerated Y-axes are now consolidated into a single axis with comma-separated labels for cleaner visualization
+- Axis configuration logic moved from HTML to TypeScript for better testability and maintainability
+- Plot title and axis labels now scale responsively with the panel size for optimal readability
+- File parsing now happens in parallel with plot selection dialog for improved performance
+
 ## [1.3.0] - 2025-10-27
 
 ### Added

@@ -2,7 +2,7 @@
   "name": "vsplotter",
   "displayName": "VS Plotter",
   "description": "Lightweight, high-performance CSV Plotting extension for Visual Studio Code",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "publisher": "RafaelArvelo",
   "engines": {
     "vscode": "^1.60.0"

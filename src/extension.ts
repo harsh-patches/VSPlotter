@@ -32,6 +32,9 @@ export async function activate(context: vscode.ExtensionContext) {
                             const file: string = path.join(context.extensionPath, 'media', 'sampledata.csv');
                             const settings : PlotSettings  = new PlotSettings('X', ['Sin(x)', 'EnumTest']);
                             const info : PlotInfo = await createPlotInfo(file, settings, new UserSettings().enumerateStrings);
+                            if (info && info.rowCount) {
+                                info.rowCount = info.rowCount - 1; // Subtract 1 to exclude the header row
+                            }
                             panel.webview.postMessage({ command: 'createPlot', data: info });
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
@@ -103,10 +106,9 @@ export async function activate(context: vscode.ExtensionContext) {
                 } else {
                     plotInfo = await createCustomPlot(filePath, userSettings.enumerateStrings, vscode, existingData, progressOptions);
                 }
-                const filename = path.basename(filePath);
                 if (plotInfo) {
                     // Create panel with title and tooltip
-                    const panelTitle = `${filename}: ${plotInfo.settings.title}`;
+                    const panelTitle = `${plotInfo.settings.title}`;
                     const panel = vscode.window.createWebviewPanel(
                             'uPlotChart',
                             panelTitle,
@@ -270,7 +272,9 @@ export async function activate(context: vscode.ExtensionContext) {
             const gridInfo : GridInfo = {
                 data : fileData,
                 gridOptions : userSettings.gridOptions,
-                userOptions : userSettings.gridUserOptions
+                userOptions : userSettings.gridUserOptions,
+                filename : filePath,
+                rowCount : fileData.rowData.length
             };
 
             panel.webview.onDidReceiveMessage(async message => {
@@ -479,7 +483,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
     // Helper function to create a plot panel
     async function createPlotPanel(plotInfo: PlotInfo, filePath: string, userSettings: UserSettings) {
-        const panelTitle = `${path.basename(filePath)}: ${plotInfo.settings.title}`;
+        const panelTitle = `${plotInfo.settings.title}`;
         const panel = vscode.window.createWebviewPanel(
             'uPlotChart',
             panelTitle,

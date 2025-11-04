@@ -14,6 +14,25 @@
             padding: 0;
             overflow: auto;
         }
+        #file-info {
+            margin: 5px 5px 5px 5px;
+            padding: 5px;
+            background-color: rgba(255, 255, 255, 0.05);
+            border-left: 3px solid rgba(100, 180, 255, 0.5);
+            font-size: 12px;
+            color: #ccc;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            align-items: center;
+            gap: 15px;
+        }
+        #file-info .file-path {
+            font-weight: 600;
+            color: #fff;
+        }
+        #file-info .row-count {
+            color: #aaa;
+        }
         #chart {
             width: calc(100% - 10px);
             height: calc(100% - 10px);
@@ -43,6 +62,10 @@
     </style>
 </head>
 <body>
+    <div id="file-info">
+        <span class="file-path">File: <span id="file-path-text">Loading...</span></span>
+        <span class="row-count">Rows: <span id="row-count-text">-</span></span>
+    </div>
     <div id="chart"></div>
     <script src="{{MEDIA_URI}}/lib/uPlot.iife.min.js"></script>
     <script>
@@ -84,6 +107,14 @@
                 chart = null;
             }
             
+            // Update file info display
+            if (info.filename) {
+                document.getElementById('file-path-text').textContent = info.filename;
+            }
+            if (info.rowCount !== undefined) {
+                document.getElementById('row-count-text').textContent = info.rowCount.toLocaleString();
+            }
+
             charts.forEach(c => {
                 c.chart.destroy();
                 if (c.container) {
