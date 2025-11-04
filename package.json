@@ -2,7 +2,7 @@
   "name": "vsplotter",
   "displayName": "VS Plotter",
   "description": "Lightweight, high-performance CSV Plotting extension for Visual Studio Code",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "publisher": "RafaelArvelo",
   "engines": {
     "vscode": "^1.60.0"
@@ -251,14 +251,14 @@
           "description": "Color of the grid lines."
         },
         "vsplotter.plotWidth": {
-          "type": "number",
-          "default": 800,
-          "description": "Width of the plot window."
+          "type": ["number", "null"],
+          "default": null,
+          "description": "Width of the plot window. Set to null for automatic width that fills the panel."
         },
         "vsplotter.plotHeight": {
-          "type": "number",
-          "default": 400,
-          "description": "Height of the plot window."
+          "type": ["number", "null"],
+          "default": null,
+          "description": "Height of the plot window. Set to null for automatic height that fills the panel."
         },
         "vsplotter.seriesWidth": {
           "type": "number",
@@ -421,6 +421,18 @@
           "type": "number",
           "default": 4,
           "description": "Maximum number of plots to automatically open without prompting. If there are more than this number of saved plots, a selection dialog will be shown."
+        },
+        "vsplotter.openInSubPlots": {
+          "type": "string",
+          "enum": ["none", "vertical", "horizontal", "grid"],
+          "default": "none",
+          "description": "Default subplot layout for multiple Y-axis series. Options: 'none' (overlay on same plot), 'vertical' (stack vertically), 'horizontal' (arrange side-by-side), 'grid' (arrange in a grid).",
+          "enumDescriptions": [
+            "Overlay all Y-axes on the same plot (default)",
+            "Stack subplots vertically (one per Y-axis)",
+            "Arrange subplots horizontally side-by-side",
+            "Arrange subplots in a grid pattern"
+          ]
         }
       }
     }

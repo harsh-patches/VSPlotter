@@ -3,47 +3,336 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Sample Chart</title>
+    <title>VSPlotter Chart</title>
     <link rel="stylesheet" href="{{MEDIA_URI}}/lib/uPlot.min.css">
     <link rel="stylesheet" href="{{MEDIA_URI}}/darktheme.css">
+    <style>
+        html, body {
+            width: 100%;
+            height: 100%;
+            margin: 0;
+            padding: 0;
+            overflow: auto;
+        }
+        #file-info {
+            margin: 5px 5px 5px 5px;
+            padding: 5px;
+            background-color: rgba(255, 255, 255, 0.05);
+            border-left: 3px solid rgba(100, 180, 255, 0.5);
+            font-size: 12px;
+            color: #ccc;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            align-items: center;
+            gap: 15px;
+        }
+        #file-info .file-path {
+            font-weight: 600;
+            color: #fff;
+        }
+        #file-info .row-count {
+            color: #aaa;
+        }
+        #chart {
+            width: calc(100% - 10px);
+            height: calc(100% - 10px);
+            margin: 5px;
+        }
+        .subplot-container {
+            width: calc(100% - 10px);
+            margin: 5px;
+        }
+        .subplot {
+            margin-bottom: 3px;
+        }
+        /* Scale uPlot title based on container size */
+        .uplot .u-title {
+            font-size: clamp(12px, 2vw, 18px);
+            font-weight: 600;
+            padding: 4px 0;
+        }
+        /* Scale axis labels responsively */
+        .uplot .u-label {
+            font-size: clamp(10px, 1.5vw, 14px);
+        }
+        /* Scale axis tick values */
+        .uplot .u-value {
+            font-size: clamp(9px, 1.2vw, 12px);
+        }
+    </style>
 </head>
 <body>
+    <div id="file-info">
+        <span class="file-path">File: <span id="file-path-text">Loading...</span></span>
+        <span class="row-count">Rows: <span id="row-count-text">-</span></span>
+    </div>
     <div id="chart"></div>
     <script src="{{MEDIA_URI}}/lib/uPlot.iife.min.js"></script>
     <script>
         let chart = null;
+        let charts = []; // For subplots
+        let currentSubplotLayout = 'vertical'; // Track the current layout for resize
         const vscode = acquireVsCodeApi();
 
-        function configureEnums(info) {
-            if (info.enumLabels) {
-                info.settings.y.forEach((name, index) => {
-                    info.opts.axes[index + 1].scale = name;
-                    info.opts.series[index + 1].scale = name;
-                    info.opts.scales[name] = { values: (u, vals) => vals };
+        function applyEnumFunctions(info) {
+            if (!info.enumAxisConfigs) {
+                return;
+            }
+            
+            info.enumAxisConfigs.forEach(config => {
+                const convertFunc = (u, vals) => vals.map(v => config.labels[v] || "");
+                
+                // Find and configure the axis
+                const axisIndex = info.opts.axes.findIndex(axis => axis.scale === config.axisName);
+                if (axisIndex !== -1) {
+                    info.opts.axes[axisIndex].size = config.size;
+                    info.opts.axes[axisIndex].values = convertFunc;
+                    info.opts.scales[config.axisName].values = convertFunc;
+                }
+            });
+        }
 
-                    const enumLabels = info.enumLabels ? info.enumLabels[name] : null;
-                    if (enumLabels) {
-                        const size = Math.max(...enumLabels.map(v => v.length * 10));
-                        const convertFunc = (u, vals) => vals.map(v => enumLabels[v] || "");
-                        info.opts.axes[index + 1].size = size;
-                        info.opts.axes[index + 1].values = convertFunc;
-                        info.opts.scales[name] = {
-                            range: [0, enumLabels.length - 1],
-                            values: convertFunc
-                        };
-                    } else {
-                        const yData = info.data[index + 1].map(v => Number(v));
-                        info.opts.scales[name] = { range: [Math.min(...yData), Math.max(...yData)] };
-                    }
-                });
+        // Store which dimensions are responsive (null)
+        let responsiveWidth = false;
+        let responsiveHeight = false;
+
+        function createPlot(info) {
+            // Clean up existing charts
+            if (chart) {
+                chart.destroy();
+                const oldContainer = document.getElementById(chart.opts.id);
+                if (oldContainer) {
+                    resizeObserver.unobserve(oldContainer);
+                }
+                chart = null;
+            }
+            
+            // Update file info display
+            if (info.filename) {
+                document.getElementById('file-path-text').textContent = info.filename;
+            }
+            if (info.rowCount !== undefined) {
+                document.getElementById('row-count-text').textContent = info.rowCount.toLocaleString();
+            }
+
+            charts.forEach(c => {
+                c.chart.destroy();
+                if (c.container) {
+                    resizeObserver.unobserve(c.container);
+                }
+            });
+            charts = [];
+            
+            const mainContainer = document.getElementById(info.opts.id);
+            
+            // Check if we should create subplots
+            if (info.subplots && Array.isArray(info.subplots) && info.subplots.length > 0) {
+                createSubplots(info, mainContainer);
+            } else {
+                createSinglePlot(info, mainContainer);
             }
         }
 
-        function createPlot(info) {
-            if (chart) chart.destroy();
-            configureEnums(info);
-            chart = new uPlot(info.opts, info.data, document.getElementById(info.opts.id));
+        function createSinglePlot(info, container) {
+            applyEnumFunctions(info);
+            
+            // Track which dimensions are responsive
+            responsiveWidth = (info.opts.width === null || info.opts.width === undefined);
+            responsiveHeight = (info.opts.height === null || info.opts.height === undefined);
+            
+            // Calculate responsive dimensions
+            if (responsiveWidth) {
+                info.opts.width = container.offsetWidth;
+            }
+            if (responsiveHeight) {
+                info.opts.height = Math.max(container.offsetHeight - 50, 200);
+            }
+            
+            container.innerHTML = '';
+            chart = new uPlot(info.opts, info.data, container);
+            
+            if (responsiveWidth || responsiveHeight) {
+                resizeObserver.observe(container);
+            }
         }
+
+        function createSubplots(info, mainContainer) {
+            responsiveWidth = (info.opts.width === null || info.opts.width === undefined);
+            responsiveHeight = (info.opts.height === null || info.opts.height === undefined);
+            
+            mainContainer.innerHTML = '';
+            const layout = info.subplotLayout || 'vertical';
+            currentSubplotLayout = layout; // Store for resize handler
+            const numSubplots = info.subplots.length;
+            
+            // Calculate dimensions based on layout
+            let width, subplotHeight, subplotWidth;
+            
+            if (layout === 'horizontal') {
+                // Horizontal: side-by-side
+                subplotWidth = responsiveWidth 
+                    ? Math.max((mainContainer.offsetWidth / numSubplots) - 10, 200)
+                    : (info.opts.width / numSubplots);
+                subplotHeight = responsiveHeight 
+                    ? Math.max(mainContainer.offsetHeight - 40, 200)
+                    : info.opts.height;
+            } else if (layout === 'grid') {
+                // Grid: arranged in rows/columns
+                const cols = Math.ceil(Math.sqrt(numSubplots));
+                const rows = Math.ceil(numSubplots / cols);
+                subplotWidth = responsiveWidth 
+                    ? Math.max((mainContainer.offsetWidth / cols) - 10, 200)
+                    : (info.opts.width / cols);
+                subplotHeight = responsiveHeight 
+                    ? Math.max((mainContainer.offsetHeight / rows) - 40, 150)
+                    : (info.opts.height / rows);
+            } else {
+                // Vertical (default): stacked
+                width = responsiveWidth ? mainContainer.offsetWidth : info.opts.width;
+                subplotHeight = responsiveHeight 
+                    ? Math.max((mainContainer.offsetHeight / numSubplots) - 40, 150)
+                    : (info.opts.height / numSubplots);
+                subplotWidth = width;
+            }
+
+            // Create sync object for cursor and zoom
+            const sync = uPlot.sync('subplots');
+
+            info.subplots.forEach((subplotConfig, index) => {
+                // Create container for this subplot
+                const subplotDiv = document.createElement('div');
+                subplotDiv.className = 'subplot';
+                subplotDiv.id = subplotConfig.opts.id;
+                
+                // Apply layout-specific styling
+                if (layout === 'horizontal') {
+                    subplotDiv.style.display = 'inline-block';
+                    subplotDiv.style.verticalAlign = 'top';
+                } else if (layout === 'grid') {
+                    subplotDiv.style.display = 'inline-block';
+                    subplotDiv.style.verticalAlign = 'top';
+                }
+                
+                mainContainer.appendChild(subplotDiv);
+
+                // Set dimensions
+                subplotConfig.opts.width = subplotWidth;
+                subplotConfig.opts.height = subplotHeight;
+                
+                // Add cursor sync
+                subplotConfig.opts.cursor = {
+                    ...subplotConfig.opts.cursor,
+                    sync: {
+                        key: sync.key,
+                        setSeries: true,
+                    }
+                };
+
+                // Add zoom sync hook
+                subplotConfig.opts.hooks = {
+                    setScale: [
+                        (u, key) => {
+                            if (key === 'x') {
+                                // Sync X-axis zoom across all subplots
+                                charts.forEach(c => {
+                                    if (c.chart !== u) {
+                                        c.chart.setScale('x', { min: u.scales.x.min, max: u.scales.x.max });
+                                    }
+                                });
+                            }
+                        }
+                    ]
+                };
+
+                // Apply enum functions if this Y-axis is enumerated
+                if (subplotConfig.enumAxisConfig) {
+                    const config = subplotConfig.enumAxisConfig;
+                    const convertFunc = (u, vals) => vals.map(v => config.labels[v] || "");
+                    
+                    subplotConfig.opts.axes[1].size = config.size;
+                    subplotConfig.opts.axes[1].values = convertFunc;
+                    subplotConfig.opts.scales.y = {
+                        range: config.range,
+                        values: convertFunc
+                    };
+                }
+
+                const subChart = new uPlot(subplotConfig.opts, subplotConfig.data, subplotDiv);
+                charts.push({ chart: subChart, container: subplotDiv });
+            });
+            
+            // Observe the main container for resize (not individual subplots)
+            if (responsiveWidth || responsiveHeight) {
+                resizeObserver.observe(mainContainer);
+            }
+        }
+
+        // Handle resize using ResizeObserver (works in VSCode webviews)
+        let resizeTimeout;
+        const resizeObserver = new ResizeObserver((entries) => {
+            if ((!chart && charts.length === 0) || (!responsiveWidth && !responsiveHeight)) {
+                return;
+            }
+            
+            clearTimeout(resizeTimeout);
+            resizeTimeout = setTimeout(() => {
+                if (chart) {
+                    // Single plot mode
+                    for (const entry of entries) {
+                        const newSize = {};
+                        
+                        newSize.width = (responsiveWidth) ? entry.contentRect.width : chart.width;
+                        newSize.height = (responsiveHeight) ? Math.max(entry.contentRect.height - 50, 200) : chart.height;
+                        
+                        if (Object.keys(newSize).length > 0) {
+                            chart.setSize(newSize);
+                        }
+                    }
+                } else if (charts.length > 0) {
+                    // Subplots mode - resize all subplots based on current layout
+                    const mainContainer = document.getElementById('chart');
+                    const numSubplots = charts.length;
+                    
+                    let subplotWidth, subplotHeight;
+                    
+                    if (currentSubplotLayout === 'horizontal') {
+                        // Horizontal: side-by-side
+                        subplotWidth = responsiveWidth 
+                            ? Math.max((mainContainer.offsetWidth / numSubplots) - 10, 200)
+                            : charts[0].chart.width;
+                        subplotHeight = responsiveHeight 
+                            ? Math.max(mainContainer.offsetHeight - 40, 200)
+                            : charts[0].chart.height;
+                    } else if (currentSubplotLayout === 'grid') {
+                        // Grid: arranged in rows/columns
+                        const cols = Math.ceil(Math.sqrt(numSubplots));
+                        const rows = Math.ceil(numSubplots / cols);
+                        subplotWidth = responsiveWidth 
+                            ? Math.max((mainContainer.offsetWidth / cols) - 10, 200)
+                            : charts[0].chart.width;
+                        subplotHeight = responsiveHeight 
+                            ? Math.max((mainContainer.offsetHeight / rows) - 40, 150)
+                            : charts[0].chart.height;
+                    } else {
+                        // Vertical (default): stacked
+                        subplotWidth = responsiveWidth ? mainContainer.offsetWidth : charts[0].chart.width;
+                        subplotHeight = responsiveHeight 
+                            ? Math.max((mainContainer.offsetHeight / numSubplots) - 40, 150)
+                            : charts[0].chart.height;
+                    }
+                    
+                    charts.forEach(c => {
+                        c.chart.setSize({
+                            width: subplotWidth,
+                            height: subplotHeight
+                        });
+                    });
+                }
+            }, 150); // Debounce resize events
+        });
+        
+        // Start observing the chart container after it's created
+        // This will be triggered in createPlot function
 
         window.addEventListener('message', event => {
             const message = event.data;

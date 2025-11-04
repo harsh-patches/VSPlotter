@@ -57,6 +57,11 @@ export type ScalesConfig = {
 };
 
 /**
+ * Subplot layout options
+ */
+export type SubplotLayout = 'horizontal' | 'vertical' | 'grid' | 'none';
+
+/**
  * Represents the settings for creating a plot.
  */
 export class PlotSettings {
@@ -68,11 +73,13 @@ export class PlotSettings {
     constructor(
         public readonly x: string,
         public readonly y: Array<string>,
-        public readonly opts?: uPlot.Options
+        public readonly opts?: uPlot.Options,
+        public readonly subplots?: SubplotLayout
     ) {
         this.x = x;
         this.y = Array.isArray(y) ? y : [y];
         this.opts = opts;
+        this.subplots = subplots;
         if (this.x === ROW_NUM_NAME) {
             this.title = opts?.title || `${this.y.join(', ')}`;
         } else {
@@ -107,13 +114,39 @@ export class PlotSettings {
      * This ensures that when the object is deserialized, it can be properly reconstructed.
      * @returns A plain object containing only the constructor parameters
      */
-    toJSON(): { x: string; y: string[]; opts?: uPlot.Options } {
-        return {
+    toJSON(): { x: string; y: string[]; opts?: uPlot.Options; subplots?: SubplotLayout } {
+        const result: { x: string; y: string[]; opts?: uPlot.Options; subplots?: SubplotLayout } = {
             x: this.x,
-            y: this.y,
-            opts: this.opts
+            y: this.y
         };
+        if (this.opts) {
+            result.opts = this.opts;
+        }
+        if (this.subplots !== undefined) {
+            result.subplots = this.subplots;
+        }
+        return result;
     }
+};
+
+/**
+ * Contains configuration for a single subplot.
+ */
+export type SubplotConfig = {
+    data: uPlot.AlignedData;
+    opts: uPlot.Options;
+    yAxisName: string;
+    enumAxisConfig?: EnumAxisConfig;
+};
+
+/**
+ * Contains metadata for configuring enumerated axes
+ */
+export type EnumAxisConfig = {
+    axisName: string;
+    labels: string[];
+    size: number;
+    range: [number, number];
 };
 
 /**
@@ -124,6 +157,11 @@ export type PlotInfo = {
     opts: uPlot.Options;
     settings: PlotSettings;
     enumLabels?: EnumMap;
+    enumAxisConfigs?: EnumAxisConfig[];
+    subplots?: SubplotConfig[];
+    subplotLayout?: SubplotLayout;
+    filename?: string;
+    rowCount?: number;
 };
 
 /**
@@ -936,14 +974,14 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                     // Special case: empty pattern adds settings to settingsRoot only
                     if (pattern === '') {
                         for (const object of settingsArray) {
-                            const settings = new PlotSettings(object.x, object.y, object.opts);
+                            const settings = new PlotSettings(object.x, object.y, object.opts, object.subplots);
                             this.addItem('', settings); // Empty filename for global settings
                         }
                     } else {
                         const regex = new RegExp(pattern);
                         if (regex.test(filePath)) {
                             for (const object of settingsArray) {
-                                const settings = new PlotSettings(object.x, object.y, object.opts);
+                                const settings = new PlotSettings(object.x, object.y, object.opts, object.subplots);
                                 this.addItem(filePath, settings);
                             }
                         }
@@ -1281,14 +1319,16 @@ export type GridInfo = {
     data: PlotFileData;
     gridOptions: GridOptions;
     userOptions: GridUserOptions;
+    filename?: string;
+    rowCount?: number;
 };
 
 // Type to define the settings available by the user
 export class UserSettings {
     public readonly tickFont: string;
     public readonly gridStroke: string;
-    public readonly plotWidth: number;
-    public readonly plotHeight: number;
+    public readonly plotWidth: number | null;
+    public readonly plotHeight: number | null;
     public readonly seriesWidth: number;
     public readonly seriesColors: SeriesColor[];
     public readonly fileExtensions: string[];
@@ -1301,6 +1341,7 @@ export class UserSettings {
     public readonly retainPlotContextWhenHidden: boolean;
     public readonly retainGridContextWhenHidden: boolean;
     public readonly defaultOpenAllPlotsMax: number;
+    public readonly openInSubPlots: SubplotLayout;
 
     /**
      * Constructs a UserSettings instance, retrieving configuration values from the VS Code workspace settings.
@@ -1310,8 +1351,8 @@ export class UserSettings {
     constructor(vscode : any = require('vscode')) {
         this.tickFont = this.getConfigurationValue(vscode, 'tickFont', '12px Arial');
         this.gridStroke = this.getConfigurationValue(vscode, 'gridStroke', '#333');
-        this.plotWidth = this.getConfigurationValue(vscode, 'plotWidth', 800);
-        this.plotHeight = this.getConfigurationValue(vscode, 'plotHeight', 400);
+        this.plotWidth = this.getConfigurationValue(vscode, 'plotWidth', null);
+        this.plotHeight = this.getConfigurationValue(vscode, 'plotHeight', null);
         this.seriesWidth = this.getConfigurationValue(vscode, 'seriesWidth', 2);
         this.seriesColors = this.getConfigurationValue(vscode, 'seriesColors', DEFAULT_COLORS);
         this.fileExtensions = this.getConfigurationValue(vscode, 'fileExtensions', SUPPORTED_FILE_TYPES);
@@ -1348,6 +1389,7 @@ export class UserSettings {
         this.retainPlotContextWhenHidden = this.getConfigurationValue(vscode, 'retainPlotContextWhenHidden', true);
         this.retainGridContextWhenHidden = this.getConfigurationValue(vscode, 'retainGridContextWhenHidden', true);
         this.defaultOpenAllPlotsMax = this.getConfigurationValue(vscode, 'defaultOpenAllPlotsMax', 4);
+        this.openInSubPlots = this.getConfigurationValue(vscode, 'openInSubPlots', 'none');
     }
 
     /**
@@ -1380,60 +1422,105 @@ export class UserSettings {
 
 /**
  * Generates default plot options for uPlot.
- * @param title - The title of the plot
- * @param x - The label for the x-axis
- * @param y - An array of labels for the y-axis series
+ * @param settings - The plot settings containing x/y axis labels and options
+ * @param enumLabels - Optional map of enumerated labels for y-axes
  * @returns PlotOptions object for uPlot
  */
 export function toPlotOptions(
-    settings: PlotSettings
+    settings: PlotSettings,
+    enumLabels?: EnumMap
 ): uPlot.Options {
 
     const userSettings : UserSettings = new UserSettings();
 
+    // Identify which y-axes are enumerated and which are numeric
+    const enumeratedAxes = new Set(enumLabels ? Object.keys(enumLabels) : []);
+    const numericAxes = settings.y.filter(name => !enumeratedAxes.has(name));
+    const enumeratedAxisList = settings.y.filter(name => enumeratedAxes.has(name));
+
+    // Build axes array
     let axes : uPlot.Axis[] = [
         { 
             label: settings.x,
             stroke: '#fff',
             ticks: { stroke: '#fff' },
             side: uPlot.Axis.Side.Bottom
-        },
-        ...settings.y.map((name, index) => ({
+        }
+    ];
+
+    // Add a single axis for all numeric (non-enumerated) y-axes with comma-separated labels
+    if (numericAxes.length > 0) {
+        axes.push({
+            label: numericAxes.join(', '),
+            stroke: '#fff',
+            ticks: { stroke: '#fff', font: userSettings.tickFont } as any,
+            grid: { stroke: userSettings.gridStroke },
+            side: uPlot.Axis.Side.Left,
+            scale: 'numeric'
+        } as uPlot.Axis);
+    }
+
+    // Add individual axes for each enumerated y-axis
+    enumeratedAxisList.forEach((name, index) => {
+        axes.push({
             label: name,
             stroke: '#fff',
-            ticks: { stroke: '#fff', font: userSettings.tickFont },
+            ticks: { stroke: '#fff', font: userSettings.tickFont } as any,
             grid: { stroke: userSettings.gridStroke },
-            side: index % 2 === 0 ? uPlot.Axis.Side.Left : uPlot.Axis.Side.Right
-        }))
-    ];
+            side: index % 2 === 0 ? uPlot.Axis.Side.Right : uPlot.Axis.Side.Left,
+            scale: name
+        } as uPlot.Axis);
+    });
 
+    // Build scales
     let scales: ScalesConfig = {
         x: { time: false },
+        numeric: { auto: true } as uPlot.Scale  // Shared scale for numeric data
     };
 
+    // Add scales for enumerated axes with their ranges
+    // Note: values functions will be added in configureEnums (functions can't be serialized to webview)
+    enumeratedAxisList.forEach(name => {
+        if (enumLabels && enumLabels[name]) {
+            scales[name] = {
+                range: [0, enumLabels[name].length - 1]
+            } as any;
+        } else {
+            scales[name] = {} as any;
+        }
+    });
+
+    // Build series array
     let series: uPlot.Series[] = [
-        { label: settings.x }, // X axis
-        ...settings.y.map((name, index) => {
-            const colorIndex = index % userSettings.seriesColors.length;
-            return {
-                label: name,
-                stroke: userSettings.seriesColors[colorIndex][0],
-                fill: userSettings.seriesColors[colorIndex][1],
-                width: userSettings.seriesWidth
-            };
-        })
+        { label: settings.x } // X axis
     ];
+
+    settings.y.forEach((name, index) => {
+        const colorIndex = index % userSettings.seriesColors.length;
+        const isEnumerated = enumeratedAxes.has(name);
+        
+        series.push({
+            label: name,
+            stroke: userSettings.seriesColors[colorIndex][0],
+            fill: userSettings.seriesColors[colorIndex][1],
+            width: userSettings.seriesWidth,
+            scale: isEnumerated ? name : 'numeric'
+        });
+    });
 
     const opts : uPlot.Options | undefined = settings.opts;
 
+    const width = opts?.width !== undefined ? opts.width : userSettings.plotWidth;
+    const height = opts?.height !== undefined ? opts.height : userSettings.plotHeight;
+
     return {
-        title: settings.title,
+        title: undefined, // No title needed (shown in tab and Y-axis label)
         id: opts?.id || 'chart',
-        width: opts?.width || userSettings.plotWidth,
-        height: opts?.height || userSettings.plotHeight,
+        width: width as number,
+        height: height as number,
         scales: opts?.scales || scales,
         series: opts?.series || series,
-        axes: axes,
+        axes: opts?.axes || axes as uPlot.Axis[],
         legend: { show: true }
     };
 }
@@ -1971,6 +2058,92 @@ export function processFileData(fileData: PlotFileData, settings: PlotSettings,
 }
 
 /**
+ * Generates subplot configurations from plot data.
+ * 
+ * @param plotData - The plot data in uPlot format
+ * @param settings - The plot settings
+ * @param options - The base uPlot options
+ * @param enumLabels - Optional enum labels map
+ * @returns Array of SubplotConfig objects, one for each Y-axis
+ */
+export function generateSubplotConfigs(
+    plotData: uPlot.AlignedData,
+    settings: PlotSettings,
+    options: uPlot.Options,
+    enumLabels?: EnumMap
+): SubplotConfig[] {
+    const userSettings = new UserSettings();
+    const subplotConfigs: SubplotConfig[] = [];
+
+    settings.y.forEach((yAxis, index) => {
+        const colorIndex = index % userSettings.seriesColors.length;
+        
+        // Create options for this subplot
+        const subOpts: uPlot.Options = {
+            ...options,
+            id: `subplot-${index}`,
+            title: undefined, // No title for subplots (Y-axis label is sufficient)
+            scales: {
+                x: options.scales?.x || { time: false },
+                y: {}
+            } as any,
+            axes: [
+                options.axes?.[0] || { 
+                    label: settings.x,
+                    stroke: '#fff',
+                    ticks: { stroke: '#fff' },
+                    side: uPlot.Axis.Side.Bottom
+                }, // X-axis
+                {
+                    label: yAxis,
+                    stroke: '#fff',
+                    ticks: { stroke: '#fff', font: userSettings.tickFont } as any,
+                    grid: { stroke: userSettings.gridStroke },
+                    side: uPlot.Axis.Side.Left,
+                    scale: 'y'
+                } as uPlot.Axis
+            ],
+            series: [
+                options.series?.[0] || { label: settings.x }, // X series
+                {
+                    label: yAxis,
+                    stroke: userSettings.seriesColors[colorIndex][0],
+                    fill: userSettings.seriesColors[colorIndex][1],
+                    width: userSettings.seriesWidth,
+                    scale: 'y'
+                }
+            ]
+        };
+
+        // Create subplot data (X + this Y series only)
+        const subplotData: uPlot.AlignedData = [
+            plotData[0], // X data
+            plotData[index + 1] // This Y series
+        ];
+
+        const enumAxisConfig = enumLabels?.[yAxis] 
+            ? {
+                axisName: yAxis,
+                labels: enumLabels[yAxis],
+                size: Math.max(...enumLabels[yAxis].map(v => v.length * 10)),
+                range: [0, enumLabels[yAxis].length - 1] as [number, number]
+              }
+            : undefined;
+
+        const config: SubplotConfig = {
+            data: subplotData,
+            opts: subOpts,
+            yAxisName: yAxis,
+            enumAxisConfig: enumAxisConfig
+        };
+
+        subplotConfigs.push(config);
+    });
+
+    return subplotConfigs;
+}
+
+/**
  * Creates a PlotInfo object based on the provided filename and settings.
  * 
  * @param filename - The path to the file to be plotted.
@@ -1995,12 +2168,15 @@ export async function createPlotInfo(
 ): Promise<PlotInfo> {
     const fileData: PlotFileData = (existingData) ? existingData : await parseFile(filename, parseOptions);
     const enumData: EnumeratedData = processFileData(fileData, settings, generateEnumLabels);
-    const options: uPlot.Options = toPlotOptions(settings);
 
     // Filter enumerations based on settings
     const columns = [settings.x, ...settings.y];
     const enumLabels : EnumMap = Object.fromEntries(
         Object.entries(enumData.labels).filter(([key]) => columns.includes(key)));
+
+    // Generate plot options with enum information
+    const enumLabelsOrUndefined = (Object.keys(enumLabels).length > 0) ? enumLabels : undefined;
+    const options: uPlot.Options = toPlotOptions(settings, enumLabelsOrUndefined);
 
     // Convert the data to uPlot format
     const plotData: uPlot.AlignedData = [
@@ -2008,11 +2184,39 @@ export async function createPlotInfo(
         ...settings.y.map(col => enumData.data[col] as number[])
     ];
 
+    // Pre-calculate enum axis configurations
+    const enumAxisConfigs: EnumAxisConfig[] = [];
+    if (enumLabelsOrUndefined) {
+        Object.entries(enumLabelsOrUndefined).forEach(([axisName, labels]) => {
+            enumAxisConfigs.push({
+                axisName: axisName,
+                labels: labels,
+                size: Math.max(...labels.map(v => v.length * 10)),
+                range: [0, labels.length - 1]
+            });
+        });
+    }
+
+    // Generate subplot configurations if enabled
+    // Check settings.subplots first, then fall back to userSettings.openInSubPlots
+    const userSettings = new UserSettings();
+    const subplotLayout = settings.subplots !== undefined 
+        ? settings.subplots 
+        : userSettings.openInSubPlots;
+    const subplotConfigs = (subplotLayout !== 'none' && settings.y.length > 1)
+        ? generateSubplotConfigs(plotData, settings, options, enumLabelsOrUndefined)
+        : undefined;
+
     const plotInfo: PlotInfo = { 
         data: plotData,
         opts: options,
         settings: settings,
-        enumLabels: (Object.keys(enumLabels).length > 0) ? enumLabels : undefined
+        enumLabels: enumLabelsOrUndefined,
+        filename: filename,
+        rowCount: plotData[0]?.length || 0,
+        enumAxisConfigs: enumAxisConfigs.length > 0 ? enumAxisConfigs : undefined,
+        subplots: subplotConfigs,
+        subplotLayout: subplotLayout !== 'none' ? subplotLayout : undefined
     };
 
     // Add the new plot to the tree

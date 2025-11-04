@@ -32,6 +32,9 @@ export async function activate(context: vscode.ExtensionContext) {
                             const file: string = path.join(context.extensionPath, 'media', 'sampledata.csv');
                             const settings : PlotSettings  = new PlotSettings('X', ['Sin(x)', 'EnumTest']);
                             const info : PlotInfo = await createPlotInfo(file, settings, new UserSettings().enumerateStrings);
+                            if (info && info.rowCount) {
+                                info.rowCount = info.rowCount - 1; // Subtract 1 to exclude the header row
+                            }
                             panel.webview.postMessage({ command: 'createPlot', data: info });
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
@@ -103,10 +106,9 @@ export async function activate(context: vscode.ExtensionContext) {
                 } else {
                     plotInfo = await createCustomPlot(filePath, userSettings.enumerateStrings, vscode, existingData, progressOptions);
                 }
-                const filename = path.basename(filePath);
                 if (plotInfo) {
                     // Create panel with title and tooltip
-                    const panelTitle = `${filename}: ${plotInfo.settings.title}`;
+                    const panelTitle = `${plotInfo.settings.title}`;
                     const panel = vscode.window.createWebviewPanel(
                             'uPlotChart',
                             panelTitle,
@@ -270,7 +272,9 @@ export async function activate(context: vscode.ExtensionContext) {
             const gridInfo : GridInfo = {
                 data : fileData,
                 gridOptions : userSettings.gridOptions,
-                userOptions : userSettings.gridUserOptions
+                userOptions : userSettings.gridUserOptions,
+                filename : filePath,
+                rowCount : fileData.rowData.length
             };
 
             panel.webview.onDidReceiveMessage(async message => {
@@ -479,7 +483,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
     // Helper function to create a plot panel
     async function createPlotPanel(plotInfo: PlotInfo, filePath: string, userSettings: UserSettings) {
-        const panelTitle = `${path.basename(filePath)}: ${plotInfo.settings.title}`;
+        const panelTitle = `${plotInfo.settings.title}`;
         const panel = vscode.window.createWebviewPanel(
             'uPlotChart',
             panelTitle,
@@ -491,6 +495,8 @@ export async function activate(context: vscode.ExtensionContext) {
             }
         );
         
+        panel.iconPath = vscode.Uri.file(path.join(context.extensionPath, 'vsplotter-icon.png'));
+
         const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
             path.join(context.extensionPath, 'media'))).toString();
 
@@ -532,43 +538,52 @@ export async function activate(context: vscode.ExtensionContext) {
                     return;
                 }
 
-                // Get all saved plots for this file
                 const userSettings = new UserSettings();
-                const plotInfos = await createAllSavedPlotsForFile(filePath, userSettings.enumerateStrings, vscode);
+                const savedPlots = plotTreeDataProvider.savedPlotsRoot.getSavedPlotsForFile(filePath);
                 
-                if (plotInfos.length === 0) {
-                    vscode.window.showWarningMessage(`No valid plots could be created for file: ${path.basename(filePath)}`);
-                    return;
-                }
+                // Start parsing file in the background (don't await yet)
+                const plotInfosPromise = createAllSavedPlotsForFile(filePath, userSettings.enumerateStrings, vscode);
 
-                // If there are more plots than the max, show a quick pick
-                let plotsToOpen = plotInfos;
-                if (plotInfos.length > userSettings.defaultOpenAllPlotsMax) {
-                    const plotItems = plotInfos.map((plot, index) => ({
-                        label: plot.settings.title,
-                        description: `X: ${plot.settings.x}, Y: ${plot.settings.y.join(', ')}`,
+                // If there are more plots than the max, show quick pick while parsing happens in background
+                let selectedIndices: number[] | undefined;
+                if (savedPlots.length > userSettings.defaultOpenAllPlotsMax) {
+                    const plotItems = savedPlots.map((plot, index) => ({
+                        label: plot.settings?.title || `Plot ${index + 1}`,
+                        description: plot.settings ? `X: ${plot.settings.x}, Y: ${plot.settings.y.join(', ')}` : '',
                         index: index
                     }));
 
                     const selected = await vscode.window.showQuickPick(plotItems, {
                         canPickMany: true,
-                        placeHolder: `Select one or more plots to open (${plotInfos.length} total)`
+                        placeHolder: `Select one or more plots to open (${savedPlots.length} total)`
                     });
 
                     if (!selected || selected.length === 0) {
                         return; // User cancelled or selected nothing
                     }
 
-                    // Filter to only selected plots
-                    plotsToOpen = selected.map(item => plotInfos[item.index]);
+                    selectedIndices = selected.map(item => item.index);
                 }
+
+                // Now wait for the parsing to complete
+                const plotInfos = await plotInfosPromise;
+                
+                if (plotInfos.length === 0) {
+                    vscode.window.showWarningMessage(`No valid plots could be created for file: ${path.basename(filePath)}`);
+                    return;
+                }
+
+                // Filter to only selected plots (or all if no selection was needed)
+                const plotsToOpen = selectedIndices 
+                    ? selectedIndices.map(i => plotInfos[i]).filter(p => p !== undefined)
+                    : plotInfos;
 
                 // Create a webview panel for each plot
                 for (const plotInfo of plotsToOpen) {
                     await createPlotPanel(plotInfo, filePath, userSettings);
                 }
 
-                vscode.window.setStatusBarMessage(`Opened ${plotsToOpen.length} saved plot(s) for ${path.basename(filePath)}`);
+                vscode.window.setStatusBarMessage(`Opened ${plotsToOpen.length} saved plot(s) for ${path.basename(filePath)}`, 3000);
             } catch (error) {
                 const errorMessage = error instanceof Error ? error.message : String(error);
                 vscode.window.showErrorMessage(`Error opening saved plots: ${errorMessage}`);
@@ -657,6 +672,9 @@ export async function activate(context: vscode.ExtensionContext) {
                 // Main editing loop - continue until user saves or cancels
                 while (true) {
                     // Create the main menu with current values
+                    const currentWidth = currentSettings.opts?.width ?? '<Automatic resize>';
+                    const currentHeight = currentSettings.opts?.height ?? '<Automatic resize>';
+                    
                     const editOptions: Array<{label: string, value: string, description: string, detail: string}> = [
                         { 
                             label: '$(settings-editor-label-icon) X-Axis Column', 
@@ -677,10 +695,28 @@ export async function activate(context: vscode.ExtensionContext) {
                             detail: 'Change the plot title'
                         },
                         { 
+                            label: '$(arrow-both) Plot Width', 
+                            value: 'width', 
+                            description: `Current: ${currentWidth}`,
+                            detail: 'Set plot width (number or empty for automatic resize)'
+                        },
+                        { 
+                            label: '$(arrow-up) Plot Height', 
+                            value: 'height', 
+                            description: `Current: ${currentHeight}`,
+                            detail: 'Set plot height (number or empty for automatic resize)'
+                        },
+                        { 
+                            label: '$(split-vertical) Subplots Layout', 
+                            value: 'subplots', 
+                            description: `Current: ${currentSettings.subplots || '<Use default>'}`,
+                            detail: 'Set subplot layout: horizontal, vertical, grid, or none'
+                        },
+                        { 
                             label: '$(symbol-object) Plot Options', 
                             value: 'opts', 
                             description: 'Advanced plot configuration',
-                            detail: 'Edit advanced uPlot options'
+                            detail: 'Edit advanced uPlot options (JSON)'
                         },
                         { 
                             label: hasChanges ? '$(check) Save Changes' : '$(save) Save Changes', 
@@ -711,7 +747,8 @@ export async function activate(context: vscode.ExtensionContext) {
                         const updatedSettings = new PlotSettings(
                             currentSettings.x,
                             currentSettings.y,
-                            currentSettings.opts
+                            currentSettings.opts,
+                            currentSettings.subplots
                         );
 
                         // Update the tree item by finding and replacing it in each root where it exists
@@ -842,6 +879,65 @@ export async function activate(context: vscode.ExtensionContext) {
 
                             break;
 
+                        case 'width':
+                            const newWidth = await vscode.window.showInputBox({
+                                prompt: '$(arrow-both) Enter plot width (leave empty for automatic resize)',
+                                value: currentSettings.opts?.width?.toString() || '',
+                                placeHolder: 'An integer value, e.g., 800, 1250, ..., or leave empty for automatic resize',
+                                validateInput: (value) => {
+                                    if (value === '') {
+                                        return null; // Empty is valid (automatic resize)
+                                    }
+                                    const num = parseInt(value);
+                                    if (isNaN(num) || num <= 0) {
+                                        return 'Width must be a positive number or empty';
+                                    }
+                                    return null;
+                                }
+                            });
+                            if (newWidth !== undefined) {
+                                newValue = newWidth === '' ? null : parseInt(newWidth);
+                            }
+                            break;
+
+                        case 'height':
+                            const newHeight = await vscode.window.showInputBox({
+                                prompt: '$(arrow-up) Enter plot height (leave empty for automatic resize)',
+                                value: currentSettings.opts?.height?.toString() || '',
+                                placeHolder: 'An integer value, e.g., 400, 650, ..., or leave empty for automatic resize',
+                                validateInput: (value) => {
+                                    if (value === '') {
+                                        return null; // Empty is valid (automatic resize)
+                                    }
+                                    const num = parseInt(value);
+                                    if (isNaN(num) || num <= 0) {
+                                        return 'Height must be a positive number or empty';
+                                    }
+                                    return null;
+                                }
+                            });
+                            if (newHeight !== undefined) {
+                                newValue = newHeight === '' ? null : parseInt(newHeight);
+                            }
+                            break;
+
+                        case 'subplots':
+                            const subplotsOptions = [
+                                { label: '$(split-horizontal) Horizontal', value: 'horizontal', description: 'Arrange subplots side-by-side' },
+                                { label: '$(split-vertical) Vertical', value: 'vertical', description: 'Stack subplots vertically' },
+                                { label: '$(layout) Grid', value: 'grid', description: 'Arrange subplots in a grid' },
+                                { label: '$(close) None', value: 'none', description: 'Use single plot with all Y-axes' },
+                                { label: '$(settings-gear) Use Default', value: undefined, description: 'Use global setting' }
+                            ];
+                            const selectedSubplots = await vscode.window.showQuickPick(subplotsOptions, {
+                                placeHolder: '$(split-vertical) Select subplot layout',
+                                matchOnDescription: true
+                            });
+                            if (selectedSubplots) {
+                                newValue = selectedSubplots.value;
+                            }
+                            break;
+
                         case 'opts':
                             // For advanced options, show a JSON editor
                             const currentOpts = JSON.stringify(currentSettings.opts || {}, null, 2);
@@ -869,7 +965,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     }
 
                     // Update the current settings if a new value was provided
-                    if (newValue !== null || selectedOption.value === 'title') {
+                    if (newValue !== null || selectedOption.value === 'title' || selectedOption.value === 'width' || selectedOption.value === 'height' || selectedOption.value === 'subplots') {
                         switch (selectedOption.value) {
                             case 'x':
                                 currentSettings.x = newValue;
@@ -881,6 +977,18 @@ export async function activate(context: vscode.ExtensionContext) {
                                 break;
                             case 'title':
                                 currentSettings.opts = { ...currentSettings.opts, title: newValue } as uPlot.Options;
+                                hasChanges = true;
+                                break;
+                            case 'width':
+                                currentSettings.opts = { ...currentSettings.opts, width: newValue } as uPlot.Options;
+                                hasChanges = true;
+                                break;
+                            case 'height':
+                                currentSettings.opts = { ...currentSettings.opts, height: newValue } as uPlot.Options;
+                                hasChanges = true;
+                                break;
+                            case 'subplots':
+                                currentSettings.subplots = newValue;
                                 hasChanges = true;
                                 break;
                             case 'opts':
@@ -948,7 +1056,8 @@ export async function activate(context: vscode.ExtensionContext) {
                 const duplicatedSettings = new PlotSettings(
                     settings.x,
                     settings.y,
-                    newOpts
+                    newOpts,
+                    settings.subplots
                 );
 
                 // Add the duplicated plot to the tree

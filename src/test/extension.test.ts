@@ -63,33 +63,205 @@ suite('VSPlotter Test Suite', () => {
 	});
 
 	/**
-	 * Tests the toPlotOptions function.
+	 * Tests the toPlotOptions function without enumeration.
 	 */
-	test('toPlotOptions', () => {
+	test('toPlotOptions - numeric only', () => {
 		const settings : vsplotter.PlotSettings = new vsplotter.PlotSettings('X', ['Y1', 'Y2']);
 		const options = vsplotter.toPlotOptions(settings);
-		assert.strictEqual(options.width, 800);
-		assert.strictEqual(options.height, 400);
-		assert.strictEqual(options.axes?.length, 3);
+		// Width and height default to null for responsive sizing
+		assert.strictEqual(options.width, null);
+		assert.strictEqual(options.height, null);
+		
+		// Should have 2 axes: X-axis and one consolidated numeric Y-axis
+		assert.strictEqual(options.axes?.length, 2);
 		assert.strictEqual(options.series?.length, 3);
 
 		// Check X-axis options
 		assert.strictEqual(options.axes?.[0].label, 'X');
 		assert.strictEqual(options.axes?.[0].scale, undefined);
 
-		// Check Y-axes options
-		assert.strictEqual(options.axes?.[1].label, 'Y1');
-		assert.strictEqual(options.axes?.[1].scale, undefined);
-		assert.strictEqual(options.axes?.[2].label, 'Y2');
-		assert.strictEqual(options.axes?.[2].scale, undefined);
+		// Check consolidated Y-axis options (both Y1 and Y2 share one axis)
+		assert.strictEqual(options.axes?.[1].label, 'Y1, Y2');
+		assert.strictEqual(options.axes?.[1].scale, 'numeric');
 
 		// Check series options
 		assert.strictEqual(options.series?.[0].label, 'X');
 		assert.strictEqual(options.series?.[0].scale, undefined);
 		assert.strictEqual(options.series?.[1].label, 'Y1');
-		assert.strictEqual(options.series?.[1].scale, undefined);
+		assert.strictEqual(options.series?.[1].scale, 'numeric');
 		assert.strictEqual(options.series?.[2].label, 'Y2');
-		assert.strictEqual(options.series?.[2].scale, undefined);
+		assert.strictEqual(options.series?.[2].scale, 'numeric');
+
+		// Check scales
+		assert.ok(options.scales?.numeric);
+		assert.strictEqual(options.scales?.x.time, false);
+	});
+
+	/**
+	 * Tests the toPlotOptions function with enumerated data.
+	 */
+	test('toPlotOptions - with enums', () => {
+		const settings : vsplotter.PlotSettings = new vsplotter.PlotSettings('X', ['Status', 'Temperature']);
+		const enumLabels = {
+			'Status': ['Idle', 'Running', 'Error']
+		};
+		const options = vsplotter.toPlotOptions(settings, enumLabels);
+		
+		// Should have 3 axes: X-axis, one numeric Y-axis, one enum Y-axis
+		assert.strictEqual(options.axes?.length, 3);
+		assert.strictEqual(options.series?.length, 3);
+
+		// Check X-axis
+		assert.strictEqual(options.axes?.[0].label, 'X');
+
+		// Check numeric Y-axis (only Temperature)
+		assert.strictEqual(options.axes?.[1].label, 'Temperature');
+		assert.strictEqual(options.axes?.[1].scale, 'numeric');
+
+		// Check enumerated Y-axis (Status)
+		assert.strictEqual(options.axes?.[2].label, 'Status');
+		assert.strictEqual(options.axes?.[2].scale, 'Status');
+
+		// Check series scales
+		assert.strictEqual(options.series?.[1].label, 'Status');
+		assert.strictEqual(options.series?.[1].scale, 'Status');
+		assert.strictEqual(options.series?.[2].label, 'Temperature');
+		assert.strictEqual(options.series?.[2].scale, 'numeric');
+
+		// Check scales configuration
+		assert.ok(options.scales?.numeric);
+		assert.ok(options.scales?.Status);
+		assert.deepStrictEqual((options.scales?.Status as any).range, [0, 2]);
+	});
+
+	/**
+	 * Tests the toPlotOptions function with multiple enumerated series.
+	 */
+	test('toPlotOptions - multiple enums', () => {
+		const settings : vsplotter.PlotSettings = new vsplotter.PlotSettings('Time', ['Status', 'Mode']);
+		const enumLabels = {
+			'Status': ['Idle', 'Running', 'Error'],
+			'Mode': ['Auto', 'Manual']
+		};
+		const options = vsplotter.toPlotOptions(settings, enumLabels);
+		
+		// Should have 3 axes: X-axis and 2 enum Y-axes (no numeric axis)
+		assert.strictEqual(options.axes?.length, 3);
+		assert.strictEqual(options.series?.length, 3);
+
+		// Check axes
+		assert.strictEqual(options.axes?.[0].label, 'Time');
+		assert.strictEqual(options.axes?.[1].label, 'Status');
+		assert.strictEqual(options.axes?.[1].scale, 'Status');
+		assert.strictEqual(options.axes?.[2].label, 'Mode');
+		assert.strictEqual(options.axes?.[2].scale, 'Mode');
+
+		// Check series
+		assert.strictEqual(options.series?.[1].scale, 'Status');
+		assert.strictEqual(options.series?.[2].scale, 'Mode');
+
+		// Check scales
+		assert.deepStrictEqual((options.scales?.Status as any).range, [0, 2]);
+		assert.deepStrictEqual((options.scales?.Mode as any).range, [0, 1]);
+	});
+
+	/**
+	 * Tests the toPlotOptions function with mixed numeric and enumerated data.
+	 */
+	test('toPlotOptions - mixed numeric and enum', () => {
+		const settings : vsplotter.PlotSettings = new vsplotter.PlotSettings('Time', ['Temp', 'Pressure', 'Status', 'Humidity']);
+		const enumLabels = {
+			'Status': ['OK', 'Warning', 'Critical']
+		};
+		const options = vsplotter.toPlotOptions(settings, enumLabels);
+		
+		// Should have 3 axes: X-axis, one consolidated numeric axis (Temp, Pressure, Humidity), one enum axis
+		assert.strictEqual(options.axes?.length, 3);
+
+		// Check numeric axis has comma-separated labels
+		assert.strictEqual(options.axes?.[1].label, 'Temp, Pressure, Humidity');
+		assert.strictEqual(options.axes?.[1].scale, 'numeric');
+
+		// Check enum axis
+		assert.strictEqual(options.axes?.[2].label, 'Status');
+		assert.strictEqual(options.axes?.[2].scale, 'Status');
+
+		// Check all series have correct scales
+		assert.strictEqual(options.series?.[1].label, 'Temp');
+		assert.strictEqual(options.series?.[1].scale, 'numeric');
+		assert.strictEqual(options.series?.[2].label, 'Pressure');
+		assert.strictEqual(options.series?.[2].scale, 'numeric');
+		assert.strictEqual(options.series?.[3].label, 'Status');
+		assert.strictEqual(options.series?.[3].scale, 'Status');
+		assert.strictEqual(options.series?.[4].label, 'Humidity');
+		assert.strictEqual(options.series?.[4].scale, 'numeric');
+	});
+
+	test('toPlotOptions - custom width and height', () => {
+		const settings : vsplotter.PlotSettings = new vsplotter.PlotSettings('X', ['Y'], { width: 1000, height: 600 } as any);
+		const options = vsplotter.toPlotOptions(settings);
+		
+		// Custom width and height should be respected
+		assert.strictEqual(options.width, 1000);
+		assert.strictEqual(options.height, 600);
+	});
+
+	test('generateSubplotConfigs - creates subplot for each Y-axis', () => {
+		const settings = new vsplotter.PlotSettings('Time', ['Temp', 'Pressure']);
+		const plotData: uPlot.AlignedData = [
+			[1, 2, 3],
+			[20, 22, 21],
+			[1000, 1005, 1010]
+		];
+		const options = vsplotter.toPlotOptions(settings);
+		
+		const subplots = vsplotter.generateSubplotConfigs(plotData, settings, options);
+		
+		// Should create 2 subplots
+		assert.strictEqual(subplots.length, 2);
+		
+		// First subplot - Temp
+		assert.strictEqual(subplots[0].yAxisName, 'Temp');
+		assert.strictEqual(subplots[0].opts.title, undefined); // No title for subplots
+		assert.strictEqual(subplots[0].data.length, 2); // X + Y
+		assert.deepStrictEqual(subplots[0].data[0], [1, 2, 3]); // X data
+		assert.deepStrictEqual(subplots[0].data[1], [20, 22, 21]); // Temp data
+		
+		// Second subplot - Pressure
+		assert.strictEqual(subplots[1].yAxisName, 'Pressure');
+		assert.strictEqual(subplots[1].opts.title, undefined); // No title for subplots
+		assert.deepStrictEqual(subplots[1].data[0], [1, 2, 3]); // X data
+		assert.deepStrictEqual(subplots[1].data[1], [1000, 1005, 1010]); // Pressure data
+	});
+
+	test('generateSubplotConfigs - handles enums correctly', () => {
+		const settings = new vsplotter.PlotSettings('Time', ['Status', 'Temp']);
+		const plotData: uPlot.AlignedData = [
+			[1, 2, 3],
+			[0, 1, 2],
+			[20, 22, 21]
+		];
+		const enumLabels = {
+			'Status': ['Idle', 'Running', 'Error']
+		};
+		const options = vsplotter.toPlotOptions(settings, enumLabels);
+		
+		const subplots = vsplotter.generateSubplotConfigs(plotData, settings, options, enumLabels);
+		
+		// Should create 2 subplots
+		assert.strictEqual(subplots.length, 2);
+		
+		// First subplot has enum axis config
+		assert.strictEqual(subplots[0].yAxisName, 'Status');
+		assert.ok(subplots[0].enumAxisConfig);
+		assert.strictEqual(subplots[0].enumAxisConfig.axisName, 'Status');
+		assert.deepStrictEqual(subplots[0].enumAxisConfig.labels, ['Idle', 'Running', 'Error']);
+		assert.strictEqual(subplots[0].enumAxisConfig.size, 70); // "Running" is 7 chars * 10
+		assert.deepStrictEqual(subplots[0].enumAxisConfig.range, [0, 2]);
+		
+		// Second subplot has no enum config
+		assert.strictEqual(subplots[1].yAxisName, 'Temp');
+		assert.strictEqual(subplots[1].enumAxisConfig, undefined);
 	});
 
 	/**
@@ -318,7 +490,7 @@ suite('VSPlotter Test Suite', () => {
 		assert.deepStrictEqual(plotInfo.data[0], [1, 2, 3]);
 		assert.deepStrictEqual(plotInfo.data[1], [20, 22, 21]);
 		assert.deepStrictEqual(plotInfo.data[2], [1000, 1005, 1010]);
-		assert.strictEqual(plotInfo.opts.title, 'Temperature, Pressure vs Time');
+		assert.strictEqual(plotInfo.opts.title, undefined); // No title in plot (shown in tab/Y-axis)
 	});
 
 	/**
@@ -868,6 +1040,54 @@ suite('VSPlotter Test Suite', () => {
 
 		const userSettings2 = new vsplotter.UserSettings(mockVSCode);
 		assert.strictEqual(userSettings2.autoRefreshFileExplorer, true);
+	});
+
+	test('UserSettings should include retainPlotContextWhenHidden setting', () => {
+		// Test with default value (true)
+		const userSettings = new vsplotter.UserSettings();
+		assert.strictEqual(userSettings.retainPlotContextWhenHidden, true);
+		assert.strictEqual(typeof userSettings.retainPlotContextWhenHidden, 'boolean');
+	});
+
+	test('UserSettings should include retainGridContextWhenHidden setting', () => {
+		// Test with default value (true)
+		const userSettings = new vsplotter.UserSettings();
+		assert.strictEqual(userSettings.retainGridContextWhenHidden, true);
+		assert.strictEqual(typeof userSettings.retainGridContextWhenHidden, 'boolean');
+	});
+
+	test('UserSettings should include defaultOpenAllPlotsMax setting', () => {
+		// Test with default value (4)
+		const userSettings1 = new vsplotter.UserSettings();
+		assert.strictEqual(userSettings1.defaultOpenAllPlotsMax, 4);
+
+		// Test with custom value (10)
+		const mockVSCode = {
+			workspace: {
+				getConfiguration: () => ({
+					get: (key: string, defaultValue: any) => {
+						if (key === 'defaultOpenAllPlotsMax') {
+							return 10;
+						}
+						return defaultValue;
+					}
+				})
+			}
+		};
+
+		const userSettings2 = new vsplotter.UserSettings(mockVSCode);
+		assert.strictEqual(userSettings2.defaultOpenAllPlotsMax, 10);
+	});
+
+	test('UserSettings should include openInSubPlots setting', () => {
+		// Test with default value ('none')
+		const userSettings = new vsplotter.UserSettings();
+		assert.strictEqual(userSettings.openInSubPlots, 'none');
+		assert.strictEqual(typeof userSettings.openInSubPlots, 'string');
+		
+		// Verify it's a valid SubplotLayout value
+		const validLayouts = ['none', 'vertical', 'horizontal', 'grid'];
+		assert.ok(validLayouts.includes(userSettings.openInSubPlots));
 	});
 
 	test('FileExplorerRootItem should respect autoRefreshFileExplorer setting', async () => {
@@ -1906,17 +2126,49 @@ suite('VSPlotter Test Suite', () => {
             const reconstructedSettings = new vsplotter.PlotSettings(
                 deserialized.x,
                 deserialized.y,
-                deserialized.opts
+                deserialized.opts,
+                deserialized.subplots
             );
             
             // Should have the same constructor parameters
             assert.strictEqual(reconstructedSettings.x, originalSettings.x);
             assert.deepStrictEqual(reconstructedSettings.y, originalSettings.y);
             assert.deepStrictEqual(reconstructedSettings.opts, originalSettings.opts);
+            assert.strictEqual(reconstructedSettings.subplots, originalSettings.subplots);
             
             // Should have the same computed properties
             assert.strictEqual(reconstructedSettings.title, originalSettings.title);
             assert.strictEqual(reconstructedSettings.json, originalSettings.json);
+        });
+
+        test('PlotSettings should support subplots field', () => {
+            // Test with vertical layout
+            const settingsVertical = new vsplotter.PlotSettings('Time', ['Temp', 'Pressure'], undefined, 'vertical');
+            assert.strictEqual(settingsVertical.subplots, 'vertical');
+            
+            // Test with horizontal layout
+            const settingsHorizontal = new vsplotter.PlotSettings('Time', ['Temp', 'Pressure'], undefined, 'horizontal');
+            assert.strictEqual(settingsHorizontal.subplots, 'horizontal');
+            
+            // Test with grid layout
+            const settingsGrid = new vsplotter.PlotSettings('Time', ['Temp', 'Pressure'], undefined, 'grid');
+            assert.strictEqual(settingsGrid.subplots, 'grid');
+            
+            // Test with none (disabled)
+            const settingsNone = new vsplotter.PlotSettings('Time', ['Temp', 'Pressure'], undefined, 'none');
+            assert.strictEqual(settingsNone.subplots, 'none');
+            
+            // Test with subplots undefined (default)
+            const settingsDefault = new vsplotter.PlotSettings('Time', ['Temp', 'Pressure']);
+            assert.strictEqual(settingsDefault.subplots, undefined);
+            
+            // Test serialization includes subplots
+            const serialized = settingsVertical.toJSON();
+            assert.strictEqual(serialized.subplots, 'vertical');
+            
+            // Test serialization excludes subplots when undefined
+            const serializedDefault = settingsDefault.toJSON();
+            assert.strictEqual(serializedDefault.subplots, undefined);
         });
 
         test('Auto-plot configs should serialize correctly for save/load', async () => {
