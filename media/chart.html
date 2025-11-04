@@ -6,6 +6,20 @@
     <title>Sample Chart</title>
     <link rel="stylesheet" href="{{MEDIA_URI}}/lib/uPlot.min.css">
     <link rel="stylesheet" href="{{MEDIA_URI}}/darktheme.css">
+    <style>
+        html, body {
+            width: 100%;
+            height: 100%;
+            margin: 0;
+            padding: 0;
+            overflow: auto;
+        }
+        #chart {
+            width: calc(100% - 40px);
+            height: calc(100% - 40px);
+            margin: 20px;
+        }
+    </style>
 </head>
 <body>
     <div id="chart"></div>
@@ -40,11 +54,72 @@
             });
         }
 
+        // Store which dimensions are responsive (null)
+        let responsiveWidth = false;
+        let responsiveHeight = false;
+
         function createPlot(info) {
-            if (chart) chart.destroy();
+            if (chart) {
+                chart.destroy();
+                // Stop observing the old container
+                const oldContainer = document.getElementById(chart.opts.id);
+                if (oldContainer) {
+                    resizeObserver.unobserve(oldContainer);
+                }
+            }
+            
             configureEnums(info);
-            chart = new uPlot(info.opts, info.data, document.getElementById(info.opts.id));
+            
+            // Track which dimensions are responsive
+            responsiveWidth = (info.opts.width === null || info.opts.width === undefined);
+            responsiveHeight = (info.opts.height === null || info.opts.height === undefined);
+            
+            // Calculate responsive dimensions if width/height is null
+            const container = document.getElementById(info.opts.id);
+            if (responsiveWidth) {
+                info.opts.width = container.offsetWidth;
+            }
+            if (responsiveHeight) {
+                info.opts.height = container.offsetHeight;
+            }
+            
+            chart = new uPlot(info.opts, info.data, container);
+            
+            // Start observing container for resize if responsive
+            if (responsiveWidth || responsiveHeight) {
+                resizeObserver.observe(container);
+            }
         }
+
+        // Handle resize using ResizeObserver (works in VSCode webviews)
+        let resizeTimeout;
+        const resizeObserver = new ResizeObserver((entries) => {
+            if (!chart || (!responsiveWidth && !responsiveHeight)) {
+                console.log('No chart or not responsive', !chart, !responsiveWidth, !responsiveHeight);
+                return;
+            }
+            
+            clearTimeout(resizeTimeout);
+            resizeTimeout = setTimeout(() => {
+                for (const entry of entries) {
+                    const newSize = {};
+                    
+                    // Only resize dimensions that were originally set to be responsive
+                    newSize.width = (responsiveWidth) ? entry.contentRect.width : chart.width;
+                    newSize.height = (responsiveHeight) ? entry.contentRect.height : chart.height;
+                    
+                    if (Object.keys(newSize).length > 0) {
+                        console.log('Setting chart size', newSize);
+                        chart.setSize(newSize);
+                    } else {
+                        console.log('No size to set');
+                    }
+                }
+            }, 150); // Debounce resize events
+        });
+        
+        // Start observing the chart container after it's created
+        // This will be triggered in createPlot function
 
         window.addEventListener('message', event => {
             const message = event.data;

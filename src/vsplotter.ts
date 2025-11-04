@@ -1287,8 +1287,8 @@ export type GridInfo = {
 export class UserSettings {
     public readonly tickFont: string;
     public readonly gridStroke: string;
-    public readonly plotWidth: number;
-    public readonly plotHeight: number;
+    public readonly plotWidth: number | null;
+    public readonly plotHeight: number | null;
     public readonly seriesWidth: number;
     public readonly seriesColors: SeriesColor[];
     public readonly fileExtensions: string[];
@@ -1310,8 +1310,8 @@ export class UserSettings {
     constructor(vscode : any = require('vscode')) {
         this.tickFont = this.getConfigurationValue(vscode, 'tickFont', '12px Arial');
         this.gridStroke = this.getConfigurationValue(vscode, 'gridStroke', '#333');
-        this.plotWidth = this.getConfigurationValue(vscode, 'plotWidth', 800);
-        this.plotHeight = this.getConfigurationValue(vscode, 'plotHeight', 400);
+        this.plotWidth = this.getConfigurationValue(vscode, 'plotWidth', null);
+        this.plotHeight = this.getConfigurationValue(vscode, 'plotHeight', null);
         this.seriesWidth = this.getConfigurationValue(vscode, 'seriesWidth', 2);
         this.seriesColors = this.getConfigurationValue(vscode, 'seriesColors', DEFAULT_COLORS);
         this.fileExtensions = this.getConfigurationValue(vscode, 'fileExtensions', SUPPORTED_FILE_TYPES);
@@ -1468,11 +1468,14 @@ export function toPlotOptions(
 
     const opts : uPlot.Options | undefined = settings.opts;
 
+    const width = opts?.width !== undefined ? opts.width : userSettings.plotWidth;
+    const height = opts?.height !== undefined ? opts.height : userSettings.plotHeight;
+
     return {
         title: settings.title,
         id: opts?.id || 'chart',
-        width: opts?.width || userSettings.plotWidth,
-        height: opts?.height || userSettings.plotHeight,
+        width: width as number,
+        height: height as number,
         scales: opts?.scales || scales,
         series: opts?.series || series,
         axes: opts?.axes || axes as uPlot.Axis[],

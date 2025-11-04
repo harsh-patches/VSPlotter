@@ -68,8 +68,9 @@ suite('VSPlotter Test Suite', () => {
 	test('toPlotOptions - numeric only', () => {
 		const settings : vsplotter.PlotSettings = new vsplotter.PlotSettings('X', ['Y1', 'Y2']);
 		const options = vsplotter.toPlotOptions(settings);
-		assert.strictEqual(options.width, 800);
-		assert.strictEqual(options.height, 400);
+		// Width and height default to null for responsive sizing
+		assert.strictEqual(options.width, null);
+		assert.strictEqual(options.height, null);
 		
 		// Should have 2 axes: X-axis and one consolidated numeric Y-axis
 		assert.strictEqual(options.axes?.length, 2);
@@ -194,6 +195,15 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(options.series?.[3].scale, 'Status');
 		assert.strictEqual(options.series?.[4].label, 'Humidity');
 		assert.strictEqual(options.series?.[4].scale, 'numeric');
+	});
+
+	test('toPlotOptions - custom width and height', () => {
+		const settings : vsplotter.PlotSettings = new vsplotter.PlotSettings('X', ['Y'], { width: 1000, height: 600 } as any);
+		const options = vsplotter.toPlotOptions(settings);
+		
+		// Custom width and height should be respected
+		assert.strictEqual(options.width, 1000);
+		assert.strictEqual(options.height, 600);
 	});
 
 	/**

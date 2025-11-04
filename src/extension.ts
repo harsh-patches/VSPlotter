@@ -659,6 +659,9 @@ export async function activate(context: vscode.ExtensionContext) {
                 // Main editing loop - continue until user saves or cancels
                 while (true) {
                     // Create the main menu with current values
+                    const currentWidth = currentSettings.opts?.width ?? '<Automatic resize>';
+                    const currentHeight = currentSettings.opts?.height ?? '<Automatic resize>';
+                    
                     const editOptions: Array<{label: string, value: string, description: string, detail: string}> = [
                         { 
                             label: '$(settings-editor-label-icon) X-Axis Column', 
@@ -679,10 +682,22 @@ export async function activate(context: vscode.ExtensionContext) {
                             detail: 'Change the plot title'
                         },
                         { 
+                            label: '$(arrow-both) Plot Width', 
+                            value: 'width', 
+                            description: `Current: ${currentWidth}`,
+                            detail: 'Set plot width (number or empty for automatic resize)'
+                        },
+                        { 
+                            label: '$(move) Plot Height', 
+                            value: 'height', 
+                            description: `Current: ${currentHeight}`,
+                            detail: 'Set plot height (number or empty for automatic resize)'
+                        },
+                        { 
                             label: '$(symbol-object) Plot Options', 
                             value: 'opts', 
                             description: 'Advanced plot configuration',
-                            detail: 'Edit advanced uPlot options'
+                            detail: 'Edit advanced uPlot options (JSON)'
                         },
                         { 
                             label: hasChanges ? '$(check) Save Changes' : '$(save) Save Changes', 
@@ -844,6 +859,48 @@ export async function activate(context: vscode.ExtensionContext) {
 
                             break;
 
+                        case 'width':
+                            const newWidth = await vscode.window.showInputBox({
+                                prompt: '$(arrow-both) Enter plot width (leave empty for automatic resize)',
+                                value: currentSettings.opts?.width?.toString() || '',
+                                placeHolder: 'An integer value, e.g., 800, 1250, ..., or leave empty for automatic resize',
+                                validateInput: (value) => {
+                                    if (value === '') {
+                                        return null; // Empty is valid (automatic resize)
+                                    }
+                                    const num = parseInt(value);
+                                    if (isNaN(num) || num <= 0) {
+                                        return 'Width must be a positive number or empty';
+                                    }
+                                    return null;
+                                }
+                            });
+                            if (newWidth !== undefined) {
+                                newValue = newWidth === '' ? null : parseInt(newWidth);
+                            }
+                            break;
+
+                        case 'height':
+                            const newHeight = await vscode.window.showInputBox({
+                                prompt: '$(move) Enter plot height (leave empty for automatic resize)',
+                                value: currentSettings.opts?.height?.toString() || '',
+                                placeHolder: 'An integer value, e.g., 400, 650, ..., or leave empty for automatic resize',
+                                validateInput: (value) => {
+                                    if (value === '') {
+                                        return null; // Empty is valid (automatic resize)
+                                    }
+                                    const num = parseInt(value);
+                                    if (isNaN(num) || num <= 0) {
+                                        return 'Height must be a positive number or empty';
+                                    }
+                                    return null;
+                                }
+                            });
+                            if (newHeight !== undefined) {
+                                newValue = newHeight === '' ? null : parseInt(newHeight);
+                            }
+                            break;
+
                         case 'opts':
                             // For advanced options, show a JSON editor
                             const currentOpts = JSON.stringify(currentSettings.opts || {}, null, 2);
@@ -871,7 +928,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     }
 
                     // Update the current settings if a new value was provided
-                    if (newValue !== null || selectedOption.value === 'title') {
+                    if (newValue !== null || selectedOption.value === 'title' || selectedOption.value === 'width' || selectedOption.value === 'height') {
                         switch (selectedOption.value) {
                             case 'x':
                                 currentSettings.x = newValue;
@@ -883,6 +940,14 @@ export async function activate(context: vscode.ExtensionContext) {
                                 break;
                             case 'title':
                                 currentSettings.opts = { ...currentSettings.opts, title: newValue } as uPlot.Options;
+                                hasChanges = true;
+                                break;
+                            case 'width':
+                                currentSettings.opts = { ...currentSettings.opts, width: newValue } as uPlot.Options;
+                                hasChanges = true;
+                                break;
+                            case 'height':
+                                currentSettings.opts = { ...currentSettings.opts, height: newValue } as uPlot.Options;
                                 hasChanges = true;
                                 break;
                             case 'opts':
