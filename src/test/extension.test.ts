@@ -206,6 +206,64 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(options.height, 600);
 	});
 
+	test('generateSubplotConfigs - creates subplot for each Y-axis', () => {
+		const settings = new vsplotter.PlotSettings('Time', ['Temp', 'Pressure']);
+		const plotData: uPlot.AlignedData = [
+			[1, 2, 3],
+			[20, 22, 21],
+			[1000, 1005, 1010]
+		];
+		const options = vsplotter.toPlotOptions(settings);
+		
+		const subplots = vsplotter.generateSubplotConfigs(plotData, settings, options);
+		
+		// Should create 2 subplots
+		assert.strictEqual(subplots.length, 2);
+		
+		// First subplot - Temp
+		assert.strictEqual(subplots[0].yAxisName, 'Temp');
+		assert.strictEqual(subplots[0].opts.title, undefined); // No title for subplots
+		assert.strictEqual(subplots[0].data.length, 2); // X + Y
+		assert.deepStrictEqual(subplots[0].data[0], [1, 2, 3]); // X data
+		assert.deepStrictEqual(subplots[0].data[1], [20, 22, 21]); // Temp data
+		
+		// Second subplot - Pressure
+		assert.strictEqual(subplots[1].yAxisName, 'Pressure');
+		assert.strictEqual(subplots[1].opts.title, undefined); // No title for subplots
+		assert.deepStrictEqual(subplots[1].data[0], [1, 2, 3]); // X data
+		assert.deepStrictEqual(subplots[1].data[1], [1000, 1005, 1010]); // Pressure data
+	});
+
+	test('generateSubplotConfigs - handles enums correctly', () => {
+		const settings = new vsplotter.PlotSettings('Time', ['Status', 'Temp']);
+		const plotData: uPlot.AlignedData = [
+			[1, 2, 3],
+			[0, 1, 2],
+			[20, 22, 21]
+		];
+		const enumLabels = {
+			'Status': ['Idle', 'Running', 'Error']
+		};
+		const options = vsplotter.toPlotOptions(settings, enumLabels);
+		
+		const subplots = vsplotter.generateSubplotConfigs(plotData, settings, options, enumLabels);
+		
+		// Should create 2 subplots
+		assert.strictEqual(subplots.length, 2);
+		
+		// First subplot has enum axis config
+		assert.strictEqual(subplots[0].yAxisName, 'Status');
+		assert.ok(subplots[0].enumAxisConfig);
+		assert.strictEqual(subplots[0].enumAxisConfig.axisName, 'Status');
+		assert.deepStrictEqual(subplots[0].enumAxisConfig.labels, ['Idle', 'Running', 'Error']);
+		assert.strictEqual(subplots[0].enumAxisConfig.size, 70); // "Running" is 7 chars * 10
+		assert.deepStrictEqual(subplots[0].enumAxisConfig.range, [0, 2]);
+		
+		// Second subplot has no enum config
+		assert.strictEqual(subplots[1].yAxisName, 'Temp');
+		assert.strictEqual(subplots[1].enumAxisConfig, undefined);
+	});
+
 	/**
 	 * Tests the parseJSON function.
 	 */
@@ -432,7 +490,7 @@ suite('VSPlotter Test Suite', () => {
 		assert.deepStrictEqual(plotInfo.data[0], [1, 2, 3]);
 		assert.deepStrictEqual(plotInfo.data[1], [20, 22, 21]);
 		assert.deepStrictEqual(plotInfo.data[2], [1000, 1005, 1010]);
-		assert.strictEqual(plotInfo.opts.title, 'Temperature, Pressure vs Time');
+		assert.strictEqual(plotInfo.opts.title, undefined); // No title in plot (shown in tab/Y-axis)
 	});
 
 	/**
@@ -1019,6 +1077,17 @@ suite('VSPlotter Test Suite', () => {
 
 		const userSettings2 = new vsplotter.UserSettings(mockVSCode);
 		assert.strictEqual(userSettings2.defaultOpenAllPlotsMax, 10);
+	});
+
+	test('UserSettings should include openInSubPlots setting', () => {
+		// Test with default value ('none')
+		const userSettings = new vsplotter.UserSettings();
+		assert.strictEqual(userSettings.openInSubPlots, 'none');
+		assert.strictEqual(typeof userSettings.openInSubPlots, 'string');
+		
+		// Verify it's a valid SubplotLayout value
+		const validLayouts = ['none', 'vertical', 'horizontal', 'grid'];
+		assert.ok(validLayouts.includes(userSettings.openInSubPlots));
 	});
 
 	test('FileExplorerRootItem should respect autoRefreshFileExplorer setting', async () => {
@@ -2057,17 +2126,49 @@ suite('VSPlotter Test Suite', () => {
             const reconstructedSettings = new vsplotter.PlotSettings(
                 deserialized.x,
                 deserialized.y,
-                deserialized.opts
+                deserialized.opts,
+                deserialized.subplots
             );
             
             // Should have the same constructor parameters
             assert.strictEqual(reconstructedSettings.x, originalSettings.x);
             assert.deepStrictEqual(reconstructedSettings.y, originalSettings.y);
             assert.deepStrictEqual(reconstructedSettings.opts, originalSettings.opts);
+            assert.strictEqual(reconstructedSettings.subplots, originalSettings.subplots);
             
             // Should have the same computed properties
             assert.strictEqual(reconstructedSettings.title, originalSettings.title);
             assert.strictEqual(reconstructedSettings.json, originalSettings.json);
+        });
+
+        test('PlotSettings should support subplots field', () => {
+            // Test with vertical layout
+            const settingsVertical = new vsplotter.PlotSettings('Time', ['Temp', 'Pressure'], undefined, 'vertical');
+            assert.strictEqual(settingsVertical.subplots, 'vertical');
+            
+            // Test with horizontal layout
+            const settingsHorizontal = new vsplotter.PlotSettings('Time', ['Temp', 'Pressure'], undefined, 'horizontal');
+            assert.strictEqual(settingsHorizontal.subplots, 'horizontal');
+            
+            // Test with grid layout
+            const settingsGrid = new vsplotter.PlotSettings('Time', ['Temp', 'Pressure'], undefined, 'grid');
+            assert.strictEqual(settingsGrid.subplots, 'grid');
+            
+            // Test with none (disabled)
+            const settingsNone = new vsplotter.PlotSettings('Time', ['Temp', 'Pressure'], undefined, 'none');
+            assert.strictEqual(settingsNone.subplots, 'none');
+            
+            // Test with subplots undefined (default)
+            const settingsDefault = new vsplotter.PlotSettings('Time', ['Temp', 'Pressure']);
+            assert.strictEqual(settingsDefault.subplots, undefined);
+            
+            // Test serialization includes subplots
+            const serialized = settingsVertical.toJSON();
+            assert.strictEqual(serialized.subplots, 'vertical');
+            
+            // Test serialization excludes subplots when undefined
+            const serializedDefault = settingsDefault.toJSON();
+            assert.strictEqual(serializedDefault.subplots, undefined);
         });
 
         test('Auto-plot configs should serialize correctly for save/load', async () => {

@@ -697,10 +697,16 @@ export async function activate(context: vscode.ExtensionContext) {
                             detail: 'Set plot width (number or empty for automatic resize)'
                         },
                         { 
-                            label: '$(move) Plot Height', 
+                            label: '$(arrow-up) Plot Height', 
                             value: 'height', 
                             description: `Current: ${currentHeight}`,
                             detail: 'Set plot height (number or empty for automatic resize)'
+                        },
+                        { 
+                            label: '$(split-vertical) Subplots Layout', 
+                            value: 'subplots', 
+                            description: `Current: ${currentSettings.subplots || '<Use default>'}`,
+                            detail: 'Set subplot layout: horizontal, vertical, grid, or none'
                         },
                         { 
                             label: '$(symbol-object) Plot Options', 
@@ -737,7 +743,8 @@ export async function activate(context: vscode.ExtensionContext) {
                         const updatedSettings = new PlotSettings(
                             currentSettings.x,
                             currentSettings.y,
-                            currentSettings.opts
+                            currentSettings.opts,
+                            currentSettings.subplots
                         );
 
                         // Update the tree item by finding and replacing it in each root where it exists
@@ -891,7 +898,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
                         case 'height':
                             const newHeight = await vscode.window.showInputBox({
-                                prompt: '$(move) Enter plot height (leave empty for automatic resize)',
+                                prompt: '$(arrow-up) Enter plot height (leave empty for automatic resize)',
                                 value: currentSettings.opts?.height?.toString() || '',
                                 placeHolder: 'An integer value, e.g., 400, 650, ..., or leave empty for automatic resize',
                                 validateInput: (value) => {
@@ -907,6 +914,23 @@ export async function activate(context: vscode.ExtensionContext) {
                             });
                             if (newHeight !== undefined) {
                                 newValue = newHeight === '' ? null : parseInt(newHeight);
+                            }
+                            break;
+
+                        case 'subplots':
+                            const subplotsOptions = [
+                                { label: '$(split-horizontal) Horizontal', value: 'horizontal', description: 'Arrange subplots side-by-side' },
+                                { label: '$(split-vertical) Vertical', value: 'vertical', description: 'Stack subplots vertically' },
+                                { label: '$(layout) Grid', value: 'grid', description: 'Arrange subplots in a grid' },
+                                { label: '$(close) None', value: 'none', description: 'Use single plot with all Y-axes' },
+                                { label: '$(settings-gear) Use Default', value: undefined, description: 'Use global setting' }
+                            ];
+                            const selectedSubplots = await vscode.window.showQuickPick(subplotsOptions, {
+                                placeHolder: '$(split-vertical) Select subplot layout',
+                                matchOnDescription: true
+                            });
+                            if (selectedSubplots) {
+                                newValue = selectedSubplots.value;
                             }
                             break;
 
@@ -937,7 +961,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     }
 
                     // Update the current settings if a new value was provided
-                    if (newValue !== null || selectedOption.value === 'title' || selectedOption.value === 'width' || selectedOption.value === 'height') {
+                    if (newValue !== null || selectedOption.value === 'title' || selectedOption.value === 'width' || selectedOption.value === 'height' || selectedOption.value === 'subplots') {
                         switch (selectedOption.value) {
                             case 'x':
                                 currentSettings.x = newValue;
@@ -957,6 +981,10 @@ export async function activate(context: vscode.ExtensionContext) {
                                 break;
                             case 'height':
                                 currentSettings.opts = { ...currentSettings.opts, height: newValue } as uPlot.Options;
+                                hasChanges = true;
+                                break;
+                            case 'subplots':
+                                currentSettings.subplots = newValue;
                                 hasChanges = true;
                                 break;
                             case 'opts':
@@ -1024,7 +1052,8 @@ export async function activate(context: vscode.ExtensionContext) {
                 const duplicatedSettings = new PlotSettings(
                     settings.x,
                     settings.y,
-                    newOpts
+                    newOpts,
+                    settings.subplots
                 );
 
                 // Add the duplicated plot to the tree

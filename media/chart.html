@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Sample Chart</title>
+    <title>VSPlotter Chart</title>
     <link rel="stylesheet" href="{{MEDIA_URI}}/lib/uPlot.min.css">
     <link rel="stylesheet" href="{{MEDIA_URI}}/darktheme.css">
     <style>
@@ -15,9 +15,16 @@
             overflow: auto;
         }
         #chart {
-            width: calc(100% - 40px);
-            height: calc(95% - 40px);
+            width: calc(100% - 10px);
+            height: calc(100% - 10px);
             margin: 5px;
+        }
+        .subplot-container {
+            width: calc(100% - 10px);
+            margin: 5px;
+        }
+        .subplot {
+            margin-bottom: 3px;
         }
         /* Scale uPlot title based on container size */
         .uplot .u-title {
@@ -40,30 +47,24 @@
     <script src="{{MEDIA_URI}}/lib/uPlot.iife.min.js"></script>
     <script>
         let chart = null;
+        let charts = []; // For subplots
+        let currentSubplotLayout = 'vertical'; // Track the current layout for resize
         const vscode = acquireVsCodeApi();
 
-        function configureEnums(info) {
-            if (!info.enumLabels) {
+        function applyEnumFunctions(info) {
+            if (!info.enumAxisConfigs) {
                 return;
             }
             
-            info.settings.y.forEach((name) => {
-                const enumLabels = info.enumLabels[name];
+            info.enumAxisConfigs.forEach(config => {
+                const convertFunc = (u, vals) => vals.map(v => config.labels[v] || "");
                 
-                if (enumLabels) {
-                    // Configure enumerated axis
-                    const axisIndex = info.opts.axes.findIndex(axis => axis.scale === name);
-                    if (axisIndex !== -1) {
-                        const size = Math.max(...enumLabels.map(v => v.length * 10));
-                        const convertFunc = (u, vals) => vals.map(v => enumLabels[v] || "");
-                        
-                        // Set axis display properties
-                        info.opts.axes[axisIndex].size = size;
-                        info.opts.axes[axisIndex].values = convertFunc;
-                        
-                        // Add values function to scale (range is already set in toPlotOptions)
-                        info.opts.scales[name].values = convertFunc;
-                    }
+                // Find and configure the axis
+                const axisIndex = info.opts.axes.findIndex(axis => axis.scale === config.axisName);
+                if (axisIndex !== -1) {
+                    info.opts.axes[axisIndex].size = config.size;
+                    info.opts.axes[axisIndex].values = convertFunc;
+                    info.opts.scales[config.axisName].values = convertFunc;
                 }
             });
         }
@@ -73,63 +74,228 @@
         let responsiveHeight = false;
 
         function createPlot(info) {
+            // Clean up existing charts
             if (chart) {
                 chart.destroy();
-                // Stop observing the old container
                 const oldContainer = document.getElementById(chart.opts.id);
                 if (oldContainer) {
                     resizeObserver.unobserve(oldContainer);
                 }
+                chart = null;
             }
             
-            configureEnums(info);
+            charts.forEach(c => {
+                c.chart.destroy();
+                if (c.container) {
+                    resizeObserver.unobserve(c.container);
+                }
+            });
+            charts = [];
+            
+            const mainContainer = document.getElementById(info.opts.id);
+            
+            // Check if we should create subplots
+            if (info.subplots && Array.isArray(info.subplots) && info.subplots.length > 0) {
+                createSubplots(info, mainContainer);
+            } else {
+                createSinglePlot(info, mainContainer);
+            }
+        }
+
+        function createSinglePlot(info, container) {
+            applyEnumFunctions(info);
             
             // Track which dimensions are responsive
             responsiveWidth = (info.opts.width === null || info.opts.width === undefined);
             responsiveHeight = (info.opts.height === null || info.opts.height === undefined);
             
-            // Calculate responsive dimensions if width/height is null
-            const container = document.getElementById(info.opts.id);
+            // Calculate responsive dimensions
             if (responsiveWidth) {
                 info.opts.width = container.offsetWidth;
             }
             if (responsiveHeight) {
-                // Reduce height by 50px to ensure legend is visible
                 info.opts.height = Math.max(container.offsetHeight - 50, 200);
             }
             
+            container.innerHTML = '';
             chart = new uPlot(info.opts, info.data, container);
             
-            // Start observing container for resize if responsive
             if (responsiveWidth || responsiveHeight) {
                 resizeObserver.observe(container);
+            }
+        }
+
+        function createSubplots(info, mainContainer) {
+            responsiveWidth = (info.opts.width === null || info.opts.width === undefined);
+            responsiveHeight = (info.opts.height === null || info.opts.height === undefined);
+            
+            mainContainer.innerHTML = '';
+            const layout = info.subplotLayout || 'vertical';
+            currentSubplotLayout = layout; // Store for resize handler
+            const numSubplots = info.subplots.length;
+            
+            // Calculate dimensions based on layout
+            let width, subplotHeight, subplotWidth;
+            
+            if (layout === 'horizontal') {
+                // Horizontal: side-by-side
+                subplotWidth = responsiveWidth 
+                    ? Math.max((mainContainer.offsetWidth / numSubplots) - 10, 200)
+                    : (info.opts.width / numSubplots);
+                subplotHeight = responsiveHeight 
+                    ? Math.max(mainContainer.offsetHeight - 40, 200)
+                    : info.opts.height;
+            } else if (layout === 'grid') {
+                // Grid: arranged in rows/columns
+                const cols = Math.ceil(Math.sqrt(numSubplots));
+                const rows = Math.ceil(numSubplots / cols);
+                subplotWidth = responsiveWidth 
+                    ? Math.max((mainContainer.offsetWidth / cols) - 10, 200)
+                    : (info.opts.width / cols);
+                subplotHeight = responsiveHeight 
+                    ? Math.max((mainContainer.offsetHeight / rows) - 40, 150)
+                    : (info.opts.height / rows);
+            } else {
+                // Vertical (default): stacked
+                width = responsiveWidth ? mainContainer.offsetWidth : info.opts.width;
+                subplotHeight = responsiveHeight 
+                    ? Math.max((mainContainer.offsetHeight / numSubplots) - 40, 150)
+                    : (info.opts.height / numSubplots);
+                subplotWidth = width;
+            }
+
+            // Create sync object for cursor and zoom
+            const sync = uPlot.sync('subplots');
+
+            info.subplots.forEach((subplotConfig, index) => {
+                // Create container for this subplot
+                const subplotDiv = document.createElement('div');
+                subplotDiv.className = 'subplot';
+                subplotDiv.id = subplotConfig.opts.id;
+                
+                // Apply layout-specific styling
+                if (layout === 'horizontal') {
+                    subplotDiv.style.display = 'inline-block';
+                    subplotDiv.style.verticalAlign = 'top';
+                } else if (layout === 'grid') {
+                    subplotDiv.style.display = 'inline-block';
+                    subplotDiv.style.verticalAlign = 'top';
+                }
+                
+                mainContainer.appendChild(subplotDiv);
+
+                // Set dimensions
+                subplotConfig.opts.width = subplotWidth;
+                subplotConfig.opts.height = subplotHeight;
+                
+                // Add cursor sync
+                subplotConfig.opts.cursor = {
+                    ...subplotConfig.opts.cursor,
+                    sync: {
+                        key: sync.key,
+                        setSeries: true,
+                    }
+                };
+
+                // Add zoom sync hook
+                subplotConfig.opts.hooks = {
+                    setScale: [
+                        (u, key) => {
+                            if (key === 'x') {
+                                // Sync X-axis zoom across all subplots
+                                charts.forEach(c => {
+                                    if (c.chart !== u) {
+                                        c.chart.setScale('x', { min: u.scales.x.min, max: u.scales.x.max });
+                                    }
+                                });
+                            }
+                        }
+                    ]
+                };
+
+                // Apply enum functions if this Y-axis is enumerated
+                if (subplotConfig.enumAxisConfig) {
+                    const config = subplotConfig.enumAxisConfig;
+                    const convertFunc = (u, vals) => vals.map(v => config.labels[v] || "");
+                    
+                    subplotConfig.opts.axes[1].size = config.size;
+                    subplotConfig.opts.axes[1].values = convertFunc;
+                    subplotConfig.opts.scales.y = {
+                        range: config.range,
+                        values: convertFunc
+                    };
+                }
+
+                const subChart = new uPlot(subplotConfig.opts, subplotConfig.data, subplotDiv);
+                charts.push({ chart: subChart, container: subplotDiv });
+            });
+            
+            // Observe the main container for resize (not individual subplots)
+            if (responsiveWidth || responsiveHeight) {
+                resizeObserver.observe(mainContainer);
             }
         }
 
         // Handle resize using ResizeObserver (works in VSCode webviews)
         let resizeTimeout;
         const resizeObserver = new ResizeObserver((entries) => {
-            if (!chart || (!responsiveWidth && !responsiveHeight)) {
-                console.log('No chart or not responsive', !chart, !responsiveWidth, !responsiveHeight);
+            if ((!chart && charts.length === 0) || (!responsiveWidth && !responsiveHeight)) {
                 return;
             }
             
             clearTimeout(resizeTimeout);
             resizeTimeout = setTimeout(() => {
-                for (const entry of entries) {
-                    const newSize = {};
-                    
-                    // Only resize dimensions that were originally set to be responsive
-                    newSize.width = (responsiveWidth) ? entry.contentRect.width : chart.width;
-                    // Reduce height by 50px to ensure legend is visible
-                    newSize.height = (responsiveHeight) ? Math.max(entry.contentRect.height - 50, 200) : chart.height;
-                    
-                    if (Object.keys(newSize).length > 0) {
-                        console.log('Setting chart size', newSize);
-                        chart.setSize(newSize);
-                    } else {
-                        console.log('No size to set');
+                if (chart) {
+                    // Single plot mode
+                    for (const entry of entries) {
+                        const newSize = {};
+                        
+                        newSize.width = (responsiveWidth) ? entry.contentRect.width : chart.width;
+                        newSize.height = (responsiveHeight) ? Math.max(entry.contentRect.height - 50, 200) : chart.height;
+                        
+                        if (Object.keys(newSize).length > 0) {
+                            chart.setSize(newSize);
+                        }
                     }
+                } else if (charts.length > 0) {
+                    // Subplots mode - resize all subplots based on current layout
+                    const mainContainer = document.getElementById('chart');
+                    const numSubplots = charts.length;
+                    
+                    let subplotWidth, subplotHeight;
+                    
+                    if (currentSubplotLayout === 'horizontal') {
+                        // Horizontal: side-by-side
+                        subplotWidth = responsiveWidth 
+                            ? Math.max((mainContainer.offsetWidth / numSubplots) - 10, 200)
+                            : charts[0].chart.width;
+                        subplotHeight = responsiveHeight 
+                            ? Math.max(mainContainer.offsetHeight - 40, 200)
+                            : charts[0].chart.height;
+                    } else if (currentSubplotLayout === 'grid') {
+                        // Grid: arranged in rows/columns
+                        const cols = Math.ceil(Math.sqrt(numSubplots));
+                        const rows = Math.ceil(numSubplots / cols);
+                        subplotWidth = responsiveWidth 
+                            ? Math.max((mainContainer.offsetWidth / cols) - 10, 200)
+                            : charts[0].chart.width;
+                        subplotHeight = responsiveHeight 
+                            ? Math.max((mainContainer.offsetHeight / rows) - 40, 150)
+                            : charts[0].chart.height;
+                    } else {
+                        // Vertical (default): stacked
+                        subplotWidth = responsiveWidth ? mainContainer.offsetWidth : charts[0].chart.width;
+                        subplotHeight = responsiveHeight 
+                            ? Math.max((mainContainer.offsetHeight / numSubplots) - 40, 150)
+                            : charts[0].chart.height;
+                    }
+                    
+                    charts.forEach(c => {
+                        c.chart.setSize({
+                            width: subplotWidth,
+                            height: subplotHeight
+                        });
+                    });
                 }
             }, 150); // Debounce resize events
         });

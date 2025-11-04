@@ -421,6 +421,18 @@
           "type": "number",
           "default": 4,
           "description": "Maximum number of plots to automatically open without prompting. If there are more than this number of saved plots, a selection dialog will be shown."
+        },
+        "vsplotter.openInSubPlots": {
+          "type": "string",
+          "enum": ["none", "vertical", "horizontal", "grid"],
+          "default": "none",
+          "description": "Default subplot layout for multiple Y-axis series. Options: 'none' (overlay on same plot), 'vertical' (stack vertically), 'horizontal' (arrange side-by-side), 'grid' (arrange in a grid).",
+          "enumDescriptions": [
+            "Overlay all Y-axes on the same plot (default)",
+            "Stack subplots vertically (one per Y-axis)",
+            "Arrange subplots horizontally side-by-side",
+            "Arrange subplots in a grid pattern"
+          ]
         }
       }
     }
