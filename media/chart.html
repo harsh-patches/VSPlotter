@@ -16,8 +16,22 @@
         }
         #chart {
             width: calc(100% - 40px);
-            height: calc(100% - 40px);
-            margin: 20px;
+            height: calc(95% - 40px);
+            margin: 5px;
+        }
+        /* Scale uPlot title based on container size */
+        .uplot .u-title {
+            font-size: clamp(12px, 2vw, 18px);
+            font-weight: 600;
+            padding: 4px 0;
+        }
+        /* Scale axis labels responsively */
+        .uplot .u-label {
+            font-size: clamp(10px, 1.5vw, 14px);
+        }
+        /* Scale axis tick values */
+        .uplot .u-value {
+            font-size: clamp(9px, 1.2vw, 12px);
         }
     </style>
 </head>
@@ -80,7 +94,8 @@
                 info.opts.width = container.offsetWidth;
             }
             if (responsiveHeight) {
-                info.opts.height = container.offsetHeight;
+                // Reduce height by 50px to ensure legend is visible
+                info.opts.height = Math.max(container.offsetHeight - 50, 200);
             }
             
             chart = new uPlot(info.opts, info.data, container);
@@ -106,7 +121,8 @@
                     
                     // Only resize dimensions that were originally set to be responsive
                     newSize.width = (responsiveWidth) ? entry.contentRect.width : chart.width;
-                    newSize.height = (responsiveHeight) ? entry.contentRect.height : chart.height;
+                    // Reduce height by 50px to ensure legend is visible
+                    newSize.height = (responsiveHeight) ? Math.max(entry.contentRect.height - 50, 200) : chart.height;
                     
                     if (Object.keys(newSize).length > 0) {
                         console.log('Setting chart size', newSize);
