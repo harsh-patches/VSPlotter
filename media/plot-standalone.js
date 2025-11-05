@@ -266,10 +266,22 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
     gridData = parsedData;
 
     // Define column definitions based on headers
-    const columnDefs = parsedData.headers.map(header => ({
-        headerName: header,
-        field: header
-    }));
+    const columnDefs = parsedData.headers.map(header => {
+        const colDef = {
+            headerName: header,
+            field: header
+        };
+        
+        // If the header contains a dot, add a custom valueGetter
+        // to ensure AG Grid uses bracket notation instead of treating it as a nested path
+        if (header.includes('.')) {
+            colDef.valueGetter = (params) => {
+                return params.data ? params.data[header] : undefined;
+            };
+        }
+        
+        return colDef;
+    });
 
     // Create sidebar based on default column definitions
     createSidebarControls(columnDefs);
