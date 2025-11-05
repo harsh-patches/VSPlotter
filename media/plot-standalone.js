@@ -552,11 +552,19 @@ function toPlotOptions(settings) {
                 fill: DEFAULT_COLORS[colorIndex][1]
             };
         })),
-        axes: opts.axes || new Array(settings.y.length + 1).fill({
-            stroke: '#fff',
-            grid: { stroke: '#333' },
-            ticks: { stroke: '#fff', font: '12px Arial' }
-        }),
+        axes: opts.axes || [
+            {
+                stroke: '#fff',
+                grid: { stroke: '#333' },
+                ticks: { stroke: '#fff', font: '12px Arial' }
+            },
+            {
+                stroke: '#fff',
+                grid: { stroke: '#333' },
+                ticks: { stroke: '#fff', font: '12px Arial' },
+                label: settings.y.join(', ')
+            }
+        ],
         legend: opts.legend || {
             show: true,
             position: 'top',
