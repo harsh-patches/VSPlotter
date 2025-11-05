@@ -119,18 +119,32 @@ function createSidebarControls(columnDefs) {
     masterCheckbox.checked = true;
     masterCheckbox.onchange = (event) => {
         const allChecked = event.target.checked;
-        document.querySelectorAll("#column-controls input[type='checkbox']").forEach(cb => {
-            if (cb !== masterCheckbox) {
-                cb.checked = allChecked;
+        const visibleColumns = [];
+        
+        // Only toggle checkboxes for visible (not filtered) columns
+        document.querySelectorAll("#column-controls .column-toggle").forEach(div => {
+            if (div !== masterDiv && div.style.display !== "none") {
+                const cb = div.querySelector("input[type='checkbox']");
+                if (cb) {
+                    cb.checked = allChecked;
+                    visibleColumns.push(cb.dataset.column);
+                }
             }
         });
         
-        // Apply new column visibility state
+        // Apply new column visibility state only to visible columns
         if (gridInstance) {
-            const columnStates = gridInstance.getColumnDefs().map(col => ({
-                ...col,
-                hide: !allChecked
-            }));
+            const columnStates = gridInstance.getColumnDefs().map(col => {
+                // Only update hide state for columns that are currently visible in the filter
+                if (visibleColumns.includes(col.field)) {
+                    return {
+                        ...col,
+                        hide: !allChecked
+                    };
+                }
+                // Keep existing hide state for filtered columns
+                return col;
+            });
             gridInstance.applyColumnState({ state: columnStates, applyOrder: false });
         }
 
