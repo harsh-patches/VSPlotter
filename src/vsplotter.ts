@@ -23,7 +23,8 @@ export type RowItems = {
 
 export type PlotFileData = {
     headers : string[],
-    rowData : RowItems[]
+    rowData : RowItems[],
+    columnTypes?: { [key: string]: 'number' | 'text' }
 };
 
 // 
@@ -1527,6 +1528,7 @@ export function toPlotOptions(
 
 /**
  * Parses a JSON file and returns its contents as a PlotFileData object.
+ * Also infers column types from the data.
  * @param filename - The path to the JSON file
  * @returns A Promise that resolves to a PlotFileData object
  */
@@ -1542,13 +1544,34 @@ export function parseJSON(filename: string): Promise<PlotFileData> {
                 const jsonData = JSON.parse(data);
                 let result: PlotFileData = {
                     headers: [],
-                    rowData: []
+                    rowData: [],
+                    columnTypes: {}
                 };
 
                 // Assume the JSON structure is an array of objects
                 if (Array.isArray(jsonData) && jsonData.length > 0) {
                     result.headers = Object.keys(jsonData[0]);
                     result.rowData = jsonData;
+                    
+                    // Infer column types from first row only
+                    const columnTypes: { [key: string]: 'number' | 'text' } = {};
+                    const firstRow = jsonData[0];
+                    
+                    result.headers.forEach(header => {
+                        const value = firstRow[header];
+                        
+                        // Empty values default to text
+                        if (value === null || value === undefined || value === '') {
+                            columnTypes[header] = 'text';
+                            return;
+                        }
+                        
+                        // Check if value is numeric
+                        const num = Number(value);
+                        columnTypes[header] = isNaN(num) ? 'text' : 'number';
+                    });
+                    
+                    result.columnTypes = columnTypes;
                 } else {
                     throw new Error('Invalid JSON structure. Expected an array of objects.');
                 }
@@ -1590,6 +1613,10 @@ export interface ParseOptions {
     chunkSize?: number;
     /** Whether to store all data in memory (default: true) */
     storeInMemory?: boolean;
+    /** Whether to convert numeric columns to numbers during parsing (default: false). 
+     * Set to true for grid views that display all columns.
+     * Set to false for plots that only use a few selected columns. */
+    convertNumericColumns?: boolean;
 }
 
 /**
@@ -1608,7 +1635,7 @@ export function parseCSV(filename: string, options?: ParseOptions): Promise<Plot
                     return;
                 }
 
-                let result: PlotFileData = parseCSVContent(data);
+                let result: PlotFileData = parseCSVContent(data, options?.convertNumericColumns ?? false);
                 resolve(result);
             });
             return;
@@ -1703,9 +1730,14 @@ export function parseCSVHeaders(content: string): string[] {
 
 /**
  * Parses rows of a CSV file, handling line breaks inside quoted cells.
+ * Also infers column types during parsing for efficiency.
+ * @param content - The CSV content to parse
+ * @param headers - The header row
+ * @param convertNumericColumns - Whether to convert numeric columns to numbers during parsing
  */
-export function parseCSVRows(content: string, headers: string[]): Record<string, string>[] {
-	let rows: Record<string, string>[] = [];
+export function parseCSVRows(content: string, headers: string[], convertNumericColumns: boolean = false): { rows: Record<string, string | number>[], columnTypes: { [key: string]: 'number' | 'text' } } {
+	let rows: Record<string, string | number>[] = [];
+	const columnTypes: { [key: string]: 'number' | 'text' } = {};
 
 	let currentRow: string[] = [];
 	let currentValue = '';
@@ -1737,11 +1769,35 @@ export function parseCSVRows(content: string, headers: string[]): Record<string,
 			currentValue = '';
 
 			if (currentRow.length > 0 && currentRow.some(v => v !== '')) {
+				// Infer column types from first data row only
+				if (rows.length === 0) {
+					headers.forEach((header, index) => {
+						const value = index === 0 ? String(1) : currentRow[index - 1];
+						
+						// Empty values default to text
+						if (value === null || value === undefined || value === '') {
+							columnTypes[header] = 'text';
+							return;
+						}
+						
+						// Check if value is numeric
+						const num = Number(value);
+						columnTypes[header] = isNaN(num) ? 'text' : 'number';
+					});
+				}
+				
 				const rowObject = Object.fromEntries(
-					headers.map((key, index) => [
-						key,
-						index === 0 ? String(rows.length + 1) : currentRow[index - 1] ?? "",
-					])
+					headers.map((key, index) => {
+						const value : string = index === 0 ? String(rows.length + 1) : currentRow[index - 1] ?? "";
+						
+						// Convert to number if flag is set and column type is numeric
+						if (convertNumericColumns && columnTypes[key] === 'number' && value !== '') {
+							const num = Number(value);
+							return [key, isNaN(num) ? value : num];
+						}
+						
+						return [key, value];
+					})
 				);
 				rows.push(rowObject);
 			}
@@ -1756,29 +1812,58 @@ export function parseCSVRows(content: string, headers: string[]): Record<string,
 	// Handle last row (if no newline at end)
 	if (currentValue !== '' || currentRow.length > 0) {
 		currentRow.push(currentValue);
+		
+		// Infer column types from first data row only
+		if (rows.length === 0) {
+			headers.forEach((header, index) => {
+				const value = index === 0 ? String(1) : currentRow[index - 1];
+				
+				// Empty values default to text
+				if (value === null || value === undefined || value === '') {
+					columnTypes[header] = 'text';
+					return;
+				}
+				
+				// Check if value is numeric
+				const num = Number(value);
+				columnTypes[header] = isNaN(num) ? 'text' : 'number';
+			});
+		}
+		
 		const rowObject = Object.fromEntries(
-			headers.map((key, index) => [
-				key,
-				index === 0 ? String(rows.length + 1) : currentRow[index - 1] ?? "",
-			])
+			headers.map((key, index) => {
+				const value : string = index === 0 ? String(rows.length + 1) : currentRow[index - 1] ?? "";
+				
+				// Convert to number if flag is set and column type is numeric
+				if (convertNumericColumns && columnTypes[key] === 'number' && value !== '') {
+					const num = Number(value);
+					return [key, isNaN(num) ? value : num];
+				}
+				
+				return [key, value];
+			})
 		);
 		rows.push(rowObject);
 	}
 
-	return rows;
+	return { rows, columnTypes };
 }
 
 /**
  * Parses the entire CSV content (headers + rows).
+ * Infers column types during parsing for maximum efficiency.
+ * @param content - The CSV content to parse
+ * @param convertNumericColumns - Whether to convert numeric columns to numbers during parsing
  */
-export function parseCSVContent(content: string): PlotFileData {
+export function parseCSVContent(content: string, convertNumericColumns: boolean = false): PlotFileData {
 	const headers = parseCSVHeaders(content);
-	const rowData = parseCSVRows(content, headers);
-	return { headers, rowData };
+	const { rows, columnTypes } = parseCSVRows(content, headers, convertNumericColumns);
+	return { headers, rowData: rows, columnTypes };
 }
 
 /**
  * Incremental CSV parser that reads files in chunks and reports progress.
+ * Also infers column types during parsing for maximum efficiency.
  * @param filename - The path to the CSV file
  * @param options - Parsing options including progress callback
  * @returns A Promise that resolves to a PlotFileData object
@@ -1787,10 +1872,12 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
     return new Promise((resolve, reject) => {
         const chunkSize = options.chunkSize || 64 * 1024; // 64KB default
         const storeInMemory = options.storeInMemory !== false; // Default to true
+        const convertNumericColumns = options.convertNumericColumns ?? false;
         const onProgress = options.onProgress!;
 
         let headers: string[] = [];
-        let rowData: Record<string, string>[] = [];
+        let rowData: Record<string, string | number>[] = [];
+        const columnTypes: { [key: string]: 'number' | 'text' } = {};
         let buffer = '';
         let position = 0;
         let fileSize = 0;
@@ -1799,6 +1886,7 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
         let isFirstChunk = true;
         let lastReportedPercentage = 0;
         let globalRowCount = 0;
+        let typesInferred = false;
 
         // Get file size for progress calculation
         fs.stat(filename, (err, stats) => {
@@ -1830,12 +1918,15 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                 }
 
                 // Process complete rows from buffer
-                const { completeRows, remainingBuffer } = processBufferIncremental(
+                const { completeRows, remainingBuffer, inferredTypes } = processBufferIncremental(
                     buffer, 
                     headers, 
                     isFirstChunk,
                     storeInMemory,
-                    globalRowCount
+                    globalRowCount,
+                    columnTypes,
+                    convertNumericColumns,
+                    typesInferred
                 );
 
                 if (isFirstChunk && completeRows.headers) {
@@ -1845,6 +1936,10 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                     // Estimate total rows based on file size and average row length
                     const avgRowLength = position / Math.max(1, completeRows.rows.length);
                     estimatedTotalRows = Math.floor(fileSize / avgRowLength);
+                }
+                
+                if (inferredTypes) {
+                    typesInferred = true;
                 }
 
                 if (storeInMemory) {
@@ -1876,12 +1971,16 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                         headers, 
                         false,
                         storeInMemory,
-                        globalRowCount
+                        globalRowCount,
+                        columnTypes,
+                        convertNumericColumns,
+                        typesInferred
                     );
                     
                     if (storeInMemory) {
                         rowData.push(...completeRows.rows);
                     }
+                    
                     rowsParsed += completeRows.rows.length;
                 }
 
@@ -1893,7 +1992,7 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                     phase: 'complete'
                 });
 
-                resolve({ headers, rowData });
+                resolve({ headers, rowData, columnTypes });
             });
 
             stream.on('error', (err) => {
@@ -1910,16 +2009,22 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
  * @param isFirstChunk - Whether this is the first chunk being processed
  * @param storeInMemory - Whether to store parsed rows in memory
  * @param globalRowCount - Current global row count for continuous row numbering
- * @returns Object containing complete rows and remaining buffer
+ * @param columnTypes - Column type inference map (updated during processing)
+ * @param convertNumericColumns - Whether to convert numeric columns during parsing
+ * @param typesInferred - Whether types have already been inferred from first row
+ * @returns Object containing complete rows, remaining buffer, and whether types were inferred
  */
 function processBufferIncremental(
     buffer: string, 
     headers: string[], 
     isFirstChunk: boolean,
     storeInMemory: boolean,
-    globalRowCount: number = 0
-): { completeRows: { headers?: string[], rows: Record<string, string>[] }, remainingBuffer: string } {
-    const rows: Record<string, string>[] = [];
+    globalRowCount: number = 0,
+    columnTypes: { [key: string]: 'number' | 'text' } = {},
+    convertNumericColumns: boolean = false,
+    typesInferred: boolean = false
+): { completeRows: { headers?: string[], rows: Record<string, string | number>[] }, remainingBuffer: string, inferredTypes: boolean } {
+    const rows: Record<string, string | number>[] = [];
     let remainingBuffer = buffer;
     let currentRow: string[] = [];
     let currentValue = '';
@@ -1977,11 +2082,36 @@ function processBufferIncremental(
 
             if (currentRow.length > 0 && currentRow.some(v => v !== '')) {
                 if (storeInMemory) {
+                    // Infer column types from first data row only
+                    if (!typesInferred && rows.length === 0) {
+                        headers.forEach((header, index) => {
+                            const value = index === 0 ? String(globalRowCount + 1) : currentRow[index - 1];
+                            
+                            // Empty values default to text
+                            if (value === null || value === undefined || value === '') {
+                                columnTypes[header] = 'text';
+                                return;
+                            }
+                            
+                            // Check if value is numeric
+                            const num = Number(value);
+                            columnTypes[header] = isNaN(num) ? 'text' : 'number';
+                        });
+                        typesInferred = true;
+                    }
+                    
                     const rowObject = Object.fromEntries(
-                        headers.map((key, index) => [
-                            key,
-                            index === 0 ? String(globalRowCount + rows.length + 1) : currentRow[index - 1] ?? "",
-                        ])
+                        headers.map((key, index) => {
+                            const value : string = index === 0 ? String(globalRowCount + rows.length + 1) : currentRow[index - 1] ?? "";
+                            
+                            // Convert to number if flag is set and column type is numeric
+                            if (convertNumericColumns && columnTypes[key] === 'number' && value !== '') {
+                                const num = Number(value);
+                                return [key, isNaN(num) ? value : num];
+                            }
+                            
+                            return [key, value];
+                        })
                     );
                     rows.push(rowObject);
                 }
@@ -1999,7 +2129,8 @@ function processBufferIncremental(
 
     return {
         completeRows: { headers: isFirstChunk ? headers : undefined, rows },
-        remainingBuffer
+        remainingBuffer,
+        inferredTypes: typesInferred
     };
 }
 

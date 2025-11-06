@@ -39,6 +39,22 @@ const DEFAULT_COLORS = [
     ['Violet', 'rgba(238, 130, 238, 0.2)']
 ];
 
+/**
+ * Default AG Grid options.
+ * 
+ * Column types are automatically inferred from the first data row.
+ * By default, numeric columns are converted to numbers during parsing for grids.
+ * 
+ * To override column types, use columnDefs in your settings:
+ * 
+ * Example:
+ * {
+ *   columnDefs: [
+ *     { field: 'id', cellDataType: 'number' },      // Force numeric
+ *     { field: 'code', cellDataType: 'text' }       // Force text
+ *   ]
+ * }
+ */
 const DEFAULT_USER_GRID_OPTIONS = {
     defaultColDef: {
         width: 125,
@@ -292,6 +308,21 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
             colDef.valueGetter = (params) => {
                 return params.data ? params.data[header] : undefined;
             };
+        }
+        
+        // Set cellDataType based on inferred type for efficient rendering
+        if (parsedData.columnTypes && parsedData.columnTypes[header]) {
+            const inferredType = parsedData.columnTypes[header];
+            if (inferredType === 'number') {
+                colDef.cellDataType = 'number';
+                // Auto-convert string values to numbers
+                colDef.valueParser = (params) => {
+                    const value = params.newValue;
+                    return value === '' || value === null ? null : Number(value);
+                };
+            } else {
+                colDef.cellDataType = 'text';
+            }
         }
         
         return colDef;
@@ -611,15 +642,19 @@ function readFileContent(filename, callback) {
 
 /**
  * Parses the content of a CSV string into headers and row objects.
+ * Infers column types during parsing for maximum efficiency (single pass).
  * @param content - The CSV content as a string
- * @returns An object containing headers and rows parsed from the CSV content
+ * @param convertNumericColumns - Whether to convert numeric columns to numbers during parsing (default: true for grids)
+ * @returns An object containing headers, rows, and inferred column types
  */
-function parseCSVContent(content) {
+function parseCSVContent(content, convertNumericColumns = true) {
     const headers = [];
     const rows = [];
+    const columnTypes = {};
     let currentRow = [];
     let currentValue = '';
     let insideQuotes = false;
+    let rowCount = 0;
 
     for (let i = 0; i < content.length; i++) {
         const char = content[i];
@@ -647,12 +682,45 @@ function parseCSVContent(content) {
             currentRow.push(currentValue);
             if (headers.length === 0) {
                 headers.push(...currentRow);
+                // Initialize all columns as potentially numeric
+                headers.forEach(header => {
+                    columnTypes[header] = 'number';
+                });
             } else {
+                // Infer column types from first data row only
+                if (rowCount === 0) {
+                    headers.forEach((header, index) => {
+                        const value = currentRow[index];
+                        
+                        // Empty values default to text
+                        if (value === null || value === undefined || value === '') {
+                            columnTypes[header] = 'text';
+                            return;
+                        }
+                        
+                        // Check if value is numeric
+                        const num = Number(value);
+                        columnTypes[header] = isNaN(num) ? 'text' : 'number';
+                    });
+                }
+                
                 // Convert currentRow to an object with header keys
                 const rowObject = Object.fromEntries(
-                    headers.map((key, index) => [key, currentRow[index] ?? ""])
+                    headers.map((key, index) => {
+                        const value = currentRow[index] ?? "";
+                        
+                        // Convert to number if flag is set and column type is numeric
+                        if (convertNumericColumns && columnTypes[key] === 'number' && value !== '') {
+                            const num = Number(value);
+                            return [key, isNaN(num) ? value : num];
+                        }
+                        
+                        return [key, value];
+                    })
                 );
                 rows.push(rowObject);
+                
+                rowCount++;
             }
             currentRow = [];
             currentValue = '';
@@ -664,14 +732,45 @@ function parseCSVContent(content) {
     // Handle the last row if it doesn't end with a newline
     if (currentValue !== '' || currentRow.length > 0) {
         currentRow.push(currentValue);
+        
+        // Infer column types from first data row only
+        if (rowCount === 0 && headers.length > 0) {
+            headers.forEach((header, index) => {
+                const value = currentRow[index];
+                
+                // Empty values default to text
+                if (value === null || value === undefined || value === '') {
+                    columnTypes[header] = 'text';
+                    return;
+                }
+                
+                // Check if value is numeric
+                const num = Number(value);
+                columnTypes[header] = isNaN(num) ? 'text' : 'number';
+            });
+        }
+        
         const rowObject = Object.fromEntries(
-            headers.map((key, index) => [key, currentRow[index] ?? ""])
+            headers.map((key, index) => {
+                const value = currentRow[index] ?? "";
+                
+                // Convert to number if flag is set and column type is numeric
+                if (convertNumericColumns && columnTypes[key] === 'number' && value !== '') {
+                    const num = Number(value);
+                    return [key, isNaN(num) ? value : num];
+                }
+                
+                return [key, value];
+            })
         );
         rows.push(rowObject);
     }
 
-    return { headers : headers, 
-             rowData : rows };
+    return { 
+        headers: headers, 
+        rowData: rows,
+        columnTypes: columnTypes
+    };
 }
 
 function deepMerge(target, source) {
@@ -832,7 +931,20 @@ function createSampleData(numPoints = 400) {
         rowData.push(row);
     }
 
-    return { headers, rowData };
+    // Define column types for sample data
+    const columnTypes = {
+        'X': 'number',
+        'Sin(x)': 'number',
+        'Cos(x)': 'number',
+        'Sin(x)+Cos(x)': 'number',
+        'Tan(x)': 'number',
+        'ATan(x)': 'number',
+        'X^2': 'number',
+        'X^3': 'number',
+        'Enum': 'text'
+    };
+
+    return { headers, rowData, columnTypes };
 }
 
 function setupLocalDocument() {

@@ -252,7 +252,8 @@ export async function activate(context: vscode.ExtensionContext) {
                     `Parsing ${path.basename(filePath)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,
                     1000
                 );
-            }
+            },
+            convertNumericColumns: true  // Grids display all columns, so convert during parsing
         }) : existingData;
 
         if (fileData) { 
