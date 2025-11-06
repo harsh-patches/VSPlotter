@@ -137,8 +137,8 @@
             applyEnumFunctions(info);
             
             // Track which dimensions are responsive
-            responsiveWidth = (info.opts.width === null || info.opts.width === undefined);
-            responsiveHeight = (info.opts.height === null || info.opts.height === undefined);
+            responsiveWidth = (info.opts.width === null || info.opts.width === undefined || info.opts.width === 0);
+            responsiveHeight = (info.opts.height === null || info.opts.height === undefined || info.opts.height === 0);
             
             // Calculate responsive dimensions
             if (responsiveWidth) {

@@ -253,12 +253,12 @@
         "vsplotter.plotWidth": {
           "type": ["number", "null"],
           "default": null,
-          "description": "Width of the plot window. Set to null for automatic width that fills the panel."
+          "description": "Width of the plot window. Set to 0 or null for automatic width that fills the panel."
         },
         "vsplotter.plotHeight": {
           "type": ["number", "null"],
           "default": null,
-          "description": "Height of the plot window. Set to null for automatic height that fills the panel."
+          "description": "Height of the plot window. Set to 0 or null for automatic height that fills the panel."
         },
         "vsplotter.seriesWidth": {
           "type": "number",
