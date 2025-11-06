@@ -291,7 +291,17 @@ export async function activate(context: vscode.ExtensionContext) {
                     case 'plotFromGrid':
                         try {
                             const settings : PlotSettings  = new PlotSettings(message.data.x, message.data.y);
-                            createChart(filePath, settings, fileData);
+                            // Use filtered data if provided, otherwise use the full fileData
+                            const dataToPlot = message.data.filteredData || fileData;
+                            
+                            if (message.data.filteredData) {
+                                vscode.window.setStatusBarMessage(
+                                    `Plotting ${message.data.filteredData.rowData.length} filtered rows`, 
+                                    3000
+                                );
+                            }
+                            
+                            createChart(filePath, settings, dataToPlot);
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
                             vscode.window.showErrorMessage(`Error create Plot from Grid: ${errorMessage}`);

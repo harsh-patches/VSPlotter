@@ -541,10 +541,58 @@ function plotColumns(xAxisColumn, selectedColumns) {
                 "Columns:", Array.from(selectedColumns));
 
     if (isVsCodeEnvironment()) {
-        vscode.postMessage({ command: 'plotFromGrid', data: {
-            x : xAxisColumn,
-            y : selectedColumns
-        } });
+        // Get filtered row data if any filters are active
+        let dataToPlot = null;
+        
+        if (gridInstance) {
+            // Check if any filters are active
+            const filterModel = gridInstance.getFilterModel();
+            const hasActiveFilters = Object.keys(filterModel).length > 0;
+            
+            if (hasActiveFilters) {
+                // Extract only the necessary columns (x + y columns) in a single pass
+                const columnsToExtract = [xAxisColumn, ...selectedColumns];
+                const filteredData = [];
+                
+                gridInstance.forEachNodeAfterFilter((node) => {
+                    if (node.data) {
+                        // Create object with only the columns needed for plotting
+                        const rowData = {};
+                        for (const col of columnsToExtract) {
+                            rowData[col] = node.data[col];
+                        }
+                        filteredData.push(rowData);
+                    }
+                });
+                
+                // Extract column types for the selected columns (if available)
+                const columnTypes = {};
+                if (gridData.columnTypes) {
+                    for (const col of columnsToExtract) {
+                        if (gridData.columnTypes[col]) {
+                            columnTypes[col] = gridData.columnTypes[col];
+                        }
+                    }
+                }
+                
+                dataToPlot = {
+                    headers: columnsToExtract,
+                    rowData: filteredData,
+                    columnTypes: Object.keys(columnTypes).length > 0 ? columnTypes : undefined
+                };
+                
+                console.log(`Plotting ${filteredData.length} filtered rows with ${columnsToExtract.length} columns (out of ${gridData.rowData.length} total rows)`);
+            }
+        }
+        
+        vscode.postMessage({ 
+            command: 'plotFromGrid', 
+            data: {
+                x: xAxisColumn,
+                y: selectedColumns,
+                filteredData: dataToPlot  // Will be null if no filters active
+            } 
+        });
     }
     else {
         openPlotInNewTab(xAxisColumn, selectedColumns);
