@@ -1463,12 +1463,18 @@ export function toPlotOptions(
 
     // Add individual axes for each enumerated y-axis
     enumeratedAxisList.forEach((name, index) => {
+        // If there are numeric axes, start enumerated axes from the right (to avoid overlap)
+        // Otherwise, start from the left
+        const side = numericAxes.length > 0
+            ? (index % 2 === 0 ? uPlot.Axis.Side.Right : uPlot.Axis.Side.Left)
+            : (index % 2 === 0 ? uPlot.Axis.Side.Left : uPlot.Axis.Side.Right);
+        
         axes.push({
             label: name,
             stroke: '#fff',
             ticks: { stroke: '#fff', font: userSettings.tickFont } as any,
             grid: { stroke: userSettings.gridStroke },
-            side: index % 2 === 0 ? uPlot.Axis.Side.Right : uPlot.Axis.Side.Left,
+            side: side,
             scale: name
         } as uPlot.Axis);
     });
@@ -1483,8 +1489,9 @@ export function toPlotOptions(
     // Note: values functions will be added in configureEnums (functions can't be serialized to webview)
     enumeratedAxisList.forEach(name => {
         if (enumLabels && enumLabels[name]) {
+            // For single values, use range [0, 1] instead of [0, 0] to ensure axis renders
             scales[name] = {
-                range: [0, enumLabels[name].length - 1]
+                range: [0, Math.max(1, enumLabels[name].length - 1)]
             } as any;
         } else {
             scales[name] = {} as any;
@@ -2257,7 +2264,8 @@ export function generateSubplotConfigs(
                 axisName: yAxis,
                 labels: enumLabels[yAxis],
                 size: Math.max(...enumLabels[yAxis].map(v => v.length * 10)),
-                range: [0, enumLabels[yAxis].length - 1] as [number, number]
+                // For single values, use range [0, 1] instead of [0, 0] to ensure axis renders
+                range: [0, Math.max(1, enumLabels[yAxis].length - 1)] as [number, number]
               }
             : undefined;
 
@@ -2323,7 +2331,8 @@ export async function createPlotInfo(
                 axisName: axisName,
                 labels: labels,
                 size: Math.max(...labels.map(v => v.length * 10)),
-                range: [0, labels.length - 1]
+                // For single values, use range [0, 1] instead of [0, 0] to ensure axis renders
+                range: [0, Math.max(1, labels.length - 1)]
             });
         });
     }
