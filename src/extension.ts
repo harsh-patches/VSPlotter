@@ -407,7 +407,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
                 if (uri) {
                     const configJson = JSON.stringify(mergedConfig, null, 2);
-                    await vscode.workspace.fs.writeFile(uri, Buffer.from(configJson, 'utf8'));
+                    await vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(configJson));
                     vscode.window.showInformationMessage(`Auto-plot configuration saved to ${path.basename(uri.fsPath)}`);
                 }
             } catch (error) {
