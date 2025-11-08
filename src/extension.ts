@@ -3,8 +3,9 @@ import * as path from 'path';
 import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot,
          PlotTreeItem, plotTreeDataProvider, showFileQuickPick,
          PlotFileData, UserSettings, parseFile, parseCSVHeadersOnly, ParseProgress,
-         AutoPlotConfig, createAllSavedPlotsForFile, getWorkspaceFilenames} from './vsplotter';
+         AutoPlotConfig, createAllSavedPlotsForFile, getWorkspaceFilenames, SubplotLayout, GridSettings} from './vsplotter';
 import * as fs from 'fs';
+import uPlot from '../media/lib/uPlot';
 
 export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
@@ -244,6 +245,7 @@ export async function activate(context: vscode.ExtensionContext) {
     }
 
     async function createAGGrid(arg: vscode.Uri | string | PlotTreeItem | undefined = undefined, 
+                                gridSettings: GridSettings | undefined = undefined,
                                 existingData: PlotFileData | undefined = undefined) {
         let filePath = getFilePath(arg);
         const fileData = (filePath.length > 1) ? await parseFile(filePath, {
@@ -259,7 +261,15 @@ export async function activate(context: vscode.ExtensionContext) {
         if (fileData) { 
             // Create a webview panel with the file data
             const userSettings = new UserSettings();
-            const panelTitle = (filePath.length > 1) ? path.basename(filePath) : "New Grid Table";
+            
+            // Use custom grid settings if provided, otherwise use user defaults
+            const gridOptions = gridSettings?.gridOptions || userSettings.gridOptions;
+            const gridUserOptions = gridSettings?.userOptions || userSettings.gridUserOptions;
+            
+            // Use custom title if provided in grid settings
+            const customTitle = gridSettings?.title;
+            const panelTitle = customTitle || ((filePath.length > 1) ? path.basename(filePath) : "New Grid Table");
+            
             const panel = vscode.window.createWebviewPanel(
                 'AGGrid',
                 panelTitle,
@@ -270,12 +280,13 @@ export async function activate(context: vscode.ExtensionContext) {
                     retainContextWhenHidden: userSettings.retainGridContextWhenHidden
                 }
             );
-            const gridInfo : GridInfo = {
+            const gridInfo = {
                 data : fileData,
-                gridOptions : userSettings.gridOptions,
-                userOptions : userSettings.gridUserOptions,
+                gridOptions : gridOptions,
+                userOptions : gridUserOptions,
                 filename : filePath,
-                rowCount : fileData.rowData.length
+                rowCount : fileData.rowData.length,
+                userSettings : userSettings
             };
 
             panel.webview.onDidReceiveMessage(async message => {
@@ -558,11 +569,15 @@ export async function activate(context: vscode.ExtensionContext) {
                 // If there are more plots than the max, show quick pick while parsing happens in background
                 let selectedIndices: number[] | undefined;
                 if (savedPlots.length > userSettings.defaultOpenAllPlotsMax) {
-                    const plotItems = savedPlots.map((plot, index) => ({
-                        label: plot.settings?.title || `Plot ${index + 1}`,
-                        description: plot.settings ? `X: ${plot.settings.x}, Y: ${plot.settings.y.join(', ')}` : '',
-                        index: index
-                    }));
+                    const plotItems = savedPlots.map((plot, index) => {
+                        const isPlotSettings = plot.settings && 'x' in plot.settings && 'y' in plot.settings;
+                        const plotSettings = isPlotSettings ? plot.settings as PlotSettings : null;
+                        return {
+                            label: plot.settings?.title || `Plot ${index + 1}`,
+                            description: plotSettings ? `X: ${plotSettings.x}, Y: ${plotSettings.y.join(', ')}` : '',
+                            index: index
+                        };
+                    });
 
                     const selected = await vscode.window.showQuickPick(plotItems, {
                         canPickMany: true,
@@ -634,19 +649,28 @@ export async function activate(context: vscode.ExtensionContext) {
                 // This is a plot node - copy just this plot's settings
                 jsonSettings = JSON.stringify(item.settings.toJSON(), null, 2);
             } else if (item.filename) {
-                // This is a file node - copy all saved plots for this file
+                // This is a file node - copy all saved plots and grids for this file
                 const savedPlots = plotTreeDataProvider.savedPlotsRoot.getSavedPlotsForFile(item.filename);
+                const gridSettings = plotTreeDataProvider.getGridSettings(item.filename);
                 
-                if (savedPlots.length === 0) {
-                    vscode.window.showWarningMessage(`No saved plots found for file: ${path.basename(item.filename)}`);
+                if (savedPlots.length === 0 && !gridSettings) {
+                    vscode.window.showWarningMessage(`No saved plots or grid settings found for file: ${path.basename(item.filename)}`);
                     return;
                 }
 
-                // Create the vsplotter.json format
+                // Create the vsplotter.json format with combined settings
                 const filePattern = generateFilePattern(item.filename);
-                const settingsArray = savedPlots
+                const settingsArray: any[] = [];
+                
+                // Add all plot settings
+                savedPlots
                     .filter(plot => plot.settings)
-                    .map(plot => plot.settings!.toJSON());
+                    .forEach(plot => settingsArray.push(plot.settings!.toJSON()));
+                
+                // Add grid settings if it exists
+                if (gridSettings) {
+                    settingsArray.push(gridSettings.toJSON());
+                }
                 
                 const config = {
                     [filePattern]: settingsArray
@@ -675,8 +699,14 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
 
-            const settings = item.settings;
-            let currentSettings = { ...settings.toJSON() };
+            // Check if this is a PlotSettings (not GridSettings)
+            if (!('x' in item.settings && 'y' in item.settings)) {
+                vscode.window.showWarningMessage('This command only works with plot settings, not grid settings.');
+                return;
+            }
+
+            const settings = item.settings as PlotSettings;
+            let currentSettings = { ...settings.toJSON() } as { x: string; y: string[]; opts?: uPlot.Options; subplots?: SubplotLayout };
             let hasChanges = false;
 
             try {
@@ -1023,8 +1053,14 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
 
+            // Check if this is a PlotSettings (not GridSettings)
+            if (!('x' in item.settings && 'y' in item.settings)) {
+                vscode.window.showWarningMessage('This command only works with plot settings, not grid settings.');
+                return;
+            }
+
             try {
-                const settings = item.settings;
+                const settings = item.settings as PlotSettings;
                 const originalTitle = settings.opts?.title || settings.title;
                 
                 // Helper function to generate a unique title
@@ -1049,14 +1085,20 @@ export async function activate(context: vscode.ExtensionContext) {
                     const savedPlotsFileNode = plotTreeDataProvider.savedPlotsRoot.getFileNode(item.filename);
                     if (savedPlotsFileNode) {
                         existingTitles.push(...savedPlotsFileNode.children
-                            .filter(child => child.settings)
-                            .map(child => child.settings!.opts?.title || child.settings!.title));
+                            .filter(child => child.settings && 'x' in child.settings)
+                            .map(child => {
+                                const plotSettings = child.settings as PlotSettings;
+                                return plotSettings.opts?.title || plotSettings.title;
+                            }));
                     }
                 } else {
                     // For global settings, check titles in settingsRoot
                     existingTitles.push(...plotTreeDataProvider.settingsRoot.children
-                        .filter(child => child.settings)
-                        .map(child => child.settings!.opts?.title || child.settings!.title));
+                        .filter(child => child.settings && 'x' in child.settings)
+                        .map(child => {
+                            const plotSettings = child.settings as PlotSettings;
+                            return plotSettings.opts?.title || plotSettings.title;
+                        }));
                 }
 
                 // Generate unique title

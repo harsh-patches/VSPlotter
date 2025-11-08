@@ -23,6 +23,13 @@
             "description": "Array of column names for the y-axis",
             "examples": [["Temperature"], ["Temperature", "Pressure"], ["value"]]
           },
+          "subplots": {
+            "type": "string",
+            "description": "Subplot layout",
+            "enum": ["none", "vertical", "horizontal", "grid"],
+            "default": "none",
+            "examples": ["none", "vertical", "horizontal", "grid"]
+          },
           "opts": {
             "type": "object",
             "description": "Optional uPlot options",

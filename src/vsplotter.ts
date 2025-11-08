@@ -180,25 +180,36 @@ export class PlotTreeItem extends vscode.TreeItem {
     constructor(
         public readonly label: string,
         public readonly filename?: string,
-        public readonly settings?: PlotSettings
+        public readonly settings?: PlotSettings | GridSettings
     ) {
         super(label, (settings) ? vscode.TreeItemCollapsibleState.None : vscode.TreeItemCollapsibleState.Expanded);
         const uri = (filename) ? vscode.Uri.file(filename) : undefined;
-        if (settings) {
+        if (settings && GridSettings.isValid(settings)) {
+            this.iconPath = new vscode.ThemeIcon('table');
+            this.contextValue = 'gridSettings';
+            this.tooltip = settings.tooltip;
+            this.command = {
+                command: 'vsplotter.createAGGrid',
+                title: 'Open Saved Grid',
+                arguments: [uri, this.settings]
+            };
+        } else if (settings && 'x' in settings && 'y' in settings) {
+            // This is a PlotSettings
+            const plotSettings = settings as PlotSettings;
             this.iconPath = new vscode.ThemeIcon('graph');
             this.contextValue = 'plot';
             if (uri) {
                 this.tooltip = new vscode.MarkdownString(
                     `**Filename**: ${path.basename(uri.fsPath)}  
-                     **X-Axis:** ${settings.x}  
-                     **Y-Axis:** ${settings.y.join(', ')}`);
+                     **X-Axis:** ${plotSettings.x}  
+                     **Y-Axis:** ${plotSettings.y.join(', ')}`);
                 this.command = {
                     command: 'vsplotter.createChart',
                     title: 'Open Saved Plot',
                     arguments: [uri, this.settings]
                 };
             } else {
-                this.tooltip = settings.tooltip;
+                this.tooltip = plotSettings.tooltip;
                 this.command = {
                     command: 'vsplotter.createNewChart',
                     title: 'Create new plot from saved settings',
@@ -244,6 +255,18 @@ export class SettingsRootItem extends PlotTreeItem {
             newPlotItem.contextValue = oldPlotItem.contextValue;
             this.children[plotIndex] = newPlotItem;
         }
+    }
+}
+
+/**
+ * Special tree item for root of the Saved Grid Settings
+ */
+export class GridSettingsRootItem extends PlotTreeItem {
+    constructor() {
+        super("Saved Grid Settings");
+        this.tooltip = "Common grid settings that can be shared between files";
+        this.iconPath = new vscode.ThemeIcon('table');
+        this.contextValue = 'gridSettingsRootItem';
     }
 }
 
@@ -739,6 +762,35 @@ export class FileExplorerRootItem extends PlotTreeItem {
     }
 
     /**
+     * Adds a saved grid settings under its associated file
+     */
+    addSavedGrid(filePath: string, settings: GridSettings): void {
+        let fileItem = this.findFileItem(filePath);
+        
+        // Create file item if it doesn't exist
+        if (!fileItem) {
+            const basename = path.basename(filePath);
+            fileItem = new PlotTreeItem(basename, filePath);
+            fileItem.tooltip = `Saved grid settings for ${filePath}`;
+            fileItem.iconPath = new vscode.ThemeIcon('file');
+            fileItem.contextValue = 'file';
+            fileItem.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
+            this.addChild(fileItem);
+            this._fileItemMap.set(filePath, fileItem);
+        }
+        
+        // Check if grid settings already exists
+        const existingGrid = fileItem.children.find(child => 
+            child.settings?.json === settings.json
+        );
+        
+        if (!existingGrid) {
+            const gridItem = new PlotTreeItem(settings.title || 'Grid Settings', filePath, settings);
+            fileItem.addChild(gridItem);
+        }
+    }
+
+    /**
      * Removes a saved plot from its associated file
      */
     removeSavedPlot(filePath: string, settings: PlotSettings): void {
@@ -749,6 +801,24 @@ export class FileExplorerRootItem extends PlotTreeItem {
             );
             
             // If no more plots for this file, remove the file item
+            if (fileItem.children.length === 0) {
+                this.children = this.children.filter(child => child !== fileItem);
+                this._fileItemMap.delete(filePath);
+            }
+        }
+    }
+
+    /**
+     * Removes a saved grid settings from its associated file
+     */
+    removeSavedGrid(filePath: string, settings: GridSettings): void {
+        const fileItem = this.findFileItem(filePath);
+        if (fileItem) {
+            fileItem.children = fileItem.children.filter(child => 
+                child.settings?.json !== settings.json
+            );
+            
+            // If no more settings for this file, remove the file item
             if (fileItem.children.length === 0) {
                 this.children = this.children.filter(child => child !== fileItem);
                 this._fileItemMap.delete(filePath);
@@ -867,10 +937,16 @@ export class FileExplorerRootItem extends PlotTreeItem {
 }
 
 /**
- * Configuration for automatic plot settings based on file patterns
+ * Union type for settings that can be stored in auto-config
+ */
+export type AutoConfigSettings = PlotSettings | GridSettings;
+
+/**
+ * Configuration for automatic plot and grid settings based on file patterns
+ * Supports both PlotSettings and GridSettings for backward compatibility
  */
 export interface AutoPlotConfig {
-    [filePattern: string]: PlotSettings[];
+    [filePattern: string]: AutoConfigSettings[];
 }
 
 /**
@@ -882,12 +958,15 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     readonly onDidChangeTreeData: vscode.Event<PlotTreeItem | undefined | null | void> = this._onDidChangeTreeData.event;
 
     public readonly settingsRoot: SettingsRootItem;
+    public readonly gridSettingsRoot: GridSettingsRootItem;
     public readonly savedPlotsRoot: SavedPlotsRootItem;
     public readonly fileExplorerRoot: FileExplorerRootItem;
     private _autoPlotConfigs: AutoPlotConfig[] = [];
+    private _gridSettingsMap: Map<string, GridSettings> = new Map(); // Maps filename to grid settings
 
     constructor() {
         this.settingsRoot = new SettingsRootItem();
+        this.gridSettingsRoot = new GridSettingsRootItem();
         this.savedPlotsRoot = new SavedPlotsRootItem();
         this.fileExplorerRoot = new FileExplorerRootItem(() => {
             this._onDidChangeTreeData.fire();
@@ -935,6 +1014,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
     /**
      * Validates an auto-plot configuration object
+     * Supports both PlotSettings and GridSettings for backward compatibility
      */
     private validateAutoPlotConfig(config: any): config is AutoPlotConfig {
         if (!config || typeof config !== 'object') {
@@ -956,7 +1036,12 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             }
 
             for (const settings of settingsArray) {
-                if (!PlotSettings.isValid(settings)) {
+                // Check if it's a valid PlotSettings (backward compatible)
+                const isPlotSettings = PlotSettings.isValid(settings);
+                // Check if it's a valid GridSettings (new feature)
+                const isGridSettings =  GridSettings.isValid(settings);
+                
+                if (!isPlotSettings && !isGridSettings) {
                     return false;
                 }
             }
@@ -967,6 +1052,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
     /**
      * Applies auto-plot configurations to a file if it matches any patterns
+     * Supports both PlotSettings and GridSettings
      */
     private applyAutoPlotConfigs(filePath: string, vscode: any): void {
         for (const config of this._autoPlotConfigs) {
@@ -975,15 +1061,27 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                     // Special case: empty pattern adds settings to settingsRoot only
                     if (pattern === '') {
                         for (const object of settingsArray) {
-                            const settings = new PlotSettings(object.x, object.y, object.opts, object.subplots);
-                            this.addItem('', settings); // Empty filename for global settings
+                            const objAny = object as any;
+                            if (GridSettings.isValid(objAny)) {
+                                const gridSettings = new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title);
+                                this.addGridItem('', gridSettings);
+                            } else {
+                                const plotSettings = new PlotSettings(objAny.x, objAny.y, objAny.opts, objAny.subplots);
+                                this.addItem('', plotSettings);
+                            }
                         }
                     } else {
                         const regex = new RegExp(pattern);
                         if (regex.test(filePath)) {
                             for (const object of settingsArray) {
-                                const settings = new PlotSettings(object.x, object.y, object.opts, object.subplots);
-                                this.addItem(filePath, settings);
+                                const objAny = object as any;
+                                if (GridSettings.isValid(objAny)) {
+                                    const gridSettings = new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title);
+                                    this.addGridItem(filePath, gridSettings);
+                                } else {
+                                    const plotSettings = new PlotSettings(objAny.x, objAny.y, objAny.opts, objAny.subplots);
+                                    this.addItem(filePath, plotSettings);
+                                }
                             }
                         }
                     }
@@ -1044,7 +1142,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         if (element) {
             return element.children;
         }
-        return [this.fileExplorerRoot, this.savedPlotsRoot, this.settingsRoot];
+        return [this.fileExplorerRoot, this.savedPlotsRoot, this.settingsRoot, this.gridSettingsRoot];
     }
 
     /**
@@ -1079,6 +1177,42 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         if (changed) {
             this._onDidChangeTreeData.fire();
         }
+    }
+
+    /**
+     * Adds a new grid settings item to the tree.
+     * @param filename - The full path of the file associated with the grid settings. Empty string for global settings.
+     * @param settings - The GridSettings for the grid.
+     */
+    addGridItem(filename: string, settings: GridSettings) {
+        let settingsNode = this.gridSettingsRoot.children.find(item => settings && item.settings?.json === settings.json);
+        let changed = false;
+
+        // Add a node for the grid settings
+        if (settings && !settingsNode) {
+            const gridNode = new PlotTreeItem(settings.title || 'Grid Settings', undefined, settings);
+            gridNode.contextValue = 'gridSettings';
+            this.gridSettingsRoot.addChild(gridNode);
+            changed = true;
+        }
+
+        // Add saved grid settings under its associated file in the file explorer (only if filename is not empty)
+        if (settings && GridSettings.isValid(settings) && filename !== '') {
+            this.fileExplorerRoot.addSavedGrid(filename, settings);
+            this._gridSettingsMap.set(filename, settings);
+            changed = true;
+        }
+
+        if (changed) {
+            this._onDidChangeTreeData.fire();
+        }
+    }
+
+    /**
+     * Gets the grid settings for a specific file
+     */
+    getGridSettings(filename: string): GridSettings | undefined {
+        return this._gridSettingsMap.get(filename);
     }
 
     /**
@@ -1169,25 +1303,50 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
     deleteItem(item: PlotTreeItem) {
 
-        if (item === this.settingsRoot || item === this.fileExplorerRoot || item === this.savedPlotsRoot) {
+        if (item === this.settingsRoot || item === this.fileExplorerRoot || item === this.savedPlotsRoot || item === this.gridSettingsRoot) {
             // Delete all child items under the root item
             item.children = [];
         }
 
-        if (item.settings && item.settings.x && item.settings.y) {
+        if (item.settings && 'x' in item.settings && 'y' in item.settings) {
+            // This is a PlotSettings
+            const plotSettings = item.settings as PlotSettings;
             if (item.filename) {
                 // This is a plot item - remove it from its associated file
-                this.fileExplorerRoot.removeSavedPlot(item.filename, item.settings);
+                this.fileExplorerRoot.removeSavedPlot(item.filename, plotSettings);
                 // Also remove from the flat saved plots structure
-                this.savedPlotsRoot.removeSavedPlot(item.settings);
+                this.savedPlotsRoot.removeSavedPlot(plotSettings);
                 
                 // Also remove from auto-plot configs
-                this.removeFromAutoPlotConfigs(item.filename, item.settings);
+                this.removeFromAutoPlotConfigs(item.filename, plotSettings);
             } else {
                 // This is a plot settings item
                 this.settingsRoot.children = this.settingsRoot.children.filter(plot => plot.settings?.json !== item.settings?.json);
             }
         }
+
+        // Handle grid settings deletion
+        if (item.settings && GridSettings.isValid(item.settings)) {
+            const gridSettings = item.settings as GridSettings;
+            
+            // Remove from file explorer if it has a filename
+            if (item.filename) {
+                this.fileExplorerRoot.removeSavedGrid(item.filename, gridSettings);
+            }
+            
+            // Remove from grid settings root
+            this.gridSettingsRoot.children = this.gridSettingsRoot.children.filter(
+                child => child.settings?.json !== gridSettings.json
+            );
+            
+            // Remove from grid settings map
+            for (const [filename, storedSettings] of this._gridSettingsMap.entries()) {
+                if (storedSettings.json === gridSettings.json) {
+                    this._gridSettingsMap.delete(filename);
+                }
+            }
+        }
+
         this._onDidChangeTreeData.fire();
     }
 
@@ -1310,10 +1469,26 @@ export const DEFAULT_GRID_OPTIONS : GridOptions = {
  * Contains all information required to pass to AG Grid for rendering.
  */
 
+// Default styles for AG Grid cell classes
+export const DEFAULT_GRID_STYLES = {
+    'cell-pass': { 'backgroundColor': 'green', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-fail': { 'backgroundColor': 'darkred', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-ok': { 'backgroundColor': 'lightgreen', 'fontWeight': 'bold', 'color': 'black' },
+    'cell-warning': { 'backgroundColor': 'yellow', 'fontWeight': 'bold', 'color': 'black', 'fontStyle': 'italic' },
+    'cell-error': { 'backgroundColor': 'coral', 'fontWeight': 'bold', 'color': 'black' },
+    'cell-info': { 'backgroundColor': 'blue', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-special': { 'backgroundColor': 'purple', 'fontWeight': 'bold', 'color': 'white' }
+};
+
 // Define the type for GridUserOptions
 export interface GridUserOptions {
     enableColumnQuickFilter: boolean; // Enable column quick filter
     enableAutofitOnLoad: boolean;     // Enable autofit on load
+    styles?: {                        // Optional custom CSS styles for cell classes
+        [className: string]: {
+            [cssProperty: string]: string;
+        };
+    };
 }
 
 export type GridInfo = {
@@ -1385,7 +1560,8 @@ export class UserSettings {
         };
         this.gridUserOptions = {
             enableColumnQuickFilter: this.getConfigurationValue(vscode, 'gridUserOptions.enableColumnQuickFilter', false),
-            enableAutofitOnLoad: this.getConfigurationValue(vscode, 'gridUserOptions.enableAutofitOnLoad', true)
+            enableAutofitOnLoad: this.getConfigurationValue(vscode, 'gridUserOptions.enableAutofitOnLoad', true),
+            styles: this.getConfigurationValue(vscode, 'gridUserOptions.styles', DEFAULT_GRID_STYLES)
         };
         this.retainPlotContextWhenHidden = this.getConfigurationValue(vscode, 'retainPlotContextWhenHidden', true);
         this.retainGridContextWhenHidden = this.getConfigurationValue(vscode, 'retainGridContextWhenHidden', true);
@@ -2158,6 +2334,95 @@ export function parseFile(filename: string, options?: ParseOptions): Promise<Plo
 }
 
 /**
+ * Interface for AG Grid settings that can be saved and applied to files
+ */
+export class GridSettings {
+    public readonly tooltip: vscode.MarkdownString;
+    public readonly json: string;
+
+    constructor(
+        public readonly gridOptions?: GridOptions,
+        public readonly userOptions?: GridUserOptions,
+        public readonly title?: string
+    ) {
+        this.gridOptions = gridOptions;
+        this.userOptions = userOptions;
+        this.title = title || 'Grid Settings';
+        this.json = JSON.stringify(this.toJSON());
+        this.tooltip = new vscode.MarkdownString(`**Grid Settings:**:\n${this.json}`);
+    }
+
+    /**
+     * Validates if the given settings object is a valid GridSettings instance.
+     * Checks for gridOptions or userOptions presence.
+     */
+    static isValid(settings: GridSettings | any): boolean {
+        return Boolean(settings && (settings.gridOptions || settings.userOptions));
+    }
+
+    /**
+     * Custom JSON serialization method
+     */
+    toJSON(): { gridOptions?: GridOptions; userOptions?: GridUserOptions; title?: string } {
+        const result: any = {};
+        if (this.gridOptions) {
+            result.gridOptions = this.gridOptions;
+        }
+        if (this.userOptions) {
+            result.userOptions = this.userOptions;
+        }
+        if (this.title) {
+            result.title = this.title;
+        }
+        return result;
+    }
+}
+
+/**
+ * Interface for AG Grid settings JSON file structure (standalone files)
+ */
+export interface GridSettingsFile {
+    gridOptions?: GridOptions;
+    userOptions?: GridUserOptions;
+}
+
+/**
+ * Parses a JSON file containing AG Grid settings.
+ * @param filename - The path to the JSON settings file
+ * @returns A Promise that resolves to a GridSettingsFile object
+ * @throws Will throw an error if the file cannot be read or parsed
+ * 
+ * @example
+ * const settings = await parseGridSettingsFile('table-config.json');
+ * if (settings.gridOptions) {
+ *   // Apply grid options
+ * }
+ */
+export function parseGridSettingsFile(filename: string): Promise<GridSettingsFile> {
+    return new Promise((resolve, reject) => {
+        fs.readFile(filename, 'utf8', (err, data) => {
+            if (err) {
+                reject(err);
+                return;
+            }
+
+            try {
+                const settings = JSON.parse(data) as GridSettingsFile;
+                
+                // Validate that it's an object
+                if (typeof settings !== 'object' || settings === null) {
+                    throw new Error('Invalid grid settings file. Expected an object.');
+                }
+                
+                resolve(settings);
+            } catch (parseError) {
+                reject(parseError);
+            }
+        });
+    });
+}
+
+/**
  * Processes PlotFileData into EnumeratedData, handling both numeric and non-numeric values.
  * @param fileData - The input PlotFileData object
  * @param settings - The plot settings, including x-axis, y-axes, and optional plot options.
@@ -2613,17 +2878,19 @@ export async function createAllSavedPlotsForFile(
     const plotInfos: PlotInfo[] = [];
     
     for (const plotItem of savedPlots) {
-        if (plotItem.settings) {
+        if (plotItem.settings && 'x' in plotItem.settings && 'y' in plotItem.settings) {
+            // This is a PlotSettings
+            const plotSettings = plotItem.settings as PlotSettings;
             try {
                 const plotInfo = await createPlotInfo(
                     filename, 
-                    plotItem.settings, 
+                    plotSettings, 
                     generateEnumLabels, 
                     fileData // Reuse the parsed data
                 );
                 plotInfos.push(plotInfo);
             } catch (error) {
-                console.warn(`Failed to create plot for settings ${plotItem.settings.title}: ${error}`);
+                console.warn(`Failed to create plot for settings ${plotSettings.title}: ${error}`);
                 // Continue with other plots even if one fails
             }
         }

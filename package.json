@@ -161,13 +161,13 @@
         },
         {
           "command": "vsplotter.deleteItem",
-          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == savedPlotFile || viewItem == settingsRootItem || viewItem == savedPlotsRootItem)",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == savedPlotFile || viewItem == settingsRootItem || viewItem == savedPlotsRootItem || viewItem == gridSettingsRootItem || viewItem == gridSettings)",
           "group": "inline",
           "order": 3
         },
         {
           "command": "vsplotter.copyJSONSettings",
-          "when": "view == vsplotterPlots && (viewItem == file || viewItem == plot || viewItem == savedPlotFile)",
+          "when": "view == vsplotterPlots && (viewItem == file || viewItem == plot || viewItem == savedPlotFile || viewItem == gridSettings)",
           "group": "context"
         }
       ],
@@ -396,6 +396,25 @@
           "type": "boolean",
           "default": true,
           "description": "Enable autofit for grid columns on load."
+        },
+        "vsplotter.gridUserOptions.styles": {
+          "type": "object",
+          "default": {
+            "cell-pass": { "backgroundColor": "green", "fontWeight": "bold", "color": "white" },
+            "cell-fail": { "backgroundColor": "darkred", "fontWeight": "bold", "color": "white" },
+            "cell-ok": { "backgroundColor": "lightgreen", "fontWeight": "bold", "color": "black" },
+            "cell-warning": { "backgroundColor": "yellow", "fontWeight": "bold", "color": "black", "fontStyle": "italic" },
+            "cell-error": { "backgroundColor": "coral", "fontWeight": "bold", "color": "black" },
+            "cell-info": { "backgroundColor": "blue", "fontWeight": "bold", "color": "white" },
+            "cell-special": { "backgroundColor": "purple", "fontWeight": "bold", "color": "white" }
+          },
+          "description": "Custom CSS styles for AG Grid cell classes. Use cell class names as keys (e.g., 'cell-pass', 'cell-fail') and CSS property objects as values.",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
         },
         "vsplotter.fileExplorerIncludePattern": {
           "type": "string",

@@ -269,14 +269,16 @@ suite('VSPlotter Test Suite', () => {
 	 */
 	test('parseJSON', async () => {
 		const result = await vsplotter.parseJSON(testJsonPath);
-		assert.deepStrictEqual(result, {
-			headers: ['Time', 'Temperature', 'Pressure'],
-			rowData: [
-				{ Time: 1, Temperature: 20, Pressure: 1000 },
-				{ Time: 2, Temperature: 22, Pressure: 1005 },
-				{ Time: 3, Temperature: 21, Pressure: 1010 }
-			]
-		});
+		assert.deepStrictEqual(result.headers, ['Time', 'Temperature', 'Pressure']);
+		assert.deepStrictEqual(result.rowData, [
+			{ Time: 1, Temperature: 20, Pressure: 1000 },
+			{ Time: 2, Temperature: 22, Pressure: 1005 },
+			{ Time: 3, Temperature: 21, Pressure: 1010 }
+		]);
+		assert.ok(result.columnTypes);
+		assert.strictEqual(result.columnTypes?.Time, 'number');
+		assert.strictEqual(result.columnTypes?.Temperature, 'number');
+		assert.strictEqual(result.columnTypes?.Pressure, 'number');
 	});
 
 	/**
@@ -326,14 +328,16 @@ suite('VSPlotter Test Suite', () => {
 		fs.writeFileSync(mixedJsonPath, mixedJsonContent);
 
 		const result = await vsplotter.parseJSON(mixedJsonPath);
-		assert.deepStrictEqual(result, {
-			headers: ['Time', 'Temperature', 'Category'],
-			rowData: [
-				{ Time: 1, Temperature: 20.5, Category: 'A' },
-				{ Time: 2, Temperature: 22.1, Category: 'B' },
-				{ Time: 3, Temperature: 21.8, Category: 'A' }
-			]
-		});
+		assert.deepStrictEqual(result.headers, ['Time', 'Temperature', 'Category']);
+		assert.deepStrictEqual(result.rowData, [
+			{ Time: 1, Temperature: 20.5, Category: 'A' },
+			{ Time: 2, Temperature: 22.1, Category: 'B' },
+			{ Time: 3, Temperature: 21.8, Category: 'A' }
+		]);
+		assert.ok(result.columnTypes);
+		assert.strictEqual(result.columnTypes?.Time, 'number');
+		assert.strictEqual(result.columnTypes?.Temperature, 'number');
+		assert.strictEqual(result.columnTypes?.Category, 'text');
 
 		fs.unlinkSync(mixedJsonPath);
 	});
@@ -343,14 +347,17 @@ suite('VSPlotter Test Suite', () => {
 	 */
 	test('parseCSV', async () => {
 		const result = await vsplotter.parseCSV(testCsvPath);
-		assert.deepStrictEqual(result, {
-			headers: [ vsplotter.ROW_NUM_NAME, 'Time', 'Temperature', 'Pressure'],
-			rowData: [
-				{ "<Row>": '1', Time: '1', Temperature: '20', Pressure: '1000' },
-				{ "<Row>": '2', Time: '2', Temperature: '22', Pressure: '1005' },
-				{ "<Row>": '3', Time: '3', Temperature: '21', Pressure: '1010' }
-			]
-		});
+		assert.deepStrictEqual(result.headers, [ vsplotter.ROW_NUM_NAME, 'Time', 'Temperature', 'Pressure']);
+		assert.deepStrictEqual(result.rowData, [
+			{ "<Row>": '1', Time: '1', Temperature: '20', Pressure: '1000' },
+			{ "<Row>": '2', Time: '2', Temperature: '22', Pressure: '1005' },
+			{ "<Row>": '3', Time: '3', Temperature: '21', Pressure: '1010' }
+		]);
+		assert.ok(result.columnTypes);
+		assert.strictEqual(result.columnTypes?.[vsplotter.ROW_NUM_NAME], 'number');
+		assert.strictEqual(result.columnTypes?.Time, 'number');
+		assert.strictEqual(result.columnTypes?.Temperature, 'number');
+		assert.strictEqual(result.columnTypes?.Pressure, 'number');
 	});
 
 	/**
@@ -358,13 +365,15 @@ suite('VSPlotter Test Suite', () => {
 	 */
 	test('parseCSV with quoted values', async () => {
 		const result = await vsplotter.parseCSV(testQuotedCsvPath);
-		assert.deepStrictEqual(result, {
-			headers: [ vsplotter.ROW_NUM_NAME, 'Name', 'Description', 'Value'],
-			rowData: [
-				{ "<Row>": '1', Name: 'Smith, John', Description: 'Lead Developer', Value: '100000' },
-				{ "<Row>": '2', Name: 'Doe, Jane', Description: 'Senior QA Engineer', Value: '90000' }
-			]
-		});
+		assert.deepStrictEqual(result.headers, [ vsplotter.ROW_NUM_NAME, 'Name', 'Description', 'Value']);
+		assert.deepStrictEqual(result.rowData, [
+			{ "<Row>": '1', Name: 'Smith, John', Description: 'Lead Developer', Value: '100000' },
+			{ "<Row>": '2', Name: 'Doe, Jane', Description: 'Senior QA Engineer', Value: '90000' }
+		]);
+		assert.ok(result.columnTypes);
+		assert.strictEqual(result.columnTypes?.Name, 'text');
+		assert.strictEqual(result.columnTypes?.Description, 'text');
+		assert.strictEqual(result.columnTypes?.Value, 'number');
 	});
 
 	/**
@@ -372,14 +381,16 @@ suite('VSPlotter Test Suite', () => {
 	 */
 	test('parseCSV with empty cells', async () => {
 		const result = await vsplotter.parseCSV(testEmptyCellsCsvPath);
-		assert.deepStrictEqual(result, {
-			headers: [ vsplotter.ROW_NUM_NAME, 'Product', 'Quantity', 'Price'],
-			rowData: [
-				{ "<Row>": '1', Product: 'Apple', Quantity: '10', Price: '1.5' },
-				{ "<Row>": '2', Product: 'Banana', Quantity: '', Price: '2.0' },
-				{ "<Row>": '3', Product: 'Orange', Quantity: '5', Price: '' }
-			]
-		});
+		assert.deepStrictEqual(result.headers, [ vsplotter.ROW_NUM_NAME, 'Product', 'Quantity', 'Price']);
+		assert.deepStrictEqual(result.rowData, [
+			{ "<Row>": '1', Product: 'Apple', Quantity: '10', Price: '1.5' },
+			{ "<Row>": '2', Product: 'Banana', Quantity: '', Price: '2.0' },
+			{ "<Row>": '3', Product: 'Orange', Quantity: '5', Price: '' }
+		]);
+		assert.ok(result.columnTypes);
+		assert.strictEqual(result.columnTypes?.Product, 'text');
+		assert.strictEqual(result.columnTypes?.Quantity, 'number');
+		assert.strictEqual(result.columnTypes?.Price, 'number');
 	});
 
 	/**
@@ -387,13 +398,15 @@ suite('VSPlotter Test Suite', () => {
 	 */
 	test('parseCSV with line breaks in cells', async () => {
 		const result = await vsplotter.parseCSV(testLineBreaksCsvPath);
-		assert.deepStrictEqual(result, {
-			headers: [vsplotter.ROW_NUM_NAME, 'ID', 'Name', 'Address'],
-			rowData: [
-				{ "<Row>": '1', ID: '1', Name: 'John Doe', Address: '123 Main St\nApt 4B\nNew York, NY' },
-				{ "<Row>": '2', ID: '2', Name: 'Jane Smith', Address: '456 Elm St\nSuite 7\nLos Angeles, CA' }
-			]
-		});
+		assert.deepStrictEqual(result.headers, [vsplotter.ROW_NUM_NAME, 'ID', 'Name', 'Address']);
+		assert.deepStrictEqual(result.rowData, [
+			{ "<Row>": '1', ID: '1', Name: 'John Doe', Address: '123 Main St\nApt 4B\nNew York, NY' },
+			{ "<Row>": '2', ID: '2', Name: 'Jane Smith', Address: '456 Elm St\nSuite 7\nLos Angeles, CA' }
+		]);
+		assert.ok(result.columnTypes);
+		assert.strictEqual(result.columnTypes?.ID, 'number');
+		assert.strictEqual(result.columnTypes?.Name, 'text');
+		assert.strictEqual(result.columnTypes?.Address, 'text');
 	});
 
 	/**
@@ -861,8 +874,9 @@ suite('VSPlotter Test Suite', () => {
 		// Verify configuration was parsed correctly
 		assert.ok(config['.*\\.csv$']);
 		assert.strictEqual(config['.*\\.csv$'].length, 1);
-		assert.strictEqual(config['.*\\.csv$'][0].x, 'Time');
-		assert.strictEqual(config['.*\\.csv$'][0].y[0], 'Temperature');
+		const settings = config['.*\\.csv$'][0] as any;
+		assert.strictEqual(settings.x, 'Time');
+		assert.strictEqual(settings.y[0], 'Temperature');
 	});
 
 	test('AutoPlotConfig should handle empty pattern for global settings', () => {
@@ -1380,10 +1394,11 @@ suite('VSPlotter Test Suite', () => {
 
 			const roots = await provider.getChildren();
 			assert.notStrictEqual(roots, undefined);
-			assert.strictEqual(roots!.length, 3);
+			assert.strictEqual(roots!.length, 4);
 			assert.strictEqual(roots![0].label, 'File Explorer');
 			assert.strictEqual(roots![1].label, 'Saved Plots');
 			assert.strictEqual(roots![2].label, 'Saved Plot Settings');
+			assert.strictEqual(roots![3].label, 'Saved Grid Settings');
 			assert.strictEqual(roots![2].children![0].filename, undefined);
 			assert.strictEqual(roots![2].children![0].label, settings.title);
 			// File explorer structure is different now - files are organized hierarchically
@@ -1416,7 +1431,7 @@ suite('VSPlotter Test Suite', () => {
 			provider.addItem(testCsvPath, settings2);
 
 			const roots = await provider.getChildren();
-			assert.strictEqual(roots!.length, 3);
+			assert.strictEqual(roots!.length, 4);
 
 			// Settings root is now at index 2
 			const settingsRoot = roots![2];
@@ -1454,10 +1469,11 @@ suite('VSPlotter Test Suite', () => {
 			provider.addItem(testCsvPath, settings);
 
 			const rootNodes = await provider.getChildren();
-			assert.strictEqual(rootNodes!.length, 3);
+			assert.strictEqual(rootNodes!.length, 4);
 			assert.strictEqual(rootNodes![0].label, 'File Explorer');
 			assert.strictEqual(rootNodes![1].label, 'Saved Plots');
 			assert.strictEqual(rootNodes![2].label, 'Saved Plot Settings');
+			assert.strictEqual(rootNodes![3].label, 'Saved Grid Settings');
 		});
 
 		test('getChildren - Settings Node', async () => {
@@ -2922,10 +2938,11 @@ suite('VSPlotter Test Suite', () => {
         test('PlotTreeDataProvider should include SavedPlotsRootItem in tree structure', async () => {
             const roots = await provider.getChildren();
             
-            assert.strictEqual(roots!.length, 3);
+            assert.strictEqual(roots!.length, 4);
             assert.strictEqual(roots![0].label, 'File Explorer');
             assert.strictEqual(roots![1].label, 'Saved Plots');
             assert.strictEqual(roots![2].label, 'Saved Plot Settings');
+            assert.strictEqual(roots![3].label, 'Saved Grid Settings');
         });
 
         test('addItem should populate both file explorer and saved plots structure', () => {
@@ -3007,7 +3024,7 @@ suite('VSPlotter Test Suite', () => {
             provider.addItem(filename, settings);
             
             const roots = await provider.getChildren();
-            assert.strictEqual(roots!.length, 3);
+            assert.strictEqual(roots!.length, 4);
             
             // Check SavedPlotsRootItem children (should be file nodes)
             const savedPlotsChildren = await provider.getChildren(roots![1]);
@@ -3142,6 +3159,437 @@ suite('VSPlotter Test Suite', () => {
         });
     });
 
+    // Tests for GridSettings functionality
+    suite('GridSettings Tests', () => {
+        test('GridSettings should be created with correct properties', () => {
+            const gridOptions: vsplotter.GridOptions = {
+                ...vsplotter.DEFAULT_GRID_OPTIONS,
+                pagination: true,
+                paginationPageSize: 50
+            };
+            const userOptions: vsplotter.GridUserOptions = {
+                enableColumnQuickFilter: true,
+                enableAutofitOnLoad: false,
+                styles: {
+                    'cell-warning': { 'backgroundColor': 'khaki' }
+                }
+            };
+            
+            const gridSettings = new vsplotter.GridSettings(gridOptions, userOptions);
+            
+            assert.strictEqual(gridSettings.title, 'Grid Settings');
+            assert.ok(gridSettings.tooltip);
+            assert.ok(gridSettings.json);
+            assert.deepStrictEqual(gridSettings.gridOptions, gridOptions);
+            assert.deepStrictEqual(gridSettings.userOptions, userOptions);
+        });
+
+        test('GridSettings.isValid should validate correctly', () => {
+            const validSettings1 = new vsplotter.GridSettings({ pagination: true } as any);
+            const validSettings2 = new vsplotter.GridSettings(undefined, { enableColumnQuickFilter: false, enableAutofitOnLoad: true });
+            const validSettings3 = new vsplotter.GridSettings({ pagination: true } as any, { enableColumnQuickFilter: false, enableAutofitOnLoad: true });
+            const invalidSettings1 = {};
+            const invalidSettings2 = null;
+            
+            assert.strictEqual(vsplotter.GridSettings.isValid(validSettings1), true);
+            assert.strictEqual(vsplotter.GridSettings.isValid(validSettings2), true);
+            assert.strictEqual(vsplotter.GridSettings.isValid(validSettings3), true);
+            assert.strictEqual(vsplotter.GridSettings.isValid(invalidSettings1), false);
+            assert.strictEqual(vsplotter.GridSettings.isValid(invalidSettings2), false);
+        });
+
+        test('GridSettings.toJSON should serialize correctly', () => {
+            const gridOptions: vsplotter.GridOptions = {
+                ...vsplotter.DEFAULT_GRID_OPTIONS,
+                pagination: true
+            };
+            const userOptions: vsplotter.GridUserOptions = {
+                enableColumnQuickFilter: true,
+                enableAutofitOnLoad: false
+            };
+            
+            const gridSettings = new vsplotter.GridSettings(gridOptions, userOptions);
+            const serialized = gridSettings.toJSON();
+            
+            assert.deepStrictEqual(serialized.gridOptions, gridOptions);
+            assert.deepStrictEqual(serialized.userOptions, userOptions);
+        });
+
+        test('GridSettings JSON property should be parseable', () => {
+            const gridSettings = new vsplotter.GridSettings(
+                { pagination: true } as any,
+                { enableColumnQuickFilter: false, enableAutofitOnLoad: false }
+            );
+            
+            const parsed = JSON.parse(gridSettings.json);
+            assert.ok(parsed.gridOptions);
+            assert.ok(parsed.userOptions);
+        });
+
+        test('parseGridSettingsFile should parse valid JSON file', async () => {
+            const testGridSettingsPath = path.join(testDataDir, 'grid-settings.json');
+            const settingsContent = {
+                gridOptions: {
+                    pagination: true,
+                    paginationPageSize: 100
+                },
+                userOptions: {
+                    enableColumnQuickFilter: true,
+                    enableAutofitOnLoad: false,
+                    styles: {
+                        'cell-pass': { 'backgroundColor': '#4caf50' }
+                    }
+                }
+            };
+            fs.writeFileSync(testGridSettingsPath, JSON.stringify(settingsContent));
+            
+            try {
+                const result = await vsplotter.parseGridSettingsFile(testGridSettingsPath);
+                
+                assert.ok(result.gridOptions);
+                assert.strictEqual(result.gridOptions?.pagination, true);
+                assert.strictEqual(result.gridOptions?.paginationPageSize, 100);
+                assert.ok(result.userOptions);
+                assert.strictEqual(result.userOptions?.enableColumnQuickFilter, true);
+                assert.ok(result.userOptions?.styles);
+                assert.strictEqual(result.userOptions?.styles?.['cell-pass'].backgroundColor, '#4caf50');
+            } finally {
+                fs.unlinkSync(testGridSettingsPath);
+            }
+        });
+
+        test('parseGridSettingsFile should reject invalid JSON', async () => {
+            const testInvalidPath = path.join(testDataDir, 'invalid-grid.json');
+            fs.writeFileSync(testInvalidPath, 'not valid json');
+            
+            try {
+                await vsplotter.parseGridSettingsFile(testInvalidPath);
+                assert.fail('Should have thrown an error');
+            } catch (error) {
+                assert.ok(error);
+            } finally {
+                fs.unlinkSync(testInvalidPath);
+            }
+        });
+
+        test('parseGridSettingsFile should accept array as valid JSON', async () => {
+            const testArrayPath = path.join(testDataDir, 'array-grid.json');
+            fs.writeFileSync(testArrayPath, '[]');
+            
+            try {
+                const result = await vsplotter.parseGridSettingsFile(testArrayPath);
+                // Arrays are technically objects in JavaScript, and parseGridSettingsFile
+                // doesn't do deep validation - that's done when applying settings
+                assert.ok(result);
+            } finally {
+                fs.unlinkSync(testArrayPath);
+            }
+        });
+    });
+
+    // Tests for GridSettingsRootItem
+    suite('GridSettingsRootItem Tests', () => {
+        test('GridSettingsRootItem should be created with correct properties', () => {
+            const gridSettingsRoot = new vsplotter.GridSettingsRootItem();
+            
+            assert.strictEqual(gridSettingsRoot.label, 'Saved Grid Settings');
+            assert.strictEqual(gridSettingsRoot.contextValue, 'gridSettingsRootItem');
+            assert.ok(gridSettingsRoot.tooltip);
+            assert.ok(gridSettingsRoot.iconPath);
+        });
+    });
+
+    // Tests for PlotTreeDataProvider with GridSettings
+    suite('PlotTreeDataProvider with GridSettings Tests', () => {
+        let provider: vsplotter.PlotTreeDataProvider;
+
+        setup(() => {
+            provider = new vsplotter.PlotTreeDataProvider();
+        });
+
+        test('PlotTreeDataProvider should include GridSettingsRootItem in tree structure', async () => {
+            const roots = await provider.getChildren();
+            
+            assert.strictEqual(roots!.length, 4);
+            assert.strictEqual(roots![0].label, 'File Explorer');
+            assert.strictEqual(roots![1].label, 'Saved Plots');
+            assert.strictEqual(roots![2].label, 'Saved Plot Settings');
+            assert.strictEqual(roots![3].label, 'Saved Grid Settings');
+        });
+
+        test('addGridItem should add grid settings to tree', () => {
+            const gridSettings = new vsplotter.GridSettings(
+                { pagination: true } as any,
+                { enableColumnQuickFilter: false, enableAutofitOnLoad: false }
+            );
+            const filename = '/path/to/data.csv';
+            
+            provider.addGridItem(filename, gridSettings);
+            
+            // Check grid settings root
+            assert.strictEqual(provider.gridSettingsRoot.children.length, 1);
+            const gridNode = provider.gridSettingsRoot.children[0];
+            assert.strictEqual(gridNode.label, 'Grid Settings');
+            assert.strictEqual(gridNode.contextValue, 'gridSettings');
+            
+            // Check grid settings map
+            const storedSettings = provider.getGridSettings(filename);
+            assert.ok(storedSettings);
+            assert.strictEqual(storedSettings?.json, gridSettings.json);
+        });
+
+        test('addGridItem should not duplicate grid settings', () => {
+            const gridSettings = new vsplotter.GridSettings(
+                { pagination: true } as any
+            );
+            const filename = '/path/to/data.csv';
+            
+            provider.addGridItem(filename, gridSettings);
+            provider.addGridItem(filename, gridSettings);
+            
+            assert.strictEqual(provider.gridSettingsRoot.children.length, 1);
+        });
+
+        test('getGridSettings should return grid settings for file', () => {
+            const gridSettings = new vsplotter.GridSettings(
+                { pagination: true } as any
+            );
+            const filename = '/path/to/data.csv';
+            
+            provider.addGridItem(filename, gridSettings);
+            
+            const retrieved = provider.getGridSettings(filename);
+            assert.ok(retrieved);
+            assert.strictEqual(retrieved?.json, gridSettings.json);
+        });
+
+        test('getGridSettings should return undefined for file without settings', () => {
+            const retrieved = provider.getGridSettings('/nonexistent/file.csv');
+            assert.strictEqual(retrieved, undefined);
+        });
+
+        test('deleteItem should remove grid settings', () => {
+            const gridSettings = new vsplotter.GridSettings(
+                { pagination: true } as any
+            );
+            const filename = '/path/to/data.csv';
+            
+            provider.addGridItem(filename, gridSettings);
+            assert.strictEqual(provider.gridSettingsRoot.children.length, 1);
+            
+            const gridNode = provider.gridSettingsRoot.children[0];
+            provider.deleteItem(gridNode);
+            
+            assert.strictEqual(provider.gridSettingsRoot.children.length, 0);
+            assert.strictEqual(provider.getGridSettings(filename), undefined);
+        });
+
+        test('deleteItem should handle GridSettingsRootItem deletion', () => {
+            const gridSettings = new vsplotter.GridSettings(
+                { pagination: true } as any
+            );
+            
+            provider.addGridItem('/path/to/file1.csv', gridSettings);
+            assert.strictEqual(provider.gridSettingsRoot.children.length, 1);
+            
+            provider.deleteItem(provider.gridSettingsRoot);
+            
+            assert.strictEqual(provider.gridSettingsRoot.children.length, 0);
+        });
+    });
+
+    // Tests for AutoPlotConfig with mixed settings
+    suite('AutoPlotConfig with GridSettings Tests', () => {
+        test('validateAutoPlotConfig should accept GridSettings', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            
+            const configWithGridSettings = {
+                '.*\\.csv$': [
+                    { x: 'Time', y: ['Temperature'] }, // PlotSettings
+                    { 
+                        type: 'grid',
+                        gridOptions: { pagination: true },
+                        userOptions: { enableAutofitOnLoad: false }
+                    } // GridSettings
+                ]
+            };
+            
+            const validateMethod = (provider as any).validateAutoPlotConfig.bind(provider);
+            assert.ok(validateMethod(configWithGridSettings));
+        });
+
+        test('validateAutoPlotConfig should reject invalid grid settings', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            
+            const invalidConfig = {
+                '.*\\.csv$': [
+                    { 
+                        type: 'grid'
+                        // Missing gridOptions and userOptions - invalid
+                    }
+                ]
+            };
+            
+            const validateMethod = (provider as any).validateAutoPlotConfig.bind(provider);
+            assert.ok(!validateMethod(invalidConfig));
+        });
+
+        test('applyAutoPlotConfigs should handle mixed PlotSettings and GridSettings', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            
+            (provider as any)._autoPlotConfigs = [
+                {
+                    '.*\\.csv$': [
+                        { x: 'Time', y: ['Temperature'] },
+                        { 
+                            type: 'grid',
+                            gridOptions: { pagination: true },
+                            userOptions: { enableAutofitOnLoad: false }
+                        }
+                    ]
+                }
+            ];
+            
+            // Manually add file to file explorer
+            const fileItem = new vsplotter.PlotTreeItem('data.csv', '/path/to/data.csv');
+            fileItem.contextValue = 'file';
+            provider.fileExplorerRoot.addChild(fileItem);
+            
+            (provider as any).applyAutoPlotConfigs('/path/to/data.csv', {});
+            
+            // Should have added both plot settings and grid settings
+            assert.strictEqual(provider.settingsRoot.children.length, 1);
+            assert.strictEqual(provider.gridSettingsRoot.children.length, 1);
+            
+            // Check grid settings was stored
+            const gridSettings = provider.getGridSettings('/path/to/data.csv');
+            assert.ok(gridSettings);
+        });
+
+        test('applyAutoPlotConfigs should handle empty pattern for global grid settings', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            
+            (provider as any)._autoPlotConfigs = [
+                {
+                    '': [
+                        { x: 'Time', y: ['Temperature'] },
+                        { 
+                            type: 'grid',
+                            gridOptions: { pagination: true }
+                        }
+                    ]
+                }
+            ];
+            
+            (provider as any).applyAutoPlotConfigs('/any/file.csv', {});
+            
+            // Should have added global settings
+            assert.strictEqual(provider.settingsRoot.children.length, 1);
+            assert.strictEqual(provider.gridSettingsRoot.children.length, 1);
+            
+            // Global settings should not be in the map
+            assert.strictEqual(provider.getGridSettings('/any/file.csv'), undefined);
+        });
+
+        test('Backward compatibility: configs without type field should work as PlotSettings', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            
+            // Old-style config without type field
+            const oldConfig = {
+                '.*\\.csv$': [
+                    { x: 'Time', y: ['Temperature'] },
+                    { x: 'Time', y: ['Pressure'] }
+                ]
+            };
+            
+            const validateMethod = (provider as any).validateAutoPlotConfig.bind(provider);
+            assert.ok(validateMethod(oldConfig));
+            
+            (provider as any)._autoPlotConfigs = [oldConfig];
+            
+            // Manually add file
+            const fileItem = new vsplotter.PlotTreeItem('data.csv', '/path/to/data.csv');
+            fileItem.contextValue = 'file';
+            provider.fileExplorerRoot.addChild(fileItem);
+            
+            (provider as any).applyAutoPlotConfigs('/path/to/data.csv', {});
+            
+            // Should have added 2 plot settings, no grid settings
+            assert.strictEqual(provider.settingsRoot.children.length, 2);
+            assert.strictEqual(provider.gridSettingsRoot.children.length, 0);
+        });
+    });
+
+    // Tests for UserSettings with styles property
+    suite('UserSettings with Styles Tests', () => {
+        test('UserSettings should include styles in gridUserOptions', () => {
+            const mockVSCode = {
+                workspace: {
+                    getConfiguration: () => ({
+                        get: (key: string, defaultValue: any) => {
+                            if (key === 'gridUserOptions.styles') {
+                                return {
+                                    'cell-pass': { 'backgroundColor': '#4caf50', 'fontWeight': 'bold' },
+                                    'cell-fail': { 'backgroundColor': 'lightcoral' }
+                                };
+                            }
+                            return defaultValue;
+                        }
+                    })
+                }
+            };
+
+            const userSettings = new vsplotter.UserSettings(mockVSCode);
+            
+            assert.ok(userSettings.gridUserOptions.styles);
+            assert.ok(userSettings.gridUserOptions.styles?.['cell-pass']);
+            assert.strictEqual(userSettings.gridUserOptions.styles?.['cell-pass'].backgroundColor, '#4caf50');
+            assert.strictEqual(userSettings.gridUserOptions.styles?.['cell-fail'].backgroundColor, 'lightcoral');
+        });
+
+        test('UserSettings should use DEFAULT_GRID_STYLES by default', () => {
+            const userSettings = new vsplotter.UserSettings();
+            
+            // Default should be DEFAULT_GRID_STYLES
+            assert.deepStrictEqual(userSettings.gridUserOptions.styles, vsplotter.DEFAULT_GRID_STYLES);
+            assert.ok(userSettings.gridUserOptions.styles?.['cell-pass']);
+            assert.strictEqual(userSettings.gridUserOptions.styles?.['cell-pass'].backgroundColor, 'green');
+            assert.strictEqual(userSettings.gridUserOptions.styles?.['cell-pass'].color, 'white');
+            assert.ok(userSettings.gridUserOptions.styles?.['cell-fail']);
+            assert.strictEqual(userSettings.gridUserOptions.styles?.['cell-fail'].backgroundColor, 'darkred');
+            assert.ok(userSettings.gridUserOptions.styles?.['cell-ok']);
+            assert.strictEqual(userSettings.gridUserOptions.styles?.['cell-ok'].backgroundColor, 'lightgreen');
+            assert.ok(userSettings.gridUserOptions.styles?.['cell-warning']);
+            assert.strictEqual(userSettings.gridUserOptions.styles?.['cell-warning'].backgroundColor, 'yellow');
+            assert.ok(userSettings.gridUserOptions.styles?.['cell-error']);
+            assert.strictEqual(userSettings.gridUserOptions.styles?.['cell-error'].backgroundColor, 'coral');
+            assert.ok(userSettings.gridUserOptions.styles?.['cell-info']);
+            assert.strictEqual(userSettings.gridUserOptions.styles?.['cell-info'].backgroundColor, 'blue');
+            assert.ok(userSettings.gridUserOptions.styles?.['cell-special']);
+            assert.strictEqual(userSettings.gridUserOptions.styles?.['cell-special'].backgroundColor, 'purple');
+        });
+
+        test('UserSettings should handle empty styles object', () => {
+            const mockVSCode = {
+                workspace: {
+                    getConfiguration: () => ({
+                        get: (key: string, defaultValue: any) => {
+                            if (key === 'gridUserOptions.styles') {
+                                return {};
+                            }
+                            return defaultValue;
+                        }
+                    })
+                }
+            };
+
+            const userSettings = new vsplotter.UserSettings(mockVSCode);
+            
+            // Empty object should be accepted
+            assert.deepStrictEqual(userSettings.gridUserOptions.styles, {});
+        });
+    });
+
     // Integration tests for the complete new functionality
     suite('Integration Tests for New Features', () => {
         test('Complete workflow: add item with regex filtering and flat structure', async () => {
@@ -3152,9 +3600,9 @@ suite('VSPlotter Test Suite', () => {
             // Add item
             provider.addItem(filename, settings);
             
-            // Verify all three structures are populated correctly
+            // Verify all structures are populated correctly
             const roots = await provider.getChildren();
-            assert.strictEqual(roots!.length, 3);
+            assert.strictEqual(roots!.length, 4);
             
             // File Explorer structure
             const fileExplorerFile = provider.fileExplorerRoot.children.find(child => child.filename === filename);

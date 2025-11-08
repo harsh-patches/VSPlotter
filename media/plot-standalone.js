@@ -520,6 +520,10 @@ function handleVSCodeMessage(message) {
                 if (message.data.rowCount !== undefined) {
                     document.getElementById('row-count-text').textContent = message.data.rowCount.toLocaleString();
                 }
+                if (message.data.userSettings) {
+                    message.data.gridOptions = deepMerge(message.data.gridOptions, message.data.userSettings.gridOptions);
+                    message.data.userOptions = deepMerge(message.data.userOptions, message.data.userSettings.gridUserOptions);
+                }
                 applyUserOptions(message.data.userOptions);
                 createGrid(message.data.data, message.data.gridOptions);
                 break;
@@ -861,13 +865,18 @@ function readAndParseCSV(filename) {
 function readTableSettings(filename) {
     readFileContent(filename, content => {
         const settings = JSON.parse(content);
-        applyUserOptions(settings.userOptions);
-        if (settings.gridOptions) {
-            createGrid(gridData, deepMerge({ ...DEFAULT_USER_GRID_OPTIONS }, settings.gridOptions));
+        
+        // Apply user options (includes styles)
+        if (settings.userOptions) {
+            applyUserOptions(settings.userOptions);
         }
-        else {
-            createGrid(gridData, DEFAULT_USER_GRID_OPTIONS);
-        }
+        
+        // Merge grid options with defaults
+        const mergedGridOptions = settings.gridOptions 
+            ? deepMerge({ ...DEFAULT_USER_GRID_OPTIONS }, settings.gridOptions)
+            : DEFAULT_USER_GRID_OPTIONS;
+        
+        createGrid(gridData, mergedGridOptions);
     });
 }
 
@@ -960,7 +969,7 @@ function openPlotInNewTab(xAxisColumn, columns) {
 }
 
 function createSampleData(numPoints = 400) {
-    const headers = ['X', 'Sin(x)', 'Cos(x)', 'Sin(x)+Cos(x)', 'Tan(x)', 'ATan(x)', 'X^2', 'X^3', 'Enum'];
+    const headers = ['X', 'Sin(x)', 'Cos(x)', 'Sin(x)+Cos(x)', 'Tan(x)', 'ATan(x)', 'X^2', 'X^3', 'EnumTest'];
     const rowData = [];
 
     for (let i = 0; i <= numPoints; i++) {
@@ -974,7 +983,7 @@ function createSampleData(numPoints = 400) {
             'ATan(x)': +Math.atan(x).toFixed(4),
             'X^2': +(x * x).toFixed(4),
             'X^3': +(x * x * x).toFixed(4),
-            'Enum': (Math.abs(x) < 0.5) ? 'NO_TEST' : ((x < 0) ? 'PASS' : 'FAIL')
+            'EnumTest': (Math.abs(x) < 0.5) ? 'NO_TEST' : ((x < 0) ? 'PASS' : 'FAIL')
         };
         rowData.push(row);
     }
