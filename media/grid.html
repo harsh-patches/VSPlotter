@@ -5,7 +5,84 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="stylesheet" href="./lib/uPlot.min.css">
     <link rel="stylesheet" href="./darktheme.css">
+    <link rel="stylesheet" href="./lib/codicon.css">
     <style>
+        .filter-toggle-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 2px 4px;
+            border: 1px solid transparent;
+            border-radius: 3px;
+            background: transparent;
+            color: var(--vscode-foreground);
+            cursor: pointer;
+            font-size: 14px;
+            transition: all 0.1s ease;
+            user-select: none;
+        }
+        
+        .filter-toggle-btn:hover {
+            background: var(--vscode-toolbar-hoverBackground);
+        }
+        
+        .filter-toggle-btn.active {
+            background: rgba(14, 99, 156, 0.7);
+            color: #4FC1FF;
+            border-color: rgba(79, 193, 255, 0.3);
+        }
+        
+        .filter-toggle-btn.disabled {
+            opacity: 0.4;
+            cursor: not-allowed;
+        }
+        
+        .filter-toggle-btn.disabled:hover {
+            background: transparent;
+        }
+
+        .context-menu {
+            position: fixed;
+            background: var(--vscode-menu-background, #252526);
+            border: 1px solid var(--vscode-menu-border, #454545);
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+            z-index: 1000;
+            min-width: 220px;
+            padding: 4px 0;
+            border-radius: 4px;
+        }
+
+        .context-menu-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 6px 12px;
+            cursor: pointer;
+            color: var(--vscode-menu-foreground, #cccccc);
+            font-size: 13px;
+        }
+
+        .context-menu-item:hover {
+            background: var(--vscode-menu-selectionBackground, rgba(14, 99, 156, 0.8));
+            color: var(--vscode-menu-selectionForeground, #ffffff);
+        }
+
+        .context-menu-item.disabled {
+            opacity: 0.4;
+            cursor: not-allowed;
+        }
+
+        .context-menu-item.disabled:hover {
+            background: transparent;
+            color: var(--vscode-menu-foreground, #cccccc);
+        }
+
+        .context-menu-separator {
+            height: 1px;
+            background: var(--vscode-menu-separatorBackground, #454545);
+            margin: 4px 0;
+        }
+
         #file-info {
             margin: 5px 5px 5px 5px;
             padding: 5px;
@@ -46,40 +123,48 @@
                         <input type="file" id="fileInput">
                     </div>
                     <div class="sidebar-title">Filter Rows / Cols</div>
+                    <div style="display: flex; gap: 4px; align-items: center; margin-bottom: 4px; flex-wrap: wrap;">
+                        <span id="autofit-onload-toggle" class="filter-toggle-btn active codicon codicon-arrow-both" 
+                              title="Enable autofit columns on load" 
+                              onclick="toggleAutofitOnLoad()"></span>
+                        <span id="quick-filter-toggle" class="filter-toggle-btn codicon codicon-filter" 
+                              title="Enable quick filter on columns" 
+                              onclick="toggleQuickFilter()"></span>
+                        <span id="column-regex-toggle" class="filter-toggle-btn active codicon codicon-regex" 
+                              title="Enable regular expression matching" 
+                              onclick="toggleRegexMode()"></span>
+                        <span id="column-case-toggle" class="filter-toggle-btn codicon codicon-case-sensitive" 
+                              title="Case sensitive matching" 
+                              onclick="toggleCaseSensitive()"></span>
+                        <span id="column-wholeword-toggle" class="filter-toggle-btn codicon codicon-whole-word" 
+                              title="Match exact column name only" 
+                              onclick="toggleWholeWord()"></span>
+                        <span class="filter-toggle-btn codicon codicon-copy" 
+                              title="Copy settings to clipboard" 
+                              onclick="copySettingsToClipboard()"></span>
+                        <span class="filter-toggle-btn codicon codicon-folder-opened" 
+                              title="Load settings from file" 
+                              onclick="loadSettingsFromFile()"></span>
+                        <span class="filter-toggle-btn codicon codicon-save" 
+                              title="Save settings to file" 
+                              onclick="saveSettingsToFile()"></span>
+                    </div>
                     <div style="display: flex; flex-direction: column; gap: 2px;">
                         <input type="text" id="row-search" placeholder="Filter rows..." oninput="filterGridRows(this.value)" class="text-search">
                     </div>
                     <div style="display: flex; flex-direction: column; gap: 2px;">
                         <input type="text" id="column-search" placeholder="Filter columns..." oninput="filterColumnList(this.value)" class="text-search">
-                        <div style="display: flex; gap: 8px; font-size: 11px; align-items: center; margin-left: 4px; flex-wrap: wrap;">
-                            <label style="display: flex; align-items: center; gap: 3px; cursor: pointer; user-select: none;">
-                                <input type="checkbox" id="autofit-onload-toggle" checked onchange="toggleAutofitOnLoad()" style="margin: 0; cursor: pointer;">
-                                <span title="Enable autofit columns on load">↔</span>
-                            </label>
-                            <label style="display: flex; align-items: center; gap: 3px; cursor: pointer; user-select: none;">
-                                <input type="checkbox" id="quick-filter-toggle" checked onchange="toggleQuickFilter()" style="margin: 0; cursor: pointer;">
-                                <span title="Enable quick filter on columns">⚡</span>
-                            </label>
-                            <label style="display: flex; align-items: center; gap: 3px; cursor: pointer; user-select: none;">
-                                <input type="checkbox" id="column-regex-toggle" checked onchange="toggleRegexMode()" style="margin: 0; cursor: pointer;">
-                                <span title="Enable regular expression matching">.*</span>
-                            </label>
-                            <label style="display: flex; align-items: center; gap: 3px; cursor: pointer; user-select: none;">
-                                <input type="checkbox" id="column-case-toggle" onchange="filterColumnList(document.getElementById('column-search').value)" style="margin: 0; cursor: pointer;">
-                                <span title="Case sensitive matching">Aa</span>
-                            </label>
-                            <label style="display: flex; align-items: center; gap: 3px; cursor: pointer; user-select: none;" id="column-wholeword-label">
-                                <input type="checkbox" id="column-wholeword-toggle" onchange="filterColumnList(document.getElementById('column-search').value)" style="margin: 0; cursor: pointer;">
-                                <span title="Match exact column name only">W</span>
-                            </label>
-                        </div>
                     </div>
                     <div class="sidebar-title">Plot Columns</div>
                     <label for="x-axis-select" class="label-small">Select X-Axis:</i></label>
                     <select id="x-axis-select" onchange="handleXAxisChange(event)" tooltip="Select X-Axis"></select>
-                    <div id="button-layout" class="horizontal-btn-layout">
-                        <button id="autofit-button" class="button" onclick="autofitVisibleColumns()">Autofit</button>
-                        <button id="plot-button" class="button" disabled onclick="plotSelectedColumns()">Plot Selected</button>
+                    <div id="button-layout" class="horizontal-btn-layout" style="display: flex; gap: 5px; flex-wrap: nowrap;">
+                        <button id="autofit-button" class="button" onclick="autofitVisibleColumns()" style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                            <span class="codicon codicon-arrow-both"></span> Autofit
+                        </button>
+                        <button id="plot-button" class="button" disabled onclick="plotSelectedColumns()" style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                            <span class="codicon codicon-graph"></span> Plot
+                        </button>
                     </div>
                     <div class="sidebar-title">Show / Hide</div>
                 </div>
@@ -88,6 +173,32 @@
         </div>
         <div id="grid-container" class="ag-theme-alpine-dark"></div>
     </div>
+    
+    <!-- Custom Context Menu -->
+    <div id="grid-context-menu" class="context-menu" style="display: none;">
+        <div class="context-menu-item" onclick="autofitVisibleColumns(); hideContextMenu();">
+            <span class="codicon codicon-arrow-both"></span>
+            <span>Autofit Columns</span>
+        </div>
+        <div class="context-menu-item" id="context-plot-selected" onclick="if (!this.classList.contains('disabled')) { plotSelectedColumns(); hideContextMenu(); }">
+            <span class="codicon codicon-graph"></span>
+            <span>Plot Selected Columns</span>
+        </div>
+        <div class="context-menu-separator"></div>
+        <div class="context-menu-item" onclick="copySettingsToClipboard(); hideContextMenu();">
+            <span class="codicon codicon-copy"></span>
+            <span>Copy Settings to Clipboard</span>
+        </div>
+        <div class="context-menu-item" onclick="loadSettingsFromFile(); hideContextMenu();">
+            <span class="codicon codicon-folder-opened"></span>
+            <span>Load Settings from File</span>
+        </div>
+        <div class="context-menu-item" onclick="saveSettingsToFile(); hideContextMenu();">
+            <span class="codicon codicon-save"></span>
+            <span>Save Settings to File</span>
+        </div>
+    </div>
+    
     <script src="./plot-standalone.js"></script>
 </body>
 </html>

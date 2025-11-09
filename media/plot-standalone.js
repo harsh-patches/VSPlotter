@@ -243,18 +243,26 @@ function applyUserOptions(userOptions) {
 
     if (userOptions.enableAutofitOnLoad !== undefined) {
         enableAutofitOnLoad = userOptions.enableAutofitOnLoad;
-        // Update checkbox state
+        // Update button state
         const autofitToggle = document.getElementById('autofit-onload-toggle');
         if (autofitToggle) {
-            autofitToggle.checked = enableAutofitOnLoad;
+            if (enableAutofitOnLoad) {
+                autofitToggle.classList.add('active');
+            } else {
+                autofitToggle.classList.remove('active');
+            }
         }
     }
     if (userOptions.enableColumnQuickFilter !== undefined) {
         enableColumnQuickFilter = userOptions.enableColumnQuickFilter;
-        // Update checkbox state
+        // Update button state
         const quickFilterToggle = document.getElementById('quick-filter-toggle');
         if (quickFilterToggle) {
-            quickFilterToggle.checked = enableColumnQuickFilter;
+            if (enableColumnQuickFilter) {
+                quickFilterToggle.classList.add('active');
+            } else {
+                quickFilterToggle.classList.remove('active');
+            }
         }
     }
     if (userOptions.rowFilterText !== undefined) {
@@ -266,19 +274,31 @@ function applyUserOptions(userOptions) {
     if (userOptions.columnFilterRegex !== undefined) {
         const regexToggle = document.getElementById('column-regex-toggle');
         if (regexToggle) {
-            regexToggle.checked = userOptions.columnFilterRegex;
+            if (userOptions.columnFilterRegex) {
+                regexToggle.classList.add('active');
+            } else {
+                regexToggle.classList.remove('active');
+            }
         }
     }
     if (userOptions.columnFilterCaseSensitive !== undefined) {
         const caseToggle = document.getElementById('column-case-toggle');
         if (caseToggle) {
-            caseToggle.checked = userOptions.columnFilterCaseSensitive;
+            if (userOptions.columnFilterCaseSensitive) {
+                caseToggle.classList.add('active');
+            } else {
+                caseToggle.classList.remove('active');
+            }
         }
     }
     if (userOptions.columnFilterWholeWord !== undefined) {
         const wholeWordToggle = document.getElementById('column-wholeword-toggle');
         if (wholeWordToggle) {
-            wholeWordToggle.checked = userOptions.columnFilterWholeWord;
+            if (userOptions.columnFilterWholeWord) {
+                wholeWordToggle.classList.add('active');
+            } else {
+                wholeWordToggle.classList.remove('active');
+            }
         }
     }
     if (userOptions.visibleColumns !== undefined) {
@@ -491,9 +511,9 @@ function filterGridColumns(filterText) {
     const regexToggle = document.getElementById('column-regex-toggle');
     const caseToggle = document.getElementById('column-case-toggle');
     const wholeWordToggle = document.getElementById('column-wholeword-toggle');
-    const useRegexMode = regexToggle ? regexToggle.checked : true;
-    const caseSensitive = caseToggle ? caseToggle.checked : false;
-    const matchWholeWord = wholeWordToggle ? wholeWordToggle.checked : false;
+    const useRegexMode = regexToggle ? regexToggle.classList.contains('active') : true;
+    const caseSensitive = caseToggle ? caseToggle.classList.contains('active') : false;
+    const matchWholeWord = wholeWordToggle ? wholeWordToggle.classList.contains('active') : false;
 
     // Try to use filterText as regex if enabled, fall back to string contains if invalid
     let useRegex = false;
@@ -566,7 +586,8 @@ function filterGridColumns(filterText) {
 function toggleAutofitOnLoad() {
     const toggle = document.getElementById('autofit-onload-toggle');
     if (toggle) {
-        enableAutofitOnLoad = toggle.checked;
+        toggle.classList.toggle('active');
+        enableAutofitOnLoad = toggle.classList.contains('active');
         console.log('Autofit on load:', enableAutofitOnLoad);
     }
 }
@@ -574,7 +595,8 @@ function toggleAutofitOnLoad() {
 function toggleQuickFilter() {
     const toggle = document.getElementById('quick-filter-toggle');
     if (toggle) {
-        enableColumnQuickFilter = toggle.checked;
+        toggle.classList.toggle('active');
+        enableColumnQuickFilter = toggle.classList.contains('active');
         console.log('Column quick filter:', enableColumnQuickFilter);
         
         // Reapply column filter to show/hide columns based on new setting
@@ -588,21 +610,19 @@ function toggleQuickFilter() {
 function toggleRegexMode() {
     const regexToggle = document.getElementById('column-regex-toggle');
     const wholeWordToggle = document.getElementById('column-wholeword-toggle');
-    const wholeWordLabel = document.getElementById('column-wholeword-label');
     
-    if (regexToggle && wholeWordToggle && wholeWordLabel) {
-        const regexEnabled = regexToggle.checked;
+    if (regexToggle) {
+        regexToggle.classList.toggle('active');
+        const regexEnabled = regexToggle.classList.contains('active');
         
         // Disable whole word toggle when regex is enabled
-        wholeWordToggle.disabled = regexEnabled;
-        
-        // Update visual appearance
-        wholeWordLabel.style.opacity = regexEnabled ? '0.5' : '1';
-        wholeWordLabel.style.cursor = regexEnabled ? 'not-allowed' : 'pointer';
-        
-        // Uncheck whole word if regex is being enabled
-        if (regexEnabled && wholeWordToggle.checked) {
-            wholeWordToggle.checked = false;
+        if (wholeWordToggle) {
+            if (regexEnabled) {
+                wholeWordToggle.classList.add('disabled');
+                wholeWordToggle.classList.remove('active');
+            } else {
+                wholeWordToggle.classList.remove('disabled');
+            }
         }
     }
     
@@ -613,14 +633,253 @@ function toggleRegexMode() {
     }
 }
 
+function toggleCaseSensitive() {
+    const toggle = document.getElementById('column-case-toggle');
+    if (toggle) {
+        toggle.classList.toggle('active');
+        
+        // Reapply filter
+        const columnSearch = document.getElementById('column-search');
+        if (columnSearch) {
+            filterColumnList(columnSearch.value);
+        }
+    }
+}
+
+function toggleWholeWord() {
+    const toggle = document.getElementById('column-wholeword-toggle');
+    const regexToggle = document.getElementById('column-regex-toggle');
+    
+    // Don't toggle if disabled (when regex is on)
+    if (toggle && !toggle.classList.contains('disabled')) {
+        toggle.classList.toggle('active');
+        
+        // Reapply filter
+        const columnSearch = document.getElementById('column-search');
+        if (columnSearch) {
+            filterColumnList(columnSearch.value);
+        }
+    }
+}
+
+function getCurrentGridSettings() {
+    if (!gridInstance) {
+        console.error("Grid is not initialized yet.");
+        return null;
+    }
+
+    // Collect current state
+    const settings = {
+        title: "Grid Settings",
+        userOptions: {
+            enableColumnQuickFilter: enableColumnQuickFilter,
+            enableAutofitOnLoad: enableAutofitOnLoad,
+            rowFilterText: document.getElementById('row-search')?.value || '',
+            columnFilterText: document.getElementById('column-search')?.value || '',
+            columnFilterRegex: document.getElementById('column-regex-toggle')?.classList.contains('active') || false,
+            columnFilterCaseSensitive: document.getElementById('column-case-toggle')?.classList.contains('active') || false,
+            columnFilterWholeWord: document.getElementById('column-wholeword-toggle')?.classList.contains('active') || false
+        }
+    };
+
+    // Add visible columns
+    const visibleCols = [];
+    const checkboxes = document.querySelectorAll("#column-controls input[type='checkbox']");
+    checkboxes.forEach(checkbox => {
+        if (checkbox.checked && checkbox.dataset.column) {
+            visibleCols.push(checkbox.dataset.column);
+        }
+    });
+    if (visibleCols.length > 0 && visibleCols.length < gridData.headers.length) {
+        settings.userOptions.visibleColumns = visibleCols;
+    }
+
+    // Add AG Grid column filters if any exist
+    const filterModel = gridInstance.getFilterModel();
+    if (filterModel && Object.keys(filterModel).length > 0) {
+        settings.userOptions.columnFilters = filterModel;
+    }
+
+    // Add gridOptions if there are custom columnDefs
+    if (gridOptions && gridOptions.columnDefs) {
+        const hasCustomDefs = gridOptions.columnDefs.some(col => 
+            col.headerName !== col.field || col.sortable || col.cellClassRules
+        );
+        if (hasCustomDefs) {
+            settings.gridOptions = {
+                columnDefs: gridOptions.columnDefs.map(col => {
+                    const def = { field: col.field };
+                    if (col.headerName !== col.field) {
+                        def.headerName = col.headerName;
+                    }
+                    if (col.sortable) {
+                        def.sortable = col.sortable;
+                    }
+                    if (col.cellClassRules) {
+                        def.cellClassRules = col.cellClassRules;
+                    }
+                    return def;
+                })
+            };
+        }
+    }
+
+    return settings;
+}
+
+function loadSettingsFromFile() {
+    if (isVsCodeEnvironment()) {
+        // In VS Code, send message to extension to handle file picker
+        vscode.postMessage({ command: 'loadGridSettings' });
+    } else {
+        // In standalone mode, use file input
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = '.json';
+        input.onchange = (e) => {
+            const file = e.target.files[0];
+            if (file) {
+                readFileContent(file, content => {
+                    try {
+                        const settings = JSON.parse(content);
+                        
+                        // Apply user options
+                        if (settings.userOptions) {
+                            applyUserOptions(settings.userOptions);
+                        }
+                        
+                        // Merge grid options with defaults
+                        const mergedGridOptions = settings.gridOptions 
+                            ? deepMerge({ ...DEFAULT_USER_GRID_OPTIONS }, settings.gridOptions)
+                            : DEFAULT_USER_GRID_OPTIONS;
+                        
+                        createGrid(gridData, mergedGridOptions);
+                        
+                        // Initialize toggle states
+                        toggleRegexMode();
+                        
+                        console.log('Loaded settings from file:', settings);
+                    } catch (error) {
+                        console.error('Failed to parse settings file:', error);
+                        alert('Failed to parse settings file: ' + error.message);
+                    }
+                });
+            }
+        };
+        input.click();
+    }
+}
+
+function copySettingsToClipboard() {
+    const settings = getCurrentGridSettings();
+    if (!settings) {
+        return;
+    }
+
+    const json = JSON.stringify(settings, null, 2);
+
+    if (isVsCodeEnvironment()) {
+        // In VS Code, send message to extension to copy to clipboard
+        vscode.postMessage({ 
+            command: 'copyToClipboard', 
+            data: { text: json } 
+        });
+        console.log('Copied settings to clipboard');
+    } else {
+        // In standalone mode, use navigator.clipboard API
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(json).then(() => {
+                console.log('Copied settings to clipboard');
+                alert('Settings copied to clipboard!');
+            }).catch(err => {
+                console.error('Failed to copy to clipboard:', err);
+                alert('Failed to copy to clipboard: ' + err.message);
+            });
+        } else {
+            // Fallback for older browsers
+            const textarea = document.createElement('textarea');
+            textarea.value = json;
+            textarea.style.position = 'fixed';
+            textarea.style.opacity = '0';
+            document.body.appendChild(textarea);
+            textarea.select();
+            try {
+                document.execCommand('copy');
+                console.log('Copied settings to clipboard');
+                alert('Settings copied to clipboard!');
+            } catch (err) {
+                console.error('Failed to copy to clipboard:', err);
+                alert('Failed to copy to clipboard: ' + err.message);
+            }
+            document.body.removeChild(textarea);
+        }
+    }
+}
+
+function saveSettingsToFile() {
+    const settings = getCurrentGridSettings();
+    if (!settings) {
+        return;
+    }
+
+    const json = JSON.stringify(settings, null, 2);
+
+    if (isVsCodeEnvironment()) {
+        // In VS Code, send message to extension to handle save dialog
+        vscode.postMessage({ 
+            command: 'saveGridSettings', 
+            data: { settings: settings } 
+        });
+    } else {
+        // In standalone mode, trigger download
+        const blob = new Blob([json], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'grid-settings.json';
+        a.click();
+        URL.revokeObjectURL(url);
+        console.log('Saved settings to file');
+    }
+}
+
+function showContextMenu(x, y) {
+    const menu = document.getElementById('grid-context-menu');
+    if (!menu) {
+        return;
+    }
+
+    // Update "Plot Selected" menu item state
+    const plotMenuItem = document.getElementById('context-plot-selected');
+    if (plotMenuItem) {
+        if (selectedColumns.size === 0) {
+            plotMenuItem.classList.add('disabled');
+        } else {
+            plotMenuItem.classList.remove('disabled');
+        }
+    }
+
+    // Position and show menu
+    menu.style.left = `${x}px`;
+    menu.style.top = `${y}px`;
+    menu.style.display = 'block';
+}
+
+function hideContextMenu() {
+    const menu = document.getElementById('grid-context-menu');
+    if (menu) {
+        menu.style.display = 'none';
+    }
+}
+
 function filterColumnList(searchText) {
     // Check if regex is enabled
     const regexToggle = document.getElementById('column-regex-toggle');
     const caseToggle = document.getElementById('column-case-toggle');
     const wholeWordToggle = document.getElementById('column-wholeword-toggle');
-    const useRegexMode = regexToggle ? regexToggle.checked : true;
-    const caseSensitive = caseToggle ? caseToggle.checked : false;
-    const matchWholeWord = wholeWordToggle ? wholeWordToggle.checked : false;
+    const useRegexMode = regexToggle ? regexToggle.classList.contains('active') : true;
+    const caseSensitive = caseToggle ? caseToggle.classList.contains('active') : false;
+    const matchWholeWord = wholeWordToggle ? wholeWordToggle.classList.contains('active') : false;
 
     // Try to use searchText as regex if enabled, fall back to string contains if invalid
     let useRegex = false;
@@ -711,6 +970,16 @@ function showCustomContextMenu(x, y) {
 function togglePlotButton() {
     const plotButton = document.getElementById("plot-button");
     plotButton.disabled = selectedColumns.size === 0;  // Enable button only when at least one column is selected
+    
+    // Also update context menu item state
+    const plotMenuItem = document.getElementById('context-plot-selected');
+    if (plotMenuItem) {
+        if (selectedColumns.size === 0) {
+            plotMenuItem.classList.add('disabled');
+        } else {
+            plotMenuItem.classList.remove('disabled');
+        }
+    }
 }
 
 // Function to handle X-Axis change
@@ -1347,6 +1616,26 @@ if (contextMenu) {
     document.addEventListener('click', function () {
         contextMenu.style.display = 'none';
     });
+}
+
+// Handle grid context menu
+const gridContextMenu = document.getElementById('grid-context-menu');
+if (gridContextMenu) {
+    // Hide on click outside
+    document.addEventListener('click', function (e) {
+        if (!gridContextMenu.contains(e.target)) {
+            hideContextMenu();
+        }
+    });
+
+    // Show on right-click on grid container
+    const gridContainer = document.getElementById('grid-container');
+    if (gridContainer) {
+        gridContainer.addEventListener('contextmenu', function (e) {
+            e.preventDefault();
+            showContextMenu(e.clientX, e.clientY);
+        });
+    }
 }
 
 window.addEventListener('message', event => {

@@ -318,6 +318,76 @@ export async function activate(context: vscode.ExtensionContext) {
                             vscode.window.showErrorMessage(`Error create Plot from Grid: ${errorMessage}`);
                         }
                         break;
+                    case 'loadGridSettings':
+                        try {
+                            const options: vscode.OpenDialogOptions = {
+                                canSelectMany: false,
+                                openLabel: 'Load Grid Settings',
+                                filters: {
+                                    'JSON': ['json']
+                                }
+                            };
+                            
+                            vscode.window.showOpenDialog(options).then(fileUri => {
+                                if (fileUri && fileUri[0]) {
+                                    const fs = require('fs');
+                                    const settingsContent = fs.readFileSync(fileUri[0].fsPath, 'utf8');
+                                    const loadedSettings = JSON.parse(settingsContent);
+                                    
+                                    // Merge loaded settings with current data
+                                    const gridOptions = loadedSettings.gridOptions || userSettings.gridOptions;
+                                    const gridUserOptions = loadedSettings.userOptions || userSettings.gridUserOptions;
+                                    
+                                    const gridInfo = {
+                                        data: fileData,
+                                        gridOptions: gridOptions,
+                                        userOptions: gridUserOptions,
+                                        filename: filePath,
+                                        rowCount: fileData.rowData.length,
+                                        userSettings: userSettings
+                                    };
+                                    
+                                    panel.webview.postMessage({ command: 'createGrid', data: gridInfo });
+                                    vscode.window.showInformationMessage('Grid settings loaded successfully');
+                                }
+                            });
+                        } catch (error) {
+                            const errorMessage = error instanceof Error ? error.message : String(error);
+                            vscode.window.showErrorMessage(`Error loading grid settings: ${errorMessage}`);
+                        }
+                        break;
+                    case 'saveGridSettings':
+                        try {
+                            const options: vscode.SaveDialogOptions = {
+                                saveLabel: 'Save Grid Settings',
+                                filters: {
+                                    'JSON': ['json']
+                                },
+                                defaultUri: vscode.Uri.file('grid-settings.json')
+                            };
+                            
+                            vscode.window.showSaveDialog(options).then(fileUri => {
+                                if (fileUri) {
+                                    const fs = require('fs');
+                                    const json = JSON.stringify(message.data.settings, null, 2);
+                                    fs.writeFileSync(fileUri.fsPath, json, 'utf8');
+                                    vscode.window.showInformationMessage(`Grid settings saved to ${fileUri.fsPath}`);
+                                }
+                            });
+                        } catch (error) {
+                            const errorMessage = error instanceof Error ? error.message : String(error);
+                            vscode.window.showErrorMessage(`Error saving grid settings: ${errorMessage}`);
+                        }
+                        break;
+                    case 'copyToClipboard':
+                        try {
+                            vscode.env.clipboard.writeText(message.data.text);
+                            vscode.window.showInformationMessage('Settings copied to clipboard');
+                        } catch (error) {
+                            const errorMessage = error instanceof Error ? error.message : String(error);
+                            vscode.window.showErrorMessage(`Error copying to clipboard: ${errorMessage}`);
+                        }
+                        break;
                 }
             });
 

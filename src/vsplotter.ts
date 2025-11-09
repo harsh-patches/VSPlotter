@@ -1609,7 +1609,7 @@ export class UserSettings {
         };
         this.gridUserOptions = {
             enableColumnQuickFilter: this.getConfigurationValue(vscode, 'gridUserOptions.enableColumnQuickFilter', false),
-            enableAutofitOnLoad: this.getConfigurationValue(vscode, 'gridUserOptions.enableAutofitOnLoad', true),
+            enableAutofitOnLoad: this.getConfigurationValue(vscode, 'gridUserOptions.enableAutofitOnLoad', false),
             rowFilterText: this.getConfigurationValue(vscode, 'gridUserOptions.rowFilterText', ''),
             columnFilterText: this.getConfigurationValue(vscode, 'gridUserOptions.columnFilterText', ''),
             columnFilterRegex: this.getConfigurationValue(vscode, 'gridUserOptions.columnFilterRegex', true),

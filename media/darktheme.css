@@ -223,7 +223,7 @@ color: #007bff;
 
 /* Sidebar Styling */
 #sidebar {
-    width: 220px;
+    width: 240px;
     background: var(--sidebar-bg);
     padding: 5px;
     border-right: 1px solid var(--lighter-dark-bg);
