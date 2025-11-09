@@ -46,8 +46,34 @@
                         <input type="file" id="fileInput">
                     </div>
                     <div class="sidebar-title">Filter Rows / Cols</div>
-                    <input type="text" id="row-search" placeholder="Filter rows..." oninput="filterGridRows(this.value)" class="text-search">
-                    <input type="text" id="column-search" placeholder="Filter columns..." oninput="filterColumnList(this.value)" class="text-search">
+                    <div style="display: flex; flex-direction: column; gap: 2px;">
+                        <input type="text" id="row-search" placeholder="Filter rows..." oninput="filterGridRows(this.value)" class="text-search">
+                    </div>
+                    <div style="display: flex; flex-direction: column; gap: 2px;">
+                        <input type="text" id="column-search" placeholder="Filter columns..." oninput="filterColumnList(this.value)" class="text-search">
+                        <div style="display: flex; gap: 8px; font-size: 11px; align-items: center; margin-left: 4px; flex-wrap: wrap;">
+                            <label style="display: flex; align-items: center; gap: 3px; cursor: pointer; user-select: none;">
+                                <input type="checkbox" id="autofit-onload-toggle" checked onchange="toggleAutofitOnLoad()" style="margin: 0; cursor: pointer;">
+                                <span title="Enable autofit columns on load">↔</span>
+                            </label>
+                            <label style="display: flex; align-items: center; gap: 3px; cursor: pointer; user-select: none;">
+                                <input type="checkbox" id="quick-filter-toggle" checked onchange="toggleQuickFilter()" style="margin: 0; cursor: pointer;">
+                                <span title="Enable quick filter on columns">⚡</span>
+                            </label>
+                            <label style="display: flex; align-items: center; gap: 3px; cursor: pointer; user-select: none;">
+                                <input type="checkbox" id="column-regex-toggle" checked onchange="toggleRegexMode()" style="margin: 0; cursor: pointer;">
+                                <span title="Enable regular expression matching">.*</span>
+                            </label>
+                            <label style="display: flex; align-items: center; gap: 3px; cursor: pointer; user-select: none;">
+                                <input type="checkbox" id="column-case-toggle" onchange="filterColumnList(document.getElementById('column-search').value)" style="margin: 0; cursor: pointer;">
+                                <span title="Case sensitive matching">Aa</span>
+                            </label>
+                            <label style="display: flex; align-items: center; gap: 3px; cursor: pointer; user-select: none;" id="column-wholeword-label">
+                                <input type="checkbox" id="column-wholeword-toggle" onchange="filterColumnList(document.getElementById('column-search').value)" style="margin: 0; cursor: pointer;">
+                                <span title="Match exact column name only">W</span>
+                            </label>
+                        </div>
+                    </div>
                     <div class="sidebar-title">Plot Columns</div>
                     <label for="x-axis-select" class="label-small">Select X-Axis:</i></label>
                     <select id="x-axis-select" onchange="handleXAxisChange(event)" tooltip="Select X-Axis"></select>

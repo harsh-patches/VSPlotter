@@ -397,6 +397,44 @@
           "default": true,
           "description": "Enable autofit for grid columns on load."
         },
+        "vsplotter.gridUserOptions.rowFilterText": {
+          "type": "string",
+          "default": "",
+          "description": "Default filter text for grid rows. This will be applied to the row search field when opening a grid."
+        },
+        "vsplotter.gridUserOptions.columnFilterText": {
+          "type": "string",
+          "default": "",
+          "description": "Default filter text for grid columns. Supports regular expressions (e.g., '^(X|Y)' to match columns starting with X or Y). This will be applied to the column search field when opening a grid."
+        },
+        "vsplotter.gridUserOptions.columnFilterRegex": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable regular expression mode for column filtering. When enabled, column filter text is treated as a regex pattern."
+        },
+        "vsplotter.gridUserOptions.columnFilterCaseSensitive": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable case-sensitive matching for column filtering."
+        },
+        "vsplotter.gridUserOptions.columnFilterWholeWord": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable whole word matching for column filtering. When enabled with regex off, only exact column name matches are shown."
+        },
+        "vsplotter.gridUserOptions.visibleColumns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": null,
+          "description": "List of column names that should be visible by default when opening a grid. If not specified or null, all columns will be visible."
+        },
+        "vsplotter.gridUserOptions.columnFilters": {
+          "type": "object",
+          "default": null,
+          "description": "AG Grid filter model to apply per-column filters. Keys are column names, values are filter definitions. Example: {\"Status\": {\"filterType\": \"text\", \"type\": \"contains\", \"filter\": \"Pass\"}, \"Score\": {\"filterType\": \"number\", \"type\": \"greaterThan\", \"filter\": 90}}"
+        },
         "vsplotter.gridUserOptions.styles": {
           "type": "object",
           "default": {

@@ -1480,10 +1480,59 @@ export const DEFAULT_GRID_STYLES = {
     'cell-special': { 'backgroundColor': 'purple', 'fontWeight': 'bold', 'color': 'white' }
 };
 
+// AG Grid Filter Type Definitions
+export type TextFilterType = 'equals' | 'notEqual' | 'contains' | 'notContains' | 'startsWith' | 'endsWith' | 'blank' | 'notBlank';
+export type NumberFilterType = 'equals' | 'notEqual' | 'lessThan' | 'lessThanOrEqual' | 'greaterThan' | 'greaterThanOrEqual' | 'inRange' | 'blank' | 'notBlank';
+export type DateFilterType = 'equals' | 'notEqual' | 'lessThan' | 'greaterThan' | 'inRange' | 'blank' | 'notBlank';
+
+export interface TextFilterModel {
+    filterType: 'text';
+    type: TextFilterType;
+    filter?: string;
+}
+
+export interface NumberFilterModel {
+    filterType: 'number';
+    type: NumberFilterType;
+    filter?: number;
+    filterTo?: number; // Used with 'inRange' type
+}
+
+export interface DateFilterModel {
+    filterType: 'date';
+    type: DateFilterType;
+    dateFrom?: string; // ISO date string
+    dateTo?: string;   // Used with 'inRange' type
+}
+
+export interface SetFilterModel {
+    filterType: 'set';
+    values: string[];
+}
+
+// Combined filter conditions (AND/OR)
+export interface CombinedFilterModel {
+    filterType: 'text' | 'number' | 'date';
+    operator: 'AND' | 'OR';
+    condition1: TextFilterModel | NumberFilterModel | DateFilterModel;
+    condition2: TextFilterModel | NumberFilterModel | DateFilterModel;
+}
+
+export type AGGridFilterModel = TextFilterModel | NumberFilterModel | DateFilterModel | SetFilterModel | CombinedFilterModel;
+
 // Define the type for GridUserOptions
 export interface GridUserOptions {
     enableColumnQuickFilter: boolean; // Enable column quick filter
     enableAutofitOnLoad: boolean;     // Enable autofit on load
+    rowFilterText?: string;           // Default filter text for rows
+    columnFilterText?: string;        // Default filter text for columns (supports regex patterns)
+    columnFilterRegex?: boolean;      // Enable regex mode for column filter (default true)
+    columnFilterCaseSensitive?: boolean; // Enable case-sensitive column filter (default false)
+    columnFilterWholeWord?: boolean;  // Enable whole word matching for column filter (default false)
+    visibleColumns?: string[];        // List of columns visible by default (if not specified, all columns are visible)
+    columnFilters?: {                 // AG Grid filter model to apply per-column filters
+        [columnName: string]: AGGridFilterModel;
+    };
     styles?: {                        // Optional custom CSS styles for cell classes
         [className: string]: {
             [cssProperty: string]: string;
@@ -1561,6 +1610,13 @@ export class UserSettings {
         this.gridUserOptions = {
             enableColumnQuickFilter: this.getConfigurationValue(vscode, 'gridUserOptions.enableColumnQuickFilter', false),
             enableAutofitOnLoad: this.getConfigurationValue(vscode, 'gridUserOptions.enableAutofitOnLoad', true),
+            rowFilterText: this.getConfigurationValue(vscode, 'gridUserOptions.rowFilterText', ''),
+            columnFilterText: this.getConfigurationValue(vscode, 'gridUserOptions.columnFilterText', ''),
+            columnFilterRegex: this.getConfigurationValue(vscode, 'gridUserOptions.columnFilterRegex', true),
+            columnFilterCaseSensitive: this.getConfigurationValue(vscode, 'gridUserOptions.columnFilterCaseSensitive', false),
+            columnFilterWholeWord: this.getConfigurationValue(vscode, 'gridUserOptions.columnFilterWholeWord', false),
+            visibleColumns: this.getConfigurationValue(vscode, 'gridUserOptions.visibleColumns', undefined),
+            columnFilters: this.getConfigurationValue(vscode, 'gridUserOptions.columnFilters', undefined),
             styles: this.getConfigurationValue(vscode, 'gridUserOptions.styles', DEFAULT_GRID_STYLES)
         };
         this.retainPlotContextWhenHidden = this.getConfigurationValue(vscode, 'retainPlotContextWhenHidden', true);

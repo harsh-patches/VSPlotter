@@ -10,6 +10,10 @@ let gridData = null;
 let selectedColumns = new Set();
 let enableColumnQuickFilter = false;
 let enableAutofitOnLoad = true;
+let rowFilterText = '';
+let columnFilterText = '';
+let visibleColumns = null;
+let columnFilters = null;
 
 // =========================================
 // Constants
@@ -189,12 +193,18 @@ function createSidebarControls(columnDefs) {
 
         const checkbox = document.createElement("input");
         checkbox.type = "checkbox";
-        checkbox.checked = true;
+        // Check if visibleColumns is set; if so, use it to determine checkbox state
+        if (visibleColumns !== null && Array.isArray(visibleColumns)) {
+            checkbox.checked = visibleColumns.includes(col.field);
+        } else {
+            checkbox.checked = true;
+        }
         checkbox.dataset.column = col.field;
         checkbox.onchange = toggleColumnVisibility;
 
         const label = document.createElement("label");
-        label.textContent = col.field;
+        // Use headerName if defined, otherwise fall back to field name
+        label.textContent = col.headerName || col.field;
         label.onclick = () => {
             // Toggle column selection
             toggleColumnSelection(col.field);
@@ -212,7 +222,8 @@ function createSidebarControls(columnDefs) {
     columnDefs.forEach(col => {
         const option = document.createElement("option");
         option.value = col.field;
-        option.textContent = col.field;
+        // Use headerName if defined, otherwise fall back to field name
+        option.textContent = col.headerName || col.field;
         xAxisSelect.appendChild(option);
     });
 
@@ -230,11 +241,51 @@ function applyUserOptions(userOptions) {
         return;
     }
 
-    if (userOptions.enableAutofitOnLoad) {
+    if (userOptions.enableAutofitOnLoad !== undefined) {
         enableAutofitOnLoad = userOptions.enableAutofitOnLoad;
+        // Update checkbox state
+        const autofitToggle = document.getElementById('autofit-onload-toggle');
+        if (autofitToggle) {
+            autofitToggle.checked = enableAutofitOnLoad;
+        }
     }
-    if (userOptions.enableColumnQuickFilter) {
+    if (userOptions.enableColumnQuickFilter !== undefined) {
         enableColumnQuickFilter = userOptions.enableColumnQuickFilter;
+        // Update checkbox state
+        const quickFilterToggle = document.getElementById('quick-filter-toggle');
+        if (quickFilterToggle) {
+            quickFilterToggle.checked = enableColumnQuickFilter;
+        }
+    }
+    if (userOptions.rowFilterText !== undefined) {
+        rowFilterText = userOptions.rowFilterText;
+    }
+    if (userOptions.columnFilterText !== undefined) {
+        columnFilterText = userOptions.columnFilterText;
+    }
+    if (userOptions.columnFilterRegex !== undefined) {
+        const regexToggle = document.getElementById('column-regex-toggle');
+        if (regexToggle) {
+            regexToggle.checked = userOptions.columnFilterRegex;
+        }
+    }
+    if (userOptions.columnFilterCaseSensitive !== undefined) {
+        const caseToggle = document.getElementById('column-case-toggle');
+        if (caseToggle) {
+            caseToggle.checked = userOptions.columnFilterCaseSensitive;
+        }
+    }
+    if (userOptions.columnFilterWholeWord !== undefined) {
+        const wholeWordToggle = document.getElementById('column-wholeword-toggle');
+        if (wholeWordToggle) {
+            wholeWordToggle.checked = userOptions.columnFilterWholeWord;
+        }
+    }
+    if (userOptions.visibleColumns !== undefined) {
+        visibleColumns = userOptions.visibleColumns;
+    }
+    if (userOptions.columnFilters !== undefined) {
+        columnFilters = userOptions.columnFilters;
     }
     if (userOptions.styles) {
         // Inject styles provided by user into CSS
@@ -328,9 +379,6 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
         return colDef;
     });
 
-    // Create sidebar based on default column definitions
-    createSidebarControls(columnDefs);
-
     // Override default column definitions with user input
     if (!userOptions.columnDefs) {
         userOptions.columnDefs = columnDefs;
@@ -359,13 +407,52 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
         }));
     }
 
+    // Create sidebar based on final merged column definitions
+    createSidebarControls(userOptions.columnDefs);
+
     // Grid options
     gridOptions = {
         rowData: parsedData.rowData,
         ...userOptions,
         onGridReady: (params) => {
+            // Apply visible columns setting if specified
+            if (visibleColumns !== null && Array.isArray(visibleColumns) && visibleColumns.length > 0) {
+                const columnStates = userOptions.columnDefs.map(col => ({
+                    colId: col.field,
+                    hide: !visibleColumns.includes(col.field)
+                }));
+                params.api.applyColumnState({ state: columnStates, applyOrder: false });
+            }
+            
+            // Apply AG Grid column filters if specified
+            if (columnFilters && typeof columnFilters === 'object' && Object.keys(columnFilters).length > 0) {
+                try {
+                    params.api.setFilterModel(columnFilters);
+                    console.log('Applied column filters:', columnFilters);
+                } catch (error) {
+                    console.error('Failed to apply column filters:', error);
+                }
+            }
+            
             if (enableAutofitOnLoad) {
                 autofitVisibleColumns(params.api);
+            }
+            
+            // Apply filter text settings if specified
+            if (rowFilterText && rowFilterText.length > 0) {
+                const rowSearchInput = document.getElementById('row-search');
+                if (rowSearchInput) {
+                    rowSearchInput.value = rowFilterText;
+                    filterGridRows(rowFilterText);
+                }
+            }
+            
+            if (columnFilterText && columnFilterText.length > 0) {
+                const columnSearchInput = document.getElementById('column-search');
+                if (columnSearchInput) {
+                    columnSearchInput.value = columnFilterText;
+                    filterColumnList(columnFilterText);
+                }
             }
         },
         onColumnHeaderClicked: toggleColumnSelection
@@ -400,24 +487,200 @@ function filterGridColumns(filterText) {
         columnChecked[checkbox.dataset.column] = checkbox.checked;
     });
 
-    const columnStates = gridInstance.getColumnDefs().map(col => ({
-        ...col,
-        hide: !columnChecked[col.headerName] || 
-                !col.headerName.toLowerCase().includes(filterText.toLowerCase())
-    }));
+    // Check if regex is enabled
+    const regexToggle = document.getElementById('column-regex-toggle');
+    const caseToggle = document.getElementById('column-case-toggle');
+    const wholeWordToggle = document.getElementById('column-wholeword-toggle');
+    const useRegexMode = regexToggle ? regexToggle.checked : true;
+    const caseSensitive = caseToggle ? caseToggle.checked : false;
+    const matchWholeWord = wholeWordToggle ? wholeWordToggle.checked : false;
+
+    // Try to use filterText as regex if enabled, fall back to string contains if invalid
+    let useRegex = false;
+    let regex = null;
+    
+    if (filterText && matchWholeWord) {
+        // Whole word matching always uses regex
+        try {
+            const flags = caseSensitive ? '' : 'i';
+            let pattern = filterText;
+            
+            // If not in regex mode, escape special characters
+            if (!useRegexMode) {
+                pattern = filterText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            }
+            
+            // Add word boundaries
+            pattern = `\\b${pattern}\\b`;
+            regex = new RegExp(pattern, flags);
+            useRegex = true;
+        } catch (e) {
+            // Invalid regex, will use string contains instead
+            useRegex = false;
+        }
+    } else if (filterText && useRegexMode) {
+        try {
+            const flags = caseSensitive ? '' : 'i';
+            regex = new RegExp(filterText, flags);
+            useRegex = true;
+        } catch (e) {
+            // Invalid regex, will use string contains instead
+            useRegex = false;
+        }
+    }
+
+    const columnStates = gridInstance.getColumnDefs().map(col => {
+        const headerName = col.headerName || col.field;
+        
+        // Check if column matches filter by visible header name
+        let matchesFilter = true; // Default to true when filterText is empty
+        
+        if (filterText) {
+            if (matchWholeWord && !useRegexMode) {
+                // For non-regex whole word: exact match only
+                if (caseSensitive) {
+                    matchesFilter = headerName === filterText;
+                } else {
+                    matchesFilter = headerName.toLowerCase() === filterText.toLowerCase();
+                }
+            } else if (useRegex && regex) {
+                matchesFilter = regex.test(headerName);
+            } else {
+                const searchText = caseSensitive ? filterText : filterText.toLowerCase();
+                const columnText = caseSensitive ? headerName : headerName.toLowerCase();
+                matchesFilter = columnText.includes(searchText);
+            }
+        }
+        
+        return {
+            ...col,
+            hide: !columnChecked[col.field] || !matchesFilter
+        };
+    });
 
     if (enableColumnQuickFilter) {
         gridInstance.applyColumnState({ state: columnStates, applyOrder: false });
     }
 }
 
+function toggleAutofitOnLoad() {
+    const toggle = document.getElementById('autofit-onload-toggle');
+    if (toggle) {
+        enableAutofitOnLoad = toggle.checked;
+        console.log('Autofit on load:', enableAutofitOnLoad);
+    }
+}
+
+function toggleQuickFilter() {
+    const toggle = document.getElementById('quick-filter-toggle');
+    if (toggle) {
+        enableColumnQuickFilter = toggle.checked;
+        console.log('Column quick filter:', enableColumnQuickFilter);
+        
+        // Reapply column filter to show/hide columns based on new setting
+        const columnSearch = document.getElementById('column-search');
+        if (columnSearch) {
+            filterColumnList(columnSearch.value);
+        }
+    }
+}
+
+function toggleRegexMode() {
+    const regexToggle = document.getElementById('column-regex-toggle');
+    const wholeWordToggle = document.getElementById('column-wholeword-toggle');
+    const wholeWordLabel = document.getElementById('column-wholeword-label');
+    
+    if (regexToggle && wholeWordToggle && wholeWordLabel) {
+        const regexEnabled = regexToggle.checked;
+        
+        // Disable whole word toggle when regex is enabled
+        wholeWordToggle.disabled = regexEnabled;
+        
+        // Update visual appearance
+        wholeWordLabel.style.opacity = regexEnabled ? '0.5' : '1';
+        wholeWordLabel.style.cursor = regexEnabled ? 'not-allowed' : 'pointer';
+        
+        // Uncheck whole word if regex is being enabled
+        if (regexEnabled && wholeWordToggle.checked) {
+            wholeWordToggle.checked = false;
+        }
+    }
+    
+    // Reapply filter
+    const columnSearch = document.getElementById('column-search');
+    if (columnSearch) {
+        filterColumnList(columnSearch.value);
+    }
+}
+
 function filterColumnList(searchText) {
+    // Check if regex is enabled
+    const regexToggle = document.getElementById('column-regex-toggle');
+    const caseToggle = document.getElementById('column-case-toggle');
+    const wholeWordToggle = document.getElementById('column-wholeword-toggle');
+    const useRegexMode = regexToggle ? regexToggle.checked : true;
+    const caseSensitive = caseToggle ? caseToggle.checked : false;
+    const matchWholeWord = wholeWordToggle ? wholeWordToggle.checked : false;
+
+    // Try to use searchText as regex if enabled, fall back to string contains if invalid
+    let useRegex = false;
+    let regex = null;
+    
+    if (searchText && matchWholeWord) {
+        // Whole word matching always uses regex
+        try {
+            const flags = caseSensitive ? '' : 'i';
+            let pattern = searchText;
+            
+            // If not in regex mode, escape special characters
+            if (!useRegexMode) {
+                pattern = searchText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            }
+            
+            // Add word boundaries
+            pattern = `\\b${pattern}\\b`;
+            regex = new RegExp(pattern, flags);
+            useRegex = true;
+        } catch (e) {
+            // Invalid regex, will use string contains instead
+            useRegex = false;
+        }
+    } else if (searchText && useRegexMode) {
+        try {
+            const flags = caseSensitive ? '' : 'i';
+            regex = new RegExp(searchText, flags);
+            useRegex = true;
+        } catch (e) {
+            // Invalid regex, will use string contains instead
+            useRegex = false;
+        }
+    }
+
     document.querySelectorAll(".column-toggle").forEach(div => {
         if (div.dataset.column) {
-            const columnName = div.dataset.column.toLowerCase();
-            if (columnName) {
-                div.style.display = columnName.includes(searchText.toLowerCase()) ? "flex" : "none";
+            const label = div.querySelector("label");
+            const columnLabel = label ? label.textContent : "";
+            
+            // Show if search matches the visible label text
+            let matches = true; // Default to true when searchText is empty
+            
+            if (searchText) {
+                if (matchWholeWord && !useRegexMode) {
+                    // For non-regex whole word: exact match only
+                    if (caseSensitive) {
+                        matches = columnLabel === searchText;
+                    } else {
+                        matches = columnLabel.toLowerCase() === searchText.toLowerCase();
+                    }
+                } else if (useRegex && regex) {
+                    matches = regex.test(columnLabel);
+                } else {
+                    const searchStr = caseSensitive ? searchText : searchText.toLowerCase();
+                    const columnStr = caseSensitive ? columnLabel : columnLabel.toLowerCase();
+                    matches = columnStr.includes(searchStr);
+                }
             }
+            div.style.display = matches ? "flex" : "none";
         }
     });
     filterGridColumns(searchText);
@@ -521,11 +784,13 @@ function handleVSCodeMessage(message) {
                     document.getElementById('row-count-text').textContent = message.data.rowCount.toLocaleString();
                 }
                 if (message.data.userSettings) {
-                    message.data.gridOptions = deepMerge(message.data.gridOptions, message.data.userSettings.gridOptions);
-                    message.data.userOptions = deepMerge(message.data.userOptions, message.data.userSettings.gridUserOptions);
+                    message.data.gridOptions = deepMerge(message.data.userSettings.gridOptions, message.data.gridOptions);
+                    message.data.userOptions = deepMerge(message.data.userSettings.gridUserOptions, message.data.userOptions);
                 }
                 applyUserOptions(message.data.userOptions);
                 createGrid(message.data.data, message.data.gridOptions);
+                // Initialize regex mode toggle state (sets whole word disabled state)
+                toggleRegexMode();
                 break;
             case 'updateData':
                 document.getElementById('data').innerText = message.data;
@@ -1019,6 +1284,9 @@ function setupLocalDocument() {
     sampleData = createSampleData();
     createDefaultPlot(sampleData);
     createGrid(sampleData);
+    
+    // Initialize regex mode toggle state (sets whole word disabled state)
+    toggleRegexMode();
 
     // Prevent browser default behavior globally
     window.addEventListener("dragover", (e) => e.preventDefault());
