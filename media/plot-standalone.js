@@ -872,6 +872,66 @@ function hideContextMenu() {
     }
 }
 
+function selectAllVisibleColumns() {
+    if (!gridInstance) {
+        console.error("Grid is not initialized yet.");
+        return;
+    }
+
+    // Get all columns that are currently visible in the grid
+    const visibleColumns = gridInstance.getAllDisplayedColumns();
+    
+    // Get all column checkboxes that are visible in the sidebar (not filtered)
+    const visibleSidebarColumns = [];
+    document.querySelectorAll("#column-controls .column-toggle").forEach(div => {
+        if (div.style.display !== "none" && div.dataset.column) {
+            const checkbox = div.querySelector("input[type='checkbox']");
+            if (checkbox && checkbox.checked) {
+                visibleSidebarColumns.push(div.dataset.column);
+            }
+        }
+    });
+
+    // Select only columns that are both visible in grid AND sidebar
+    visibleColumns.forEach(col => {
+        const colId = col.getColId();
+        if (visibleSidebarColumns.includes(colId)) {
+            selectedColumns.add(colId);
+        }
+    });
+
+    // Update UI for all selected columns
+    updateColumnSelectionUI();
+    togglePlotButton();
+}
+
+function clearSelectedColumns() {
+    selectedColumns.clear();
+    
+    // Update UI to remove all highlights
+    updateColumnSelectionUI();
+    togglePlotButton();
+}
+
+function updateColumnSelectionUI() {
+    // Update header cells
+    const headerCells = document.querySelectorAll(".ag-header-cell");
+    headerCells.forEach(cell => {
+        const colId = cell.getAttribute("col-id");
+        const isSelected = selectedColumns.has(colId);
+        cell.classList.toggle("selected-header", isSelected);
+    });
+
+    // Update sidebar labels
+    document.querySelectorAll("#column-controls input[type='checkbox']").forEach(checkbox => {
+        const colId = checkbox.dataset.column;
+        const label = checkbox.nextElementSibling;
+        if (label && label.tagName === "LABEL") {
+            label.classList.toggle("selected-label", selectedColumns.has(colId));
+        }
+    });
+}
+
 function filterColumnList(searchText) {
     // Check if regex is enabled
     const regexToggle = document.getElementById('column-regex-toggle');

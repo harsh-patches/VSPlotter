@@ -122,7 +122,7 @@
                         <div id="table-drop-area" class="drop-area">Drop JSON file here</div>
                         <input type="file" id="fileInput">
                     </div>
-                    <div class="sidebar-title">Filter Rows / Cols</div>
+                    <div class="sidebar-title">Grid Controls</div>
                     <div style="display: flex; gap: 4px; align-items: center; margin-bottom: 4px; flex-wrap: wrap;">
                         <span id="autofit-onload-toggle" class="filter-toggle-btn active codicon codicon-arrow-both" 
                               title="Enable autofit columns on load" 
@@ -166,7 +166,7 @@
                             <span class="codicon codicon-graph"></span> Plot
                         </button>
                     </div>
-                    <div class="sidebar-title">Show / Hide</div>
+                    <div class="sidebar-title">Show / Hide Columns</div>
                 </div>
                 <div id="column-controls"></div>
             </div>
@@ -176,6 +176,15 @@
     
     <!-- Custom Context Menu -->
     <div id="grid-context-menu" class="context-menu" style="display: none;">
+        <div class="context-menu-item" onclick="selectAllVisibleColumns(); hideContextMenu();">
+            <span class="codicon codicon-check-all"></span>
+            <span>Select All Visible Columns</span>
+        </div>
+        <div class="context-menu-item" onclick="clearSelectedColumns(); hideContextMenu();">
+            <span class="codicon codicon-clear-all"></span>
+            <span>Clear Selected Columns</span>
+        </div>
+        <div class="context-menu-separator"></div>
         <div class="context-menu-item" onclick="autofitVisibleColumns(); hideContextMenu();">
             <span class="codicon codicon-arrow-both"></span>
             <span>Autofit Columns</span>
