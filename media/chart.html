@@ -87,6 +87,13 @@
                 if (axisIndex !== -1) {
                     info.opts.axes[axisIndex].size = config.size;
                     info.opts.axes[axisIndex].values = convertFunc;
+                    
+                    // Ensure the scale exists before setting values on it
+                    if (!info.opts.scales[config.axisName]) {
+                        info.opts.scales[config.axisName] = {
+                            range: config.range
+                        };
+                    }
                     info.opts.scales[config.axisName].values = convertFunc;
                 }
             });
