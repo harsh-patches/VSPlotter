@@ -83,6 +83,106 @@
             margin: 4px 0;
         }
 
+        .modal {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.7);
+            z-index: 2000;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .modal-content {
+            background: var(--vscode-editor-background, #1e1e1e);
+            border: 1px solid var(--vscode-panel-border, #454545);
+            border-radius: 6px;
+            width: 90%;
+            max-width: 600px;
+            max-height: 80vh;
+            display: flex;
+            flex-direction: column;
+            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+        }
+
+        .modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 12px 16px;
+            border-bottom: 1px solid var(--vscode-panel-border, #454545);
+        }
+
+        .modal-header h3 {
+            margin: 0;
+            font-size: 14px;
+            font-weight: 600;
+            color: var(--vscode-foreground, #cccccc);
+        }
+
+        .modal-body {
+            padding: 16px;
+            overflow-y: auto;
+            flex: 1;
+        }
+
+        .modal-footer {
+            display: flex;
+            justify-content: flex-end;
+            gap: 8px;
+            padding: 12px 16px;
+            border-top: 1px solid var(--vscode-panel-border, #454545);
+        }
+
+        .rule-item {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+            margin-bottom: 8px;
+            padding: 8px;
+            background: var(--vscode-input-background, #3c3c3c);
+            border: 1px solid var(--vscode-input-border, #454545);
+            border-radius: 4px;
+        }
+
+        .rule-item input {
+            flex: 1;
+            background: var(--vscode-input-background, #3c3c3c);
+            color: var(--vscode-input-foreground, #cccccc);
+            border: 1px solid var(--vscode-input-border, #454545);
+            border-radius: 3px;
+            padding: 4px 8px;
+            font-size: 12px;
+            font-family: 'Consolas', 'Monaco', monospace;
+        }
+
+        .rule-item input:focus {
+            outline: none;
+            border-color: var(--vscode-focusBorder, #007acc);
+        }
+
+        .rule-item .color-preview {
+            width: 24px;
+            height: 24px;
+            border-radius: 3px;
+            border: 1px solid var(--vscode-input-border, #454545);
+            flex-shrink: 0;
+        }
+
+        .rule-item .delete-btn {
+            cursor: pointer;
+            color: #999;
+            padding: 4px;
+            transition: color 0.1s;
+        }
+
+        .rule-item .delete-btn:hover {
+            color: #f48771;
+        }
+
         #file-info {
             margin: 5px 5px 5px 5px;
             padding: 5px;
@@ -194,6 +294,11 @@
             <span>Plot Selected Columns</span>
         </div>
         <div class="context-menu-separator"></div>
+        <div class="context-menu-item" id="context-edit-rules" onclick="openColumnRulesEditor(); hideContextMenu();">
+            <span class="codicon codicon-symbol-color"></span>
+            <span>Edit Column Color Rules...</span>
+        </div>
+        <div class="context-menu-separator"></div>
         <div class="context-menu-item" onclick="copySettingsToClipboard(); hideContextMenu();">
             <span class="codicon codicon-copy"></span>
             <span>Copy Settings to Clipboard</span>
@@ -205,6 +310,32 @@
         <div class="context-menu-item" onclick="saveSettingsToFile(); hideContextMenu();">
             <span class="codicon codicon-save"></span>
             <span>Save Settings to File</span>
+        </div>
+    </div>
+    
+    <!-- Column Rules Editor Modal -->
+    <div id="rules-editor-modal" class="modal" style="display: none;">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3 id="rules-editor-title">Edit Column Rules</h3>
+                <span class="codicon codicon-close" onclick="closeColumnRulesEditor()" style="cursor: pointer; font-size: 16px;"></span>
+            </div>
+            <div class="modal-body">
+                <div class="rules-list" id="rules-list">
+                    <!-- Rules will be added here dynamically -->
+                </div>
+                <button class="button" onclick="addNewRule()" style="margin-top: 10px; width: 100%;">
+                    <span class="codicon codicon-add"></span> Add Rule
+                </button>
+                <div class="preview-section" style="margin-top: 15px;">
+                    <div style="font-size: 12px; font-weight: 600; margin-bottom: 5px; color: #ccc;">Preview (matching cells):</div>
+                    <div id="rules-preview" style="font-size: 11px; color: #999; max-height: 100px; overflow-y: auto;"></div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="button" onclick="closeColumnRulesEditor()">Cancel</button>
+                <button class="button" onclick="saveColumnRules()" style="background: rgba(14, 99, 156, 0.7); color: #4FC1FF;">Save</button>
+            </div>
         </div>
     </div>
     

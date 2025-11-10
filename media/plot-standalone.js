@@ -14,6 +14,8 @@ let rowFilterText = '';
 let columnFilterText = '';
 let visibleColumns = null;
 let columnFilters = null;
+let contextMenuColumn = null; // Track which column was right-clicked
+let availableCellClasses = {}; // Cache of available cell classes with their styles
 
 // =========================================
 // Constants
@@ -42,6 +44,33 @@ const DEFAULT_COLORS = [
     ['Turquoise', 'rgba(64, 224, 208, 0.2)'],
     ['Violet', 'rgba(238, 130, 238, 0.2)']
 ];
+
+// Default styles for AG Grid cell classes
+const DEFAULT_GRID_STYLES = {
+    // Semantic class names
+    'cell-pass': { 'backgroundColor': 'green', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-fail': { 'backgroundColor': 'darkred', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-ok': { 'backgroundColor': 'lightgreen', 'fontWeight': 'bold', 'color': 'black' },
+    'cell-warning': { 'backgroundColor': 'yellow', 'fontWeight': 'bold', 'color': 'black', 'fontStyle': 'italic' },
+    'cell-error': { 'backgroundColor': 'coral', 'fontWeight': 'bold', 'color': 'black' },
+    'cell-info': { 'backgroundColor': 'blue', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-special': { 'backgroundColor': 'purple', 'fontWeight': 'bold', 'color': 'white' },
+    
+    // Color-based aliases and additional colors
+    'cell-green': { 'backgroundColor': '#0e7d20', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-lightgreen': { 'backgroundColor': '#4ec9b0', 'color': '#1e1e1e', 'fontWeight': 'bold' },
+    'cell-red': { 'backgroundColor': '#f14c4c', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-darkred': { 'backgroundColor': '#8B0000', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-blue': { 'backgroundColor': '#0e639c', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-lightblue': { 'backgroundColor': '#4FC1FF', 'color': '#1e1e1e', 'fontWeight': 'bold' },
+    'cell-yellow': { 'backgroundColor': '#dcdcaa', 'fontWeight': 'bold', 'color': '#1e1e1e' },
+    'cell-orange': { 'backgroundColor': '#ce9178', 'fontWeight': 'bold', 'color': '#1e1e1e' },
+    'cell-purple': { 'backgroundColor': '#c586c0', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-pink': { 'backgroundColor': '#d16d9e', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-cyan': { 'backgroundColor': '#11a8cd', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-gray': { 'backgroundColor': '#6e6e6e', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-lightgray': { 'backgroundColor': '#9d9d9d', 'color': '#1e1e1e', 'fontWeight': 'bold' }
+};
 
 /**
  * Default AG Grid options.
@@ -78,6 +107,22 @@ const DEFAULT_USER_GRID_OPTIONS = {
     suppressColumnVirtualisation: false,
     suppressRowTransform: true,
     suppressRowVirtualisation: false
+};
+
+/**
+ * Default Grid User Options (matches VS Code extension defaults)
+ */
+const DEFAULT_GRID_USER_OPTIONS = {
+    enableColumnQuickFilter: false,
+    enableAutofitOnLoad: false,
+    rowFilterText: '',
+    columnFilterText: '',
+    columnFilterRegex: true,
+    columnFilterCaseSensitive: false,
+    columnFilterWholeWord: false,
+    visibleColumns: undefined,
+    columnFilters: undefined,
+    styles: DEFAULT_GRID_STYLES
 };
 
 const ROW_NUM_NAME = '<Row>';
@@ -308,6 +353,20 @@ function applyUserOptions(userOptions) {
         columnFilters = userOptions.columnFilters;
     }
     if (userOptions.styles) {
+        // Cache available cell classes with their styles
+        availableCellClasses = {};
+        Object.entries(userOptions.styles).forEach(([className, styleObj]) => {
+            const styleKey = JSON.stringify(styleObj);
+            if (!availableCellClasses[styleKey]) {
+                availableCellClasses[styleKey] = {
+                    names: [className],
+                    style: styleObj
+                };
+            } else {
+                availableCellClasses[styleKey].names.push(className);
+            }
+        });
+        
         // Inject styles provided by user into CSS
         const cssText = Object.entries(userOptions.styles)
         .map(([className, styleObj]) => {
@@ -406,13 +465,26 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
         // Merge existing columns with defaults, field by field
         const mergedColumns = columnDefs.map(defaultCol => {
             const userCol = userOptions.columnDefs.find(c => c.field === defaultCol.field);
-            return userCol ? deepMerge({ ...defaultCol }, userCol) : defaultCol;
+            if (userCol) {
+                const merged = deepMerge({ ...defaultCol }, userCol);
+                // Preserve string versions of cellClassRules for serialization
+                if (userCol.cellClassRules && typeof Object.values(userCol.cellClassRules)[0] === 'string') {
+                    merged._cellClassRulesStrings = userCol.cellClassRules;
+                }
+                return merged;
+            }
+            return defaultCol;
         });
 
         // Add any new columns from user settings not in defaults
         for (const userCol of userOptions.columnDefs) {
             if (!mergedColumns.some(c => c.field === userCol.field)) {
-                mergedColumns.push(userCol);
+                const newCol = { ...userCol };
+                // Preserve string versions
+                if (userCol.cellClassRules && typeof Object.values(userCol.cellClassRules)[0] === 'string') {
+                    newCol._cellClassRulesStrings = userCol.cellClassRules;
+                }
+                mergedColumns.push(newCol);
             }
         }
 
@@ -715,8 +787,15 @@ function getCurrentGridSettings() {
                     if (col.sortable) {
                         def.sortable = col.sortable;
                     }
-                    if (col.cellClassRules) {
-                        def.cellClassRules = col.cellClassRules;
+                    // Use string version if available, otherwise try to serialize the function version
+                    if (col._cellClassRulesStrings) {
+                        def.cellClassRules = col._cellClassRulesStrings;
+                    } else if (col.cellClassRules && typeof col.cellClassRules === 'object') {
+                        // If we only have functions, we can't serialize them, so skip
+                        const firstValue = Object.values(col.cellClassRules)[0];
+                        if (typeof firstValue === 'string') {
+                            def.cellClassRules = col.cellClassRules;
+                        }
                     }
                     return def;
                 })
@@ -843,11 +922,14 @@ function saveSettingsToFile() {
     }
 }
 
-function showContextMenu(x, y) {
+function showContextMenu(x, y, columnId = null) {
     const menu = document.getElementById('grid-context-menu');
     if (!menu) {
         return;
     }
+
+    // Store which column was clicked
+    contextMenuColumn = columnId;
 
     // Update "Plot Selected" menu item state
     const plotMenuItem = document.getElementById('context-plot-selected');
@@ -856,6 +938,16 @@ function showContextMenu(x, y) {
             plotMenuItem.classList.add('disabled');
         } else {
             plotMenuItem.classList.remove('disabled');
+        }
+    }
+
+    // Update "Edit Column Rules" menu item state
+    const editRulesItem = document.getElementById('context-edit-rules');
+    if (editRulesItem) {
+        if (columnId) {
+            editRulesItem.classList.remove('disabled');
+        } else {
+            editRulesItem.classList.add('disabled');
         }
     }
 
@@ -930,6 +1022,343 @@ function updateColumnSelectionUI() {
             label.classList.toggle("selected-label", selectedColumns.has(colId));
         }
     });
+}
+
+function openColumnRulesEditor() {
+    if (!contextMenuColumn) {
+        console.error("No column selected for editing rules");
+        return;
+    }
+
+    // Find the column definition
+    const colDef = gridOptions.columnDefs?.find(c => c.field === contextMenuColumn);
+    if (!colDef) {
+        console.error("Column definition not found:", contextMenuColumn);
+        return;
+    }
+
+    // Get column display name
+    const columnName = colDef.headerName || colDef.field;
+    
+    // Set modal title
+    document.getElementById('rules-editor-title').textContent = `Edit Rules: ${columnName}`;
+    
+    // Populate rules list
+    const rulesList = document.getElementById('rules-list');
+    rulesList.innerHTML = '';
+    
+    // Use string version if available, otherwise try to use the rules directly
+    const currentRules = colDef._cellClassRulesStrings || colDef.cellClassRules || {};
+    const rulesEntries = Object.entries(currentRules);
+    
+    if (rulesEntries.length > 0) {
+        rulesEntries.forEach(([className, expression]) => {
+            // Only add if expression is a string (skip functions)
+            if (typeof expression === 'string') {
+                addRuleToEditor(className, expression);
+            }
+        });
+        
+        // If we didn't add any rules (all were functions), start with a default
+        if (rulesList.children.length === 0) {
+            const firstAvailableClass = Object.values(availableCellClasses)[0]?.names[0] || 'cell-green';
+            addRuleToEditor(firstAvailableClass, 'value > 0');
+        }
+    } else {
+        // Add one empty rule to get started with a sensible default
+        const firstAvailableClass = Object.values(availableCellClasses)[0]?.names[0] || 'cell-green';
+        addRuleToEditor(firstAvailableClass, 'value > 0');
+    }
+    
+    // Show modal
+    document.getElementById('rules-editor-modal').style.display = 'flex';
+    
+    // Update preview
+    updateRulesPreview();
+}
+
+function closeColumnRulesEditor() {
+    document.getElementById('rules-editor-modal').style.display = 'none';
+    contextMenuColumn = null;
+}
+
+function addNewRule() {
+    addRuleToEditor('', '');
+    updateRulesPreview();
+}
+
+function addRuleToEditor(className, expression) {
+    const rulesList = document.getElementById('rules-list');
+    
+    const ruleItem = document.createElement('div');
+    ruleItem.className = 'rule-item';
+    
+    // Color preview
+    const colorPreview = document.createElement('div');
+    colorPreview.className = 'color-preview';
+    colorPreview.dataset.className = className;
+    updateColorPreview(colorPreview, className);
+    
+    // Class name dropdown
+    const classSelect = document.createElement('select');
+    classSelect.style.flex = '0 0 160px';
+    classSelect.style.background = 'var(--vscode-input-background, #3c3c3c)';
+    classSelect.style.color = 'var(--vscode-input-foreground, #cccccc)';
+    classSelect.style.border = '1px solid var(--vscode-input-border, #454545)';
+    classSelect.style.borderRadius = '3px';
+    classSelect.style.padding = '4px 8px';
+    classSelect.style.fontSize = '12px';
+    
+    // Group classes by unique styles and create options
+    const uniqueStyles = Object.values(availableCellClasses);
+    const sortedGroups = uniqueStyles.sort((a, b) => a.names[0].localeCompare(b.names[0]));
+    
+    sortedGroups.forEach(group => {
+        const primaryName = group.names[0];
+        const displayName = group.names.length > 1 
+            ? `${primaryName} (${group.names.slice(1).join(', ')})`
+            : primaryName;
+        
+        const option = document.createElement('option');
+        option.value = primaryName;
+        option.textContent = displayName;
+        option.dataset.allNames = JSON.stringify(group.names);
+        
+        // Add visual indicator using background color
+        const bgColor = group.style.backgroundColor || 'transparent';
+        option.style.background = bgColor;
+        option.style.color = group.style.color || '#cccccc';
+        option.style.fontWeight = group.style.fontWeight || 'normal';
+        
+        if (group.names.includes(className)) {
+            option.selected = true;
+        }
+        
+        classSelect.appendChild(option);
+    });
+    
+    // Add custom option
+    const customOption = document.createElement('option');
+    customOption.value = '__custom__';
+    customOption.textContent = '-- Custom Class --';
+    if (!className || !Object.values(availableCellClasses).some(g => g.names.includes(className))) {
+        customOption.selected = true;
+    }
+    classSelect.appendChild(customOption);
+    
+    // Custom class input (hidden by default)
+    const customInput = document.createElement('input');
+    customInput.type = 'text';
+    customInput.placeholder = 'custom-class-name';
+    customInput.value = className && classSelect.value === '__custom__' ? className : '';
+    customInput.style.flex = '0 0 140px';
+    customInput.style.display = classSelect.value === '__custom__' ? 'block' : 'none';
+    customInput.style.background = 'var(--vscode-input-background, #3c3c3c)';
+    customInput.style.color = 'var(--vscode-input-foreground, #cccccc)';
+    customInput.style.border = '1px solid var(--vscode-input-border, #454545)';
+    customInput.style.borderRadius = '3px';
+    customInput.style.padding = '4px 8px';
+    customInput.style.fontSize = '12px';
+    customInput.style.fontFamily = "'Consolas', 'Monaco', monospace";
+    
+    classSelect.onchange = () => {
+        if (classSelect.value === '__custom__') {
+            customInput.style.display = 'block';
+            classSelect.style.display = 'none';
+        } else {
+            customInput.style.display = 'none';
+            classSelect.style.display = 'block';
+        }
+        const selectedClass = classSelect.value === '__custom__' ? customInput.value : classSelect.value;
+        colorPreview.dataset.className = selectedClass;
+        updateColorPreview(colorPreview, selectedClass);
+        updateRulesPreview();
+    };
+    
+    customInput.oninput = () => {
+        colorPreview.dataset.className = customInput.value;
+        updateColorPreview(colorPreview, customInput.value);
+        updateRulesPreview();
+    };
+    
+    // Add "switch to custom" button next to dropdown
+    const switchBtn = document.createElement('span');
+    switchBtn.className = 'codicon codicon-edit';
+    switchBtn.title = 'Use custom class name';
+    switchBtn.style.cursor = 'pointer';
+    switchBtn.style.padding = '4px';
+    switchBtn.style.color = '#999';
+    switchBtn.style.display = classSelect.value === '__custom__' ? 'none' : 'inline-block';
+    switchBtn.onclick = () => {
+        classSelect.value = '__custom__';
+        classSelect.style.display = 'none';
+        customInput.style.display = 'block';
+        switchBtn.style.display = 'none';
+        customInput.focus();
+    };
+    
+    // Expression input
+    const exprInput = document.createElement('input');
+    exprInput.type = 'text';
+    exprInput.placeholder = 'value > 100 && value < 200';
+    exprInput.value = expression;
+    exprInput.style.background = 'var(--vscode-input-background, #3c3c3c)';
+    exprInput.style.color = 'var(--vscode-input-foreground, #cccccc)';
+    exprInput.style.border = '1px solid var(--vscode-input-border, #454545)';
+    exprInput.style.borderRadius = '3px';
+    exprInput.style.padding = '4px 8px';
+    exprInput.style.fontSize = '12px';
+    exprInput.style.fontFamily = "'Consolas', 'Monaco', monospace";
+    exprInput.oninput = () => updateRulesPreview();
+    
+    // Delete button
+    const deleteBtn = document.createElement('span');
+    deleteBtn.className = 'delete-btn codicon codicon-trash';
+    deleteBtn.title = 'Delete rule';
+    deleteBtn.onclick = () => {
+        ruleItem.remove();
+        updateRulesPreview();
+    };
+    
+    ruleItem.appendChild(colorPreview);
+    ruleItem.appendChild(classSelect);
+    ruleItem.appendChild(customInput);
+    ruleItem.appendChild(switchBtn);
+    ruleItem.appendChild(exprInput);
+    ruleItem.appendChild(deleteBtn);
+    rulesList.appendChild(ruleItem);
+}
+
+function updateColorPreview(previewElement, className) {
+    // Get computed style for this class
+    const testDiv = document.createElement('div');
+    testDiv.className = className;
+    testDiv.style.display = 'none';
+    document.body.appendChild(testDiv);
+    const style = window.getComputedStyle(testDiv);
+    previewElement.style.backgroundColor = style.backgroundColor || '#3c3c3c';
+    previewElement.style.color = style.color || '#cccccc';
+    document.body.removeChild(testDiv);
+}
+
+function updateRulesPreview() {
+    if (!contextMenuColumn || !gridInstance) {
+        return;
+    }
+
+    const preview = document.getElementById('rules-preview');
+    const ruleItems = document.querySelectorAll('#rules-list .rule-item');
+    
+    // Collect all rules
+    const rules = {};
+    let hasValidRules = false;
+    ruleItems.forEach(item => {
+        const classSelect = item.querySelector('select');
+        const customInput = item.querySelector('input[placeholder="custom-class-name"]');
+        const exprInput = item.querySelector('input[placeholder*="value"]');
+        
+        let className = '';
+        if (classSelect && classSelect.value === '__custom__') {
+            className = customInput.value;
+        } else if (classSelect) {
+            className = classSelect.value;
+        }
+        
+        if (className && exprInput.value) {
+            rules[className] = exprInput.value;
+            hasValidRules = true;
+        }
+    });
+    
+    if (!hasValidRules) {
+        preview.textContent = 'No rules defined';
+        return;
+    }
+    
+    // Test rules against column data
+    const matchingCounts = {};
+    let totalCells = 0;
+    
+    gridInstance.forEachNode((node) => {
+        if (node.data && node.data[contextMenuColumn] !== undefined) {
+            totalCells++;
+            const value = node.data[contextMenuColumn];
+            
+            Object.entries(rules).forEach(([className, expr]) => {
+                try {
+                    const fn = Function('params', 'value', `return ${expr}`);
+                    const matches = fn({ value, data: node.data }, value);
+                    if (matches) {
+                        matchingCounts[className] = (matchingCounts[className] || 0) + 1;
+                    }
+                } catch (e) {
+                    // Invalid expression
+                }
+            });
+        }
+    });
+    
+    // Display counts
+    if (Object.keys(matchingCounts).length > 0) {
+        const lines = Object.entries(matchingCounts).map(([className, count]) => 
+            `${className}: ${count} / ${totalCells} cells`
+        );
+        preview.innerHTML = lines.join('<br>');
+    } else {
+        preview.textContent = 'No cells match any rules';
+    }
+}
+
+function saveColumnRules() {
+    if (!contextMenuColumn || !gridInstance) {
+        closeColumnRulesEditor();
+        return;
+    }
+
+    // Collect all rules from the editor
+    const ruleItems = document.querySelectorAll('#rules-list .rule-item');
+    const rules = {};
+    
+    ruleItems.forEach(item => {
+        const classSelect = item.querySelector('select');
+        const customInput = item.querySelector('input[placeholder="custom-class-name"]');
+        const exprInput = item.querySelector('input[placeholder*="value"]');
+        
+        let className = '';
+        if (classSelect.value === '__custom__') {
+            className = customInput.value;
+        } else {
+            className = classSelect.value;
+        }
+        
+        if (className && exprInput.value) {
+            rules[className] = exprInput.value;
+        }
+    });
+    
+    // Update the column definition
+    const colDef = gridOptions.columnDefs?.find(c => c.field === contextMenuColumn);
+    if (colDef) {
+        if (Object.keys(rules).length > 0) {
+            // Store original string expressions for serialization
+            colDef._cellClassRulesStrings = rules;
+            // Convert string expressions to functions for AG Grid
+            colDef.cellClassRules = buildCellClassRules(rules);
+        } else {
+            delete colDef.cellClassRules;
+            delete colDef._cellClassRulesStrings;
+        }
+        
+        // Update the grid with new column definitions (more efficient than recreating)
+        gridInstance.setGridOption('columnDefs', gridOptions.columnDefs);
+        
+        // Force refresh cells to apply new class rules
+        gridInstance.refreshCells({ force: true });
+        
+        console.log('Saved column rules for', contextMenuColumn, ':', rules);
+    }
+    
+    closeColumnRulesEditor();
 }
 
 function filterColumnList(searchText) {
@@ -1612,6 +2041,9 @@ function setupLocalDocument() {
 
     sampleData = createSampleData();
     createDefaultPlot(sampleData);
+    
+    // Apply default user options in standalone mode
+    applyUserOptions(DEFAULT_GRID_USER_OPTIONS);
     createGrid(sampleData);
     
     // Initialize regex mode toggle state (sets whole word disabled state)
@@ -1693,9 +2125,34 @@ if (gridContextMenu) {
     if (gridContainer) {
         gridContainer.addEventListener('contextmenu', function (e) {
             e.preventDefault();
-            showContextMenu(e.clientX, e.clientY);
+            
+            // Try to detect if a column header was clicked
+            let columnId = null;
+            let target = e.target;
+            
+            // Walk up the DOM tree to find the header cell
+            while (target && target !== gridContainer) {
+                if (target.classList && target.classList.contains('ag-header-cell')) {
+                    columnId = target.getAttribute('col-id');
+                    break;
+                }
+                target = target.parentElement;
+            }
+            
+            showContextMenu(e.clientX, e.clientY, columnId);
         });
     }
+}
+
+// Handle modal close on outside click
+const rulesEditorModal = document.getElementById('rules-editor-modal');
+if (rulesEditorModal) {
+    rulesEditorModal.addEventListener('click', function (e) {
+        // Close if clicking on the overlay (not the modal content)
+        if (e.target === rulesEditorModal) {
+            closeColumnRulesEditor();
+        }
+    });
 }
 
 window.addEventListener('message', event => {

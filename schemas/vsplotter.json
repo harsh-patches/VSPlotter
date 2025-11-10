@@ -432,7 +432,7 @@
         },
         "styles": {
           "type": "object",
-          "description": "Custom CSS styles for cell classes",
+          "description": "Custom CSS styles for cell classes. Default styles include semantic names (cell-pass, cell-fail, cell-warning, cell-error, cell-info, cell-ok, cell-special) and color-based names (cell-green, cell-red, cell-blue, cell-yellow, cell-orange, cell-purple, cell-pink, cell-cyan, cell-gray, and light variants).",
           "patternProperties": {
             "^.*$": {
               "type": "object",
@@ -441,7 +441,21 @@
                 "type": "string"
               }
             }
-          }
+          },
+          "examples": [
+            {
+              "cell-pass": { "backgroundColor": "green", "fontWeight": "bold", "color": "white" },
+              "cell-fail": { "backgroundColor": "darkred", "color": "white" }
+            },
+            {
+              "cell-green": { "backgroundColor": "#0e7d20", "color": "white", "fontWeight": "bold" },
+              "cell-red": { "backgroundColor": "#f14c4c", "color": "white" },
+              "cell-blue": { "backgroundColor": "#0e639c", "color": "white" }
+            },
+            {
+              "my-custom-class": { "backgroundColor": "#ff00ff", "color": "yellow", "fontStyle": "italic" }
+            }
+          ]
         }
       },
       "additionalProperties": false
