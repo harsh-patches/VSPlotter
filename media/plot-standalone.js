@@ -10,6 +10,13 @@ let gridData = null;
 let selectedColumns = new Set();
 let enableColumnQuickFilter = false;
 let enableAutofitOnLoad = true;
+let rowFilterText = '';
+let columnFilterText = '';
+let visibleColumns = null;
+let includeHiddenColumns = false;
+let columnFilters = null;
+let contextMenuColumn = null; // Track which column was right-clicked
+let availableCellClasses = {}; // Cache of available cell classes with their styles
 
 // =========================================
 // Constants
@@ -39,6 +46,49 @@ const DEFAULT_COLORS = [
     ['Violet', 'rgba(238, 130, 238, 0.2)']
 ];
 
+// Default styles for AG Grid cell classes
+const DEFAULT_GRID_STYLES = {
+    // Semantic class names
+    'cell-pass': { 'backgroundColor': 'green', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-fail': { 'backgroundColor': 'darkred', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-ok': { 'backgroundColor': 'lightgreen', 'fontWeight': 'bold', 'color': 'black' },
+    'cell-warning': { 'backgroundColor': 'yellow', 'fontWeight': 'bold', 'color': 'black', 'fontStyle': 'italic' },
+    'cell-error': { 'backgroundColor': 'coral', 'fontWeight': 'bold', 'color': 'black' },
+    'cell-info': { 'backgroundColor': 'blue', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-special': { 'backgroundColor': 'purple', 'fontWeight': 'bold', 'color': 'white' },
+    
+    // Color-based aliases and additional colors
+    'cell-green': { 'backgroundColor': '#0e7d20', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-lightgreen': { 'backgroundColor': '#4ec9b0', 'color': '#1e1e1e', 'fontWeight': 'bold' },
+    'cell-red': { 'backgroundColor': '#f14c4c', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-darkred': { 'backgroundColor': '#8B0000', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-blue': { 'backgroundColor': '#0e639c', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-lightblue': { 'backgroundColor': '#4FC1FF', 'color': '#1e1e1e', 'fontWeight': 'bold' },
+    'cell-yellow': { 'backgroundColor': '#dcdcaa', 'fontWeight': 'bold', 'color': '#1e1e1e' },
+    'cell-orange': { 'backgroundColor': '#ce9178', 'fontWeight': 'bold', 'color': '#1e1e1e' },
+    'cell-purple': { 'backgroundColor': '#c586c0', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-pink': { 'backgroundColor': '#d16d9e', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-cyan': { 'backgroundColor': '#11a8cd', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-gray': { 'backgroundColor': '#6e6e6e', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-lightgray': { 'backgroundColor': '#9d9d9d', 'color': '#1e1e1e', 'fontWeight': 'bold' }
+};
+
+/**
+ * Default AG Grid options.
+ * 
+ * Column types are automatically inferred from the first data row.
+ * By default, numeric columns are converted to numbers during parsing for grids.
+ * 
+ * To override column types, use columnDefs in your settings:
+ * 
+ * Example:
+ * {
+ *   columnDefs: [
+ *     { field: 'id', cellDataType: 'number' },      // Force numeric
+ *     { field: 'code', cellDataType: 'text' }       // Force text
+ *   ]
+ * }
+ */
 const DEFAULT_USER_GRID_OPTIONS = {
     defaultColDef: {
         width: 125,
@@ -60,6 +110,23 @@ const DEFAULT_USER_GRID_OPTIONS = {
     suppressRowVirtualisation: false
 };
 
+/**
+ * Default Grid User Options (matches VS Code extension defaults)
+ */
+const DEFAULT_GRID_USER_OPTIONS = {
+    enableColumnQuickFilter: false,
+    enableAutofitOnLoad: false,
+    rowFilterText: '',
+    columnFilterText: '',
+    columnFilterRegex: true,
+    columnFilterCaseSensitive: false,
+    columnFilterWholeWord: false,
+    visibleColumns: undefined,
+    includeHiddenColumns: false,
+    columnFilters: undefined,
+    styles: DEFAULT_GRID_STYLES
+};
+
 const ROW_NUM_NAME = '<Row>';
 
 // =========================================
@@ -68,6 +135,24 @@ const ROW_NUM_NAME = '<Row>';
 
 function isVsCodeEnvironment() {
     return typeof acquireVsCodeApi === 'function';
+}
+
+// Helper to get value from a column (handles both data and computed columns)
+function getColumnValue(columnId, node) {
+    const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === columnId);
+    if (colDef && colDef.valueGetter) {
+        // Call valueGetter for computed columns
+        return colDef.valueGetter({ 
+            data: node.data, 
+            node: node, 
+            colDef: colDef, 
+            api: gridInstance, 
+            columnApi: gridInstance 
+        });
+    }
+    // For regular data columns, use the field name
+    const field = colDef ? colDef.field : columnId;
+    return node.data[field];
 }
 
 function showElement(elementId) {
@@ -88,7 +173,7 @@ function hideElement(elementId) {
 
 // Toggle Column Visibility
 function toggleColumnVisibility(event) {
-    const column = event.target.dataset.column;
+    const columnId = event.target.dataset.column;
     const isVisible = event.target.checked;
 
     if (!gridInstance) {
@@ -96,10 +181,13 @@ function toggleColumnVisibility(event) {
         return;
     }
 
-    const columnStates = gridInstance.getColumnDefs().map(col => ({
-        ...col,
-        hide: (col.headerName === column) ? !isVisible : col.hide
-    }));
+    const columnStates = gridInstance.getColumnDefs().map(col => {
+        const colIdentifier = col.colId || col.field;
+        return {
+            ...col,
+            hide: (colIdentifier === columnId) ? !isVisible : col.hide
+        };
+    });
 
     gridInstance.applyColumnState({ state: columnStates, applyOrder: false });
 }
@@ -119,18 +207,32 @@ function createSidebarControls(columnDefs) {
     masterCheckbox.checked = true;
     masterCheckbox.onchange = (event) => {
         const allChecked = event.target.checked;
-        document.querySelectorAll("#column-controls input[type='checkbox']").forEach(cb => {
-            if (cb !== masterCheckbox) {
-                cb.checked = allChecked;
+        const visibleColumns = [];
+        
+        // Only toggle checkboxes for visible (not filtered) columns
+        document.querySelectorAll("#column-controls .column-toggle").forEach(div => {
+            if (div !== masterDiv && div.style.display !== "none") {
+                const cb = div.querySelector("input[type='checkbox']");
+                if (cb) {
+                    cb.checked = allChecked;
+                    visibleColumns.push(cb.dataset.column);
+                }
             }
         });
         
-        // Apply new column visibility state
+        // Apply new column visibility state only to visible columns
         if (gridInstance) {
-            const columnStates = gridInstance.getColumnDefs().map(col => ({
-                ...col,
-                hide: !allChecked
-            }));
+            const columnStates = gridInstance.getColumnDefs().map(col => {
+                // Only update hide state for columns that are currently visible in the filter
+                if (visibleColumns.includes(col.field)) {
+                    return {
+                        ...col,
+                        hide: !allChecked
+                    };
+                }
+                // Keep existing hide state for filtered columns
+                return col;
+            });
             gridInstance.applyColumnState({ state: columnStates, applyOrder: false });
         }
 
@@ -155,19 +257,29 @@ function createSidebarControls(columnDefs) {
     columnDefs.forEach(col => {
         const div = document.createElement("div");
         div.className = "column-toggle";
-        div.dataset.column = col.field;
+        // Use colId if present, otherwise use field
+        const colIdentifier = col.colId || col.field;
+        div.dataset.column = colIdentifier;
 
         const checkbox = document.createElement("input");
         checkbox.type = "checkbox";
-        checkbox.checked = true;
-        checkbox.dataset.column = col.field;
+        checkbox.id = `col-${colIdentifier}`;
+        // Check if visibleColumns is set; if so, use it to determine checkbox state
+        if (visibleColumns !== null && Array.isArray(visibleColumns)) {
+            checkbox.checked = visibleColumns.includes(colIdentifier);
+        } else {
+            checkbox.checked = true;
+        }
+        checkbox.dataset.column = colIdentifier;
         checkbox.onchange = toggleColumnVisibility;
 
         const label = document.createElement("label");
-        label.textContent = col.field;
+        label.classList.add("column-label");
+        // Use headerName if defined, otherwise fall back to field name
+        label.textContent = col.headerName || col.field;
         label.onclick = () => {
             // Toggle column selection
-            toggleColumnSelection(col.field);
+            toggleColumnSelection(colIdentifier);
         };
 
         div.appendChild(checkbox);
@@ -182,7 +294,8 @@ function createSidebarControls(columnDefs) {
     columnDefs.forEach(col => {
         const option = document.createElement("option");
         option.value = col.field;
-        option.textContent = col.field;
+        // Use headerName if defined, otherwise fall back to field name
+        option.textContent = col.headerName || col.field;
         xAxisSelect.appendChild(option);
     });
 
@@ -200,13 +313,90 @@ function applyUserOptions(userOptions) {
         return;
     }
 
-    if (userOptions.enableAutofitOnLoad) {
+    if (userOptions.enableAutofitOnLoad !== undefined) {
         enableAutofitOnLoad = userOptions.enableAutofitOnLoad;
+        // Update button state
+        const autofitToggle = document.getElementById('autofit-onload-toggle');
+        if (autofitToggle) {
+            if (enableAutofitOnLoad) {
+                autofitToggle.classList.add('active');
+            } else {
+                autofitToggle.classList.remove('active');
+            }
+        }
     }
-    if (userOptions.enableColumnQuickFilter) {
+    if (userOptions.enableColumnQuickFilter !== undefined) {
         enableColumnQuickFilter = userOptions.enableColumnQuickFilter;
+        // Update button state
+        const quickFilterToggle = document.getElementById('quick-filter-toggle');
+        if (quickFilterToggle) {
+            if (enableColumnQuickFilter) {
+                quickFilterToggle.classList.add('active');
+            } else {
+                quickFilterToggle.classList.remove('active');
+            }
+        }
+    }
+    if (userOptions.rowFilterText !== undefined) {
+        rowFilterText = userOptions.rowFilterText;
+    }
+    if (userOptions.columnFilterText !== undefined) {
+        columnFilterText = userOptions.columnFilterText;
+    }
+    if (userOptions.columnFilterRegex !== undefined) {
+        const regexToggle = document.getElementById('column-regex-toggle');
+        if (regexToggle) {
+            if (userOptions.columnFilterRegex) {
+                regexToggle.classList.add('active');
+            } else {
+                regexToggle.classList.remove('active');
+            }
+        }
+    }
+    if (userOptions.columnFilterCaseSensitive !== undefined) {
+        const caseToggle = document.getElementById('column-case-toggle');
+        if (caseToggle) {
+            if (userOptions.columnFilterCaseSensitive) {
+                caseToggle.classList.add('active');
+            } else {
+                caseToggle.classList.remove('active');
+            }
+        }
+    }
+    if (userOptions.columnFilterWholeWord !== undefined) {
+        const wholeWordToggle = document.getElementById('column-wholeword-toggle');
+        if (wholeWordToggle) {
+            if (userOptions.columnFilterWholeWord) {
+                wholeWordToggle.classList.add('active');
+            } else {
+                wholeWordToggle.classList.remove('active');
+            }
+        }
+    }
+    if (userOptions.visibleColumns !== undefined) {
+        visibleColumns = userOptions.visibleColumns;
+    }
+    if (userOptions.includeHiddenColumns !== undefined) {
+        includeHiddenColumns = userOptions.includeHiddenColumns;
+    }
+    if (userOptions.columnFilters !== undefined) {
+        columnFilters = userOptions.columnFilters;
     }
     if (userOptions.styles) {
+        // Cache available cell classes with their styles
+        availableCellClasses = {};
+        Object.entries(userOptions.styles).forEach(([className, styleObj]) => {
+            const styleKey = JSON.stringify(styleObj);
+            if (!availableCellClasses[styleKey]) {
+                availableCellClasses[styleKey] = {
+                    names: [className],
+                    style: styleObj
+                };
+            } else {
+                availableCellClasses[styleKey].names.push(className);
+            }
+        });
+        
         // Inject styles provided by user into CSS
         const cssText = Object.entries(userOptions.styles)
         .map(([className, styleObj]) => {
@@ -266,13 +456,37 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
     gridData = parsedData;
 
     // Define column definitions based on headers
-    const columnDefs = parsedData.headers.map(header => ({
-        headerName: header,
-        field: header
-    }));
-
-    // Create sidebar based on default column definitions
-    createSidebarControls(columnDefs);
+    const columnDefs = parsedData.headers.map(header => {
+        const colDef = {
+            headerName: header,
+            field: header
+        };
+        
+        // If the header contains a dot, add a custom valueGetter
+        // to ensure AG Grid uses bracket notation instead of treating it as a nested path
+        if (header.includes('.')) {
+            colDef.valueGetter = (params) => {
+                return params.data ? params.data[header] : undefined;
+            };
+        }
+        
+        // Set cellDataType based on inferred type for efficient rendering
+        if (parsedData.columnTypes && parsedData.columnTypes[header]) {
+            const inferredType = parsedData.columnTypes[header];
+            if (inferredType === 'number') {
+                colDef.cellDataType = 'number';
+                // Auto-convert string values to numbers
+                colDef.valueParser = (params) => {
+                    const value = params.newValue;
+                    return value === '' || value === null ? null : Number(value);
+                };
+            } else {
+                colDef.cellDataType = 'text';
+            }
+        }
+        
+        return colDef;
+    });
 
     // Override default column definitions with user input
     if (!userOptions.columnDefs) {
@@ -281,13 +495,44 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
         // Merge existing columns with defaults, field by field
         const mergedColumns = columnDefs.map(defaultCol => {
             const userCol = userOptions.columnDefs.find(c => c.field === defaultCol.field);
-            return userCol ? deepMerge({ ...defaultCol }, userCol) : defaultCol;
+            if (userCol) {
+                const merged = deepMerge({ ...defaultCol }, userCol);
+                // Preserve string versions of cellClassRules for serialization
+                if (userCol.cellClassRules && typeof Object.values(userCol.cellClassRules)[0] === 'string') {
+                    merged._cellClassRulesStrings = userCol.cellClassRules;
+                }
+                // Preserve valueGetter string and convert to function
+                if (userCol.valueGetter && typeof userCol.valueGetter === 'string') {
+                    merged._valueGetterString = userCol.valueGetter;
+                    try {
+                        merged.valueGetter = new Function('params', `return ${userCol.valueGetter}`);
+                    } catch (e) {
+                        console.error('Invalid valueGetter for', userCol.field, ':', e);
+                    }
+                }
+                return merged;
+            }
+            return defaultCol;
         });
 
         // Add any new columns from user settings not in defaults
         for (const userCol of userOptions.columnDefs) {
             if (!mergedColumns.some(c => c.field === userCol.field)) {
-                mergedColumns.push(userCol);
+                const newCol = { ...userCol };
+                // Preserve string versions
+                if (userCol.cellClassRules && typeof Object.values(userCol.cellClassRules)[0] === 'string') {
+                    newCol._cellClassRulesStrings = userCol.cellClassRules;
+                }
+                // Preserve valueGetter string and convert to function
+                if (userCol.valueGetter && typeof userCol.valueGetter === 'string') {
+                    newCol._valueGetterString = userCol.valueGetter;
+                    try {
+                        newCol.valueGetter = new Function('params', `return ${userCol.valueGetter}`);
+                    } catch (e) {
+                        console.error('Invalid valueGetter for', userCol.field, ':', e);
+                    }
+                }
+                mergedColumns.push(newCol);
             }
         }
 
@@ -302,13 +547,52 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
         }));
     }
 
+    // Create sidebar based on final merged column definitions
+    createSidebarControls(userOptions.columnDefs);
+
     // Grid options
     gridOptions = {
         rowData: parsedData.rowData,
         ...userOptions,
         onGridReady: (params) => {
+            // Apply visible columns setting if specified
+            if (visibleColumns !== null && Array.isArray(visibleColumns) && visibleColumns.length > 0) {
+                const columnStates = userOptions.columnDefs.map(col => ({
+                    colId: col.field,
+                    hide: !visibleColumns.includes(col.field)
+                }));
+                params.api.applyColumnState({ state: columnStates, applyOrder: false });
+            }
+            
+            // Apply AG Grid column filters if specified
+            if (columnFilters && typeof columnFilters === 'object' && Object.keys(columnFilters).length > 0) {
+                try {
+                    params.api.setFilterModel(columnFilters);
+                    console.log('Applied column filters:', columnFilters);
+                } catch (error) {
+                    console.error('Failed to apply column filters:', error);
+                }
+            }
+            
             if (enableAutofitOnLoad) {
                 autofitVisibleColumns(params.api);
+            }
+            
+            // Apply filter text settings if specified
+            if (rowFilterText && rowFilterText.length > 0) {
+                const rowSearchInput = document.getElementById('row-search');
+                if (rowSearchInput) {
+                    rowSearchInput.value = rowFilterText;
+                    filterGridRows(rowFilterText);
+                }
+            }
+            
+            if (columnFilterText && columnFilterText.length > 0) {
+                const columnSearchInput = document.getElementById('column-search');
+                if (columnSearchInput) {
+                    columnSearchInput.value = columnFilterText;
+                    filterColumnList(columnFilterText);
+                }
             }
         },
         onColumnHeaderClicked: toggleColumnSelection
@@ -343,24 +627,1269 @@ function filterGridColumns(filterText) {
         columnChecked[checkbox.dataset.column] = checkbox.checked;
     });
 
-    const columnStates = gridInstance.getColumnDefs().map(col => ({
-        ...col,
-        hide: !columnChecked[col.headerName] || 
-                !col.headerName.toLowerCase().includes(filterText.toLowerCase())
-    }));
+    // Check if regex is enabled
+    const regexToggle = document.getElementById('column-regex-toggle');
+    const caseToggle = document.getElementById('column-case-toggle');
+    const wholeWordToggle = document.getElementById('column-wholeword-toggle');
+    const useRegexMode = regexToggle ? regexToggle.classList.contains('active') : true;
+    const caseSensitive = caseToggle ? caseToggle.classList.contains('active') : false;
+    const matchWholeWord = wholeWordToggle ? wholeWordToggle.classList.contains('active') : false;
+
+    // Try to use filterText as regex if enabled, fall back to string contains if invalid
+    let useRegex = false;
+    let regex = null;
+    
+    if (filterText && matchWholeWord) {
+        // Whole word matching always uses regex
+        try {
+            const flags = caseSensitive ? '' : 'i';
+            let pattern = filterText;
+            
+            // If not in regex mode, escape special characters
+            if (!useRegexMode) {
+                pattern = filterText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            }
+            
+            // Add word boundaries
+            pattern = `\\b${pattern}\\b`;
+            regex = new RegExp(pattern, flags);
+            useRegex = true;
+        } catch (e) {
+            // Invalid regex, will use string contains instead
+            useRegex = false;
+        }
+    } else if (filterText && useRegexMode) {
+        try {
+            const flags = caseSensitive ? '' : 'i';
+            regex = new RegExp(filterText, flags);
+            useRegex = true;
+        } catch (e) {
+            // Invalid regex, will use string contains instead
+            useRegex = false;
+        }
+    }
+
+    const columnStates = gridInstance.getColumnDefs().map(col => {
+        const headerName = col.headerName || col.field;
+        
+        // Check if column matches filter by visible header name
+        let matchesFilter = true; // Default to true when filterText is empty
+        
+        if (filterText) {
+            if (matchWholeWord && !useRegexMode) {
+                // For non-regex whole word: exact match only
+                if (caseSensitive) {
+                    matchesFilter = headerName === filterText;
+                } else {
+                    matchesFilter = headerName.toLowerCase() === filterText.toLowerCase();
+                }
+            } else if (useRegex && regex) {
+                matchesFilter = regex.test(headerName);
+            } else {
+                const searchText = caseSensitive ? filterText : filterText.toLowerCase();
+                const columnText = caseSensitive ? headerName : headerName.toLowerCase();
+                matchesFilter = columnText.includes(searchText);
+            }
+        }
+        
+        return {
+            ...col,
+            hide: !columnChecked[col.field] || !matchesFilter
+        };
+    });
 
     if (enableColumnQuickFilter) {
         gridInstance.applyColumnState({ state: columnStates, applyOrder: false });
     }
 }
 
+function toggleAutofitOnLoad() {
+    const toggle = document.getElementById('autofit-onload-toggle');
+    if (toggle) {
+        toggle.classList.toggle('active');
+        enableAutofitOnLoad = toggle.classList.contains('active');
+        console.log('Autofit on load:', enableAutofitOnLoad);
+    }
+}
+
+function toggleQuickFilter() {
+    const toggle = document.getElementById('quick-filter-toggle');
+    if (toggle) {
+        toggle.classList.toggle('active');
+        enableColumnQuickFilter = toggle.classList.contains('active');
+        console.log('Column quick filter:', enableColumnQuickFilter);
+        
+        // Reapply column filter to show/hide columns based on new setting
+        const columnSearch = document.getElementById('column-search');
+        if (columnSearch) {
+            filterColumnList(columnSearch.value);
+        }
+    }
+}
+
+function toggleRegexMode() {
+    const regexToggle = document.getElementById('column-regex-toggle');
+    const wholeWordToggle = document.getElementById('column-wholeword-toggle');
+    
+    if (regexToggle) {
+        regexToggle.classList.toggle('active');
+        const regexEnabled = regexToggle.classList.contains('active');
+        
+        // Disable whole word toggle when regex is enabled
+        if (wholeWordToggle) {
+            if (regexEnabled) {
+                wholeWordToggle.classList.add('disabled');
+                wholeWordToggle.classList.remove('active');
+            } else {
+                wholeWordToggle.classList.remove('disabled');
+            }
+        }
+    }
+    
+    // Reapply filter
+    const columnSearch = document.getElementById('column-search');
+    if (columnSearch) {
+        filterColumnList(columnSearch.value);
+    }
+}
+
+function toggleCaseSensitive() {
+    const toggle = document.getElementById('column-case-toggle');
+    if (toggle) {
+        toggle.classList.toggle('active');
+        
+        // Reapply filter
+        const columnSearch = document.getElementById('column-search');
+        if (columnSearch) {
+            filterColumnList(columnSearch.value);
+        }
+    }
+}
+
+function toggleWholeWord() {
+    const toggle = document.getElementById('column-wholeword-toggle');
+    const regexToggle = document.getElementById('column-regex-toggle');
+    
+    // Don't toggle if disabled (when regex is on)
+    if (toggle && !toggle.classList.contains('disabled')) {
+        toggle.classList.toggle('active');
+        
+        // Reapply filter
+        const columnSearch = document.getElementById('column-search');
+        if (columnSearch) {
+            filterColumnList(columnSearch.value);
+        }
+    }
+}
+
+function getCurrentGridSettings() {
+    if (!gridInstance) {
+        console.error("Grid is not initialized yet.");
+        return null;
+    }
+
+    // Collect current state
+    const settings = {
+        title: "Grid Settings",
+        userOptions: {
+            enableColumnQuickFilter: enableColumnQuickFilter,
+            enableAutofitOnLoad: enableAutofitOnLoad,
+            rowFilterText: document.getElementById('row-search')?.value || '',
+            columnFilterText: document.getElementById('column-search')?.value || '',
+            columnFilterRegex: document.getElementById('column-regex-toggle')?.classList.contains('active') || false,
+            columnFilterCaseSensitive: document.getElementById('column-case-toggle')?.classList.contains('active') || false,
+            columnFilterWholeWord: document.getElementById('column-wholeword-toggle')?.classList.contains('active') || false,
+            visibleColumns: undefined,
+            columnFilters: undefined
+        }
+    };
+
+    // Add visible columns
+    const visibleCols = [];
+    const checkboxes = document.querySelectorAll("#column-controls input[type='checkbox']");
+    checkboxes.forEach(checkbox => {
+        if (checkbox.checked && checkbox.dataset.column) {
+            visibleCols.push(checkbox.dataset.column);
+        }
+    });
+    if (visibleCols.length > 0 && visibleCols.length < gridData.headers.length) {
+        settings.userOptions.visibleColumns = visibleCols;
+        // Save includeHiddenColumns setting (preserves user's preference)
+        settings.userOptions.includeHiddenColumns = includeHiddenColumns;
+    }
+
+    // Add AG Grid column filters if any exist
+    const filterModel = gridInstance.getFilterModel();
+    if (filterModel && Object.keys(filterModel).length > 0) {
+        settings.userOptions.columnFilters = filterModel;
+    }
+
+    // Add gridOptions if there are custom columnDefs
+    if (gridOptions && gridOptions.columnDefs) {
+        const hasCustomDefs = gridOptions.columnDefs.some(col => 
+            !col.colId && (col.headerName !== col.field || col.sortable !== undefined || col.cellClassRules || 
+            col.width || col.editable !== undefined || col.resizable !== undefined || col.cellDataType || col._valueGetterString)
+        );
+        if (hasCustomDefs) {
+            settings.gridOptions = {
+                columnDefs: gridOptions.columnDefs
+                    .filter(col => !col.colId)  // Skip transient copied columns (they have colId)
+                    .map(col => {
+                        const def = { field: col.field };
+                        if (col.headerName !== col.field) {
+                            def.headerName = col.headerName;
+                        }
+                        if (col.width) {
+                            def.width = col.width;
+                        }
+                        if (col.sortable !== undefined) {
+                            def.sortable = col.sortable;
+                        }
+                        if (col.editable !== undefined) {
+                            def.editable = col.editable;
+                        }
+                        if (col.resizable !== undefined) {
+                            def.resizable = col.resizable;
+                        }
+                        if (col.cellDataType) {
+                            def.cellDataType = col.cellDataType;
+                        }
+                        // Export valueGetter formula
+                        if (col._valueGetterString) {
+                            def.valueGetter = col._valueGetterString;
+                        }
+                        // Use string version if available, otherwise try to serialize the function version
+                        if (col._cellClassRulesStrings) {
+                            def.cellClassRules = col._cellClassRulesStrings;
+                        } else if (col.cellClassRules && typeof col.cellClassRules === 'object') {
+                            // If we only have functions, we can't serialize them, so skip
+                            const firstValue = Object.values(col.cellClassRules)[0];
+                            if (typeof firstValue === 'string') {
+                                def.cellClassRules = col.cellClassRules;
+                            }
+                        }
+                        return def;
+                    })
+            };
+        }
+    }
+
+    return settings;
+}
+
+function loadSettingsFromFile() {
+    if (isVsCodeEnvironment()) {
+        // In VS Code, send message to extension to handle file picker
+        vscode.postMessage({ command: 'loadGridSettings' });
+    } else {
+        // In standalone mode, use file input
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = '.json';
+        input.onchange = (e) => {
+            const file = e.target.files[0];
+            if (file) {
+                readFileContent(file, content => {
+                    try {
+                        const settings = JSON.parse(content);
+                        
+                        // Apply user options
+                        if (settings.userOptions) {
+                            applyUserOptions(settings.userOptions);
+                        }
+                        
+                        // Merge grid options with defaults
+                        const mergedGridOptions = settings.gridOptions 
+                            ? deepMerge({ ...DEFAULT_USER_GRID_OPTIONS }, settings.gridOptions)
+                            : DEFAULT_USER_GRID_OPTIONS;
+                        
+                        createGrid(gridData, mergedGridOptions);
+                        
+                        // Initialize toggle states
+                        toggleRegexMode();
+                        
+                        console.log('Loaded settings from file:', settings);
+                    } catch (error) {
+                        console.error('Failed to parse settings file:', error);
+                        alert('Failed to parse settings file: ' + error.message);
+                    }
+                });
+            }
+        };
+        input.click();
+    }
+}
+
+function copySettingsToClipboard() {
+    const settings = getCurrentGridSettings();
+    if (!settings) {
+        return;
+    }
+
+    const json = JSON.stringify(settings, null, 2);
+
+    if (isVsCodeEnvironment()) {
+        // In VS Code, send message to extension to copy to clipboard
+        vscode.postMessage({ 
+            command: 'copyToClipboard', 
+            data: { text: json } 
+        });
+        console.log('Copied settings to clipboard');
+    } else {
+        // In standalone mode, use navigator.clipboard API
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(json).then(() => {
+                console.log('Copied settings to clipboard');
+                alert('Settings copied to clipboard!');
+            }).catch(err => {
+                console.error('Failed to copy to clipboard:', err);
+                alert('Failed to copy to clipboard: ' + err.message);
+            });
+        } else {
+            // Fallback for older browsers
+            const textarea = document.createElement('textarea');
+            textarea.value = json;
+            textarea.style.position = 'fixed';
+            textarea.style.opacity = '0';
+            document.body.appendChild(textarea);
+            textarea.select();
+            try {
+                document.execCommand('copy');
+                console.log('Copied settings to clipboard');
+                alert('Settings copied to clipboard!');
+            } catch (err) {
+                console.error('Failed to copy to clipboard:', err);
+                alert('Failed to copy to clipboard: ' + err.message);
+            }
+            document.body.removeChild(textarea);
+        }
+    }
+}
+
+function saveSettingsToFile() {
+    const settings = getCurrentGridSettings();
+    if (!settings) {
+        return;
+    }
+
+    const json = JSON.stringify(settings, null, 2);
+
+    if (isVsCodeEnvironment()) {
+        // In VS Code, send message to extension to handle save dialog
+        vscode.postMessage({ 
+            command: 'saveGridSettings', 
+            data: { settings: settings } 
+        });
+    } else {
+        // In standalone mode, trigger download
+        const blob = new Blob([json], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'grid-settings.json';
+        a.click();
+        URL.revokeObjectURL(url);
+        console.log('Saved settings to file');
+    }
+}
+
+function showContextMenu(x, y, columnId = null) {
+    const menu = document.getElementById('grid-context-menu');
+    if (!menu) {
+        return;
+    }
+
+    // Store which column was clicked
+    contextMenuColumn = columnId;
+
+    // Update "Plot Selected" menu item state
+    const plotMenuItem = document.getElementById('context-plot-selected');
+    if (plotMenuItem) {
+        if (selectedColumns.size === 0) {
+            plotMenuItem.classList.add('disabled');
+        } else {
+            plotMenuItem.classList.remove('disabled');
+        }
+    }
+
+    // Update "Edit Column Settings" menu item state
+    const editColumnItem = document.getElementById('context-edit-column');
+    if (editColumnItem) {
+        if (columnId) {
+            editColumnItem.classList.remove('disabled');
+        } else {
+            editColumnItem.classList.add('disabled');
+        }
+    }
+    
+    // Update "Delete Column" menu item state
+    const deleteColumnItem = document.getElementById('context-delete-column');
+    if (deleteColumnItem) {
+        if (columnId) {
+            // Check if it's a deletable column (has colId or valueGetter)
+            const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === columnId);
+            const isDeletable = colDef && (colDef.colId || colDef._valueGetterString);
+            
+            if (isDeletable) {
+                deleteColumnItem.classList.remove('disabled');
+            } else {
+                deleteColumnItem.classList.add('disabled');
+            }
+        } else {
+            deleteColumnItem.classList.add('disabled');
+        }
+    }
+
+    // Position and show menu
+    menu.style.left = `${x}px`;
+    menu.style.top = `${y}px`;
+    menu.style.display = 'block';
+}
+
+function hideContextMenu() {
+    const menu = document.getElementById('grid-context-menu');
+    if (menu) {
+        menu.style.display = 'none';
+    }
+}
+
+function selectAllVisibleColumns() {
+    if (!gridInstance) {
+        console.error("Grid is not initialized yet.");
+        return;
+    }
+
+    // Get all columns that are currently visible in the grid
+    const visibleColumns = gridInstance.getAllDisplayedColumns();
+    
+    // Get all column checkboxes that are visible in the sidebar (not filtered)
+    const visibleSidebarColumns = [];
+    document.querySelectorAll("#column-controls .column-toggle").forEach(div => {
+        if (div.style.display !== "none" && div.dataset.column) {
+            const checkbox = div.querySelector("input[type='checkbox']");
+            if (checkbox && checkbox.checked) {
+                visibleSidebarColumns.push(div.dataset.column);
+            }
+        }
+    });
+
+    // Select only columns that are both visible in grid AND sidebar
+    visibleColumns.forEach(col => {
+        const colId = col.getColId();
+        if (visibleSidebarColumns.includes(colId)) {
+            selectedColumns.add(colId);
+        }
+    });
+
+    // Update UI for all selected columns
+    updateColumnSelectionUI();
+    togglePlotButton();
+}
+
+function clearSelectedColumns() {
+    selectedColumns.clear();
+    
+    // Update UI to remove all highlights
+    updateColumnSelectionUI();
+    togglePlotButton();
+}
+
+function updateColumnSelectionUI() {
+    // Update header cells
+    const headerCells = document.querySelectorAll(".ag-header-cell");
+    headerCells.forEach(cell => {
+        const colId = cell.getAttribute("col-id");
+        const isSelected = selectedColumns.has(colId);
+        cell.classList.toggle("selected-header", isSelected);
+    });
+
+    // Update sidebar labels
+    document.querySelectorAll("#column-controls input[type='checkbox']").forEach(checkbox => {
+        const colId = checkbox.dataset.column;
+        const label = checkbox.nextElementSibling;
+        if (label && label.tagName === "LABEL") {
+            label.classList.toggle("selected-label", selectedColumns.has(colId));
+        }
+    });
+}
+
+function openColumnSettingsEditor() {
+    if (!contextMenuColumn) {
+        console.error("No column selected for editing");
+        return;
+    }
+
+    // Find the column definition (contextMenuColumn could be a field or colId)
+    const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === contextMenuColumn);
+    if (!colDef) {
+        console.error("Column definition not found:", contextMenuColumn);
+        return;
+    }
+
+    // Get column display name
+    const columnName = colDef.headerName || colDef.field;
+    
+    // Set modal title
+    document.getElementById('column-settings-title').textContent = `Edit Column: ${columnName}`;
+    
+    // Populate field dropdown with available data columns
+    const fieldSelect = document.getElementById('col-field');
+    fieldSelect.innerHTML = '';
+    
+    // Get all unique fields from the grid data
+    const dataColumns = new Set();
+    if (gridData && gridData.headers) {
+        gridData.headers.forEach(header => dataColumns.add(header));
+    } else if (gridData && gridData.data && gridData.data.length > 0) {
+        Object.keys(gridData.data[0]).forEach(key => dataColumns.add(key));
+    }
+    
+    // Add current field if it doesn't exist in data (computed column)
+    if (colDef.field && !dataColumns.has(colDef.field)) {
+        const option = document.createElement('option');
+        option.value = colDef.field;
+        option.textContent = `${colDef.field} (computed)`;
+        fieldSelect.appendChild(option);
+    }
+    
+    // Add all data columns (sorted alphabetically)
+    Array.from(dataColumns).sort().forEach(field => {
+        const option = document.createElement('option');
+        option.value = field;
+        option.textContent = field;
+        if (field === colDef.field) {
+            option.selected = true;
+        }
+        fieldSelect.appendChild(option);
+    });
+    
+    // Populate Properties tab
+    const headerNameInput = document.getElementById('col-header-name');
+    headerNameInput.value = colDef.headerName || colDef.field;
+    document.getElementById('col-width').value = colDef.width || '';
+    
+    // Get defaults from grid options
+    const defaults = gridOptions.defaultColDef || {};
+    const defaultSortable = defaults.sortable !== undefined ? defaults.sortable : false;
+    const defaultEditable = defaults.editable !== undefined ? defaults.editable : false;
+    const defaultResizable = defaults.resizable !== undefined ? defaults.resizable : true;
+    
+    // Use column-specific value if set, otherwise use grid default
+    document.getElementById('col-sortable').checked = colDef.sortable !== undefined ? colDef.sortable : defaultSortable;
+    document.getElementById('col-editable').checked = colDef.editable !== undefined ? colDef.editable : defaultEditable;
+    document.getElementById('col-resizable').checked = colDef.resizable !== undefined ? colDef.resizable : defaultResizable;
+    document.getElementById('col-data-type').value = colDef.cellDataType || '';
+    
+    // Track the current field value for auto-sync logic
+    let currentFieldValue = fieldSelect.value;
+    
+    // Update header name when field dropdown changes
+    fieldSelect.addEventListener('change', function() {
+        // Only auto-update if the header name still matches the current field (hasn't been manually customized)
+        if (headerNameInput.value === currentFieldValue) {
+            headerNameInput.value = this.value;
+        }
+        currentFieldValue = this.value;
+    });
+    
+    // Handle valueGetter (convert function back to string if needed)
+    const valueGetterTextarea = document.getElementById('col-value-getter');
+    if (colDef._valueGetterString) {
+        valueGetterTextarea.value = colDef._valueGetterString;
+    } else if (colDef.valueGetter && typeof colDef.valueGetter === 'string') {
+        valueGetterTextarea.value = colDef.valueGetter;
+    } else {
+        valueGetterTextarea.value = '';
+    }
+    
+    // Populate Class Rules tab
+    const rulesList = document.getElementById('rules-list');
+    rulesList.innerHTML = '';
+    
+    // Use string version if available, otherwise try to use the rules directly
+    const currentRules = colDef._cellClassRulesStrings || colDef.cellClassRules || {};
+    const rulesEntries = Object.entries(currentRules);
+    
+    // Only add existing rules (no default rules)
+    rulesEntries.forEach(([className, expression]) => {
+        // Only add if expression is a string (skip functions)
+        if (typeof expression === 'string') {
+            addRuleToEditor(className, expression);
+        }
+    });
+    
+    // Switch to properties tab by default
+    switchTab('properties');
+    
+    // Show modal
+    document.getElementById('column-settings-modal').style.display = 'flex';
+    
+    // Update preview
+    updateRulesPreview();
+}
+
+function closeColumnSettingsEditor() {
+    document.getElementById('column-settings-modal').style.display = 'none';
+    contextMenuColumn = null;
+}
+
+function switchTab(tabName) {
+    // Update tab buttons
+    document.querySelectorAll('.modal-tab').forEach(tab => {
+        if (tab.dataset.tab === tabName) {
+            tab.classList.add('active');
+        } else {
+            tab.classList.remove('active');
+        }
+    });
+    
+    // Update tab content
+    document.querySelectorAll('.tab-content').forEach(content => {
+        if (content.id === `tab-${tabName}`) {
+            content.classList.add('active');
+        } else {
+            content.classList.remove('active');
+        }
+    });
+}
+
+function addNewRule() {
+    addRuleToEditor('', '');
+    updateRulesPreview();
+}
+
+function addRuleToEditor(className, expression) {
+    const rulesList = document.getElementById('rules-list');
+    
+    const ruleItem = document.createElement('div');
+    ruleItem.className = 'rule-item';
+    
+    // Color preview
+    const colorPreview = document.createElement('div');
+    colorPreview.className = 'color-preview';
+    colorPreview.dataset.className = className;
+    updateColorPreview(colorPreview, className);
+    
+    // Class name dropdown
+    const classSelect = document.createElement('select');
+    classSelect.style.flex = '0 0 160px';
+    classSelect.style.background = 'var(--vscode-input-background, #3c3c3c)';
+    classSelect.style.color = 'var(--vscode-input-foreground, #cccccc)';
+    classSelect.style.border = '1px solid var(--vscode-input-border, #454545)';
+    classSelect.style.borderRadius = '3px';
+    classSelect.style.padding = '4px 8px';
+    classSelect.style.fontSize = '12px';
+    
+    // Group classes by unique styles and create options
+    const uniqueStyles = Object.values(availableCellClasses);
+    const sortedGroups = uniqueStyles.sort((a, b) => a.names[0].localeCompare(b.names[0]));
+    
+    sortedGroups.forEach(group => {
+        const primaryName = group.names[0];
+        const displayName = group.names.length > 1 
+            ? `${primaryName} (${group.names.slice(1).join(', ')})`
+            : primaryName;
+        
+        const option = document.createElement('option');
+        option.value = primaryName;
+        option.textContent = displayName;
+        option.dataset.allNames = JSON.stringify(group.names);
+        
+        // Add visual indicator using background color
+        const bgColor = group.style.backgroundColor || 'transparent';
+        option.style.background = bgColor;
+        option.style.color = group.style.color || '#cccccc';
+        option.style.fontWeight = group.style.fontWeight || 'normal';
+        
+        if (group.names.includes(className)) {
+            option.selected = true;
+        }
+        
+        classSelect.appendChild(option);
+    });
+    
+    // Add custom option
+    const customOption = document.createElement('option');
+    customOption.value = '__custom__';
+    customOption.textContent = '-- Custom Class --';
+    if (!className || !Object.values(availableCellClasses).some(g => g.names.includes(className))) {
+        customOption.selected = true;
+    }
+    classSelect.appendChild(customOption);
+    
+    // Custom class input (hidden by default)
+    const customInput = document.createElement('input');
+    customInput.type = 'text';
+    customInput.placeholder = 'custom-class-name';
+    customInput.value = className && classSelect.value === '__custom__' ? className : '';
+    customInput.style.flex = '0 0 140px';
+    customInput.style.display = classSelect.value === '__custom__' ? 'block' : 'none';
+    customInput.style.background = 'var(--vscode-input-background, #3c3c3c)';
+    customInput.style.color = 'var(--vscode-input-foreground, #cccccc)';
+    customInput.style.border = '1px solid var(--vscode-input-border, #454545)';
+    customInput.style.borderRadius = '3px';
+    customInput.style.padding = '4px 8px';
+    customInput.style.fontSize = '12px';
+    customInput.style.fontFamily = "'Consolas', 'Monaco', monospace";
+    
+    classSelect.onchange = () => {
+        if (classSelect.value === '__custom__') {
+            customInput.style.display = 'block';
+            classSelect.style.display = 'none';
+        } else {
+            customInput.style.display = 'none';
+            classSelect.style.display = 'block';
+        }
+        const selectedClass = classSelect.value === '__custom__' ? customInput.value : classSelect.value;
+        colorPreview.dataset.className = selectedClass;
+        updateColorPreview(colorPreview, selectedClass);
+        updateRulesPreview();
+    };
+    
+    customInput.oninput = () => {
+        colorPreview.dataset.className = customInput.value;
+        updateColorPreview(colorPreview, customInput.value);
+        updateRulesPreview();
+    };
+    
+    // Add "switch to custom" button next to dropdown
+    const switchBtn = document.createElement('span');
+    switchBtn.className = 'codicon codicon-edit';
+    switchBtn.title = 'Use custom class name';
+    switchBtn.style.cursor = 'pointer';
+    switchBtn.style.padding = '4px';
+    switchBtn.style.color = '#999';
+    switchBtn.style.display = classSelect.value === '__custom__' ? 'none' : 'inline-block';
+    switchBtn.onclick = () => {
+        classSelect.value = '__custom__';
+        classSelect.style.display = 'none';
+        customInput.style.display = 'block';
+        switchBtn.style.display = 'none';
+        customInput.focus();
+    };
+    
+    // Expression input
+    const exprInput = document.createElement('input');
+    exprInput.type = 'text';
+    exprInput.placeholder = 'value > 100 && value < 200';
+    exprInput.value = expression;
+    exprInput.style.background = 'var(--vscode-input-background, #3c3c3c)';
+    exprInput.style.color = 'var(--vscode-input-foreground, #cccccc)';
+    exprInput.style.border = '1px solid var(--vscode-input-border, #454545)';
+    exprInput.style.borderRadius = '3px';
+    exprInput.style.padding = '4px 8px';
+    exprInput.style.fontSize = '12px';
+    exprInput.style.fontFamily = "'Consolas', 'Monaco', monospace";
+    exprInput.oninput = () => updateRulesPreview();
+    
+    // Delete button
+    const deleteBtn = document.createElement('span');
+    deleteBtn.className = 'delete-btn codicon codicon-trash';
+    deleteBtn.title = 'Delete rule';
+    deleteBtn.onclick = () => {
+        ruleItem.remove();
+        updateRulesPreview();
+    };
+    
+    ruleItem.appendChild(colorPreview);
+    ruleItem.appendChild(classSelect);
+    ruleItem.appendChild(customInput);
+    ruleItem.appendChild(switchBtn);
+    ruleItem.appendChild(exprInput);
+    ruleItem.appendChild(deleteBtn);
+    rulesList.appendChild(ruleItem);
+}
+
+function updateColorPreview(previewElement, className) {
+    // Get computed style for this class
+    const testDiv = document.createElement('div');
+    testDiv.className = className;
+    testDiv.style.display = 'none';
+    document.body.appendChild(testDiv);
+    const style = window.getComputedStyle(testDiv);
+    previewElement.style.backgroundColor = style.backgroundColor || '#3c3c3c';
+    previewElement.style.color = style.color || '#cccccc';
+    document.body.removeChild(testDiv);
+}
+
+function updateRulesPreview() {
+    if (!contextMenuColumn || !gridInstance) {
+        return;
+    }
+
+    const preview = document.getElementById('rules-preview');
+    const ruleItems = document.querySelectorAll('#rules-list .rule-item');
+    
+    // Collect all rules
+    const rules = {};
+    let hasValidRules = false;
+    ruleItems.forEach(item => {
+        const classSelect = item.querySelector('select');
+        const customInput = item.querySelector('input[placeholder="custom-class-name"]');
+        const exprInput = item.querySelector('input[placeholder*="value"]');
+        
+        let className = '';
+        if (classSelect && classSelect.value === '__custom__') {
+            className = customInput.value;
+        } else if (classSelect) {
+            className = classSelect.value;
+        }
+        
+        if (className && exprInput.value) {
+            rules[className] = exprInput.value;
+            hasValidRules = true;
+        }
+    });
+    
+    if (!hasValidRules) {
+        preview.textContent = 'No rules defined';
+        return;
+    }
+    
+    // Test rules against column data
+    const matchingCounts = {};
+    let totalCells = 0;
+    
+    gridInstance.forEachNode((node) => {
+        if (node.data && node.data[contextMenuColumn] !== undefined) {
+            totalCells++;
+            const value = node.data[contextMenuColumn];
+            
+            Object.entries(rules).forEach(([className, expr]) => {
+                try {
+                    const fn = Function('params', 'value', `return ${expr}`);
+                    const matches = fn({ value, data: node.data }, value);
+                    if (matches) {
+                        matchingCounts[className] = (matchingCounts[className] || 0) + 1;
+                    }
+                } catch (e) {
+                    // Invalid expression
+                }
+            });
+        }
+    });
+    
+    // Display counts
+    if (Object.keys(matchingCounts).length > 0) {
+        const lines = Object.entries(matchingCounts).map(([className, count]) => 
+            `${className}: ${count} / ${totalCells} cells`
+        );
+        preview.innerHTML = lines.join('<br>');
+    } else {
+        preview.textContent = 'No cells match any rules';
+    }
+}
+
+function saveColumnSettings() {
+    if (!contextMenuColumn || !gridInstance) {
+        closeColumnSettingsEditor();
+        return;
+    }
+
+    // Find the column definition (contextMenuColumn could be a field or colId)
+    const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === contextMenuColumn);
+    if (!colDef) {
+        closeColumnSettingsEditor();
+        return;
+    }
+    
+    // Save properties from Properties tab
+    const newField = document.getElementById('col-field').value;
+    const headerName = document.getElementById('col-header-name').value.trim();
+    const width = document.getElementById('col-width').value.trim();
+    const valueGetterText = document.getElementById('col-value-getter').value.trim();
+    const sortable = document.getElementById('col-sortable').checked;
+    const editable = document.getElementById('col-editable').checked;
+    const resizable = document.getElementById('col-resizable').checked;
+    const dataType = document.getElementById('col-data-type').value;
+    
+    // Track if field changed for sidebar update later
+    const oldField = colDef.field;
+    const fieldChanged = newField && newField !== oldField;
+    
+    // Update field if changed
+    if (fieldChanged) {
+        // If changing field and no colId exists, set one to preserve identity
+        if (!colDef.colId) {
+            colDef.colId = contextMenuColumn;
+        }
+        colDef.field = newField;
+    }
+    
+    // Update header name
+    if (headerName && headerName !== colDef.field) {
+        colDef.headerName = headerName;
+    } else if (headerName === colDef.field) {
+        delete colDef.headerName;
+    }
+    
+    // Update width
+    if (width) {
+        colDef.width = parseInt(width, 10);
+    } else {
+        delete colDef.width;
+    }
+    
+    // Update valueGetter
+    if (valueGetterText) {
+        colDef._valueGetterString = valueGetterText;
+        // Create function from string
+        try {
+            colDef.valueGetter = new Function('params', `return ${valueGetterText}`);
+        } catch (e) {
+            console.error('Invalid valueGetter expression:', e);
+            alert('Invalid formula syntax. Please check your JavaScript expression.');
+            return;
+        }
+    } else {
+        delete colDef.valueGetter;
+        delete colDef._valueGetterString;
+    }
+    
+    // Get defaults from grid options
+    const defaults = gridOptions.defaultColDef || {};
+    const defaultSortable = defaults.sortable !== undefined ? defaults.sortable : false;
+    const defaultEditable = defaults.editable !== undefined ? defaults.editable : false;
+    const defaultResizable = defaults.resizable !== undefined ? defaults.resizable : true;
+    
+    // Update sortable - only set if different from default
+    if (sortable !== defaultSortable) {
+        colDef.sortable = sortable;
+    } else {
+        delete colDef.sortable;
+    }
+    
+    // Update editable - only set if different from default
+    if (editable !== defaultEditable) {
+        colDef.editable = editable;
+    } else {
+        delete colDef.editable;
+    }
+    
+    // Update resizable - only set if different from default
+    if (resizable !== defaultResizable) {
+        colDef.resizable = resizable;
+    } else {
+        delete colDef.resizable;
+    }
+    
+    // Update data type
+    if (dataType) {
+        colDef.cellDataType = dataType;
+    } else {
+        delete colDef.cellDataType;
+    }
+    
+    // Collect all rules from Class Rules tab
+    const ruleItems = document.querySelectorAll('#rules-list .rule-item');
+    const rules = {};
+    
+    ruleItems.forEach(item => {
+        const classSelect = item.querySelector('select');
+        const customInput = item.querySelector('input[placeholder="custom-class-name"]');
+        const exprInput = item.querySelector('input[placeholder*="value"]');
+        
+        let className = '';
+        if (classSelect.value === '__custom__') {
+            className = customInput.value;
+        } else {
+            className = classSelect.value;
+        }
+        
+        if (className && exprInput.value) {
+            rules[className] = exprInput.value;
+        }
+    });
+    
+    // Update cell class rules
+    if (Object.keys(rules).length > 0) {
+        // Store original string expressions for serialization
+        colDef._cellClassRulesStrings = rules;
+        // Convert string expressions to functions for AG Grid
+        colDef.cellClassRules = buildCellClassRules(rules);
+    } else {
+        delete colDef.cellClassRules;
+        delete colDef._cellClassRulesStrings;
+    }
+    
+    // Update the grid with new column definitions
+    gridInstance.setGridOption('columnDefs', gridOptions.columnDefs);
+    
+    // Force refresh to apply changes
+    gridInstance.refreshCells({ force: true });
+    
+    // If field was changed, recreate sidebar to reflect new structure
+    if (fieldChanged) {
+        // Update xAxisColumn if it was pointing to this column (could be via oldField or colId)
+        const colIdentifier = colDef.colId || oldField;
+        if (xAxisColumn === oldField || xAxisColumn === colIdentifier) {
+            xAxisColumn = newField;
+        }
+        createSidebarControls(gridOptions.columnDefs);
+        // Set the X-axis dropdown to the correct value after recreation
+        document.getElementById('x-axis-select').value = xAxisColumn;
+    } else {
+        // Update sidebar labels and X-axis dropdown if header name changed
+        const colIdentifier = colDef.colId || colDef.field;
+        const checkbox = document.getElementById(`col-${colIdentifier}`);
+        if (checkbox) {
+            const label = checkbox.nextElementSibling;
+            if (label) {
+                label.textContent = colDef.headerName || colDef.field;
+            }
+        }
+        
+        // Update X-axis dropdown option text
+        const xAxisSelect = document.getElementById('x-axis-select');
+        if (xAxisSelect) {
+            const option = Array.from(xAxisSelect.options).find(opt => opt.value === colDef.field);
+            if (option) {
+                option.textContent = colDef.headerName || colDef.field;
+            }
+        }
+    }
+    
+    console.log('Saved column settings for', contextMenuColumn, colDef);
+    closeColumnSettingsEditor();
+}
+
+function copyColumn() {
+    if (!contextMenuColumn || !gridInstance) {
+        return;
+    }
+    
+    // Find the column definition (contextMenuColumn could be a field or colId)
+    const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === contextMenuColumn);
+    if (!colDef) {
+        console.error("Column definition not found:", contextMenuColumn);
+        return;
+    }
+    
+    // Create a unique ID for the copy (used internally, but field stays same)
+    let copyNumber = 1;
+    let newId = `${contextMenuColumn}_view${copyNumber}`;
+    while (gridOptions.columnDefs?.some(c => (c.colId || c.field) === newId)) {
+        copyNumber++;
+        newId = `${contextMenuColumn}_view${copyNumber}`;
+    }
+    
+    // Create copy of column definition with same field (references same data)
+    const newColDef = {
+        colId: newId,  // Unique identifier for AG Grid
+        field: colDef.field,  // Same field = same data source
+        headerName: `${colDef.headerName || colDef.field} (Copy ${copyNumber})`,
+        width: colDef.width,
+        sortable: colDef.sortable,
+        editable: colDef.editable,
+        resizable: colDef.resizable,
+        cellDataType: colDef.cellDataType
+    };
+    
+    // Copy valueGetter if present
+    if (colDef._valueGetterString) {
+        newColDef._valueGetterString = colDef._valueGetterString;
+        newColDef.valueGetter = colDef.valueGetter;
+    }
+    
+    // Copy cell class rules if present
+    if (colDef._cellClassRulesStrings) {
+        newColDef._cellClassRulesStrings = { ...colDef._cellClassRulesStrings };
+        newColDef.cellClassRules = buildCellClassRules(newColDef._cellClassRulesStrings);
+    }
+    
+    // Insert after the original column
+    const originalIndex = gridOptions.columnDefs.findIndex(c => (c.colId || c.field) === contextMenuColumn);
+    gridOptions.columnDefs.splice(originalIndex + 1, 0, newColDef);
+    
+    // Update the grid
+    gridInstance.setGridOption('columnDefs', gridOptions.columnDefs);
+    
+    // Recreate sidebar to include new column
+    createSidebarControls(gridOptions.columnDefs);
+    
+    // Select the new column (use colId for identification)
+    selectedColumns.add(newId);
+    updateColumnSelectionUI();
+    
+    console.log('Copied column:', contextMenuColumn, '→', newId, '(field:', colDef.field, ')');
+}
+
+function insertCustomColumn() {
+    if (!gridInstance) {
+        return;
+    }
+    
+    // Find a unique field name
+    let columnNumber = 1;
+    let newField = 'CustomColumn';
+    while (gridOptions.columnDefs?.some(c => c.field === newField)) {
+        columnNumber++;
+        newField = `CustomColumn${columnNumber}`;
+    }
+    
+    // Get defaults from grid options
+    const defaults = gridOptions.defaultColDef || {};
+    const defaultSortable = defaults.sortable !== undefined ? defaults.sortable : false;
+    const defaultEditable = defaults.editable !== undefined ? defaults.editable : false;
+    const defaultResizable = defaults.resizable !== undefined ? defaults.resizable : true;
+    
+    // Create new custom column definition with grid defaults
+    const newColDef = {
+        field: newField,
+        headerName: newField,
+        sortable: defaultSortable,
+        editable: defaultEditable,
+        resizable: defaultResizable,
+        _valueGetterString: '0',  // Default formula
+        valueGetter: new Function('params', 'return 0')
+    };
+    
+    // Insert at the end or after context menu column
+    if (contextMenuColumn) {
+        const originalIndex = gridOptions.columnDefs.findIndex(c => (c.colId || c.field) === contextMenuColumn);
+        gridOptions.columnDefs.splice(originalIndex + 1, 0, newColDef);
+    } else {
+        gridOptions.columnDefs.push(newColDef);
+    }
+    
+    // Update the grid
+    gridInstance.setGridOption('columnDefs', gridOptions.columnDefs);
+    
+    // Recreate sidebar to include new column
+    createSidebarControls(gridOptions.columnDefs);
+    
+    // Select the new column
+    selectedColumns.add(newField);
+    updateColumnSelectionUI();
+    togglePlotButton();
+    
+    // Open settings editor for the new column
+    contextMenuColumn = newField;
+    openColumnSettingsEditor();
+    
+    console.log('Inserted custom column:', newField);
+}
+
+function deleteColumn() {
+    if (!contextMenuColumn || !gridInstance) {
+        return;
+    }
+    
+    // Find the column definition (contextMenuColumn could be a field or colId)
+    const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === contextMenuColumn);
+    if (!colDef) {
+        console.error("Column definition not found:", contextMenuColumn);
+        return;
+    }
+    
+    // Check if it's a data column (has no colId and no valueGetter)
+    if (!colDef.colId && !colDef._valueGetterString) {
+        alert('Cannot delete data columns. Only computed or copied columns can be deleted.');
+        return;
+    }
+    
+    const columnName = colDef.headerName || colDef.field;
+    if (!confirm(`Delete column "${columnName}"?`)) {
+        return;
+    }
+    
+    // Remove from column definitions
+    const colIndex = gridOptions.columnDefs.findIndex(c => (c.colId || c.field) === contextMenuColumn);
+    if (colIndex !== -1) {
+        gridOptions.columnDefs.splice(colIndex, 1);
+    }
+    
+    // Update the grid
+    gridInstance.setGridOption('columnDefs', gridOptions.columnDefs);
+    
+    // Remove from selected columns if selected
+    selectedColumns.delete(contextMenuColumn);
+    
+    // If this was the X-axis column, reset to first column
+    if (xAxisColumn === contextMenuColumn) {
+        if (gridOptions.columnDefs.length > 0) {
+            xAxisColumn = gridOptions.columnDefs[0].field;
+        }
+    }
+    
+    // Recreate sidebar to remove deleted column
+    createSidebarControls(gridOptions.columnDefs);
+    
+    // Update selection UI
+    updateColumnSelectionUI();
+    togglePlotButton();
+    
+    console.log('Deleted column:', contextMenuColumn);
+}
+
 function filterColumnList(searchText) {
+    // Check if regex is enabled
+    const regexToggle = document.getElementById('column-regex-toggle');
+    const caseToggle = document.getElementById('column-case-toggle');
+    const wholeWordToggle = document.getElementById('column-wholeword-toggle');
+    const useRegexMode = regexToggle ? regexToggle.classList.contains('active') : true;
+    const caseSensitive = caseToggle ? caseToggle.classList.contains('active') : false;
+    const matchWholeWord = wholeWordToggle ? wholeWordToggle.classList.contains('active') : false;
+
+    // Try to use searchText as regex if enabled, fall back to string contains if invalid
+    let useRegex = false;
+    let regex = null;
+    
+    if (searchText && matchWholeWord) {
+        // Whole word matching always uses regex
+        try {
+            const flags = caseSensitive ? '' : 'i';
+            let pattern = searchText;
+            
+            // If not in regex mode, escape special characters
+            if (!useRegexMode) {
+                pattern = searchText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            }
+            
+            // Add word boundaries
+            pattern = `\\b${pattern}\\b`;
+            regex = new RegExp(pattern, flags);
+            useRegex = true;
+        } catch (e) {
+            // Invalid regex, will use string contains instead
+            useRegex = false;
+        }
+    } else if (searchText && useRegexMode) {
+        try {
+            const flags = caseSensitive ? '' : 'i';
+            regex = new RegExp(searchText, flags);
+            useRegex = true;
+        } catch (e) {
+            // Invalid regex, will use string contains instead
+            useRegex = false;
+        }
+    }
+
     document.querySelectorAll(".column-toggle").forEach(div => {
         if (div.dataset.column) {
-            const columnName = div.dataset.column.toLowerCase();
-            if (columnName) {
-                div.style.display = columnName.includes(searchText.toLowerCase()) ? "flex" : "none";
+            const label = div.querySelector("label");
+            const columnLabel = label ? label.textContent : "";
+            
+            // Show if search matches the visible label text
+            let matches = true; // Default to true when searchText is empty
+            
+            if (searchText) {
+                if (matchWholeWord && !useRegexMode) {
+                    // For non-regex whole word: exact match only
+                    if (caseSensitive) {
+                        matches = columnLabel === searchText;
+                    } else {
+                        matches = columnLabel.toLowerCase() === searchText.toLowerCase();
+                    }
+                } else if (useRegex && regex) {
+                    matches = regex.test(columnLabel);
+                } else {
+                    const searchStr = caseSensitive ? searchText : searchText.toLowerCase();
+                    const columnStr = caseSensitive ? columnLabel : columnLabel.toLowerCase();
+                    matches = columnStr.includes(searchStr);
+                }
             }
+            div.style.display = matches ? "flex" : "none";
         }
     });
     filterGridColumns(searchText);
@@ -391,6 +1920,16 @@ function showCustomContextMenu(x, y) {
 function togglePlotButton() {
     const plotButton = document.getElementById("plot-button");
     plotButton.disabled = selectedColumns.size === 0;  // Enable button only when at least one column is selected
+    
+    // Also update context menu item state
+    const plotMenuItem = document.getElementById('context-plot-selected');
+    if (plotMenuItem) {
+        if (selectedColumns.size === 0) {
+            plotMenuItem.classList.add('disabled');
+        } else {
+            plotMenuItem.classList.remove('disabled');
+        }
+    }
 }
 
 // Function to handle X-Axis change
@@ -463,8 +2002,14 @@ function handleVSCodeMessage(message) {
                 if (message.data.rowCount !== undefined) {
                     document.getElementById('row-count-text').textContent = message.data.rowCount.toLocaleString();
                 }
+                if (message.data.userSettings) {
+                    message.data.gridOptions = deepMerge(message.data.userSettings.gridOptions, message.data.gridOptions);
+                    message.data.userOptions = deepMerge(message.data.userSettings.gridUserOptions, message.data.userOptions);
+                }
                 applyUserOptions(message.data.userOptions);
                 createGrid(message.data.data, message.data.gridOptions);
+                // Initialize regex mode toggle state (sets whole word disabled state)
+                toggleRegexMode();
                 break;
             case 'updateData':
                 document.getElementById('data').innerText = message.data;
@@ -480,17 +2025,131 @@ function handleVSCodeMessage(message) {
 
 function plotColumns(xAxisColumn, selectedColumns) {
 
-    console.log("Plotting columns with X-Axis:", xAxisColumn, 
-                "Columns:", Array.from(selectedColumns));
+    // Map column identifiers to field names (for data extraction) and display names (for labels)
+    const getFieldName = (identifier) => {
+        const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === identifier);
+        return colDef ? colDef.field : identifier;
+    };
+    
+    const getDisplayName = (identifier) => {
+        const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === identifier);
+        return colDef ? (colDef.headerName || colDef.field) : identifier;
+    };
+    
+    const xAxisField = getFieldName(xAxisColumn);
+    const yAxisFields = selectedColumns.map(col => getFieldName(col));
+    
+    const xAxisLabel = getDisplayName(xAxisColumn);
+    const yAxisLabels = selectedColumns.map(col => getDisplayName(col));
+    
+    console.log("Plotting columns - X-Axis:", xAxisColumn, "→", xAxisField, "(", xAxisLabel, ")", 
+                "Y-Axes:", Array.from(selectedColumns), "→", yAxisFields, "(", yAxisLabels, ")");
 
     if (isVsCodeEnvironment()) {
-        vscode.postMessage({ command: 'plotFromGrid', data: {
-            x : xAxisColumn,
-            y : selectedColumns
-        } });
+        // Get row data from grid if any filters are active OR if any columns are computed
+        let dataToPlot = null;
+        
+        if (gridInstance) {
+            // Check if any filters are active
+            const filterModel = gridInstance.getFilterModel();
+            const hasActiveFilters = Object.keys(filterModel).length > 0;
+            
+            // Check if any selected columns are computed (custom formulas)
+            const allColumnIds = [xAxisColumn, ...selectedColumns];
+            const hasComputedColumns = allColumnIds.some(id => {
+                const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === id);
+                return colDef && colDef._valueGetterString;
+            });
+            
+            if (hasActiveFilters || hasComputedColumns) {
+                // Extract only the necessary columns (x + y columns) in a single pass
+                const columnsToExtract = [xAxisField, ...yAxisFields];
+                const filteredData = [];
+                
+                gridInstance.forEachNodeAfterFilter((node) => {
+                    if (node.data) {
+                        // Create object with only the columns needed for plotting
+                        const rowData = {};
+                        
+                        // Get values (works for both data and computed columns)
+                        rowData[xAxisField] = getColumnValue(xAxisColumn, node);
+                        selectedColumns.forEach((colId, index) => {
+                            rowData[yAxisFields[index]] = getColumnValue(colId, node);
+                        });
+                        
+                        filteredData.push(rowData);
+                    }
+                });
+                
+                // Extract column types for the selected columns (if available)
+                const columnTypes = {};
+                if (gridData.columnTypes) {
+                    for (const col of columnsToExtract) {
+                        if (gridData.columnTypes[col]) {
+                            columnTypes[col] = gridData.columnTypes[col];
+                        }
+                    }
+                }
+                
+                dataToPlot = {
+                    headers: columnsToExtract,
+                    rowData: filteredData,
+                    columnTypes: Object.keys(columnTypes).length > 0 ? columnTypes : undefined
+                };
+                
+                console.log(`Plotting ${filteredData.length} filtered rows with ${columnsToExtract.length} columns (out of ${gridData.rowData.length} total rows)`);
+            } else {
+                console.log(`Using original file data (no filters or computed columns)`);
+            }
+        }
+        
+        vscode.postMessage({ 
+            command: 'plotFromGrid', 
+            data: {
+                x: xAxisField,
+                y: yAxisFields,
+                xLabel: xAxisLabel,
+                yLabels: yAxisLabels,
+                filteredData: dataToPlot  // Null if using original fileData; otherwise grid-extracted data
+            } 
+        });
     }
     else {
-        openPlotInNewTab(xAxisColumn, selectedColumns);
+        // For standalone, also extract from grid if computed columns are present
+        const allColumnIds = [xAxisColumn, ...selectedColumns];
+        const hasComputedColumns = allColumnIds.some(id => {
+            const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === id);
+            return colDef && colDef._valueGetterString;
+        });
+        
+        let dataToPlot = null;
+        if (hasComputedColumns && gridInstance) {
+            // Extract data from grid (includes computed values)
+            const columnsToExtract = [xAxisField, ...yAxisFields];
+            const extractedData = [];
+            
+            gridInstance.forEachNodeAfterFilter((node) => {
+                if (node.data) {
+                    const rowData = {};
+                    
+                    // Get values (works for both data and computed columns)
+                    rowData[xAxisField] = getColumnValue(xAxisColumn, node);
+                    selectedColumns.forEach((colId, index) => {
+                        rowData[yAxisFields[index]] = getColumnValue(colId, node);
+                    });
+                    
+                    extractedData.push(rowData);
+                }
+            });
+            
+            dataToPlot = {
+                headers: columnsToExtract,
+                rowData: extractedData,
+                columnTypes: {} // Type inference not needed for computed columns
+            };
+        }
+        
+        openPlotInNewTab(xAxisField, yAxisFields, xAxisLabel, yAxisLabels, dataToPlot);
     }
 }
 
@@ -507,8 +2166,14 @@ function plotSelectedColumns() {
 // Create a default options object from the given settings
 function toPlotOptions(settings) {
     const opts = settings.opts || {};
-    const defaultTitle = (settings.x === ROW_NUM_NAME) ? settings.y.join(', ') : `${settings.y.join(', ')} vs ${settings.x}`;
+    
+    // Get labels from series if provided, otherwise use field names
+    const xLabel = opts.series?.[0]?.label || settings.x;
+    const yLabels = opts.series?.slice(1).map(s => s.label) || settings.y;
+    
+    const defaultTitle = (settings.x === ROW_NUM_NAME) ? yLabels.join(', ') : `${yLabels.join(', ')} vs ${xLabel}`;
     const title = opts.title || defaultTitle;
+    
     return {
         title: title,
         id: 'chart',
@@ -526,11 +2191,19 @@ function toPlotOptions(settings) {
                 fill: DEFAULT_COLORS[colorIndex][1]
             };
         })),
-        axes: opts.axes || new Array(settings.y.length + 1).fill({
-            stroke: '#fff',
-            grid: { stroke: '#333' },
-            ticks: { stroke: '#fff', font: '12px Arial' }
-        }),
+        axes: opts.axes || [
+            {
+                stroke: '#fff',
+                grid: { stroke: '#333' },
+                ticks: { stroke: '#fff', font: '12px Arial' }
+            },
+            {
+                stroke: '#fff',
+                grid: { stroke: '#333' },
+                ticks: { stroke: '#fff', font: '12px Arial' },
+                label: yLabels.join(', ')
+            }
+        ],
         legend: opts.legend || {
             show: true,
             position: 'top',
@@ -577,15 +2250,19 @@ function readFileContent(filename, callback) {
 
 /**
  * Parses the content of a CSV string into headers and row objects.
+ * Infers column types during parsing for maximum efficiency (single pass).
  * @param content - The CSV content as a string
- * @returns An object containing headers and rows parsed from the CSV content
+ * @param convertNumericColumns - Whether to convert numeric columns to numbers during parsing (default: true for grids)
+ * @returns An object containing headers, rows, and inferred column types
  */
-function parseCSVContent(content) {
+function parseCSVContent(content, convertNumericColumns = true) {
     const headers = [];
     const rows = [];
+    const columnTypes = {};
     let currentRow = [];
     let currentValue = '';
     let insideQuotes = false;
+    let rowCount = 0;
 
     for (let i = 0; i < content.length; i++) {
         const char = content[i];
@@ -613,12 +2290,45 @@ function parseCSVContent(content) {
             currentRow.push(currentValue);
             if (headers.length === 0) {
                 headers.push(...currentRow);
+                // Initialize all columns as potentially numeric
+                headers.forEach(header => {
+                    columnTypes[header] = 'number';
+                });
             } else {
+                // Infer column types from first data row only
+                if (rowCount === 0) {
+                    headers.forEach((header, index) => {
+                        const value = currentRow[index];
+                        
+                        // Empty values default to text
+                        if (value === null || value === undefined || value === '') {
+                            columnTypes[header] = 'text';
+                            return;
+                        }
+                        
+                        // Check if value is numeric
+                        const num = Number(value);
+                        columnTypes[header] = isNaN(num) ? 'text' : 'number';
+                    });
+                }
+                
                 // Convert currentRow to an object with header keys
                 const rowObject = Object.fromEntries(
-                    headers.map((key, index) => [key, currentRow[index] ?? ""])
+                    headers.map((key, index) => {
+                        const value = currentRow[index] ?? "";
+                        
+                        // Convert to number if flag is set and column type is numeric
+                        if (convertNumericColumns && columnTypes[key] === 'number' && value !== '') {
+                            const num = Number(value);
+                            return [key, isNaN(num) ? value : num];
+                        }
+                        
+                        return [key, value];
+                    })
                 );
                 rows.push(rowObject);
+                
+                rowCount++;
             }
             currentRow = [];
             currentValue = '';
@@ -630,14 +2340,45 @@ function parseCSVContent(content) {
     // Handle the last row if it doesn't end with a newline
     if (currentValue !== '' || currentRow.length > 0) {
         currentRow.push(currentValue);
+        
+        // Infer column types from first data row only
+        if (rowCount === 0 && headers.length > 0) {
+            headers.forEach((header, index) => {
+                const value = currentRow[index];
+                
+                // Empty values default to text
+                if (value === null || value === undefined || value === '') {
+                    columnTypes[header] = 'text';
+                    return;
+                }
+                
+                // Check if value is numeric
+                const num = Number(value);
+                columnTypes[header] = isNaN(num) ? 'text' : 'number';
+            });
+        }
+        
         const rowObject = Object.fromEntries(
-            headers.map((key, index) => [key, currentRow[index] ?? ""])
+            headers.map((key, index) => {
+                const value = currentRow[index] ?? "";
+                
+                // Convert to number if flag is set and column type is numeric
+                if (convertNumericColumns && columnTypes[key] === 'number' && value !== '') {
+                    const num = Number(value);
+                    return [key, isNaN(num) ? value : num];
+                }
+                
+                return [key, value];
+            })
         );
         rows.push(rowObject);
     }
 
-    return { headers : headers, 
-             rowData : rows };
+    return { 
+        headers: headers, 
+        rowData: rows,
+        columnTypes: columnTypes
+    };
 }
 
 function deepMerge(target, source) {
@@ -680,13 +2421,18 @@ function readAndParseCSV(filename) {
 function readTableSettings(filename) {
     readFileContent(filename, content => {
         const settings = JSON.parse(content);
-        applyUserOptions(settings.userOptions);
-        if (settings.gridOptions) {
-            createGrid(gridData, deepMerge({ ...DEFAULT_USER_GRID_OPTIONS }, settings.gridOptions));
+        
+        // Apply user options (includes styles)
+        if (settings.userOptions) {
+            applyUserOptions(settings.userOptions);
         }
-        else {
-            createGrid(gridData, DEFAULT_USER_GRID_OPTIONS);
-        }
+        
+        // Merge grid options with defaults
+        const mergedGridOptions = settings.gridOptions 
+            ? deepMerge({ ...DEFAULT_USER_GRID_OPTIONS }, settings.gridOptions)
+            : DEFAULT_USER_GRID_OPTIONS;
+        
+        createGrid(gridData, mergedGridOptions);
     });
 }
 
@@ -750,10 +2496,56 @@ function validateData(data) {
 }
 
 
-function openPlotInNewTab(xAxisColumn, columns) {
+function openPlotInNewTab(xAxisColumn, columns, xLabel, yLabels, dataToPlot = null) {
 
-    // Create the new chart
-    createPlot(createPlot.currentChart.fileData, { x: xAxisColumn, y: [...columns]});
+    // Use provided data (for computed columns), otherwise use current grid data
+    const fileData = dataToPlot || gridData || (createPlot.currentChart ? createPlot.currentChart.fileData : null);
+    if (!fileData) {
+        console.error('No data available for plotting');
+        return;
+    }
+
+    // Create the new chart with display names for labels
+    const settings = { 
+        x: xAxisColumn, 
+        y: [...columns]
+    };
+    
+    // Add label overrides if provided
+    if (xLabel || yLabels) {
+        settings.opts = settings.opts || {};
+        const xDisplayLabel = xLabel || xAxisColumn;
+        const yDisplayLabels = yLabels || columns;
+        
+        settings.opts.series = [
+            { label: xDisplayLabel }
+        ].concat(yDisplayLabels.map((label, index) => {
+            const colorIndex = index % DEFAULT_COLORS.length;
+            return {
+                label: label,
+                stroke: DEFAULT_COLORS[colorIndex][0],
+                fill: DEFAULT_COLORS[colorIndex][1]
+            };
+        }));
+        
+        // Also set axes labels
+        settings.opts.axes = [
+            {
+                label: xDisplayLabel,
+                stroke: '#fff',
+                grid: { stroke: '#333' },
+                ticks: { stroke: '#fff', font: '12px Arial' }
+            },
+            {
+                label: yDisplayLabels.join(', '),
+                stroke: '#fff',
+                grid: { stroke: '#333' },
+                ticks: { stroke: '#fff', font: '12px Arial' }
+            }
+        ];
+    }
+    
+    createPlot(fileData, settings);
 
     const title = createPlot.currentChart.title;
     const data = JSON.stringify(createPlot.currentChart.data);
@@ -779,7 +2571,7 @@ function openPlotInNewTab(xAxisColumn, columns) {
 }
 
 function createSampleData(numPoints = 400) {
-    const headers = ['X', 'Sin(x)', 'Cos(x)', 'Sin(x)+Cos(x)', 'Tan(x)', 'ATan(x)', 'X^2', 'X^3', 'Enum'];
+    const headers = ['X', 'Sin(x)', 'Cos(x)', 'Sin(x)+Cos(x)', 'Tan(x)', 'ATan(x)', 'X^2', 'X^3', 'EnumTest'];
     const rowData = [];
 
     for (let i = 0; i <= numPoints; i++) {
@@ -793,12 +2585,25 @@ function createSampleData(numPoints = 400) {
             'ATan(x)': +Math.atan(x).toFixed(4),
             'X^2': +(x * x).toFixed(4),
             'X^3': +(x * x * x).toFixed(4),
-            'Enum': (Math.abs(x) < 0.5) ? 'NO_TEST' : ((x < 0) ? 'PASS' : 'FAIL')
+            'EnumTest': (Math.abs(x) < 0.5) ? 'NO_TEST' : ((x < 0) ? 'PASS' : 'FAIL')
         };
         rowData.push(row);
     }
 
-    return { headers, rowData };
+    // Define column types for sample data
+    const columnTypes = {
+        'X': 'number',
+        'Sin(x)': 'number',
+        'Cos(x)': 'number',
+        'Sin(x)+Cos(x)': 'number',
+        'Tan(x)': 'number',
+        'ATan(x)': 'number',
+        'X^2': 'number',
+        'X^3': 'number',
+        'Enum': 'text'
+    };
+
+    return { headers, rowData, columnTypes };
 }
 
 function setupLocalDocument() {
@@ -815,7 +2620,13 @@ function setupLocalDocument() {
 
     sampleData = createSampleData();
     createDefaultPlot(sampleData);
+    
+    // Apply default user options in standalone mode
+    applyUserOptions(DEFAULT_GRID_USER_OPTIONS);
     createGrid(sampleData);
+    
+    // Initialize regex mode toggle state (sets whole word disabled state)
+    toggleRegexMode();
 
     // Prevent browser default behavior globally
     window.addEventListener("dragover", (e) => e.preventDefault());
@@ -877,6 +2688,50 @@ if (contextMenu) {
         contextMenu.style.display = 'none';
     });
 }
+
+// Handle grid context menu
+const gridContextMenu = document.getElementById('grid-context-menu');
+if (gridContextMenu) {
+    // Hide on click outside
+    document.addEventListener('click', function (e) {
+        if (!gridContextMenu.contains(e.target)) {
+            hideContextMenu();
+        }
+    });
+
+    // Show on right-click on grid container
+    const gridContainer = document.getElementById('grid-container');
+    if (gridContainer) {
+        gridContainer.addEventListener('contextmenu', function (e) {
+            e.preventDefault();
+            
+            // Try to detect if a column header was clicked
+            let columnId = null;
+            let target = e.target;
+            
+            // Walk up the DOM tree to find the header cell
+            while (target && target !== gridContainer) {
+                if (target.classList && target.classList.contains('ag-header-cell')) {
+                    columnId = target.getAttribute('col-id');
+                    break;
+                }
+                target = target.parentElement;
+            }
+            
+            showContextMenu(e.clientX, e.clientY, columnId);
+        });
+    }
+}
+
+// Handle modal close on Escape key
+document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' || e.key === 'Esc') {
+        const modal = document.getElementById('column-settings-modal');
+        if (modal && modal.style.display === 'flex') {
+            closeColumnSettingsEditor();
+        }
+    }
+});
 
 window.addEventListener('message', event => {
     const message = event.data; // The JSON data

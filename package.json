@@ -2,7 +2,7 @@
   "name": "vsplotter",
   "displayName": "VS Plotter",
   "description": "Lightweight, high-performance CSV Plotting extension for Visual Studio Code",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "publisher": "RafaelArvelo",
   "engines": {
     "vscode": "^1.60.0"
@@ -39,6 +39,11 @@
         "command": "vsplotter.createNewChart",
         "title": "VSPlotter: Create new plot from a workspace file",
         "icon": "$(plus)"
+      },
+      {
+        "command": "vsplotter.createNewGrid",
+        "title": "VSPlotter: Create new grid from a workspace file",
+        "icon": "$(table)"
       },
       {
         "command": "vsplotter.deleteItem",
@@ -161,13 +166,13 @@
         },
         {
           "command": "vsplotter.deleteItem",
-          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == savedPlotFile || viewItem == settingsRootItem || viewItem == savedPlotsRootItem)",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == savedPlotFile || viewItem == settingsRootItem || viewItem == savedPlotsRootItem || viewItem == gridSettingsRootItem || viewItem == gridSettings)",
           "group": "inline",
           "order": 3
         },
         {
           "command": "vsplotter.copyJSONSettings",
-          "when": "view == vsplotterPlots && (viewItem == file || viewItem == plot || viewItem == savedPlotFile)",
+          "when": "view == vsplotterPlots && (viewItem == file || viewItem == plot || viewItem == savedPlotFile || viewItem == gridSettings)",
           "group": "context"
         }
       ],
@@ -253,12 +258,12 @@
         "vsplotter.plotWidth": {
           "type": ["number", "null"],
           "default": null,
-          "description": "Width of the plot window. Set to null for automatic width that fills the panel."
+          "description": "Width of the plot window. Set to 0 or null for automatic width that fills the panel."
         },
         "vsplotter.plotHeight": {
           "type": ["number", "null"],
           "default": null,
-          "description": "Height of the plot window. Set to null for automatic height that fills the panel."
+          "description": "Height of the plot window. Set to 0 or null for automatic height that fills the panel."
         },
         "vsplotter.seriesWidth": {
           "type": "number",
@@ -394,8 +399,83 @@
         },
         "vsplotter.gridUserOptions.enableAutofitOnLoad": {
           "type": "boolean",
-          "default": true,
+          "default": false,
           "description": "Enable autofit for grid columns on load."
+        },
+        "vsplotter.gridUserOptions.rowFilterText": {
+          "type": "string",
+          "default": "",
+          "description": "Default filter text for grid rows. This will be applied to the row search field when opening a grid."
+        },
+        "vsplotter.gridUserOptions.columnFilterText": {
+          "type": "string",
+          "default": "",
+          "description": "Default filter text for grid columns. Supports regular expressions (e.g., '^(X|Y)' to match columns starting with X or Y). This will be applied to the column search field when opening a grid."
+        },
+        "vsplotter.gridUserOptions.columnFilterRegex": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable regular expression mode for column filtering. When enabled, column filter text is treated as a regex pattern."
+        },
+        "vsplotter.gridUserOptions.columnFilterCaseSensitive": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable case-sensitive matching for column filtering."
+        },
+        "vsplotter.gridUserOptions.columnFilterWholeWord": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable whole word matching for column filtering. When enabled with regex off, only exact column name matches are shown."
+        },
+        "vsplotter.gridUserOptions.visibleColumns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": null,
+          "description": "List of column names that should be visible by default when opening a grid. If not specified or null, all columns will be visible."
+        },
+        "vsplotter.gridUserOptions.includeHiddenColumns": {
+          "type": "boolean",
+          "default": false,
+          "description": "When false (default), only columns in 'visibleColumns' are parsed from file, improving performance for large files with many columns. When true, all columns are parsed even if some are hidden. This setting only applies when 'visibleColumns' is specified."
+        },
+        "vsplotter.gridUserOptions.columnFilters": {
+          "type": "object",
+          "default": null,
+          "description": "AG Grid filter model to apply per-column filters. Keys are column names, values are filter definitions. Example: {\"Status\": {\"filterType\": \"text\", \"type\": \"contains\", \"filter\": \"Pass\"}, \"Score\": {\"filterType\": \"number\", \"type\": \"greaterThan\", \"filter\": 90}}"
+        },
+        "vsplotter.gridUserOptions.styles": {
+          "type": "object",
+          "default": {
+            "cell-pass": { "backgroundColor": "green", "fontWeight": "bold", "color": "white" },
+            "cell-fail": { "backgroundColor": "darkred", "fontWeight": "bold", "color": "white" },
+            "cell-ok": { "backgroundColor": "lightgreen", "fontWeight": "bold", "color": "black" },
+            "cell-warning": { "backgroundColor": "yellow", "fontWeight": "bold", "color": "black", "fontStyle": "italic" },
+            "cell-error": { "backgroundColor": "coral", "fontWeight": "bold", "color": "black" },
+            "cell-info": { "backgroundColor": "blue", "fontWeight": "bold", "color": "white" },
+            "cell-special": { "backgroundColor": "purple", "fontWeight": "bold", "color": "white" },
+            "cell-green": { "backgroundColor": "#0e7d20", "fontWeight": "bold", "color": "white" },
+            "cell-lightgreen": { "backgroundColor": "#4ec9b0", "color": "#1e1e1e", "fontWeight": "bold" },
+            "cell-red": { "backgroundColor": "#f14c4c", "fontWeight": "bold", "color": "white" },
+            "cell-darkred": { "backgroundColor": "#8B0000", "fontWeight": "bold", "color": "white" },
+            "cell-blue": { "backgroundColor": "#0e639c", "fontWeight": "bold", "color": "white" },
+            "cell-lightblue": { "backgroundColor": "#4FC1FF", "color": "#1e1e1e", "fontWeight": "bold" },
+            "cell-yellow": { "backgroundColor": "#dcdcaa", "fontWeight": "bold", "color": "#1e1e1e" },
+            "cell-orange": { "backgroundColor": "#ce9178", "fontWeight": "bold", "color": "#1e1e1e" },
+            "cell-purple": { "backgroundColor": "#c586c0", "fontWeight": "bold", "color": "white" },
+            "cell-pink": { "backgroundColor": "#d16d9e", "fontWeight": "bold", "color": "white" },
+            "cell-cyan": { "backgroundColor": "#11a8cd", "fontWeight": "bold", "color": "white" },
+            "cell-gray": { "backgroundColor": "#6e6e6e", "fontWeight": "bold", "color": "white" },
+            "cell-lightgray": { "backgroundColor": "#9d9d9d", "color": "#1e1e1e", "fontWeight": "bold" }
+          },
+          "description": "Custom CSS styles for AG Grid cell classes. Use cell class names as keys (e.g., 'cell-pass', 'cell-fail') and CSS property objects as values.",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
         },
         "vsplotter.fileExplorerIncludePattern": {
           "type": "string",

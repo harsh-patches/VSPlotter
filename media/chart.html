@@ -87,6 +87,13 @@
                 if (axisIndex !== -1) {
                     info.opts.axes[axisIndex].size = config.size;
                     info.opts.axes[axisIndex].values = convertFunc;
+                    
+                    // Ensure the scale exists before setting values on it
+                    if (!info.opts.scales[config.axisName]) {
+                        info.opts.scales[config.axisName] = {
+                            range: config.range
+                        };
+                    }
                     info.opts.scales[config.axisName].values = convertFunc;
                 }
             });
@@ -137,8 +144,8 @@
             applyEnumFunctions(info);
             
             // Track which dimensions are responsive
-            responsiveWidth = (info.opts.width === null || info.opts.width === undefined);
-            responsiveHeight = (info.opts.height === null || info.opts.height === undefined);
+            responsiveWidth = (info.opts.width === null || info.opts.width === undefined || info.opts.width === 0);
+            responsiveHeight = (info.opts.height === null || info.opts.height === undefined || info.opts.height === 0);
             
             // Calculate responsive dimensions
             if (responsiveWidth) {

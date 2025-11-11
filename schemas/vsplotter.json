@@ -1,63 +1,703 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "VSPlotter Auto-Plot Configuration",
-  "description": "Configuration file for automatically applying plot settings to files based on patterns",
+  "title": "VSPlotter Auto-Configuration",
+  "description": "Configuration file for automatically applying plot and grid settings to files based on patterns",
   "type": "object",
   "patternProperties": {
     "^.*$": {
       "type": "array",
       "items": {
-        "type": "object",
-        "properties": {
-          "x": {
-            "type": "string",
-            "description": "The column name for the x-axis",
-            "examples": ["Time", "X", "timestamp", "index", "<Row>"]
+        "oneOf": [
+          {
+            "$ref": "#/definitions/PlotSettings"
           },
-          "y": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "minItems": 1,
-            "description": "Array of column names for the y-axis",
-            "examples": [["Temperature"], ["Temperature", "Pressure"], ["value"]]
-          },
-          "opts": {
-            "type": "object",
-            "description": "Optional uPlot options",
-            "properties": {
-              "title": {
-                "type": "string",
-                "description": "Plot title",
-                "examples": ["Sensor Data", "Temperature vs Time", "My Plot"]
-              },
-              "width": {
-                "type": "number",
-                "description": "Plot width in pixels",
-                "minimum": 100,
-                "maximum": 5000,
-                "default": 800
-              },
-              "height": {
-                "type": "number",
-                "description": "Plot height in pixels",
-                "minimum": 100,
-                "maximum": 5000,
-                "default": 400
-              }
-            },
-            "additionalProperties": true
+          {
+            "$ref": "#/definitions/GridSettings"
           }
-        },
-        "required": ["x", "y"],
-        "additionalProperties": false
+        ]
       },
       "minItems": 1,
-      "description": "Array of plot settings to apply to files matching the pattern. Use empty string \"\" for global settings that appear in Saved Plot Settings only."
+      "description": "Array of plot or grid settings to apply to files matching the pattern. Use empty string \"\" for global settings that appear in Saved Settings only."
     }
   },
   "additionalProperties": false,
+  "definitions": {
+    "PlotSettings": {
+      "type": "object",
+      "description": "Plot configuration with x-axis, y-axis columns, and optional uPlot options",
+      "properties": {
+        "x": {
+          "type": "string",
+          "description": "The column name for the x-axis",
+          "examples": ["Time", "X", "timestamp", "index", "<Row>"]
+        },
+        "y": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "description": "Array of column names for the y-axis",
+          "examples": [["Temperature"], ["Temperature", "Pressure"], ["value"]]
+        },
+        "subplots": {
+          "type": "string",
+          "description": "Subplot layout",
+          "enum": ["none", "vertical", "horizontal", "grid"],
+          "default": "none",
+          "examples": ["none", "vertical", "horizontal", "grid"]
+        },
+        "opts": {
+          "type": "object",
+          "description": "Optional uPlot options. See uPlot documentation for all available options: https://github.com/leeoniya/uPlot/tree/master/docs",
+          "properties": {
+            "title": {
+              "type": "string",
+              "description": "Plot title",
+              "examples": ["Sensor Data", "Temperature vs Time", "My Plot"]
+            },
+            "width": {
+              "type": "number",
+              "description": "Plot width in pixels",
+              "minimum": 100,
+              "maximum": 5000,
+              "default": 800
+            },
+            "height": {
+              "type": "number",
+              "description": "Plot height in pixels",
+              "minimum": 100,
+              "maximum": 5000,
+              "default": 400
+            },
+            "scales": {
+              "type": "object",
+              "description": "Scale configurations for axes. Keys are scale names (e.g., 'x', 'y', or custom names)",
+              "patternProperties": {
+                "^.*$": {
+                  "type": "object",
+                  "description": "Scale configuration",
+                  "properties": {
+                    "time": {
+                      "type": "boolean",
+                      "description": "Is this a time scale with UNIX timestamps?",
+                      "default": false
+                    },
+                    "auto": {
+                      "type": "boolean",
+                      "description": "Auto-calculate min/max from data",
+                      "default": true
+                    },
+                    "range": {
+                      "description": "Static scale range as [min, max] or a function to calculate range",
+                      "oneOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "number"
+                          },
+                          "minItems": 2,
+                          "maxItems": 2,
+                          "description": "Static min and max values",
+                          "examples": [[0, 100], [-50, 50], [0, 1]]
+                        }
+                      ]
+                    },
+                    "dir": {
+                      "type": "number",
+                      "enum": [1, -1],
+                      "description": "Scale direction: 1 = normal, -1 = inverted",
+                      "default": 1
+                    }
+                  }
+                }
+              },
+              "examples": [
+                {
+                  "x": { "time": false },
+                  "numeric": { "auto": false, "range": [0, 100] }
+                },
+                {
+                  "x": { "time": false },
+                  "numeric": { "auto": true }
+                }
+              ]
+            },
+            "axes": {
+              "type": "array",
+              "description": "Axis configurations (position, labels, ticks, grid)",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "label": {
+                    "type": "string",
+                    "description": "Axis label text"
+                  },
+                  "stroke": {
+                    "type": "string",
+                    "description": "Axis line color",
+                    "examples": ["#fff", "#000", "rgba(255,255,255,0.5)"]
+                  },
+                  "side": {
+                    "type": "number",
+                    "enum": [0, 1, 2, 3],
+                    "description": "Side of chart: 0=top, 1=right, 2=bottom, 3=left"
+                  },
+                  "scale": {
+                    "type": "string",
+                    "description": "Scale key to use for this axis"
+                  },
+                  "show": {
+                    "type": "boolean",
+                    "description": "Show or hide this axis",
+                    "default": true
+                  },
+                  "grid": {
+                    "type": "object",
+                    "properties": {
+                      "show": {
+                        "type": "boolean",
+                        "description": "Show grid lines",
+                        "default": true
+                      },
+                      "stroke": {
+                        "type": "string",
+                        "description": "Grid line color"
+                      },
+                      "width": {
+                        "type": "number",
+                        "description": "Grid line width in pixels"
+                      }
+                    }
+                  },
+                  "ticks": {
+                    "type": "object",
+                    "properties": {
+                      "show": {
+                        "type": "boolean",
+                        "description": "Show tick marks"
+                      },
+                      "stroke": {
+                        "type": "string",
+                        "description": "Tick mark color"
+                      },
+                      "width": {
+                        "type": "number",
+                        "description": "Tick mark width in pixels"
+                      },
+                      "size": {
+                        "type": "number",
+                        "description": "Tick mark length in pixels"
+                      },
+                      "font": {
+                        "type": "string",
+                        "description": "Font for tick labels",
+                        "examples": ["12px Arial", "14px sans-serif"]
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "series": {
+              "type": "array",
+              "description": "Series configurations (colors, widths, etc.)",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "label": {
+                    "type": "string",
+                    "description": "Series label for legend"
+                  },
+                  "stroke": {
+                    "type": "string",
+                    "description": "Line color",
+                    "examples": ["blue", "#FF0000", "rgba(255,0,0,0.5)"]
+                  },
+                  "fill": {
+                    "type": "string",
+                    "description": "Fill color under line",
+                    "examples": ["rgba(0,0,255,0.1)", "transparent"]
+                  },
+                  "width": {
+                    "type": "number",
+                    "description": "Line width in pixels",
+                    "minimum": 0,
+                    "default": 2
+                  },
+                  "show": {
+                    "type": "boolean",
+                    "description": "Show or hide this series",
+                    "default": true
+                  },
+                  "scale": {
+                    "type": "string",
+                    "description": "Scale key to use for this series"
+                  }
+                }
+              }
+            },
+            "legend": {
+              "type": "object",
+              "description": "Legend configuration",
+              "properties": {
+                "show": {
+                  "type": "boolean",
+                  "description": "Show or hide legend",
+                  "default": true
+                },
+                "live": {
+                  "type": "boolean",
+                  "description": "Show live values at cursor position",
+                  "default": true
+                }
+              }
+            },
+            "cursor": {
+              "type": "object",
+              "description": "Cursor/crosshair configuration",
+              "properties": {
+                "show": {
+                  "type": "boolean",
+                  "description": "Show cursor",
+                  "default": true
+                },
+                "lock": {
+                  "type": "boolean",
+                  "description": "Lock cursor to data points",
+                  "default": false
+                },
+                "sync": {
+                  "type": "object",
+                  "description": "Sync cursor across multiple plots"
+                }
+              }
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "required": ["x", "y"],
+      "additionalProperties": false
+    },
+    "GridSettings": {
+      "type": "object",
+      "description": "Grid configuration with AG Grid options and user options",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Grid configuration title",
+          "examples": ["My Grid", "Filtered Grid", "Custom Grid View"]
+        },
+        "gridOptions": {
+          "type": "object",
+          "description": "AG Grid options (columnDefs, defaultColDef, etc.)",
+          "properties": {
+            "columnDefs": {
+              "type": "array",
+              "description": "Column definitions for the grid",
+              "items": {
+                "$ref": "#/definitions/ColumnDef"
+              }
+            },
+            "defaultColDef": {
+              "$ref": "#/definitions/DefaultColumnDef"
+            },
+            "domLayout": {
+              "type": "string",
+              "enum": ["normal", "autoHeight", "print"],
+              "description": "DOM layout mode"
+            },
+            "enableCellTextSelection": {
+              "type": "boolean",
+              "description": "Enable text selection in cells"
+            },
+            "rowBuffer": {
+              "type": "number",
+              "description": "Number of rows rendered outside of viewport"
+            },
+            "pagination": {
+              "type": "boolean",
+              "description": "Enable pagination"
+            },
+            "paginationPageSize": {
+              "type": "number",
+              "description": "Number of rows per page"
+            },
+            "suppressAnimationFrame": {
+              "type": "boolean",
+              "description": "Disable animation frame batching"
+            },
+            "suppressColumnMoveAnimation": {
+              "type": "boolean",
+              "description": "Disable column move animation"
+            },
+            "suppressCellFocus": {
+              "type": "boolean",
+              "description": "Prevent focus outline on cells"
+            },
+            "suppressColumnVirtualisation": {
+              "type": "boolean",
+              "description": "Disable virtual columns"
+            },
+            "suppressRowTransform": {
+              "type": "boolean",
+              "description": "Avoid transform-based row movement"
+            },
+            "suppressRowVirtualisation": {
+              "type": "boolean",
+              "description": "Disable virtual rows"
+            }
+          },
+          "additionalProperties": true
+        },
+        "userOptions": {
+          "$ref": "#/definitions/GridUserOptions"
+        }
+      },
+      "additionalProperties": false
+    },
+    "GridUserOptions": {
+      "type": "object",
+      "description": "User-specific grid configuration options",
+      "properties": {
+        "enableColumnQuickFilter": {
+          "type": "boolean",
+          "description": "Enable quick filtering on grid columns",
+          "default": false
+        },
+        "enableAutofitOnLoad": {
+          "type": "boolean",
+          "description": "Enable autofit for grid columns on load",
+          "default": true
+        },
+        "rowFilterText": {
+          "type": "string",
+          "description": "Default filter text for rows (applied to row search field)",
+          "default": ""
+        },
+        "columnFilterText": {
+          "type": "string",
+          "description": "Default filter text for columns (applied to column search field). Supports regular expressions (e.g., '^(X|Y)' to match columns starting with X or Y).",
+          "default": "",
+          "examples": ["Test", "^(X|Y)", ".*Score.*"]
+        },
+        "columnFilterRegex": {
+          "type": "boolean",
+          "description": "Enable regular expression mode for column filtering",
+          "default": true
+        },
+        "columnFilterCaseSensitive": {
+          "type": "boolean",
+          "description": "Enable case-sensitive matching for column filtering",
+          "default": false
+        },
+        "columnFilterWholeWord": {
+          "type": "boolean",
+          "description": "Enable whole word matching for column filtering",
+          "default": false
+        },
+        "visibleColumns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "List of column names visible by default. If not specified, all columns are visible.",
+          "examples": [["Name", "Status", "Score"], ["Col1", "Col2"]]
+        },
+        "includeHiddenColumns": {
+          "type": "boolean",
+          "default": false,
+          "description": "When false (default), only columns in 'visibleColumns' are parsed from file, improving performance for large files with many columns. When true, all columns are parsed even if some are hidden. This setting only applies when 'visibleColumns' is specified.",
+          "examples": [false, true]
+        },
+        "columnFilters": {
+          "type": "object",
+          "description": "AG Grid filter model to apply per-column filters",
+          "patternProperties": {
+            "^.*$": {
+              "oneOf": [
+                {
+                  "$ref": "#/definitions/TextFilterModel"
+                },
+                {
+                  "$ref": "#/definitions/NumberFilterModel"
+                },
+                {
+                  "$ref": "#/definitions/DateFilterModel"
+                },
+                {
+                  "$ref": "#/definitions/SetFilterModel"
+                },
+                {
+                  "$ref": "#/definitions/CombinedFilterModel"
+                }
+              ]
+            }
+          }
+        },
+        "styles": {
+          "type": "object",
+          "description": "Custom CSS styles for cell classes. Default styles include semantic names (cell-pass, cell-fail, cell-warning, cell-error, cell-info, cell-ok, cell-special) and color-based names (cell-green, cell-red, cell-blue, cell-yellow, cell-orange, cell-purple, cell-pink, cell-cyan, cell-gray, and light variants).",
+          "patternProperties": {
+            "^.*$": {
+              "type": "object",
+              "description": "CSS properties for a cell class",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "examples": [
+            {
+              "cell-pass": { "backgroundColor": "green", "fontWeight": "bold", "color": "white" },
+              "cell-fail": { "backgroundColor": "darkred", "color": "white" }
+            },
+            {
+              "cell-green": { "backgroundColor": "#0e7d20", "color": "white", "fontWeight": "bold" },
+              "cell-red": { "backgroundColor": "#f14c4c", "color": "white" },
+              "cell-blue": { "backgroundColor": "#0e639c", "color": "white" }
+            },
+            {
+              "my-custom-class": { "backgroundColor": "#ff00ff", "color": "yellow", "fontStyle": "italic" }
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "TextFilterModel": {
+      "type": "object",
+      "description": "Text filter configuration",
+      "properties": {
+        "filterType": {
+          "type": "string",
+          "const": "text"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["equals", "notEqual", "contains", "notContains", "startsWith", "endsWith", "blank", "notBlank"],
+          "description": "Text filter comparison type"
+        },
+        "filter": {
+          "type": "string",
+          "description": "Filter value"
+        }
+      },
+      "required": ["filterType", "type"],
+      "additionalProperties": false
+    },
+    "NumberFilterModel": {
+      "type": "object",
+      "description": "Number filter configuration",
+      "properties": {
+        "filterType": {
+          "type": "string",
+          "const": "number"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["equals", "notEqual", "lessThan", "lessThanOrEqual", "greaterThan", "greaterThanOrEqual", "inRange", "blank", "notBlank"],
+          "description": "Number filter comparison type"
+        },
+        "filter": {
+          "type": "number",
+          "description": "Filter value"
+        },
+        "filterTo": {
+          "type": "number",
+          "description": "End of range (used with 'inRange' type)"
+        }
+      },
+      "required": ["filterType", "type"],
+      "additionalProperties": false
+    },
+    "DateFilterModel": {
+      "type": "object",
+      "description": "Date filter configuration",
+      "properties": {
+        "filterType": {
+          "type": "string",
+          "const": "date"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["equals", "notEqual", "lessThan", "greaterThan", "inRange", "blank", "notBlank"],
+          "description": "Date filter comparison type"
+        },
+        "dateFrom": {
+          "type": "string",
+          "description": "Start date (ISO format)",
+          "format": "date"
+        },
+        "dateTo": {
+          "type": "string",
+          "description": "End date (ISO format, used with 'inRange' type)",
+          "format": "date"
+        }
+      },
+      "required": ["filterType", "type"],
+      "additionalProperties": false
+    },
+    "SetFilterModel": {
+      "type": "object",
+      "description": "Set filter configuration (multi-select)",
+      "properties": {
+        "filterType": {
+          "type": "string",
+          "const": "set"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "List of selected values"
+        }
+      },
+      "required": ["filterType", "values"],
+      "additionalProperties": false
+    },
+    "CombinedFilterModel": {
+      "type": "object",
+      "description": "Combined filter with AND/OR conditions",
+      "properties": {
+        "filterType": {
+          "type": "string",
+          "enum": ["text", "number", "date"]
+        },
+        "operator": {
+          "type": "string",
+          "enum": ["AND", "OR"],
+          "description": "Logical operator combining conditions"
+        },
+        "condition1": {
+          "oneOf": [
+            {
+              "$ref": "#/definitions/TextFilterModel"
+            },
+            {
+              "$ref": "#/definitions/NumberFilterModel"
+            },
+            {
+              "$ref": "#/definitions/DateFilterModel"
+            }
+          ]
+        },
+        "condition2": {
+          "oneOf": [
+            {
+              "$ref": "#/definitions/TextFilterModel"
+            },
+            {
+              "$ref": "#/definitions/NumberFilterModel"
+            },
+            {
+              "$ref": "#/definitions/DateFilterModel"
+            }
+          ]
+        }
+      },
+      "required": ["filterType", "operator", "condition1", "condition2"],
+      "additionalProperties": false
+    },
+    "ColumnDef": {
+      "type": "object",
+      "description": "AG Grid column definition",
+      "properties": {
+        "field": {
+          "type": "string",
+          "description": "The field of the row object to get the cell's data from",
+          "examples": ["Name", "Status", "Score", "X", "Sin(x)"]
+        },
+        "headerName": {
+          "type": "string",
+          "description": "The name to render in the column header. If not specified, the field name is used.",
+          "examples": ["Color Tests", "Test Results", "Value"]
+        },
+        "sortable": {
+          "type": "boolean",
+          "description": "Enable sorting for this column",
+          "default": false
+        },
+        "filter": {
+          "type": "boolean",
+          "description": "Enable filtering for this column",
+          "default": true
+        },
+        "width": {
+          "type": "number",
+          "description": "The width of the column in pixels",
+          "minimum": 1
+        },
+        "resizable": {
+          "type": "boolean",
+          "description": "Enable column resizing",
+          "default": true
+        },
+        "editable": {
+          "type": "boolean",
+          "description": "Enable cell editing",
+          "default": false
+        },
+        "cellDataType": {
+          "type": "string",
+          "enum": ["text", "number", "boolean", "date", "dateString", "object"],
+          "description": "The data type for the cell"
+        },
+        "cellClassRules": {
+          "type": "object",
+          "description": "Rules for applying CSS classes to cells based on cell values. Rules can be strings (expressions) or functions.",
+          "patternProperties": {
+            "^.*$": {
+              "type": "string",
+              "description": "Expression that returns true when the class should be applied. Available variables: value, params",
+              "examples": ["value > 100", "value === 'PASS'", "value < 0 && value > -10"]
+            }
+          },
+          "examples": [{
+            "cell-pass": "value === 'PASS'",
+            "cell-fail": "value === 'FAIL'",
+            "cell-warning": "value > 50 && value < 100"
+          }]
+        }
+      },
+      "required": ["field"],
+      "additionalProperties": true
+    },
+    "DefaultColumnDef": {
+      "type": "object",
+      "description": "Default column definition applied to all columns",
+      "properties": {
+        "width": {
+          "type": "number",
+          "description": "Default column width",
+          "default": 125
+        },
+        "sortable": {
+          "type": "boolean",
+          "description": "Enable sorting by default",
+          "default": false
+        },
+        "resizable": {
+          "type": "boolean",
+          "description": "Enable column resizing by default",
+          "default": true
+        },
+        "filter": {
+          "type": "boolean",
+          "description": "Enable filtering by default",
+          "default": true
+        },
+        "editable": {
+          "type": "boolean",
+          "description": "Enable cell editing by default",
+          "default": false
+        }
+      },
+      "additionalProperties": true
+    }
+  },
   "examples": [
     {
       ".*\\.csv$": [
@@ -65,7 +705,35 @@
           "x": "Time",
           "y": ["Temperature", "Pressure"],
           "opts": {
-            "title": "Sensor Data"
+            "title": "Sensor Data",
+            "scales": {
+              "x": { "time": false },
+              "numeric": { "auto": false, "range": [0, 100] }
+            }
+          }
+        },
+        {
+          "title": "Filtered Grid View",
+          "gridOptions": {
+            "columnDefs": [
+              {
+                "field": "Status",
+                "sortable": true
+              }
+            ]
+          },
+          "userOptions": {
+            "enableAutofitOnLoad": true,
+            "enableColumnQuickFilter": true,
+            "rowFilterText": "Pass",
+            "visibleColumns": ["Time", "Status", "Temperature"],
+            "columnFilters": {
+              "Temperature": {
+                "filterType": "number",
+                "type": "greaterThan",
+                "filter": 20
+              }
+            }
           }
         }
       ],
@@ -84,6 +752,95 @@
             "width": 1000,
             "height": 500
           }
+        },
+        {
+          "x": "X",
+          "y": ["Sin(x)", "EnumTest"],
+          "opts": {
+            "title": "Subplot Test"
+          },
+          "subplots": "grid"
+        },
+        {
+          "title": "Test Grid",
+          "gridOptions": {
+            "columnDefs": [
+              {
+                "field": "X",
+                "sortable": true,
+                "headerName": "Color Tests",
+                "cellClassRules": {
+                  "cell-pass": "value < -20.0 && value > -30.0",
+                  "cell-fail": "value < -10.0 && value > -20.0",
+                  "cell-warning": "value < -10.0 && value > -20.0",
+                  "cell-error": "value < 0 && value > -10.0",
+                  "cell-info": "value > 0 && value < 10.0",
+                  "cell-ok": "value > 10.0 && value < 20.0",
+                  "cell-special": "value > 20.0 && value < 30.0"
+                }
+              }
+            ]
+          },
+          "userOptions": {
+            "enableAutofitOnLoad": true,
+            "enableColumnQuickFilter": true,
+            "rowFilterText": "",
+            "columnFilterText": "",
+            "columnFilterRegex": true,
+            "columnFilterCaseSensitive": false,
+            "columnFilterWholeWord": false,
+            "visibleColumns": ["X", "Sin(x)", "EnumTest"],
+            "columnFilters": {
+              "X": {
+                "filterType": "number",
+                "type": "greaterThan",
+                "filter": -50
+              },
+              "Sin(x)": {
+                "filterType": "number",
+                "type": "inRange",
+                "filter": -0.5,
+                "filterTo": 0.5
+              }
+            }
+          }
+        },
+        {
+          "title": "Test Grid - Text Filters Example",
+          "gridOptions": {
+            "columnDefs": [
+              {
+                "field": "EnumTest",
+                "sortable": true,
+                "filter": true
+              }
+            ]
+          },
+          "userOptions": {
+            "enableAutofitOnLoad": true,
+            "enableColumnQuickFilter": false,
+            "columnFilterRegex": true,
+            "columnFilterCaseSensitive": true,
+            "columnFilterWholeWord": false,
+            "visibleColumns": ["X", "Sin(x)", "Cos(x)", "EnumTest"],
+            "columnFilters": {
+              "EnumTest": {
+                "filterType": "text",
+                "type": "contains",
+                "filter": "PASS"
+              }
+            }
+          }
+        },
+        {
+          "title": "Test Grid - All Columns Visible (No Filters)",
+          "userOptions": {
+            "enableAutofitOnLoad": true,
+            "enableColumnQuickFilter": true,
+            "columnFilterRegex": false,
+            "columnFilterCaseSensitive": false,
+            "columnFilterWholeWord": true
+          }
         }
       ],
       "": [
@@ -92,6 +849,13 @@
           "y": ["Temperature"],
           "opts": {
             "title": "Global Temperature Plot"
+          }
+        },
+        {
+          "title": "Global Grid Settings",
+          "userOptions": {
+            "enableColumnQuickFilter": true,
+            "enableAutofitOnLoad": true
           }
         }
       ]

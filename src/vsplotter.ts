@@ -23,7 +23,8 @@ export type RowItems = {
 
 export type PlotFileData = {
     headers : string[],
-    rowData : RowItems[]
+    rowData : RowItems[],
+    columnTypes?: { [key: string]: 'number' | 'text' }
 };
 
 // 
@@ -80,13 +81,18 @@ export class PlotSettings {
         this.y = Array.isArray(y) ? y : [y];
         this.opts = opts;
         this.subplots = subplots;
+        
+        // Extract labels from opts.series if provided (for custom display names)
+        const xLabel = (opts?.series?.[0] as any)?.label || this.x;
+        const yLabels = opts?.series?.slice(1).map((s: any) => s.label || '') || this.y;
+        
         if (this.x === ROW_NUM_NAME) {
-            this.title = opts?.title || `${this.y.join(', ')}`;
+            this.title = opts?.title || `${yLabels.join(', ')}`;
         } else {
-            this.title = opts?.title || `${this.y.join(', ')} vs ${this.x}`;
+            this.title = opts?.title || `${yLabels.join(', ')} vs ${xLabel}`;
         }
-        this.tooltip = new vscode.MarkdownString(`**X-Axis:** ${this.x}  
-                                                  **Y-Axis:** ${this.y.join(', ')}`);
+        this.tooltip = new vscode.MarkdownString(`**X-Axis:** ${xLabel}  
+                                                  **Y-Axis:** ${yLabels.join(', ')}`);
         this.json = JSON.stringify(this.toJSON());
     }
 
@@ -179,25 +185,36 @@ export class PlotTreeItem extends vscode.TreeItem {
     constructor(
         public readonly label: string,
         public readonly filename?: string,
-        public readonly settings?: PlotSettings
+        public readonly settings?: PlotSettings | GridSettings
     ) {
         super(label, (settings) ? vscode.TreeItemCollapsibleState.None : vscode.TreeItemCollapsibleState.Expanded);
         const uri = (filename) ? vscode.Uri.file(filename) : undefined;
-        if (settings) {
+        if (settings && GridSettings.isValid(settings)) {
+            this.iconPath = new vscode.ThemeIcon('table');
+            this.contextValue = 'gridSettings';
+            this.tooltip = settings.tooltip;
+            this.command = {
+                command: 'vsplotter.createAGGrid',
+                title: 'Open Saved Grid',
+                arguments: [uri, this.settings]
+            };
+        } else if (settings && 'x' in settings && 'y' in settings) {
+            // This is a PlotSettings
+            const plotSettings = settings as PlotSettings;
             this.iconPath = new vscode.ThemeIcon('graph');
             this.contextValue = 'plot';
             if (uri) {
                 this.tooltip = new vscode.MarkdownString(
                     `**Filename**: ${path.basename(uri.fsPath)}  
-                     **X-Axis:** ${settings.x}  
-                     **Y-Axis:** ${settings.y.join(', ')}`);
+                     **X-Axis:** ${plotSettings.x}  
+                     **Y-Axis:** ${plotSettings.y.join(', ')}`);
                 this.command = {
                     command: 'vsplotter.createChart',
                     title: 'Open Saved Plot',
                     arguments: [uri, this.settings]
                 };
             } else {
-                this.tooltip = settings.tooltip;
+                this.tooltip = plotSettings.tooltip;
                 this.command = {
                     command: 'vsplotter.createNewChart',
                     title: 'Create new plot from saved settings',
@@ -243,6 +260,18 @@ export class SettingsRootItem extends PlotTreeItem {
             newPlotItem.contextValue = oldPlotItem.contextValue;
             this.children[plotIndex] = newPlotItem;
         }
+    }
+}
+
+/**
+ * Special tree item for root of the Saved Grid Settings
+ */
+export class GridSettingsRootItem extends PlotTreeItem {
+    constructor() {
+        super("Saved Grid Settings");
+        this.tooltip = "Common grid settings that can be shared between files";
+        this.iconPath = new vscode.ThemeIcon('table');
+        this.contextValue = 'gridSettingsRootItem';
     }
 }
 
@@ -738,6 +767,35 @@ export class FileExplorerRootItem extends PlotTreeItem {
     }
 
     /**
+     * Adds a saved grid settings under its associated file
+     */
+    addSavedGrid(filePath: string, settings: GridSettings): void {
+        let fileItem = this.findFileItem(filePath);
+        
+        // Create file item if it doesn't exist
+        if (!fileItem) {
+            const basename = path.basename(filePath);
+            fileItem = new PlotTreeItem(basename, filePath);
+            fileItem.tooltip = `Saved grid settings for ${filePath}`;
+            fileItem.iconPath = new vscode.ThemeIcon('file');
+            fileItem.contextValue = 'file';
+            fileItem.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
+            this.addChild(fileItem);
+            this._fileItemMap.set(filePath, fileItem);
+        }
+        
+        // Check if grid settings already exists
+        const existingGrid = fileItem.children.find(child => 
+            child.settings?.json === settings.json
+        );
+        
+        if (!existingGrid) {
+            const gridItem = new PlotTreeItem(settings.title || 'Grid Settings', filePath, settings);
+            fileItem.addChild(gridItem);
+        }
+    }
+
+    /**
      * Removes a saved plot from its associated file
      */
     removeSavedPlot(filePath: string, settings: PlotSettings): void {
@@ -748,6 +806,24 @@ export class FileExplorerRootItem extends PlotTreeItem {
             );
             
             // If no more plots for this file, remove the file item
+            if (fileItem.children.length === 0) {
+                this.children = this.children.filter(child => child !== fileItem);
+                this._fileItemMap.delete(filePath);
+            }
+        }
+    }
+
+    /**
+     * Removes a saved grid settings from its associated file
+     */
+    removeSavedGrid(filePath: string, settings: GridSettings): void {
+        const fileItem = this.findFileItem(filePath);
+        if (fileItem) {
+            fileItem.children = fileItem.children.filter(child => 
+                child.settings?.json !== settings.json
+            );
+            
+            // If no more settings for this file, remove the file item
             if (fileItem.children.length === 0) {
                 this.children = this.children.filter(child => child !== fileItem);
                 this._fileItemMap.delete(filePath);
@@ -866,10 +942,16 @@ export class FileExplorerRootItem extends PlotTreeItem {
 }
 
 /**
- * Configuration for automatic plot settings based on file patterns
+ * Union type for settings that can be stored in auto-config
+ */
+export type AutoConfigSettings = PlotSettings | GridSettings;
+
+/**
+ * Configuration for automatic plot and grid settings based on file patterns
+ * Supports both PlotSettings and GridSettings for backward compatibility
  */
 export interface AutoPlotConfig {
-    [filePattern: string]: PlotSettings[];
+    [filePattern: string]: AutoConfigSettings[];
 }
 
 /**
@@ -881,12 +963,15 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     readonly onDidChangeTreeData: vscode.Event<PlotTreeItem | undefined | null | void> = this._onDidChangeTreeData.event;
 
     public readonly settingsRoot: SettingsRootItem;
+    public readonly gridSettingsRoot: GridSettingsRootItem;
     public readonly savedPlotsRoot: SavedPlotsRootItem;
     public readonly fileExplorerRoot: FileExplorerRootItem;
     private _autoPlotConfigs: AutoPlotConfig[] = [];
+    private _gridSettingsMap: Map<string, GridSettings> = new Map(); // Maps filename to grid settings
 
     constructor() {
         this.settingsRoot = new SettingsRootItem();
+        this.gridSettingsRoot = new GridSettingsRootItem();
         this.savedPlotsRoot = new SavedPlotsRootItem();
         this.fileExplorerRoot = new FileExplorerRootItem(() => {
             this._onDidChangeTreeData.fire();
@@ -934,6 +1019,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
     /**
      * Validates an auto-plot configuration object
+     * Supports both PlotSettings and GridSettings for backward compatibility
      */
     private validateAutoPlotConfig(config: any): config is AutoPlotConfig {
         if (!config || typeof config !== 'object') {
@@ -955,7 +1041,12 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             }
 
             for (const settings of settingsArray) {
-                if (!PlotSettings.isValid(settings)) {
+                // Check if it's a valid PlotSettings (backward compatible)
+                const isPlotSettings = PlotSettings.isValid(settings);
+                // Check if it's a valid GridSettings (new feature)
+                const isGridSettings =  GridSettings.isValid(settings);
+                
+                if (!isPlotSettings && !isGridSettings) {
                     return false;
                 }
             }
@@ -966,6 +1057,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
     /**
      * Applies auto-plot configurations to a file if it matches any patterns
+     * Supports both PlotSettings and GridSettings
      */
     private applyAutoPlotConfigs(filePath: string, vscode: any): void {
         for (const config of this._autoPlotConfigs) {
@@ -974,15 +1066,27 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                     // Special case: empty pattern adds settings to settingsRoot only
                     if (pattern === '') {
                         for (const object of settingsArray) {
-                            const settings = new PlotSettings(object.x, object.y, object.opts, object.subplots);
-                            this.addItem('', settings); // Empty filename for global settings
+                            const objAny = object as any;
+                            if (GridSettings.isValid(objAny)) {
+                                const gridSettings = new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title);
+                                this.addGridItem('', gridSettings);
+                            } else {
+                                const plotSettings = new PlotSettings(objAny.x, objAny.y, objAny.opts, objAny.subplots);
+                                this.addItem('', plotSettings);
+                            }
                         }
                     } else {
                         const regex = new RegExp(pattern);
                         if (regex.test(filePath)) {
                             for (const object of settingsArray) {
-                                const settings = new PlotSettings(object.x, object.y, object.opts, object.subplots);
-                                this.addItem(filePath, settings);
+                                const objAny = object as any;
+                                if (GridSettings.isValid(objAny)) {
+                                    const gridSettings = new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title);
+                                    this.addGridItem(filePath, gridSettings);
+                                } else {
+                                    const plotSettings = new PlotSettings(objAny.x, objAny.y, objAny.opts, objAny.subplots);
+                                    this.addItem(filePath, plotSettings);
+                                }
                             }
                         }
                     }
@@ -1043,7 +1147,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         if (element) {
             return element.children;
         }
-        return [this.fileExplorerRoot, this.savedPlotsRoot, this.settingsRoot];
+        return [this.fileExplorerRoot, this.savedPlotsRoot, this.settingsRoot, this.gridSettingsRoot];
     }
 
     /**
@@ -1078,6 +1182,48 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         if (changed) {
             this._onDidChangeTreeData.fire();
         }
+    }
+
+    /**
+     * Adds a new grid settings item to the tree.
+     * @param filename - The full path of the file associated with the grid settings. Empty string for global settings.
+     * @param settings - The GridSettings for the grid.
+     */
+    addGridItem(filename: string, settings: GridSettings) {
+        let settingsNode = this.gridSettingsRoot.children.find(item => settings && item.settings?.json === settings.json);
+        let changed = false;
+
+        // Add a node for the grid settings
+        if (settings && !settingsNode) {
+            const gridNode = new PlotTreeItem(settings.title || 'Grid Settings', undefined, settings);
+            gridNode.contextValue = 'gridSettings';
+            gridNode.tooltip = settings.tooltip;
+            gridNode.command = {
+                command: 'vsplotter.createNewGrid',
+                title: 'Create new grid from saved settings',
+                arguments: [settings]
+            };
+            this.gridSettingsRoot.addChild(gridNode);
+            changed = true;
+        }
+
+        // Add saved grid settings under its associated file in the file explorer (only if filename is not empty)
+        if (settings && GridSettings.isValid(settings) && filename !== '') {
+            this.fileExplorerRoot.addSavedGrid(filename, settings);
+            this._gridSettingsMap.set(filename, settings);
+            changed = true;
+        }
+
+        if (changed) {
+            this._onDidChangeTreeData.fire();
+        }
+    }
+
+    /**
+     * Gets the grid settings for a specific file
+     */
+    getGridSettings(filename: string): GridSettings | undefined {
+        return this._gridSettingsMap.get(filename);
     }
 
     /**
@@ -1168,25 +1314,50 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
     deleteItem(item: PlotTreeItem) {
 
-        if (item === this.settingsRoot || item === this.fileExplorerRoot || item === this.savedPlotsRoot) {
+        if (item === this.settingsRoot || item === this.fileExplorerRoot || item === this.savedPlotsRoot || item === this.gridSettingsRoot) {
             // Delete all child items under the root item
             item.children = [];
         }
 
-        if (item.settings && item.settings.x && item.settings.y) {
+        if (item.settings && 'x' in item.settings && 'y' in item.settings) {
+            // This is a PlotSettings
+            const plotSettings = item.settings as PlotSettings;
             if (item.filename) {
                 // This is a plot item - remove it from its associated file
-                this.fileExplorerRoot.removeSavedPlot(item.filename, item.settings);
+                this.fileExplorerRoot.removeSavedPlot(item.filename, plotSettings);
                 // Also remove from the flat saved plots structure
-                this.savedPlotsRoot.removeSavedPlot(item.settings);
+                this.savedPlotsRoot.removeSavedPlot(plotSettings);
                 
                 // Also remove from auto-plot configs
-                this.removeFromAutoPlotConfigs(item.filename, item.settings);
+                this.removeFromAutoPlotConfigs(item.filename, plotSettings);
             } else {
                 // This is a plot settings item
                 this.settingsRoot.children = this.settingsRoot.children.filter(plot => plot.settings?.json !== item.settings?.json);
             }
         }
+
+        // Handle grid settings deletion
+        if (item.settings && GridSettings.isValid(item.settings)) {
+            const gridSettings = item.settings as GridSettings;
+            
+            // Remove from file explorer if it has a filename
+            if (item.filename) {
+                this.fileExplorerRoot.removeSavedGrid(item.filename, gridSettings);
+            }
+            
+            // Remove from grid settings root
+            this.gridSettingsRoot.children = this.gridSettingsRoot.children.filter(
+                child => child.settings?.json !== gridSettings.json
+            );
+            
+            // Remove from grid settings map
+            for (const [filename, storedSettings] of this._gridSettingsMap.entries()) {
+                if (storedSettings.json === gridSettings.json) {
+                    this._gridSettingsMap.delete(filename);
+                }
+            }
+        }
+
         this._onDidChangeTreeData.fire();
     }
 
@@ -1309,10 +1480,92 @@ export const DEFAULT_GRID_OPTIONS : GridOptions = {
  * Contains all information required to pass to AG Grid for rendering.
  */
 
+// Default styles for AG Grid cell classes
+export const DEFAULT_GRID_STYLES = {
+    // Semantic class names
+    'cell-pass': { 'backgroundColor': 'green', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-fail': { 'backgroundColor': 'darkred', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-ok': { 'backgroundColor': 'lightgreen', 'fontWeight': 'bold', 'color': 'black' },
+    'cell-warning': { 'backgroundColor': 'yellow', 'fontWeight': 'bold', 'color': 'black', 'fontStyle': 'italic' },
+    'cell-error': { 'backgroundColor': 'coral', 'fontWeight': 'bold', 'color': 'black' },
+    'cell-info': { 'backgroundColor': 'blue', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-special': { 'backgroundColor': 'purple', 'fontWeight': 'bold', 'color': 'white' },
+    
+    // Color-based aliases and additional colors
+    'cell-green': { 'backgroundColor': '#0e7d20', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-lightgreen': { 'backgroundColor': '#4ec9b0', 'color': '#1e1e1e', 'fontWeight': 'bold' },
+    'cell-red': { 'backgroundColor': '#f14c4c', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-darkred': { 'backgroundColor': '#8B0000', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-blue': { 'backgroundColor': '#0e639c', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-lightblue': { 'backgroundColor': '#4FC1FF', 'color': '#1e1e1e', 'fontWeight': 'bold' },
+    'cell-yellow': { 'backgroundColor': '#dcdcaa', 'fontWeight': 'bold', 'color': '#1e1e1e' },
+    'cell-orange': { 'backgroundColor': '#ce9178', 'fontWeight': 'bold', 'color': '#1e1e1e' },
+    'cell-purple': { 'backgroundColor': '#c586c0', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-pink': { 'backgroundColor': '#d16d9e', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-cyan': { 'backgroundColor': '#11a8cd', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-gray': { 'backgroundColor': '#6e6e6e', 'fontWeight': 'bold', 'color': 'white' },
+    'cell-lightgray': { 'backgroundColor': '#9d9d9d', 'color': '#1e1e1e', 'fontWeight': 'bold' }
+};
+
+// AG Grid Filter Type Definitions
+export type TextFilterType = 'equals' | 'notEqual' | 'contains' | 'notContains' | 'startsWith' | 'endsWith' | 'blank' | 'notBlank';
+export type NumberFilterType = 'equals' | 'notEqual' | 'lessThan' | 'lessThanOrEqual' | 'greaterThan' | 'greaterThanOrEqual' | 'inRange' | 'blank' | 'notBlank';
+export type DateFilterType = 'equals' | 'notEqual' | 'lessThan' | 'greaterThan' | 'inRange' | 'blank' | 'notBlank';
+
+export interface TextFilterModel {
+    filterType: 'text';
+    type: TextFilterType;
+    filter?: string;
+}
+
+export interface NumberFilterModel {
+    filterType: 'number';
+    type: NumberFilterType;
+    filter?: number;
+    filterTo?: number; // Used with 'inRange' type
+}
+
+export interface DateFilterModel {
+    filterType: 'date';
+    type: DateFilterType;
+    dateFrom?: string; // ISO date string
+    dateTo?: string;   // Used with 'inRange' type
+}
+
+export interface SetFilterModel {
+    filterType: 'set';
+    values: string[];
+}
+
+// Combined filter conditions (AND/OR)
+export interface CombinedFilterModel {
+    filterType: 'text' | 'number' | 'date';
+    operator: 'AND' | 'OR';
+    condition1: TextFilterModel | NumberFilterModel | DateFilterModel;
+    condition2: TextFilterModel | NumberFilterModel | DateFilterModel;
+}
+
+export type AGGridFilterModel = TextFilterModel | NumberFilterModel | DateFilterModel | SetFilterModel | CombinedFilterModel;
+
 // Define the type for GridUserOptions
 export interface GridUserOptions {
     enableColumnQuickFilter: boolean; // Enable column quick filter
     enableAutofitOnLoad: boolean;     // Enable autofit on load
+    rowFilterText?: string;           // Default filter text for rows
+    columnFilterText?: string;        // Default filter text for columns (supports regex patterns)
+    columnFilterRegex?: boolean;      // Enable regex mode for column filter (default true)
+    columnFilterCaseSensitive?: boolean; // Enable case-sensitive column filter (default false)
+    columnFilterWholeWord?: boolean;  // Enable whole word matching for column filter (default false)
+    visibleColumns?: string[];        // List of columns visible by default (if not specified, all columns are visible)
+    includeHiddenColumns?: boolean;   // When false (default), only parse columns in visibleColumns. When true, parse all columns.
+    columnFilters?: {                 // AG Grid filter model to apply per-column filters
+        [columnName: string]: AGGridFilterModel;
+    };
+    styles?: {                        // Optional custom CSS styles for cell classes
+        [className: string]: {
+            [cssProperty: string]: string;
+        };
+    };
 }
 
 export type GridInfo = {
@@ -1384,7 +1637,16 @@ export class UserSettings {
         };
         this.gridUserOptions = {
             enableColumnQuickFilter: this.getConfigurationValue(vscode, 'gridUserOptions.enableColumnQuickFilter', false),
-            enableAutofitOnLoad: this.getConfigurationValue(vscode, 'gridUserOptions.enableAutofitOnLoad', true)
+            enableAutofitOnLoad: this.getConfigurationValue(vscode, 'gridUserOptions.enableAutofitOnLoad', false),
+            rowFilterText: this.getConfigurationValue(vscode, 'gridUserOptions.rowFilterText', ''),
+            columnFilterText: this.getConfigurationValue(vscode, 'gridUserOptions.columnFilterText', ''),
+            columnFilterRegex: this.getConfigurationValue(vscode, 'gridUserOptions.columnFilterRegex', true),
+            columnFilterCaseSensitive: this.getConfigurationValue(vscode, 'gridUserOptions.columnFilterCaseSensitive', false),
+            columnFilterWholeWord: this.getConfigurationValue(vscode, 'gridUserOptions.columnFilterWholeWord', false),
+            visibleColumns: this.getConfigurationValue(vscode, 'gridUserOptions.visibleColumns', undefined),
+            includeHiddenColumns: this.getConfigurationValue(vscode, 'gridUserOptions.includeHiddenColumns', false),
+            columnFilters: this.getConfigurationValue(vscode, 'gridUserOptions.columnFilters', undefined),
+            styles: this.getConfigurationValue(vscode, 'gridUserOptions.styles', DEFAULT_GRID_STYLES)
         };
         this.retainPlotContextWhenHidden = this.getConfigurationValue(vscode, 'retainPlotContextWhenHidden', true);
         this.retainGridContextWhenHidden = this.getConfigurationValue(vscode, 'retainGridContextWhenHidden', true);
@@ -1438,10 +1700,20 @@ export function toPlotOptions(
     const numericAxes = settings.y.filter(name => !enumeratedAxes.has(name));
     const enumeratedAxisList = settings.y.filter(name => enumeratedAxes.has(name));
 
+    // Get display labels from settings.opts.series if provided, otherwise use field names
+    const xLabel = (settings.opts?.series?.[0] as any)?.label || settings.x;
+    const seriesLabels = settings.opts?.series?.slice(1).map((s: any) => s.label) || settings.y;
+    
+    // Create a map from field name to display label
+    const labelMap = new Map<string, string>();
+    settings.y.forEach((fieldName, index) => {
+        labelMap.set(fieldName, seriesLabels[index] || fieldName);
+    });
+
     // Build axes array
     let axes : uPlot.Axis[] = [
         { 
-            label: settings.x,
+            label: xLabel,
             stroke: '#fff',
             ticks: { stroke: '#fff' },
             side: uPlot.Axis.Side.Bottom
@@ -1450,8 +1722,9 @@ export function toPlotOptions(
 
     // Add a single axis for all numeric (non-enumerated) y-axes with comma-separated labels
     if (numericAxes.length > 0) {
+        const numericLabels = numericAxes.map(name => labelMap.get(name) || name);
         axes.push({
-            label: numericAxes.join(', '),
+            label: numericLabels.join(', '),
             stroke: '#fff',
             ticks: { stroke: '#fff', font: userSettings.tickFont } as any,
             grid: { stroke: userSettings.gridStroke },
@@ -1462,12 +1735,18 @@ export function toPlotOptions(
 
     // Add individual axes for each enumerated y-axis
     enumeratedAxisList.forEach((name, index) => {
+        // If there are numeric axes, start enumerated axes from the right (to avoid overlap)
+        // Otherwise, start from the left
+        const side = numericAxes.length > 0
+            ? (index % 2 === 0 ? uPlot.Axis.Side.Right : uPlot.Axis.Side.Left)
+            : (index % 2 === 0 ? uPlot.Axis.Side.Left : uPlot.Axis.Side.Right);
+        
         axes.push({
-            label: name,
+            label: labelMap.get(name) || name,
             stroke: '#fff',
             ticks: { stroke: '#fff', font: userSettings.tickFont } as any,
             grid: { stroke: userSettings.gridStroke },
-            side: index % 2 === 0 ? uPlot.Axis.Side.Right : uPlot.Axis.Side.Left,
+            side: side,
             scale: name
         } as uPlot.Axis);
     });
@@ -1482,8 +1761,9 @@ export function toPlotOptions(
     // Note: values functions will be added in configureEnums (functions can't be serialized to webview)
     enumeratedAxisList.forEach(name => {
         if (enumLabels && enumLabels[name]) {
+            // For single values, use range [0, 1] instead of [0, 0] to ensure axis renders
             scales[name] = {
-                range: [0, enumLabels[name].length - 1]
+                range: [0, Math.max(1, enumLabels[name].length - 1)]
             } as any;
         } else {
             scales[name] = {} as any;
@@ -1492,15 +1772,16 @@ export function toPlotOptions(
 
     // Build series array
     let series: uPlot.Series[] = [
-        { label: settings.x } // X axis
+        { label: xLabel } // X axis - use display label
     ];
 
     settings.y.forEach((name, index) => {
         const colorIndex = index % userSettings.seriesColors.length;
         const isEnumerated = enumeratedAxes.has(name);
+        const displayLabel = labelMap.get(name) || name;
         
         series.push({
-            label: name,
+            label: displayLabel,
             stroke: userSettings.seriesColors[colorIndex][0],
             fill: userSettings.seriesColors[colorIndex][1],
             width: userSettings.seriesWidth,
@@ -1513,13 +1794,25 @@ export function toPlotOptions(
     const width = opts?.width !== undefined ? opts.width : userSettings.plotWidth;
     const height = opts?.height !== undefined ? opts.height : userSettings.plotHeight;
 
+    // Merge series if opts.series exists (to preserve labels while keeping scales)
+    let finalSeries = series;
+    if (opts?.series) {
+        finalSeries = series.map((s, index) => {
+            const optSeries = opts.series?.[index];
+            if (optSeries && typeof optSeries === 'object') {
+                return { ...s, ...optSeries };
+            }
+            return s;
+        });
+    }
+    
     return {
         title: undefined, // No title needed (shown in tab and Y-axis label)
         id: opts?.id || 'chart',
         width: width as number,
         height: height as number,
         scales: opts?.scales || scales,
-        series: opts?.series || series,
+        series: finalSeries,
         axes: opts?.axes || axes as uPlot.Axis[],
         legend: { show: true }
     };
@@ -1527,6 +1820,7 @@ export function toPlotOptions(
 
 /**
  * Parses a JSON file and returns its contents as a PlotFileData object.
+ * Also infers column types from the data.
  * @param filename - The path to the JSON file
  * @returns A Promise that resolves to a PlotFileData object
  */
@@ -1542,13 +1836,34 @@ export function parseJSON(filename: string): Promise<PlotFileData> {
                 const jsonData = JSON.parse(data);
                 let result: PlotFileData = {
                     headers: [],
-                    rowData: []
+                    rowData: [],
+                    columnTypes: {}
                 };
 
                 // Assume the JSON structure is an array of objects
                 if (Array.isArray(jsonData) && jsonData.length > 0) {
                     result.headers = Object.keys(jsonData[0]);
                     result.rowData = jsonData;
+                    
+                    // Infer column types from first row only
+                    const columnTypes: { [key: string]: 'number' | 'text' } = {};
+                    const firstRow = jsonData[0];
+                    
+                    result.headers.forEach(header => {
+                        const value = firstRow[header];
+                        
+                        // Empty values default to text
+                        if (value === null || value === undefined || value === '') {
+                            columnTypes[header] = 'text';
+                            return;
+                        }
+                        
+                        // Check if value is numeric
+                        const num = Number(value);
+                        columnTypes[header] = isNaN(num) ? 'text' : 'number';
+                    });
+                    
+                    result.columnTypes = columnTypes;
                 } else {
                     throw new Error('Invalid JSON structure. Expected an array of objects.');
                 }
@@ -1590,6 +1905,14 @@ export interface ParseOptions {
     chunkSize?: number;
     /** Whether to store all data in memory (default: true) */
     storeInMemory?: boolean;
+    /** Whether to convert numeric columns to numbers during parsing (default: false). 
+     * Set to true for grid views that display all columns.
+     * Set to false for plots that only use a few selected columns. */
+    convertNumericColumns?: boolean;
+    /** Optional array of column names to include during parsing. 
+     * If provided, only these columns will be parsed and stored, reducing memory usage.
+     * If not provided, all columns are parsed. */
+    columnsToInclude?: string[];
 }
 
 /**
@@ -1608,7 +1931,29 @@ export function parseCSV(filename: string, options?: ParseOptions): Promise<Plot
                     return;
                 }
 
-                let result: PlotFileData = parseCSVContent(data);
+                let result: PlotFileData = parseCSVContent(data, options?.convertNumericColumns ?? false);
+                
+                // Filter headers, rowData, and columnTypes if columnsToInclude is specified
+                if (options?.columnsToInclude && options.columnsToInclude.length > 0) {
+                    const columnsToInclude = options.columnsToInclude;
+                    const columnFilterSet = new Set([ROW_NUM_NAME, ...columnsToInclude]);
+                    
+                    // Filter headers
+                    result.headers = result.headers.filter(h => columnFilterSet.has(h));
+                    
+                    // Filter column types
+                    result.columnTypes = Object.fromEntries(
+                        Object.entries(result.columnTypes || {}).filter(([key]) => columnFilterSet.has(key))
+                    );
+                    
+                    // Filter row data to only include specified columns
+                    result.rowData = result.rowData.map(row => 
+                        Object.fromEntries(
+                            Object.entries(row).filter(([key]) => columnFilterSet.has(key))
+                        )
+                    );
+                }
+                
                 resolve(result);
             });
             return;
@@ -1703,9 +2048,14 @@ export function parseCSVHeaders(content: string): string[] {
 
 /**
  * Parses rows of a CSV file, handling line breaks inside quoted cells.
+ * Also infers column types during parsing for efficiency.
+ * @param content - The CSV content to parse
+ * @param headers - The header row
+ * @param convertNumericColumns - Whether to convert numeric columns to numbers during parsing
  */
-export function parseCSVRows(content: string, headers: string[]): Record<string, string>[] {
-	let rows: Record<string, string>[] = [];
+export function parseCSVRows(content: string, headers: string[], convertNumericColumns: boolean = false): { rows: Record<string, string | number>[], columnTypes: { [key: string]: 'number' | 'text' } } {
+	let rows: Record<string, string | number>[] = [];
+	const columnTypes: { [key: string]: 'number' | 'text' } = {};
 
 	let currentRow: string[] = [];
 	let currentValue = '';
@@ -1737,11 +2087,35 @@ export function parseCSVRows(content: string, headers: string[]): Record<string,
 			currentValue = '';
 
 			if (currentRow.length > 0 && currentRow.some(v => v !== '')) {
+				// Infer column types from first data row only
+				if (rows.length === 0) {
+					headers.forEach((header, index) => {
+						const value = index === 0 ? String(1) : currentRow[index - 1];
+						
+						// Empty values default to text
+						if (value === null || value === undefined || value === '') {
+							columnTypes[header] = 'text';
+							return;
+						}
+						
+						// Check if value is numeric
+						const num = Number(value);
+						columnTypes[header] = isNaN(num) ? 'text' : 'number';
+					});
+				}
+				
 				const rowObject = Object.fromEntries(
-					headers.map((key, index) => [
-						key,
-						index === 0 ? String(rows.length + 1) : currentRow[index - 1] ?? "",
-					])
+					headers.map((key, index) => {
+						const value : string = index === 0 ? String(rows.length + 1) : currentRow[index - 1] ?? "";
+						
+						// Convert to number if flag is set and column type is numeric
+						if (convertNumericColumns && columnTypes[key] === 'number' && value !== '') {
+							const num = Number(value);
+							return [key, isNaN(num) ? value : num];
+						}
+						
+						return [key, value];
+					})
 				);
 				rows.push(rowObject);
 			}
@@ -1756,29 +2130,58 @@ export function parseCSVRows(content: string, headers: string[]): Record<string,
 	// Handle last row (if no newline at end)
 	if (currentValue !== '' || currentRow.length > 0) {
 		currentRow.push(currentValue);
+		
+		// Infer column types from first data row only
+		if (rows.length === 0) {
+			headers.forEach((header, index) => {
+				const value = index === 0 ? String(1) : currentRow[index - 1];
+				
+				// Empty values default to text
+				if (value === null || value === undefined || value === '') {
+					columnTypes[header] = 'text';
+					return;
+				}
+				
+				// Check if value is numeric
+				const num = Number(value);
+				columnTypes[header] = isNaN(num) ? 'text' : 'number';
+			});
+		}
+		
 		const rowObject = Object.fromEntries(
-			headers.map((key, index) => [
-				key,
-				index === 0 ? String(rows.length + 1) : currentRow[index - 1] ?? "",
-			])
+			headers.map((key, index) => {
+				const value : string = index === 0 ? String(rows.length + 1) : currentRow[index - 1] ?? "";
+				
+				// Convert to number if flag is set and column type is numeric
+				if (convertNumericColumns && columnTypes[key] === 'number' && value !== '') {
+					const num = Number(value);
+					return [key, isNaN(num) ? value : num];
+				}
+				
+				return [key, value];
+			})
 		);
 		rows.push(rowObject);
 	}
 
-	return rows;
+	return { rows, columnTypes };
 }
 
 /**
  * Parses the entire CSV content (headers + rows).
+ * Infers column types during parsing for maximum efficiency.
+ * @param content - The CSV content to parse
+ * @param convertNumericColumns - Whether to convert numeric columns to numbers during parsing
  */
-export function parseCSVContent(content: string): PlotFileData {
+export function parseCSVContent(content: string, convertNumericColumns: boolean = false): PlotFileData {
 	const headers = parseCSVHeaders(content);
-	const rowData = parseCSVRows(content, headers);
-	return { headers, rowData };
+	const { rows, columnTypes } = parseCSVRows(content, headers, convertNumericColumns);
+	return { headers, rowData: rows, columnTypes };
 }
 
 /**
  * Incremental CSV parser that reads files in chunks and reports progress.
+ * Also infers column types during parsing for maximum efficiency.
  * @param filename - The path to the CSV file
  * @param options - Parsing options including progress callback
  * @returns A Promise that resolves to a PlotFileData object
@@ -1787,10 +2190,13 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
     return new Promise((resolve, reject) => {
         const chunkSize = options.chunkSize || 64 * 1024; // 64KB default
         const storeInMemory = options.storeInMemory !== false; // Default to true
+        const convertNumericColumns = options.convertNumericColumns ?? false;
+        const columnsToInclude = options.columnsToInclude;
         const onProgress = options.onProgress!;
 
         let headers: string[] = [];
-        let rowData: Record<string, string>[] = [];
+        let rowData: Record<string, string | number>[] = [];
+        const columnTypes: { [key: string]: 'number' | 'text' } = {};
         let buffer = '';
         let position = 0;
         let fileSize = 0;
@@ -1799,6 +2205,7 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
         let isFirstChunk = true;
         let lastReportedPercentage = 0;
         let globalRowCount = 0;
+        let typesInferred = false;
 
         // Get file size for progress calculation
         fs.stat(filename, (err, stats) => {
@@ -1830,12 +2237,16 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                 }
 
                 // Process complete rows from buffer
-                const { completeRows, remainingBuffer } = processBufferIncremental(
+                const { completeRows, remainingBuffer, inferredTypes } = processBufferIncremental(
                     buffer, 
                     headers, 
                     isFirstChunk,
                     storeInMemory,
-                    globalRowCount
+                    globalRowCount,
+                    columnTypes,
+                    convertNumericColumns,
+                    typesInferred,
+                    columnsToInclude
                 );
 
                 if (isFirstChunk && completeRows.headers) {
@@ -1845,6 +2256,10 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                     // Estimate total rows based on file size and average row length
                     const avgRowLength = position / Math.max(1, completeRows.rows.length);
                     estimatedTotalRows = Math.floor(fileSize / avgRowLength);
+                }
+                
+                if (inferredTypes) {
+                    typesInferred = true;
                 }
 
                 if (storeInMemory) {
@@ -1876,12 +2291,17 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                         headers, 
                         false,
                         storeInMemory,
-                        globalRowCount
+                        globalRowCount,
+                        columnTypes,
+                        convertNumericColumns,
+                        typesInferred,
+                        columnsToInclude
                     );
                     
                     if (storeInMemory) {
                         rowData.push(...completeRows.rows);
                     }
+                    
                     rowsParsed += completeRows.rows.length;
                 }
 
@@ -1893,7 +2313,21 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                     phase: 'complete'
                 });
 
-                resolve({ headers, rowData });
+                // Filter headers to match the columns that were actually parsed
+                const filteredHeaders = columnsToInclude 
+                    ? headers.filter(h => h === ROW_NUM_NAME || columnsToInclude.includes(h))
+                    : headers;
+
+                // Filter column types to match filtered headers
+                const filteredColumnTypes = columnsToInclude
+                    ? Object.fromEntries(
+                        Object.entries(columnTypes).filter(([key]) => 
+                            key === ROW_NUM_NAME || columnsToInclude.includes(key)
+                        )
+                    )
+                    : columnTypes;
+
+                resolve({ headers: filteredHeaders, rowData, columnTypes: filteredColumnTypes });
             });
 
             stream.on('error', (err) => {
@@ -1910,21 +2344,35 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
  * @param isFirstChunk - Whether this is the first chunk being processed
  * @param storeInMemory - Whether to store parsed rows in memory
  * @param globalRowCount - Current global row count for continuous row numbering
- * @returns Object containing complete rows and remaining buffer
+ * @param columnTypes - Column type inference map (updated during processing)
+ * @param convertNumericColumns - Whether to convert numeric columns during parsing
+ * @param typesInferred - Whether types have already been inferred from first row
+ * @param columnsToInclude - Optional array of column names to filter during parsing
+ * @returns Object containing complete rows, remaining buffer, and whether types were inferred
  */
 function processBufferIncremental(
     buffer: string, 
     headers: string[], 
     isFirstChunk: boolean,
     storeInMemory: boolean,
-    globalRowCount: number = 0
-): { completeRows: { headers?: string[], rows: Record<string, string>[] }, remainingBuffer: string } {
-    const rows: Record<string, string>[] = [];
+    globalRowCount: number = 0,
+    columnTypes: { [key: string]: 'number' | 'text' } = {},
+    convertNumericColumns: boolean = false,
+    typesInferred: boolean = false,
+    columnsToInclude?: string[]
+): { completeRows: { headers?: string[], rows: Record<string, string | number>[] }, remainingBuffer: string, inferredTypes: boolean } {
+    const rows: Record<string, string | number>[] = [];
     let remainingBuffer = buffer;
     let currentRow: string[] = [];
     let currentValue = '';
     let insideQuotes = false;
     let i = 0;
+
+    // Create column filter set if columnsToInclude is provided
+    let columnFilterSet: Set<string> | undefined;
+    if (columnsToInclude && columnsToInclude.length > 0) {
+        columnFilterSet = new Set([ROW_NUM_NAME, ...columnsToInclude]);
+    }
 
     // If this is the first chunk, try to parse headers
     if (isFirstChunk && headers.length === 0) {
@@ -1977,12 +2425,55 @@ function processBufferIncremental(
 
             if (currentRow.length > 0 && currentRow.some(v => v !== '')) {
                 if (storeInMemory) {
-                    const rowObject = Object.fromEntries(
-                        headers.map((key, index) => [
-                            key,
-                            index === 0 ? String(globalRowCount + rows.length + 1) : currentRow[index - 1] ?? "",
-                        ])
-                    );
+                    // Infer column types from first data row only
+                    if (!typesInferred && rows.length === 0) {
+                        headers.forEach((header, index) => {
+                            // Skip columns not in filter set
+                            if (columnFilterSet && !columnFilterSet.has(header)) {
+                                return;
+                            }
+                            
+                            const value = index === 0 ? String(globalRowCount + 1) : currentRow[index - 1];
+                            
+                            // Empty values default to text
+                            if (value === null || value === undefined || value === '') {
+                                columnTypes[header] = 'text';
+                                return;
+                            }
+                            
+                            // Check if value is numeric
+                            const num = Number(value);
+                            columnTypes[header] = isNaN(num) ? 'text' : 'number';
+                        });
+                        typesInferred = true;
+                    }
+                    
+                    // Build row object with optimized conversion logic
+                    // Check convertNumericColumns once instead of for each column
+                    const filteredHeaders = headers.filter(key => !columnFilterSet || columnFilterSet.has(key));
+                    
+                    const rowObject = convertNumericColumns
+                        ? Object.fromEntries(
+                            filteredHeaders.map(key => {
+                                const index = headers.indexOf(key);
+                                const value: string = index === 0 ? String(globalRowCount + rows.length + 1) : currentRow[index - 1] ?? "";
+                                
+                                // Convert to number if column type is numeric
+                                if (columnTypes[key] === 'number' && value !== '') {
+                                    const num = Number(value);
+                                    return [key, isNaN(num) ? value : num];
+                                }
+                                
+                                return [key, value];
+                            })
+                        )
+                        : Object.fromEntries(
+                            filteredHeaders.map(key => {
+                                const index = headers.indexOf(key);
+                                const value: string = index === 0 ? String(globalRowCount + rows.length + 1) : currentRow[index - 1] ?? "";
+                                return [key, value];
+                            })
+                        );
                     rows.push(rowObject);
                 }
                 lastCompleteRowEnd = i + 1;
@@ -1999,7 +2490,8 @@ function processBufferIncremental(
 
     return {
         completeRows: { headers: isFirstChunk ? headers : undefined, rows },
-        remainingBuffer
+        remainingBuffer,
+        inferredTypes: typesInferred
     };
 }
 
@@ -2020,7 +2512,127 @@ export function parseFile(filename: string, options?: ParseOptions): Promise<Plo
 }
 
 /**
+ * Interface for AG Grid settings that can be saved and applied to files
+ */
+export class GridSettings {
+    public readonly tooltip: vscode.MarkdownString;
+    public readonly json: string;
+
+    constructor(
+        public readonly gridOptions?: GridOptions,
+        public readonly userOptions?: GridUserOptions,
+        public readonly title?: string
+    ) {
+        this.gridOptions = gridOptions;
+        this.userOptions = userOptions;
+        this.title = title || 'Grid Settings';
+        this.json = JSON.stringify(this.toJSON());
+        this.tooltip = new vscode.MarkdownString(`**Grid Settings:**:\n${this.json}`);
+    }
+
+    /**
+     * Validates if the given settings object is a valid GridSettings instance.
+     * Checks for gridOptions or userOptions presence.
+     */
+    static isValid(settings: GridSettings | any): boolean {
+        return Boolean(settings && (settings.gridOptions || settings.userOptions));
+    }
+
+    /**
+     * Custom JSON serialization method
+     */
+    toJSON(): { gridOptions?: GridOptions; userOptions?: GridUserOptions; title?: string } {
+        const result: any = {};
+        if (this.gridOptions) {
+            result.gridOptions = this.gridOptions;
+        }
+        if (this.userOptions) {
+            result.userOptions = this.userOptions;
+        }
+        if (this.title) {
+            result.title = this.title;
+        }
+        return result;
+    }
+
+    /**
+     * Determines which columns should be parsed based on grid settings.
+     * Returns undefined if all columns should be parsed, or an array of column names to include.
+     * 
+     * @param allHeaders - Optional array of all available column headers (for validation)
+     * @returns Array of column names to parse, or undefined to parse all columns
+     */
+    getColumnsToInclude(allHeaders?: string[]): string[] | undefined {
+        // If includeHiddenColumns is true, parse all columns
+        if (this.userOptions?.includeHiddenColumns === true) {
+            return undefined;
+        }
+
+        // If visibleColumns is specified and includeHiddenColumns is false/undefined, use it
+        if (this.userOptions?.visibleColumns && this.userOptions.visibleColumns.length > 0) {
+            const visibleColumns = this.userOptions.visibleColumns;
+            
+            // If we have headers, validate that visible columns exist
+            if (allHeaders) {
+                const validColumns = visibleColumns.filter(col => allHeaders.includes(col));
+                return validColumns.length > 0 ? validColumns : undefined;
+            }
+            
+            return visibleColumns;
+        }
+
+        // No visible columns specified - parse all columns
+        return undefined;
+    }
+}
+
+/**
+ * Interface for AG Grid settings JSON file structure (standalone files)
+ */
+export interface GridSettingsFile {
+    gridOptions?: GridOptions;
+    userOptions?: GridUserOptions;
+}
+
+/**
+ * Parses a JSON file containing AG Grid settings.
+ * @param filename - The path to the JSON settings file
+ * @returns A Promise that resolves to a GridSettingsFile object
+ * @throws Will throw an error if the file cannot be read or parsed
+ * 
+ * @example
+ * const settings = await parseGridSettingsFile('table-config.json');
+ * if (settings.gridOptions) {
+ *   // Apply grid options
+ * }
+ */
+export function parseGridSettingsFile(filename: string): Promise<GridSettingsFile> {
+    return new Promise((resolve, reject) => {
+        fs.readFile(filename, 'utf8', (err, data) => {
+            if (err) {
+                reject(err);
+                return;
+            }
+
+            try {
+                const settings = JSON.parse(data) as GridSettingsFile;
+                
+                // Validate that it's an object
+                if (typeof settings !== 'object' || settings === null) {
+                    throw new Error('Invalid grid settings file. Expected an object.');
+                }
+                
+                resolve(settings);
+            } catch (parseError) {
+                reject(parseError);
+            }
+        });
+    });
+}
+
+/**
  * Processes PlotFileData into EnumeratedData, handling both numeric and non-numeric values.
+ * Optimized to avoid redundant type conversion when data is already numeric.
  * @param fileData - The input PlotFileData object
  * @param settings - The plot settings, including x-axis, y-axes, and optional plot options.
  * @param generateEnumLabels - Flag to control whether enum labels are generated (default: true)
@@ -2034,12 +2646,27 @@ export function processFileData(fileData: PlotFileData, settings: PlotSettings,
     keys.forEach((key, _) => {
         const values = fileData.rowData.map(row => row[key]);
         if (values && values.length > 0) {
-            if (!isNaN(Number(values[0]))) {
+            const firstValue = values[0];
+            
+            // Check if data is already numeric (optimized for pre-converted data)
+            if (typeof firstValue === 'number') {
+                // Data already converted during parsing - use directly
+                result.data[key] = values.map(v => {
+                    if (typeof v === 'number') {
+                        return isNaN(v) ? null : v;
+                    }
+                    // Fallback for mixed types (shouldn't happen with column filtering)
+                    const num = Number(v);
+                    return (isNaN(num) || v === "" || v === null) ? null : num;
+                });
+            } else if (typeof firstValue === 'string' && !isNaN(Number(firstValue))) {
+                // String that represents a number (backward compatibility)
                 result.data[key] = values.map(v => {
                     const num = Number(v);
                     return (isNaN(num) || v === "" || v === null) ? null : num;
                 });
             } else {
+                // Non-numeric data - handle enumeration
                 if (generateEnumLabels) {
                     const enumLabels = [...new Set(values)].sort();
                     result.data[key] = values
@@ -2075,8 +2702,12 @@ export function generateSubplotConfigs(
     const userSettings = new UserSettings();
     const subplotConfigs: SubplotConfig[] = [];
 
+    // Get display labels from options.series if available
+    const xLabel = (options.series?.[0] as any)?.label || settings.x;
+    
     settings.y.forEach((yAxis, index) => {
         const colorIndex = index % userSettings.seriesColors.length;
+        const yLabel = (options.series?.[index + 1] as any)?.label || yAxis;
         
         // Create options for this subplot
         const subOpts: uPlot.Options = {
@@ -2089,13 +2720,13 @@ export function generateSubplotConfigs(
             } as any,
             axes: [
                 options.axes?.[0] || { 
-                    label: settings.x,
+                    label: xLabel,
                     stroke: '#fff',
                     ticks: { stroke: '#fff' },
                     side: uPlot.Axis.Side.Bottom
                 }, // X-axis
                 {
-                    label: yAxis,
+                    label: yLabel,
                     stroke: '#fff',
                     ticks: { stroke: '#fff', font: userSettings.tickFont } as any,
                     grid: { stroke: userSettings.gridStroke },
@@ -2104,9 +2735,9 @@ export function generateSubplotConfigs(
                 } as uPlot.Axis
             ],
             series: [
-                options.series?.[0] || { label: settings.x }, // X series
+                options.series?.[0] || { label: xLabel }, // X series
                 {
-                    label: yAxis,
+                    label: yLabel,
                     stroke: userSettings.seriesColors[colorIndex][0],
                     fill: userSettings.seriesColors[colorIndex][1],
                     width: userSettings.seriesWidth,
@@ -2126,7 +2757,8 @@ export function generateSubplotConfigs(
                 axisName: yAxis,
                 labels: enumLabels[yAxis],
                 size: Math.max(...enumLabels[yAxis].map(v => v.length * 10)),
-                range: [0, enumLabels[yAxis].length - 1] as [number, number]
+                // For single values, use range [0, 1] instead of [0, 0] to ensure axis renders
+                range: [0, Math.max(1, enumLabels[yAxis].length - 1)] as [number, number]
               }
             : undefined;
 
@@ -2166,11 +2798,17 @@ export async function createPlotInfo(
     existingData?: PlotFileData,
     parseOptions?: ParseOptions,
 ): Promise<PlotInfo> {
-    const fileData: PlotFileData = (existingData) ? existingData : await parseFile(filename, parseOptions);
-    const enumData: EnumeratedData = processFileData(fileData, settings, generateEnumLabels);
-
-    // Filter enumerations based on settings
+    // Determine columns needed for the plot
     const columns = [settings.x, ...settings.y];
+    
+    // Parse file with optimizations: only needed columns, convert numbers during parse
+    const fileData: PlotFileData = existingData ? existingData : await parseFile(filename, {
+        ...parseOptions,
+        convertNumericColumns: true,  // Enable conversion during parsing
+        columnsToInclude: columns      // Only parse needed columns
+    });
+    
+    const enumData: EnumeratedData = processFileData(fileData, settings, generateEnumLabels);
     const enumLabels : EnumMap = Object.fromEntries(
         Object.entries(enumData.labels).filter(([key]) => columns.includes(key)));
 
@@ -2192,7 +2830,8 @@ export async function createPlotInfo(
                 axisName: axisName,
                 labels: labels,
                 size: Math.max(...labels.map(v => v.length * 10)),
-                range: [0, labels.length - 1]
+                // For single values, use range [0, 1] instead of [0, 0] to ensure axis renders
+                range: [0, Math.max(1, labels.length - 1)]
             });
         });
     }
@@ -2473,17 +3112,19 @@ export async function createAllSavedPlotsForFile(
     const plotInfos: PlotInfo[] = [];
     
     for (const plotItem of savedPlots) {
-        if (plotItem.settings) {
+        if (plotItem.settings && 'x' in plotItem.settings && 'y' in plotItem.settings) {
+            // This is a PlotSettings
+            const plotSettings = plotItem.settings as PlotSettings;
             try {
                 const plotInfo = await createPlotInfo(
                     filename, 
-                    plotItem.settings, 
+                    plotSettings, 
                     generateEnumLabels, 
                     fileData // Reuse the parsed data
                 );
                 plotInfos.push(plotInfo);
             } catch (error) {
-                console.warn(`Failed to create plot for settings ${plotItem.settings.title}: ${error}`);
+                console.warn(`Failed to create plot for settings ${plotSettings.title}: ${error}`);
                 // Continue with other plots even if one fails
             }
         }

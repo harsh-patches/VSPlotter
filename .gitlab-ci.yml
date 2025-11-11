@@ -5,7 +5,8 @@ stages:
 variables:
   DOCKER_IMAGE_TAG: ${CI_REGISTRY_IMAGE}:latest
 
-build-image:
+# Uncomment this section to build the image
+.build-image:
   stage: registry
   image: docker:20.10.16
   services:

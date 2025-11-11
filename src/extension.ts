@@ -3,8 +3,9 @@ import * as path from 'path';
 import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot,
          PlotTreeItem, plotTreeDataProvider, showFileQuickPick,
          PlotFileData, UserSettings, parseFile, parseCSVHeadersOnly, ParseProgress,
-         AutoPlotConfig, createAllSavedPlotsForFile, getWorkspaceFilenames} from './vsplotter';
+         AutoPlotConfig, createAllSavedPlotsForFile, getWorkspaceFilenames, SubplotLayout, GridSettings} from './vsplotter';
 import * as fs from 'fs';
+import uPlot from '../media/lib/uPlot';
 
 export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
@@ -20,7 +21,10 @@ export async function activate(context: vscode.ExtensionContext) {
                 }
             );
 
-            panel.iconPath = vscode.Uri.file(path.join(context.extensionPath, 'vsplotter-icon.png'));
+            panel.iconPath = {
+                light: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-graph-light.svg')),
+                dark: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-graph-dark.svg'))
+            };
             const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
                 path.join(context.extensionPath, 'media'))).toString();
 
@@ -120,7 +124,10 @@ export async function activate(context: vscode.ExtensionContext) {
                             }
                         );
                     
-                    panel.iconPath = vscode.Uri.file(path.join(context.extensionPath, 'vsplotter-icon.png'));
+                    panel.iconPath = {
+                        light: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-graph-light.svg')),
+                        dark: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-graph-dark.svg'))
+                    };
                     
                         const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
                             path.join(context.extensionPath, 'media'))).toString();
@@ -243,22 +250,157 @@ export async function activate(context: vscode.ExtensionContext) {
         }
     }
 
+    async function createNewGrid(settings: GridSettings | undefined) {
+        // Get all available files
+        const filenames = await getWorkspaceFilenames(vscode);
+        
+        if (filenames.length === 0) {
+            vscode.window.showWarningMessage('No supported files found in workspace.');
+            return;
+        }
+
+        // Create file items for multi-select
+        const fileItems = filenames.map(filename => ({
+            label: path.basename(filename),
+            description: filename,
+            filename: filename
+        }));
+
+        // Show multi-select dialog
+        const selectedItems = await vscode.window.showQuickPick(fileItems, {
+            placeHolder: 'Select one or more files to create grids from',
+            canPickMany: true,
+            matchOnDescription: true
+        });
+
+        if (!selectedItems || selectedItems.length === 0) {
+            return;
+        }
+
+        // Load user settings to merge with custom settings
+        const userSettings = new UserSettings();
+        
+        // Merge custom settings with global defaults BEFORE parsing
+        const gridUserOptions = settings?.userOptions || userSettings.gridUserOptions;
+
+        // Process each selected file
+        let successCount = 0;
+        let errorCount = 0;
+        const errors: string[] = [];
+
+        for (const item of selectedItems) {
+            try {
+                const uri = vscode.Uri.file(item.filename);
+                
+                // Parse headers first to determine visible columns
+                const headers = await parseCSVHeadersOnly(uri.fsPath);
+                let columnsToInclude: string[] | undefined = undefined;
+                
+                // Create temporary GridSettings with merged options for column filtering
+                const effectiveSettings = new GridSettings(undefined, gridUserOptions);
+                columnsToInclude = effectiveSettings.getColumnsToInclude(headers);
+                
+                // Log optimization when enabled
+                if (columnsToInclude) {
+                    console.log(`✓ Grid optimization for ${path.basename(uri.fsPath)}: parsing ${columnsToInclude.length} of ${headers.length} columns`);
+                } else if (gridUserOptions.visibleColumns && gridUserOptions.visibleColumns.length > 0) {
+                    console.warn(`✗ Grid optimization disabled for ${path.basename(uri.fsPath)} - visibleColumns specified but none matched headers`);
+                }
+                
+                // Parse the full file with progress reporting
+                const fileData: PlotFileData = await parseFile(uri.fsPath, {
+                    onProgress: (progress: ParseProgress) => {
+                        vscode.window.setStatusBarMessage(
+                            `Parsing ${path.basename(uri.fsPath)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,
+                            1000
+                        );
+                    },
+                    convertNumericColumns: true,
+                    columnsToInclude: columnsToInclude
+                });
+                
+                createAGGrid(uri, settings, fileData);
+                successCount++;
+            } catch (error) {
+                const errorMsg = `Error parsing ${path.basename(item.filename)}: ${error}`;
+                errors.push(errorMsg);
+                errorCount++;
+            }
+        }
+
+        // Show summary message
+        if (successCount > 0 && errorCount === 0) {
+            vscode.window.setStatusBarMessage(`Successfully created grids for ${successCount} file(s).`, 3000);
+        } else if (successCount > 0 && errorCount > 0) {
+            vscode.window.showWarningMessage(`Created grids for ${successCount} file(s), but ${errorCount} file(s) had errors.`);
+        } else {
+            vscode.window.showErrorMessage(`Failed to create grids for all ${selectedItems.length} selected file(s).`);
+        }
+
+        // Show detailed errors if any
+        if (errors.length > 0) {
+            const errorDetails = errors.join('\n');
+            vscode.window.showErrorMessage(`Errors encountered:\n${errorDetails}`);
+        }
+    }
+
     async function createAGGrid(arg: vscode.Uri | string | PlotTreeItem | undefined = undefined, 
+                                gridSettings: GridSettings | undefined = undefined,
                                 existingData: PlotFileData | undefined = undefined) {
         let filePath = getFilePath(arg);
-        const fileData = (filePath.length > 1) ? await parseFile(filePath, {
+        
+        // Load user settings first to merge with custom settings
+        const userSettings = new UserSettings();
+        
+        // Merge custom settings with global defaults BEFORE parsing
+        const gridOptions = gridSettings?.gridOptions || userSettings.gridOptions;
+        const gridUserOptions = gridSettings?.userOptions || userSettings.gridUserOptions;
+
+        // Add grid settings to tree if provided
+        if (gridSettings) {
+            plotTreeDataProvider.addGridItem(filePath, gridSettings);
+        }
+        
+        // Determine which columns to parse based on MERGED settings
+        let columnsToInclude: string[] | undefined = undefined;
+        if (!existingData && filePath.length > 1) {
+            // Parse headers first to determine visible columns
+            const headers = await parseCSVHeadersOnly(filePath);
+            
+            // Create temporary GridSettings with merged options for column filtering
+            const effectiveSettings = new GridSettings(undefined, gridUserOptions);
+            columnsToInclude = effectiveSettings.getColumnsToInclude(headers);
+            
+            // Log optimization when enabled
+            if (columnsToInclude) {
+                console.log(`✓ Grid optimization: parsing ${columnsToInclude.length} of ${headers.length} columns: ${columnsToInclude.join(', ')}`);
+            } else {
+                console.log(`✗ Grid optimization disabled - parsing all ${headers.length} columns`);
+                if (gridUserOptions.visibleColumns && gridUserOptions.visibleColumns.length > 0) {
+                    console.warn(`Warning: visibleColumns specified but none matched file headers. Check column names for typos or case sensitivity.`);
+                    console.warn(`  Requested: ${gridUserOptions.visibleColumns.join(', ')}`);
+                }
+            }
+        }
+        
+        const fileData = existingData ? existingData : (filePath.length > 1) ? await parseFile(filePath, {
             onProgress: (progress: ParseProgress) => {
                 vscode.window.setStatusBarMessage(
                     `Parsing ${path.basename(filePath)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,
                     1000
                 );
-            }
-        }) : existingData;
+            },
+            convertNumericColumns: true,  // Grids display all columns, so convert during parsing
+            columnsToInclude: columnsToInclude  // Only parse visible columns if specified
+        }) : undefined;
 
         if (fileData) { 
             // Create a webview panel with the file data
-            const userSettings = new UserSettings();
-            const panelTitle = (filePath.length > 1) ? path.basename(filePath) : "New Grid Table";
+            
+            // Use custom title if provided in grid settings
+            const customTitle = gridSettings?.title;
+            const panelTitle = customTitle || ((filePath.length > 1) ? path.basename(filePath) : "New Grid Table");
+            
             const panel = vscode.window.createWebviewPanel(
                 'AGGrid',
                 panelTitle,
@@ -269,12 +411,19 @@ export async function activate(context: vscode.ExtensionContext) {
                     retainContextWhenHidden: userSettings.retainGridContextWhenHidden
                 }
             );
-            const gridInfo : GridInfo = {
+            
+            panel.iconPath = {
+                light: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-table-light.svg')),
+                dark: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-table-dark.svg'))
+            };
+            
+            const gridInfo = {
                 data : fileData,
-                gridOptions : userSettings.gridOptions,
-                userOptions : userSettings.gridUserOptions,
+                gridOptions : gridOptions,
+                userOptions : gridUserOptions,
                 filename : filePath,
-                rowCount : fileData.rowData.length
+                rowCount : fileData.rowData.length,
+                userSettings : userSettings
             };
 
             panel.webview.onDidReceiveMessage(async message => {
@@ -289,11 +438,113 @@ export async function activate(context: vscode.ExtensionContext) {
                         break;
                     case 'plotFromGrid':
                         try {
-                            const settings : PlotSettings  = new PlotSettings(message.data.x, message.data.y);
-                            createChart(filePath, settings, fileData);
+                            // Build opts with custom labels if provided
+                            let plotOpts: any = undefined;
+                            if (message.data.xLabel || message.data.yLabels) {
+                                plotOpts = {
+                                    series: [
+                                        { label: message.data.xLabel || message.data.x }
+                                    ].concat((message.data.yLabels || message.data.y).map((label: string, index: number) => {
+                                        const colorIndex = index % userSettings.seriesColors.length;
+                                        return {
+                                            label: label,
+                                            stroke: userSettings.seriesColors[colorIndex][0],
+                                            fill: userSettings.seriesColors[colorIndex][1]
+                                        };
+                                    }))
+                                };
+                            }
+                            
+                            const settings : PlotSettings  = new PlotSettings(message.data.x, message.data.y, plotOpts);
+                            // Use filtered data if provided, otherwise use the full fileData
+                            const dataToPlot = message.data.filteredData || fileData;
+                            
+                            if (message.data.filteredData) {
+                                vscode.window.setStatusBarMessage(
+                                    `Plotting ${message.data.filteredData.rowData.length} filtered rows`, 
+                                    3000
+                                );
+                            }
+                            
+                            createChart(filePath, settings, dataToPlot);
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
                             vscode.window.showErrorMessage(`Error create Plot from Grid: ${errorMessage}`);
+                        }
+                        break;
+                    case 'loadGridSettings':
+                        try {
+                            const options: vscode.OpenDialogOptions = {
+                                canSelectMany: false,
+                                openLabel: 'Load Grid Settings',
+                                filters: {
+                                    'JSON': ['json']
+                                }
+                            };
+                            
+                            vscode.window.showOpenDialog(options).then(fileUri => {
+                                if (fileUri && fileUri[0]) {
+                                    const fs = require('fs');
+                                    const settingsContent = fs.readFileSync(fileUri[0].fsPath, 'utf8');
+                                    const loadedSettings = JSON.parse(settingsContent);
+                                    
+                                    // Merge loaded settings with current data
+                                    const gridOptions = loadedSettings.gridOptions || userSettings.gridOptions;
+                                    const gridUserOptions = loadedSettings.userOptions || userSettings.gridUserOptions;
+                                    const settingsTitle = loadedSettings.title || path.basename(fileUri[0].fsPath, '.json');
+                                    
+                                    // Create GridSettings object and add to tree
+                                    const gridSettings = new GridSettings(gridOptions, gridUserOptions, settingsTitle);
+                                    plotTreeDataProvider.addGridItem(filePath, gridSettings);
+                                    
+                                    const gridInfo = {
+                                        data: fileData,
+                                        gridOptions: gridOptions,
+                                        userOptions: gridUserOptions,
+                                        filename: filePath,
+                                        rowCount: fileData.rowData.length,
+                                        userSettings: userSettings
+                                    };
+                                    
+                                    panel.webview.postMessage({ command: 'createGrid', data: gridInfo });
+                                    vscode.window.showInformationMessage('Grid settings loaded and saved to tree');
+                                }
+                            });
+                        } catch (error) {
+                            const errorMessage = error instanceof Error ? error.message : String(error);
+                            vscode.window.showErrorMessage(`Error loading grid settings: ${errorMessage}`);
+                        }
+                        break;
+                    case 'saveGridSettings':
+                        try {
+                            const options: vscode.SaveDialogOptions = {
+                                saveLabel: 'Save Grid Settings',
+                                filters: {
+                                    'JSON': ['json']
+                                },
+                                defaultUri: vscode.Uri.file('grid-settings.json')
+                            };
+                            
+                            vscode.window.showSaveDialog(options).then(fileUri => {
+                                if (fileUri) {
+                                    const fs = require('fs');
+                                    const json = JSON.stringify(message.data.settings, null, 2);
+                                    fs.writeFileSync(fileUri.fsPath, json, 'utf8');
+                                    vscode.window.showInformationMessage(`Grid settings saved to ${fileUri.fsPath}`);
+                                }
+                            });
+                        } catch (error) {
+                            const errorMessage = error instanceof Error ? error.message : String(error);
+                            vscode.window.showErrorMessage(`Error saving grid settings: ${errorMessage}`);
+                        }
+                        break;
+                    case 'copyToClipboard':
+                        try {
+                            vscode.env.clipboard.writeText(message.data.text);
+                            vscode.window.showInformationMessage('Settings copied to clipboard');
+                        } catch (error) {
+                            const errorMessage = error instanceof Error ? error.message : String(error);
+                            vscode.window.showErrorMessage(`Error copying to clipboard: ${errorMessage}`);
                         }
                         break;
                 }
@@ -323,6 +574,9 @@ export async function activate(context: vscode.ExtensionContext) {
 
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.createNewChart',  createNewChart));
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.createNewGrid',  createNewGrid));
 
     // Initialize the file explorer in the background (non-blocking)
     plotTreeDataProvider.initialize().catch(error => {
@@ -407,7 +661,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
                 if (uri) {
                     const configJson = JSON.stringify(mergedConfig, null, 2);
-                    await vscode.workspace.fs.writeFile(uri, Buffer.from(configJson, 'utf8'));
+                    await vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(configJson));
                     vscode.window.showInformationMessage(`Auto-plot configuration saved to ${path.basename(uri.fsPath)}`);
                 }
             } catch (error) {
@@ -495,7 +749,10 @@ export async function activate(context: vscode.ExtensionContext) {
             }
         );
         
-        panel.iconPath = vscode.Uri.file(path.join(context.extensionPath, 'vsplotter-icon.png'));
+        panel.iconPath = {
+            light: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-graph-light.svg')),
+            dark: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-graph-dark.svg'))
+        };
 
         const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
             path.join(context.extensionPath, 'media'))).toString();
@@ -547,11 +804,15 @@ export async function activate(context: vscode.ExtensionContext) {
                 // If there are more plots than the max, show quick pick while parsing happens in background
                 let selectedIndices: number[] | undefined;
                 if (savedPlots.length > userSettings.defaultOpenAllPlotsMax) {
-                    const plotItems = savedPlots.map((plot, index) => ({
-                        label: plot.settings?.title || `Plot ${index + 1}`,
-                        description: plot.settings ? `X: ${plot.settings.x}, Y: ${plot.settings.y.join(', ')}` : '',
-                        index: index
-                    }));
+                    const plotItems = savedPlots.map((plot, index) => {
+                        const isPlotSettings = plot.settings && 'x' in plot.settings && 'y' in plot.settings;
+                        const plotSettings = isPlotSettings ? plot.settings as PlotSettings : null;
+                        return {
+                            label: plot.settings?.title || `Plot ${index + 1}`,
+                            description: plotSettings ? `X: ${plotSettings.x}, Y: ${plotSettings.y.join(', ')}` : '',
+                            index: index
+                        };
+                    });
 
                     const selected = await vscode.window.showQuickPick(plotItems, {
                         canPickMany: true,
@@ -623,19 +884,28 @@ export async function activate(context: vscode.ExtensionContext) {
                 // This is a plot node - copy just this plot's settings
                 jsonSettings = JSON.stringify(item.settings.toJSON(), null, 2);
             } else if (item.filename) {
-                // This is a file node - copy all saved plots for this file
+                // This is a file node - copy all saved plots and grids for this file
                 const savedPlots = plotTreeDataProvider.savedPlotsRoot.getSavedPlotsForFile(item.filename);
+                const gridSettings = plotTreeDataProvider.getGridSettings(item.filename);
                 
-                if (savedPlots.length === 0) {
-                    vscode.window.showWarningMessage(`No saved plots found for file: ${path.basename(item.filename)}`);
+                if (savedPlots.length === 0 && !gridSettings) {
+                    vscode.window.showWarningMessage(`No saved plots or grid settings found for file: ${path.basename(item.filename)}`);
                     return;
                 }
 
-                // Create the vsplotter.json format
+                // Create the vsplotter.json format with combined settings
                 const filePattern = generateFilePattern(item.filename);
-                const settingsArray = savedPlots
+                const settingsArray: any[] = [];
+                
+                // Add all plot settings
+                savedPlots
                     .filter(plot => plot.settings)
-                    .map(plot => plot.settings!.toJSON());
+                    .forEach(plot => settingsArray.push(plot.settings!.toJSON()));
+                
+                // Add grid settings if it exists
+                if (gridSettings) {
+                    settingsArray.push(gridSettings.toJSON());
+                }
                 
                 const config = {
                     [filePattern]: settingsArray
@@ -664,8 +934,14 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
 
-            const settings = item.settings;
-            let currentSettings = { ...settings.toJSON() };
+            // Check if this is a PlotSettings (not GridSettings)
+            if (!('x' in item.settings && 'y' in item.settings)) {
+                vscode.window.showWarningMessage('This command only works with plot settings, not grid settings.');
+                return;
+            }
+
+            const settings = item.settings as PlotSettings;
+            let currentSettings = { ...settings.toJSON() } as { x: string; y: string[]; opts?: uPlot.Options; subplots?: SubplotLayout };
             let hasChanges = false;
 
             try {
@@ -1012,8 +1288,14 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
 
+            // Check if this is a PlotSettings (not GridSettings)
+            if (!('x' in item.settings && 'y' in item.settings)) {
+                vscode.window.showWarningMessage('This command only works with plot settings, not grid settings.');
+                return;
+            }
+
             try {
-                const settings = item.settings;
+                const settings = item.settings as PlotSettings;
                 const originalTitle = settings.opts?.title || settings.title;
                 
                 // Helper function to generate a unique title
@@ -1038,14 +1320,20 @@ export async function activate(context: vscode.ExtensionContext) {
                     const savedPlotsFileNode = plotTreeDataProvider.savedPlotsRoot.getFileNode(item.filename);
                     if (savedPlotsFileNode) {
                         existingTitles.push(...savedPlotsFileNode.children
-                            .filter(child => child.settings)
-                            .map(child => child.settings!.opts?.title || child.settings!.title));
+                            .filter(child => child.settings && 'x' in child.settings)
+                            .map(child => {
+                                const plotSettings = child.settings as PlotSettings;
+                                return plotSettings.opts?.title || plotSettings.title;
+                            }));
                     }
                 } else {
                     // For global settings, check titles in settingsRoot
                     existingTitles.push(...plotTreeDataProvider.settingsRoot.children
-                        .filter(child => child.settings)
-                        .map(child => child.settings!.opts?.title || child.settings!.title));
+                        .filter(child => child.settings && 'x' in child.settings)
+                        .map(child => {
+                            const plotSettings = child.settings as PlotSettings;
+                            return plotSettings.opts?.title || plotSettings.title;
+                        }));
                 }
 
                 // Generate unique title
