@@ -81,13 +81,18 @@ export class PlotSettings {
         this.y = Array.isArray(y) ? y : [y];
         this.opts = opts;
         this.subplots = subplots;
+        
+        // Extract labels from opts.series if provided (for custom display names)
+        const xLabel = (opts?.series?.[0] as any)?.label || this.x;
+        const yLabels = opts?.series?.slice(1).map((s: any) => s.label || '') || this.y;
+        
         if (this.x === ROW_NUM_NAME) {
-            this.title = opts?.title || `${this.y.join(', ')}`;
+            this.title = opts?.title || `${yLabels.join(', ')}`;
         } else {
-            this.title = opts?.title || `${this.y.join(', ')} vs ${this.x}`;
+            this.title = opts?.title || `${yLabels.join(', ')} vs ${xLabel}`;
         }
-        this.tooltip = new vscode.MarkdownString(`**X-Axis:** ${this.x}  
-                                                  **Y-Axis:** ${this.y.join(', ')}`);
+        this.tooltip = new vscode.MarkdownString(`**X-Axis:** ${xLabel}  
+                                                  **Y-Axis:** ${yLabels.join(', ')}`);
         this.json = JSON.stringify(this.toJSON());
     }
 
@@ -1687,10 +1692,20 @@ export function toPlotOptions(
     const numericAxes = settings.y.filter(name => !enumeratedAxes.has(name));
     const enumeratedAxisList = settings.y.filter(name => enumeratedAxes.has(name));
 
+    // Get display labels from settings.opts.series if provided, otherwise use field names
+    const xLabel = (settings.opts?.series?.[0] as any)?.label || settings.x;
+    const seriesLabels = settings.opts?.series?.slice(1).map((s: any) => s.label) || settings.y;
+    
+    // Create a map from field name to display label
+    const labelMap = new Map<string, string>();
+    settings.y.forEach((fieldName, index) => {
+        labelMap.set(fieldName, seriesLabels[index] || fieldName);
+    });
+
     // Build axes array
     let axes : uPlot.Axis[] = [
         { 
-            label: settings.x,
+            label: xLabel,
             stroke: '#fff',
             ticks: { stroke: '#fff' },
             side: uPlot.Axis.Side.Bottom
@@ -1699,8 +1714,9 @@ export function toPlotOptions(
 
     // Add a single axis for all numeric (non-enumerated) y-axes with comma-separated labels
     if (numericAxes.length > 0) {
+        const numericLabels = numericAxes.map(name => labelMap.get(name) || name);
         axes.push({
-            label: numericAxes.join(', '),
+            label: numericLabels.join(', '),
             stroke: '#fff',
             ticks: { stroke: '#fff', font: userSettings.tickFont } as any,
             grid: { stroke: userSettings.gridStroke },
@@ -1718,7 +1734,7 @@ export function toPlotOptions(
             : (index % 2 === 0 ? uPlot.Axis.Side.Left : uPlot.Axis.Side.Right);
         
         axes.push({
-            label: name,
+            label: labelMap.get(name) || name,
             stroke: '#fff',
             ticks: { stroke: '#fff', font: userSettings.tickFont } as any,
             grid: { stroke: userSettings.gridStroke },
@@ -2550,8 +2566,12 @@ export function generateSubplotConfigs(
     const userSettings = new UserSettings();
     const subplotConfigs: SubplotConfig[] = [];
 
+    // Get display labels from options.series if available
+    const xLabel = (options.series?.[0] as any)?.label || settings.x;
+    
     settings.y.forEach((yAxis, index) => {
         const colorIndex = index % userSettings.seriesColors.length;
+        const yLabel = (options.series?.[index + 1] as any)?.label || yAxis;
         
         // Create options for this subplot
         const subOpts: uPlot.Options = {
@@ -2564,13 +2584,13 @@ export function generateSubplotConfigs(
             } as any,
             axes: [
                 options.axes?.[0] || { 
-                    label: settings.x,
+                    label: xLabel,
                     stroke: '#fff',
                     ticks: { stroke: '#fff' },
                     side: uPlot.Axis.Side.Bottom
                 }, // X-axis
                 {
-                    label: yAxis,
+                    label: yLabel,
                     stroke: '#fff',
                     ticks: { stroke: '#fff', font: userSettings.tickFont } as any,
                     grid: { stroke: userSettings.gridStroke },
@@ -2579,9 +2599,9 @@ export function generateSubplotConfigs(
                 } as uPlot.Axis
             ],
             series: [
-                options.series?.[0] || { label: settings.x }, // X series
+                options.series?.[0] || { label: xLabel }, // X series
                 {
-                    label: yAxis,
+                    label: yLabel,
                     stroke: userSettings.seriesColors[colorIndex][0],
                     fill: userSettings.seriesColors[colorIndex][1],
                     width: userSettings.seriesWidth,

@@ -153,7 +153,7 @@ function hideElement(elementId) {
 
 // Toggle Column Visibility
 function toggleColumnVisibility(event) {
-    const column = event.target.dataset.column;
+    const columnId = event.target.dataset.column;
     const isVisible = event.target.checked;
 
     if (!gridInstance) {
@@ -161,10 +161,13 @@ function toggleColumnVisibility(event) {
         return;
     }
 
-    const columnStates = gridInstance.getColumnDefs().map(col => ({
-        ...col,
-        hide: (col.headerName === column) ? !isVisible : col.hide
-    }));
+    const columnStates = gridInstance.getColumnDefs().map(col => {
+        const colIdentifier = col.colId || col.field;
+        return {
+            ...col,
+            hide: (colIdentifier === columnId) ? !isVisible : col.hide
+        };
+    });
 
     gridInstance.applyColumnState({ state: columnStates, applyOrder: false });
 }
@@ -234,25 +237,29 @@ function createSidebarControls(columnDefs) {
     columnDefs.forEach(col => {
         const div = document.createElement("div");
         div.className = "column-toggle";
-        div.dataset.column = col.field;
+        // Use colId if present, otherwise use field
+        const colIdentifier = col.colId || col.field;
+        div.dataset.column = colIdentifier;
 
         const checkbox = document.createElement("input");
         checkbox.type = "checkbox";
+        checkbox.id = `col-${colIdentifier}`;
         // Check if visibleColumns is set; if so, use it to determine checkbox state
         if (visibleColumns !== null && Array.isArray(visibleColumns)) {
-            checkbox.checked = visibleColumns.includes(col.field);
+            checkbox.checked = visibleColumns.includes(colIdentifier);
         } else {
             checkbox.checked = true;
         }
-        checkbox.dataset.column = col.field;
+        checkbox.dataset.column = colIdentifier;
         checkbox.onchange = toggleColumnVisibility;
 
         const label = document.createElement("label");
+        label.classList.add("column-label");
         // Use headerName if defined, otherwise fall back to field name
         label.textContent = col.headerName || col.field;
         label.onclick = () => {
             // Toggle column selection
-            toggleColumnSelection(col.field);
+            toggleColumnSelection(colIdentifier);
         };
 
         div.appendChild(checkbox);
@@ -471,6 +478,15 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
                 if (userCol.cellClassRules && typeof Object.values(userCol.cellClassRules)[0] === 'string') {
                     merged._cellClassRulesStrings = userCol.cellClassRules;
                 }
+                // Preserve valueGetter string and convert to function
+                if (userCol.valueGetter && typeof userCol.valueGetter === 'string') {
+                    merged._valueGetterString = userCol.valueGetter;
+                    try {
+                        merged.valueGetter = new Function('params', `return ${userCol.valueGetter}`);
+                    } catch (e) {
+                        console.error('Invalid valueGetter for', userCol.field, ':', e);
+                    }
+                }
                 return merged;
             }
             return defaultCol;
@@ -483,6 +499,15 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
                 // Preserve string versions
                 if (userCol.cellClassRules && typeof Object.values(userCol.cellClassRules)[0] === 'string') {
                     newCol._cellClassRulesStrings = userCol.cellClassRules;
+                }
+                // Preserve valueGetter string and convert to function
+                if (userCol.valueGetter && typeof userCol.valueGetter === 'string') {
+                    newCol._valueGetterString = userCol.valueGetter;
+                    try {
+                        newCol.valueGetter = new Function('params', `return ${userCol.valueGetter}`);
+                    } catch (e) {
+                        console.error('Invalid valueGetter for', userCol.field, ':', e);
+                    }
                 }
                 mergedColumns.push(newCol);
             }
@@ -750,7 +775,9 @@ function getCurrentGridSettings() {
             columnFilterText: document.getElementById('column-search')?.value || '',
             columnFilterRegex: document.getElementById('column-regex-toggle')?.classList.contains('active') || false,
             columnFilterCaseSensitive: document.getElementById('column-case-toggle')?.classList.contains('active') || false,
-            columnFilterWholeWord: document.getElementById('column-wholeword-toggle')?.classList.contains('active') || false
+            columnFilterWholeWord: document.getElementById('column-wholeword-toggle')?.classList.contains('active') || false,
+            visibleColumns: undefined,
+            columnFilters: undefined
         }
     };
 
@@ -775,30 +802,49 @@ function getCurrentGridSettings() {
     // Add gridOptions if there are custom columnDefs
     if (gridOptions && gridOptions.columnDefs) {
         const hasCustomDefs = gridOptions.columnDefs.some(col => 
-            col.headerName !== col.field || col.sortable || col.cellClassRules
+            !col.colId && (col.headerName !== col.field || col.sortable !== undefined || col.cellClassRules || 
+            col.width || col.editable !== undefined || col.resizable !== undefined || col.cellDataType || col._valueGetterString)
         );
         if (hasCustomDefs) {
             settings.gridOptions = {
-                columnDefs: gridOptions.columnDefs.map(col => {
-                    const def = { field: col.field };
-                    if (col.headerName !== col.field) {
-                        def.headerName = col.headerName;
-                    }
-                    if (col.sortable) {
-                        def.sortable = col.sortable;
-                    }
-                    // Use string version if available, otherwise try to serialize the function version
-                    if (col._cellClassRulesStrings) {
-                        def.cellClassRules = col._cellClassRulesStrings;
-                    } else if (col.cellClassRules && typeof col.cellClassRules === 'object') {
-                        // If we only have functions, we can't serialize them, so skip
-                        const firstValue = Object.values(col.cellClassRules)[0];
-                        if (typeof firstValue === 'string') {
-                            def.cellClassRules = col.cellClassRules;
+                columnDefs: gridOptions.columnDefs
+                    .filter(col => !col.colId)  // Skip transient copied columns (they have colId)
+                    .map(col => {
+                        const def = { field: col.field };
+                        if (col.headerName !== col.field) {
+                            def.headerName = col.headerName;
                         }
-                    }
-                    return def;
-                })
+                        if (col.width) {
+                            def.width = col.width;
+                        }
+                        if (col.sortable !== undefined) {
+                            def.sortable = col.sortable;
+                        }
+                        if (col.editable !== undefined) {
+                            def.editable = col.editable;
+                        }
+                        if (col.resizable !== undefined) {
+                            def.resizable = col.resizable;
+                        }
+                        if (col.cellDataType) {
+                            def.cellDataType = col.cellDataType;
+                        }
+                        // Export valueGetter formula
+                        if (col._valueGetterString) {
+                            def.valueGetter = col._valueGetterString;
+                        }
+                        // Use string version if available, otherwise try to serialize the function version
+                        if (col._cellClassRulesStrings) {
+                            def.cellClassRules = col._cellClassRulesStrings;
+                        } else if (col.cellClassRules && typeof col.cellClassRules === 'object') {
+                            // If we only have functions, we can't serialize them, so skip
+                            const firstValue = Object.values(col.cellClassRules)[0];
+                            if (typeof firstValue === 'string') {
+                                def.cellClassRules = col.cellClassRules;
+                            }
+                        }
+                        return def;
+                    })
             };
         }
     }
@@ -1024,14 +1070,14 @@ function updateColumnSelectionUI() {
     });
 }
 
-function openColumnRulesEditor() {
+function openColumnSettingsEditor() {
     if (!contextMenuColumn) {
-        console.error("No column selected for editing rules");
+        console.error("No column selected for editing");
         return;
     }
 
-    // Find the column definition
-    const colDef = gridOptions.columnDefs?.find(c => c.field === contextMenuColumn);
+    // Find the column definition (contextMenuColumn could be a field or colId)
+    const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === contextMenuColumn);
     if (!colDef) {
         console.error("Column definition not found:", contextMenuColumn);
         return;
@@ -1041,9 +1087,79 @@ function openColumnRulesEditor() {
     const columnName = colDef.headerName || colDef.field;
     
     // Set modal title
-    document.getElementById('rules-editor-title').textContent = `Edit Rules: ${columnName}`;
+    document.getElementById('column-settings-title').textContent = `Edit Column: ${columnName}`;
     
-    // Populate rules list
+    // Populate field dropdown with available data columns
+    const fieldSelect = document.getElementById('col-field');
+    fieldSelect.innerHTML = '';
+    
+    // Get all unique fields from the grid data
+    const dataColumns = new Set();
+    if (gridData && gridData.headers) {
+        gridData.headers.forEach(header => dataColumns.add(header));
+    } else if (gridData && gridData.data && gridData.data.length > 0) {
+        Object.keys(gridData.data[0]).forEach(key => dataColumns.add(key));
+    }
+    
+    // Add current field if it doesn't exist in data (computed column)
+    if (colDef.field && !dataColumns.has(colDef.field)) {
+        const option = document.createElement('option');
+        option.value = colDef.field;
+        option.textContent = `${colDef.field} (computed)`;
+        fieldSelect.appendChild(option);
+    }
+    
+    // Add all data columns (sorted alphabetically)
+    Array.from(dataColumns).sort().forEach(field => {
+        const option = document.createElement('option');
+        option.value = field;
+        option.textContent = field;
+        if (field === colDef.field) {
+            option.selected = true;
+        }
+        fieldSelect.appendChild(option);
+    });
+    
+    // Populate Properties tab
+    const headerNameInput = document.getElementById('col-header-name');
+    headerNameInput.value = colDef.headerName || colDef.field;
+    document.getElementById('col-width').value = colDef.width || '';
+    
+    // Get defaults from grid options
+    const defaults = gridOptions.defaultColDef || {};
+    const defaultSortable = defaults.sortable !== undefined ? defaults.sortable : false;
+    const defaultEditable = defaults.editable !== undefined ? defaults.editable : false;
+    const defaultResizable = defaults.resizable !== undefined ? defaults.resizable : true;
+    
+    // Use column-specific value if set, otherwise use grid default
+    document.getElementById('col-sortable').checked = colDef.sortable !== undefined ? colDef.sortable : defaultSortable;
+    document.getElementById('col-editable').checked = colDef.editable !== undefined ? colDef.editable : defaultEditable;
+    document.getElementById('col-resizable').checked = colDef.resizable !== undefined ? colDef.resizable : defaultResizable;
+    document.getElementById('col-data-type').value = colDef.cellDataType || '';
+    
+    // Track the current field value for auto-sync logic
+    let currentFieldValue = fieldSelect.value;
+    
+    // Update header name when field dropdown changes
+    fieldSelect.addEventListener('change', function() {
+        // Only auto-update if the header name still matches the current field (hasn't been manually customized)
+        if (headerNameInput.value === currentFieldValue) {
+            headerNameInput.value = this.value;
+        }
+        currentFieldValue = this.value;
+    });
+    
+    // Handle valueGetter (convert function back to string if needed)
+    const valueGetterTextarea = document.getElementById('col-value-getter');
+    if (colDef._valueGetterString) {
+        valueGetterTextarea.value = colDef._valueGetterString;
+    } else if (colDef.valueGetter && typeof colDef.valueGetter === 'string') {
+        valueGetterTextarea.value = colDef.valueGetter;
+    } else {
+        valueGetterTextarea.value = '';
+    }
+    
+    // Populate Class Rules tab
     const rulesList = document.getElementById('rules-list');
     rulesList.innerHTML = '';
     
@@ -1051,35 +1167,47 @@ function openColumnRulesEditor() {
     const currentRules = colDef._cellClassRulesStrings || colDef.cellClassRules || {};
     const rulesEntries = Object.entries(currentRules);
     
-    if (rulesEntries.length > 0) {
-        rulesEntries.forEach(([className, expression]) => {
-            // Only add if expression is a string (skip functions)
-            if (typeof expression === 'string') {
-                addRuleToEditor(className, expression);
-            }
-        });
-        
-        // If we didn't add any rules (all were functions), start with a default
-        if (rulesList.children.length === 0) {
-            const firstAvailableClass = Object.values(availableCellClasses)[0]?.names[0] || 'cell-green';
-            addRuleToEditor(firstAvailableClass, 'value > 0');
+    // Only add existing rules (no default rules)
+    rulesEntries.forEach(([className, expression]) => {
+        // Only add if expression is a string (skip functions)
+        if (typeof expression === 'string') {
+            addRuleToEditor(className, expression);
         }
-    } else {
-        // Add one empty rule to get started with a sensible default
-        const firstAvailableClass = Object.values(availableCellClasses)[0]?.names[0] || 'cell-green';
-        addRuleToEditor(firstAvailableClass, 'value > 0');
-    }
+    });
+    
+    // Switch to properties tab by default
+    switchTab('properties');
     
     // Show modal
-    document.getElementById('rules-editor-modal').style.display = 'flex';
+    document.getElementById('column-settings-modal').style.display = 'flex';
     
     // Update preview
     updateRulesPreview();
 }
 
-function closeColumnRulesEditor() {
-    document.getElementById('rules-editor-modal').style.display = 'none';
+function closeColumnSettingsEditor() {
+    document.getElementById('column-settings-modal').style.display = 'none';
     contextMenuColumn = null;
+}
+
+function switchTab(tabName) {
+    // Update tab buttons
+    document.querySelectorAll('.modal-tab').forEach(tab => {
+        if (tab.dataset.tab === tabName) {
+            tab.classList.add('active');
+        } else {
+            tab.classList.remove('active');
+        }
+    });
+    
+    // Update tab content
+    document.querySelectorAll('.tab-content').forEach(content => {
+        if (content.id === `tab-${tabName}`) {
+            content.classList.add('active');
+        } else {
+            content.classList.remove('active');
+        }
+    });
 }
 
 function addNewRule() {
@@ -1309,13 +1437,107 @@ function updateRulesPreview() {
     }
 }
 
-function saveColumnRules() {
+function saveColumnSettings() {
     if (!contextMenuColumn || !gridInstance) {
-        closeColumnRulesEditor();
+        closeColumnSettingsEditor();
         return;
     }
 
-    // Collect all rules from the editor
+    // Find the column definition (contextMenuColumn could be a field or colId)
+    const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === contextMenuColumn);
+    if (!colDef) {
+        closeColumnSettingsEditor();
+        return;
+    }
+    
+    // Save properties from Properties tab
+    const newField = document.getElementById('col-field').value;
+    const headerName = document.getElementById('col-header-name').value.trim();
+    const width = document.getElementById('col-width').value.trim();
+    const valueGetterText = document.getElementById('col-value-getter').value.trim();
+    const sortable = document.getElementById('col-sortable').checked;
+    const editable = document.getElementById('col-editable').checked;
+    const resizable = document.getElementById('col-resizable').checked;
+    const dataType = document.getElementById('col-data-type').value;
+    
+    // Track if field changed for sidebar update later
+    const oldField = colDef.field;
+    const fieldChanged = newField && newField !== oldField;
+    
+    // Update field if changed
+    if (fieldChanged) {
+        // If changing field and no colId exists, set one to preserve identity
+        if (!colDef.colId) {
+            colDef.colId = contextMenuColumn;
+        }
+        colDef.field = newField;
+    }
+    
+    // Update header name
+    if (headerName && headerName !== colDef.field) {
+        colDef.headerName = headerName;
+    } else if (headerName === colDef.field) {
+        delete colDef.headerName;
+    }
+    
+    // Update width
+    if (width) {
+        colDef.width = parseInt(width, 10);
+    } else {
+        delete colDef.width;
+    }
+    
+    // Update valueGetter
+    if (valueGetterText) {
+        colDef._valueGetterString = valueGetterText;
+        // Create function from string
+        try {
+            colDef.valueGetter = new Function('params', `return ${valueGetterText}`);
+        } catch (e) {
+            console.error('Invalid valueGetter expression:', e);
+            alert('Invalid formula syntax. Please check your JavaScript expression.');
+            return;
+        }
+    } else {
+        delete colDef.valueGetter;
+        delete colDef._valueGetterString;
+    }
+    
+    // Get defaults from grid options
+    const defaults = gridOptions.defaultColDef || {};
+    const defaultSortable = defaults.sortable !== undefined ? defaults.sortable : false;
+    const defaultEditable = defaults.editable !== undefined ? defaults.editable : false;
+    const defaultResizable = defaults.resizable !== undefined ? defaults.resizable : true;
+    
+    // Update sortable - only set if different from default
+    if (sortable !== defaultSortable) {
+        colDef.sortable = sortable;
+    } else {
+        delete colDef.sortable;
+    }
+    
+    // Update editable - only set if different from default
+    if (editable !== defaultEditable) {
+        colDef.editable = editable;
+    } else {
+        delete colDef.editable;
+    }
+    
+    // Update resizable - only set if different from default
+    if (resizable !== defaultResizable) {
+        colDef.resizable = resizable;
+    } else {
+        delete colDef.resizable;
+    }
+    
+    // Update data type
+    if (dataType) {
+        colDef.cellDataType = dataType;
+    } else {
+        delete colDef.cellDataType;
+    }
+    
+    // Collect all rules from Class Rules tab
     const ruleItems = document.querySelectorAll('#rules-list .rule-item');
     const rules = {};
     
@@ -1336,29 +1558,164 @@ function saveColumnRules() {
         }
     });
     
-    // Update the column definition
-    const colDef = gridOptions.columnDefs?.find(c => c.field === contextMenuColumn);
-    if (colDef) {
-        if (Object.keys(rules).length > 0) {
-            // Store original string expressions for serialization
-            colDef._cellClassRulesStrings = rules;
-            // Convert string expressions to functions for AG Grid
-            colDef.cellClassRules = buildCellClassRules(rules);
-        } else {
-            delete colDef.cellClassRules;
-            delete colDef._cellClassRulesStrings;
-        }
-        
-        // Update the grid with new column definitions (more efficient than recreating)
-        gridInstance.setGridOption('columnDefs', gridOptions.columnDefs);
-        
-        // Force refresh cells to apply new class rules
-        gridInstance.refreshCells({ force: true });
-        
-        console.log('Saved column rules for', contextMenuColumn, ':', rules);
+    // Update cell class rules
+    if (Object.keys(rules).length > 0) {
+        // Store original string expressions for serialization
+        colDef._cellClassRulesStrings = rules;
+        // Convert string expressions to functions for AG Grid
+        colDef.cellClassRules = buildCellClassRules(rules);
+    } else {
+        delete colDef.cellClassRules;
+        delete colDef._cellClassRulesStrings;
     }
     
-    closeColumnRulesEditor();
+    // Update the grid with new column definitions
+    gridInstance.setGridOption('columnDefs', gridOptions.columnDefs);
+    
+    // Force refresh to apply changes
+    gridInstance.refreshCells({ force: true });
+    
+    // If field was changed, recreate sidebar to reflect new structure
+    if (fieldChanged) {
+        // Update xAxisColumn if it was pointing to this column (could be via oldField or colId)
+        const colIdentifier = colDef.colId || oldField;
+        if (xAxisColumn === oldField || xAxisColumn === colIdentifier) {
+            xAxisColumn = newField;
+        }
+        createSidebarControls(gridOptions.columnDefs);
+        // Set the X-axis dropdown to the correct value after recreation
+        document.getElementById('x-axis-select').value = xAxisColumn;
+    } else {
+        // Update sidebar labels and X-axis dropdown if header name changed
+        const colIdentifier = colDef.colId || colDef.field;
+        const checkbox = document.getElementById(`col-${colIdentifier}`);
+        if (checkbox) {
+            const label = checkbox.nextElementSibling;
+            if (label) {
+                label.textContent = colDef.headerName || colDef.field;
+            }
+        }
+        
+        // Update X-axis dropdown option text
+        const xAxisSelect = document.getElementById('x-axis-select');
+        if (xAxisSelect) {
+            const option = Array.from(xAxisSelect.options).find(opt => opt.value === colDef.field);
+            if (option) {
+                option.textContent = colDef.headerName || colDef.field;
+            }
+        }
+    }
+    
+    console.log('Saved column settings for', contextMenuColumn, colDef);
+    closeColumnSettingsEditor();
+}
+
+function copyColumn() {
+    if (!contextMenuColumn || !gridInstance) {
+        return;
+    }
+    
+    // Find the column definition (contextMenuColumn could be a field or colId)
+    const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === contextMenuColumn);
+    if (!colDef) {
+        console.error("Column definition not found:", contextMenuColumn);
+        return;
+    }
+    
+    // Create a unique ID for the copy (used internally, but field stays same)
+    let copyNumber = 1;
+    let newId = `${contextMenuColumn}_view${copyNumber}`;
+    while (gridOptions.columnDefs?.some(c => (c.colId || c.field) === newId)) {
+        copyNumber++;
+        newId = `${contextMenuColumn}_view${copyNumber}`;
+    }
+    
+    // Create copy of column definition with same field (references same data)
+    const newColDef = {
+        colId: newId,  // Unique identifier for AG Grid
+        field: colDef.field,  // Same field = same data source
+        headerName: `${colDef.headerName || colDef.field} (Copy ${copyNumber})`,
+        width: colDef.width,
+        sortable: colDef.sortable,
+        editable: colDef.editable,
+        resizable: colDef.resizable,
+        cellDataType: colDef.cellDataType
+    };
+    
+    // Copy valueGetter if present
+    if (colDef._valueGetterString) {
+        newColDef._valueGetterString = colDef._valueGetterString;
+        newColDef.valueGetter = colDef.valueGetter;
+    }
+    
+    // Copy cell class rules if present
+    if (colDef._cellClassRulesStrings) {
+        newColDef._cellClassRulesStrings = { ...colDef._cellClassRulesStrings };
+        newColDef.cellClassRules = buildCellClassRules(newColDef._cellClassRulesStrings);
+    }
+    
+    // Insert after the original column
+    const originalIndex = gridOptions.columnDefs.findIndex(c => (c.colId || c.field) === contextMenuColumn);
+    gridOptions.columnDefs.splice(originalIndex + 1, 0, newColDef);
+    
+    // Update the grid
+    gridInstance.setGridOption('columnDefs', gridOptions.columnDefs);
+    
+    // Recreate sidebar to include new column
+    createSidebarControls(gridOptions.columnDefs);
+    
+    // Select the new column (use colId for identification)
+    selectedColumns.add(newId);
+    updateColumnSelectionUI();
+    
+    console.log('Copied column:', contextMenuColumn, '→', newId, '(field:', colDef.field, ')');
+}
+
+function insertCustomColumn() {
+    if (!gridInstance) {
+        return;
+    }
+    
+    // Find a unique field name
+    let columnNumber = 1;
+    let newField = 'CustomColumn';
+    while (gridOptions.columnDefs?.some(c => c.field === newField)) {
+        columnNumber++;
+        newField = `CustomColumn${columnNumber}`;
+    }
+    
+    // Create new custom column definition
+    const newColDef = {
+        field: newField,
+        headerName: newField,
+        sortable: true,
+        _valueGetterString: '0',  // Default formula
+        valueGetter: new Function('params', 'return 0')
+    };
+    
+    // Insert at the end or after context menu column
+    if (contextMenuColumn) {
+        const originalIndex = gridOptions.columnDefs.findIndex(c => (c.colId || c.field) === contextMenuColumn);
+        gridOptions.columnDefs.splice(originalIndex + 1, 0, newColDef);
+    } else {
+        gridOptions.columnDefs.push(newColDef);
+    }
+    
+    // Update the grid
+    gridInstance.setGridOption('columnDefs', gridOptions.columnDefs);
+    
+    // Recreate sidebar to include new column
+    createSidebarControls(gridOptions.columnDefs);
+    
+    // Select the new column
+    selectedColumns.add(newField);
+    updateColumnSelectionUI();
+    
+    // Open settings editor for the new column
+    contextMenuColumn = newField;
+    openColumnSettingsEditor();
+    
+    console.log('Inserted custom column:', newField);
 }
 
 function filterColumnList(searchText) {
@@ -1564,8 +1921,25 @@ function handleVSCodeMessage(message) {
 
 function plotColumns(xAxisColumn, selectedColumns) {
 
-    console.log("Plotting columns with X-Axis:", xAxisColumn, 
-                "Columns:", Array.from(selectedColumns));
+    // Map column identifiers to field names (for data extraction) and display names (for labels)
+    const getFieldName = (identifier) => {
+        const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === identifier);
+        return colDef ? colDef.field : identifier;
+    };
+    
+    const getDisplayName = (identifier) => {
+        const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === identifier);
+        return colDef ? (colDef.headerName || colDef.field) : identifier;
+    };
+    
+    const xAxisField = getFieldName(xAxisColumn);
+    const yAxisFields = selectedColumns.map(col => getFieldName(col));
+    
+    const xAxisLabel = getDisplayName(xAxisColumn);
+    const yAxisLabels = selectedColumns.map(col => getDisplayName(col));
+    
+    console.log("Plotting columns - X-Axis:", xAxisColumn, "→", xAxisField, "(", xAxisLabel, ")", 
+                "Y-Axes:", Array.from(selectedColumns), "→", yAxisFields, "(", yAxisLabels, ")");
 
     if (isVsCodeEnvironment()) {
         // Get filtered row data if any filters are active
@@ -1578,7 +1952,7 @@ function plotColumns(xAxisColumn, selectedColumns) {
             
             if (hasActiveFilters) {
                 // Extract only the necessary columns (x + y columns) in a single pass
-                const columnsToExtract = [xAxisColumn, ...selectedColumns];
+                const columnsToExtract = [xAxisField, ...yAxisFields];
                 const filteredData = [];
                 
                 gridInstance.forEachNodeAfterFilter((node) => {
@@ -1615,14 +1989,16 @@ function plotColumns(xAxisColumn, selectedColumns) {
         vscode.postMessage({ 
             command: 'plotFromGrid', 
             data: {
-                x: xAxisColumn,
-                y: selectedColumns,
+                x: xAxisField,
+                y: yAxisFields,
+                xLabel: xAxisLabel,
+                yLabels: yAxisLabels,
                 filteredData: dataToPlot  // Will be null if no filters active
             } 
         });
     }
     else {
-        openPlotInNewTab(xAxisColumn, selectedColumns);
+        openPlotInNewTab(xAxisField, yAxisFields, xAxisLabel, yAxisLabels);
     }
 }
 
@@ -1639,8 +2015,14 @@ function plotSelectedColumns() {
 // Create a default options object from the given settings
 function toPlotOptions(settings) {
     const opts = settings.opts || {};
-    const defaultTitle = (settings.x === ROW_NUM_NAME) ? settings.y.join(', ') : `${settings.y.join(', ')} vs ${settings.x}`;
+    
+    // Get labels from series if provided, otherwise use field names
+    const xLabel = opts.series?.[0]?.label || settings.x;
+    const yLabels = opts.series?.slice(1).map(s => s.label) || settings.y;
+    
+    const defaultTitle = (settings.x === ROW_NUM_NAME) ? yLabels.join(', ') : `${yLabels.join(', ')} vs ${xLabel}`;
     const title = opts.title || defaultTitle;
+    
     return {
         title: title,
         id: 'chart',
@@ -1668,7 +2050,7 @@ function toPlotOptions(settings) {
                 stroke: '#fff',
                 grid: { stroke: '#333' },
                 ticks: { stroke: '#fff', font: '12px Arial' },
-                label: settings.y.join(', ')
+                label: yLabels.join(', ')
             }
         ],
         legend: opts.legend || {
@@ -1963,10 +2345,56 @@ function validateData(data) {
 }
 
 
-function openPlotInNewTab(xAxisColumn, columns) {
+function openPlotInNewTab(xAxisColumn, columns, xLabel, yLabels) {
 
-    // Create the new chart
-    createPlot(createPlot.currentChart.fileData, { x: xAxisColumn, y: [...columns]});
+    // Use current grid data (which reflects any column modifications)
+    const fileData = gridData || (createPlot.currentChart ? createPlot.currentChart.fileData : null);
+    if (!fileData) {
+        console.error('No data available for plotting');
+        return;
+    }
+
+    // Create the new chart with display names for labels
+    const settings = { 
+        x: xAxisColumn, 
+        y: [...columns]
+    };
+    
+    // Add label overrides if provided
+    if (xLabel || yLabels) {
+        settings.opts = settings.opts || {};
+        const xDisplayLabel = xLabel || xAxisColumn;
+        const yDisplayLabels = yLabels || columns;
+        
+        settings.opts.series = [
+            { label: xDisplayLabel }
+        ].concat(yDisplayLabels.map((label, index) => {
+            const colorIndex = index % DEFAULT_COLORS.length;
+            return {
+                label: label,
+                stroke: DEFAULT_COLORS[colorIndex][0],
+                fill: DEFAULT_COLORS[colorIndex][1]
+            };
+        }));
+        
+        // Also set axes labels
+        settings.opts.axes = [
+            {
+                label: xDisplayLabel,
+                stroke: '#fff',
+                grid: { stroke: '#333' },
+                ticks: { stroke: '#fff', font: '12px Arial' }
+            },
+            {
+                label: yDisplayLabels.join(', '),
+                stroke: '#fff',
+                grid: { stroke: '#333' },
+                ticks: { stroke: '#fff', font: '12px Arial' }
+            }
+        ];
+    }
+    
+    createPlot(fileData, settings);
 
     const title = createPlot.currentChart.title;
     const data = JSON.stringify(createPlot.currentChart.data);
@@ -2144,16 +2572,15 @@ if (gridContextMenu) {
     }
 }
 
-// Handle modal close on outside click
-const rulesEditorModal = document.getElementById('rules-editor-modal');
-if (rulesEditorModal) {
-    rulesEditorModal.addEventListener('click', function (e) {
-        // Close if clicking on the overlay (not the modal content)
-        if (e.target === rulesEditorModal) {
-            closeColumnRulesEditor();
+// Handle modal close on Escape key
+document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' || e.key === 'Esc') {
+        const modal = document.getElementById('column-settings-modal');
+        if (modal && modal.style.display === 'flex') {
+            closeColumnSettingsEditor();
         }
-    });
-}
+    }
+});
 
 window.addEventListener('message', event => {
     const message = event.data; // The JSON data

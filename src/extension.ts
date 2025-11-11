@@ -301,7 +301,24 @@ export async function activate(context: vscode.ExtensionContext) {
                         break;
                     case 'plotFromGrid':
                         try {
-                            const settings : PlotSettings  = new PlotSettings(message.data.x, message.data.y);
+                            // Build opts with custom labels if provided
+                            let plotOpts: any = undefined;
+                            if (message.data.xLabel || message.data.yLabels) {
+                                plotOpts = {
+                                    series: [
+                                        { label: message.data.xLabel || message.data.x }
+                                    ].concat((message.data.yLabels || message.data.y).map((label: string, index: number) => {
+                                        const colorIndex = index % userSettings.seriesColors.length;
+                                        return {
+                                            label: label,
+                                            stroke: userSettings.seriesColors[colorIndex][0],
+                                            fill: userSettings.seriesColors[colorIndex][1]
+                                        };
+                                    }))
+                                };
+                            }
+                            
+                            const settings : PlotSettings  = new PlotSettings(message.data.x, message.data.y, plotOpts);
                             // Use filtered data if provided, otherwise use the full fileData
                             const dataToPlot = message.data.filteredData || fileData;
                             

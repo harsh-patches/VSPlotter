@@ -123,6 +123,85 @@
             color: var(--vscode-foreground, #cccccc);
         }
 
+        .modal-tabs {
+            display: flex;
+            gap: 0;
+            border-bottom: 1px solid var(--vscode-panel-border, #454545);
+            padding: 0 16px;
+            background: var(--vscode-editor-background, #1e1e1e);
+        }
+
+        .modal-tab {
+            padding: 8px 16px;
+            background: transparent;
+            border: none;
+            border-bottom: 2px solid transparent;
+            color: var(--vscode-foreground, #cccccc);
+            cursor: pointer;
+            font-size: 12px;
+            opacity: 0.7;
+            transition: all 0.2s;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .modal-tab:hover {
+            opacity: 1;
+            background: rgba(255, 255, 255, 0.05);
+        }
+
+        .modal-tab.active {
+            opacity: 1;
+            border-bottom-color: #4FC1FF;
+            font-weight: 600;
+        }
+
+        .tab-content {
+            display: none;
+        }
+
+        .tab-content.active {
+            display: block;
+        }
+
+        .form-group {
+            margin-bottom: 12px;
+        }
+
+        .form-group label {
+            display: block;
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--vscode-foreground, #cccccc);
+            margin-bottom: 4px;
+        }
+
+        .form-group .input,
+        .form-group input,
+        .form-group textarea,
+        .form-group select {
+            width: 100%;
+            background: var(--vscode-input-background, #3c3c3c);
+            color: var(--vscode-input-foreground, #cccccc);
+            border: 1px solid var(--vscode-input-border, #454545);
+            border-radius: 3px;
+            padding: 6px 8px;
+            font-size: 12px;
+            font-family: 'Consolas', 'Monaco', monospace;
+            box-sizing: border-box;
+        }
+
+        .form-group textarea {
+            resize: vertical;
+            font-family: 'Consolas', 'Monaco', monospace;
+        }
+
+        .form-group input[type="checkbox"] {
+            width: auto;
+            margin-right: 6px;
+        }
+
         .modal-body {
             padding: 16px;
             overflow-y: auto;
@@ -294,9 +373,17 @@
             <span>Plot Selected Columns</span>
         </div>
         <div class="context-menu-separator"></div>
-        <div class="context-menu-item" id="context-edit-rules" onclick="openColumnRulesEditor(); hideContextMenu();">
-            <span class="codicon codicon-symbol-color"></span>
-            <span>Edit Column Color Rules...</span>
+        <div class="context-menu-item" id="context-edit-column" onclick="openColumnSettingsEditor(); hideContextMenu();">
+            <span class="codicon codicon-settings-gear"></span>
+            <span>Edit Column Settings...</span>
+        </div>
+        <div class="context-menu-item" id="context-copy-column" onclick="copyColumn(); hideContextMenu();">
+            <span class="codicon codicon-files"></span>
+            <span>Copy Column</span>
+        </div>
+        <div class="context-menu-item" onclick="insertCustomColumn(); hideContextMenu();">
+            <span class="codicon codicon-add"></span>
+            <span>Insert Custom Column...</span>
         </div>
         <div class="context-menu-separator"></div>
         <div class="context-menu-item" onclick="copySettingsToClipboard(); hideContextMenu();">
@@ -314,27 +401,85 @@
     </div>
     
     <!-- Column Rules Editor Modal -->
-    <div id="rules-editor-modal" class="modal" style="display: none;">
+    <div id="column-settings-modal" class="modal" style="display: none;">
         <div class="modal-content">
             <div class="modal-header">
-                <h3 id="rules-editor-title">Edit Column Rules</h3>
-                <span class="codicon codicon-close" onclick="closeColumnRulesEditor()" style="cursor: pointer; font-size: 16px;"></span>
+                <h3 id="column-settings-title">Edit Column Settings</h3>
+                <span class="codicon codicon-close" onclick="closeColumnSettingsEditor()" style="cursor: pointer; font-size: 16px;"></span>
+            </div>
+            <div class="modal-tabs">
+                <button class="modal-tab active" data-tab="properties" onclick="switchTab('properties')">
+                    <span class="codicon codicon-settings"></span> Properties
+                </button>
+                <button class="modal-tab" data-tab="rules" onclick="switchTab('rules')">
+                    <span class="codicon codicon-symbol-color"></span> Class Rules
+                </button>
             </div>
             <div class="modal-body">
-                <div class="rules-list" id="rules-list">
-                    <!-- Rules will be added here dynamically -->
+                <!-- Properties Tab -->
+                <div id="tab-properties" class="tab-content active">
+                    <div class="form-group">
+                        <label for="col-field">Field (data column)</label>
+                        <select id="col-field" class="input">
+                            <!-- Populated dynamically from data columns -->
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="col-header-name">Display Name</label>
+                        <input type="text" id="col-header-name" class="input" placeholder="e.g., Test Score">
+                    </div>
+                    <div class="form-group">
+                        <label for="col-width">Width (px)</label>
+                        <input type="number" id="col-width" class="input" placeholder="Auto" min="50" max="1000">
+                    </div>
+                    <div class="form-group">
+                        <label for="col-value-getter">Value Formula (JavaScript)</label>
+                        <textarea id="col-value-getter" class="input" rows="3" placeholder="e.g., params.data.A * params.data.B&#10;Leave blank for data column"></textarea>
+                        <div style="font-size: 11px; color: #999; margin-top: 3px;">
+                            Available: <code>params.data.ColumnName</code>, <code>params.getValue('ColumnName')</code>, <code>Math.*</code>, etc.
+                        </div>
+                    </div>
+                    <div class="form-group" style="display: flex; gap: 15px; align-items: center;">
+                        <label style="margin: 0;">
+                            <input type="checkbox" id="col-sortable"> Sortable
+                        </label>
+                        <label style="margin: 0;">
+                            <input type="checkbox" id="col-editable"> Editable
+                        </label>
+                        <label style="margin: 0;">
+                            <input type="checkbox" id="col-resizable"> Resizable
+                        </label>
+                    </div>
+                    <div class="form-group">
+                        <label for="col-data-type">Data Type</label>
+                        <select id="col-data-type" class="input">
+                            <option value="">Auto</option>
+                            <option value="text">Text</option>
+                            <option value="number">Number</option>
+                            <option value="boolean">Boolean</option>
+                            <option value="date">Date</option>
+                            <option value="dateString">Date String</option>
+                        </select>
+                    </div>
                 </div>
-                <button class="button" onclick="addNewRule()" style="margin-top: 10px; width: 100%;">
-                    <span class="codicon codicon-add"></span> Add Rule
-                </button>
-                <div class="preview-section" style="margin-top: 15px;">
-                    <div style="font-size: 12px; font-weight: 600; margin-bottom: 5px; color: #ccc;">Preview (matching cells):</div>
-                    <div id="rules-preview" style="font-size: 11px; color: #999; max-height: 100px; overflow-y: auto;"></div>
+                
+                <!-- Class Rules Tab -->
+                <div id="tab-rules" class="tab-content">
+                    <div class="rules-list" id="rules-list">
+                        <!-- Rules will be added here dynamically -->
+                    </div>
+                    <button class="button" onclick="addNewRule()" style="margin-top: 10px; width: 100%;">
+                        <span class="codicon codicon-add"></span> Add Rule
+                    </button>
+                    <div class="preview-section" style="margin-top: 15px;">
+                        <div style="font-size: 12px; font-weight: 600; margin-bottom: 5px; color: #ccc;">Preview (matching cells):</div>
+                        <div id="rules-preview" style="font-size: 11px; color: #999; max-height: 100px; overflow-y: auto;"></div>
+                    </div>
                 </div>
             </div>
             <div class="modal-footer">
-                <button class="button" onclick="closeColumnRulesEditor()">Cancel</button>
-                <button class="button" onclick="saveColumnRules()" style="background: rgba(14, 99, 156, 0.7); color: #4FC1FF;">Save</button>
+                <button class="button" onclick="closeColumnSettingsEditor()">Cancel</button>
+                <button class="button" onclick="saveColumnSettings()" style="background: rgba(14, 99, 156, 0.7); color: #4FC1FF;">Save</button>
             </div>
         </div>
     </div>
