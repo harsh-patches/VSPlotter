@@ -4,6 +4,63 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.5.0] - 2025-11-11
+
+### Added
+- **Advanced Grid Filtering and Column Management**
+  - Row and column filter text settings (`rowFilterText`, `columnFilterText`) with regex, case-sensitive, and whole-word matching support for column search.
+  - Visible columns configuration (`visibleColumns`) to control which columns are shown when opening a grid
+  - AG Grid Filter Model API support (`columnFilters`) for per-column filtering
+  - Column filter UI controls with VS Code-style codicon toggle buttons for regex, case sensitivity, and whole-word matching
+  - Grid Context menu with various actions
+
+- **Cell Styling and Class Rules**
+  - Interactive column class rules editor with color-preview dropdown
+  - Additional color-based cell style aliases: `cell-green`, `cell-red`, `cell-blue`, `cell-yellow`, `cell-orange`, `cell-purple`, `cell-pink`, `cell-cyan`, `cell-gray`, `cell-lightgreen`, `cell-lightblue`, `cell-lightgray`, `cell-darkred`
+  - Grouped class names with identical styles in the dropdown for easier selection
+  - Real-time preview showing how many cells match each rule
+  - Support for full JavaScript expressions in `cellClassRules` including regex, functions, and access to other columns via `params.data`
+
+- **Column Editor and Management**
+  - Column settings editor with tabbed interface (Properties and Class Rules tabs)
+  - Editable column properties: field, headerName, width, valueGetter formula, sortable, editable, resizable, cellDataType
+  - "Copy Column" context menu action to create multiple views of the same data with different formatting
+  - "Insert Custom Column" to create computed columns with JavaScript formulas
+  - "Delete Column" to remove computed or copied columns
+  - Field dropdown populated from available data columns
+  - Auto-sync of display name when changing field selection
+  - Support for custom column formulas with access to `params.data.ColumnName`, `params.getValue()`, `Math.*`, etc.
+
+- **Grid Settings Management**
+  - "Load Settings from File", "Copy Settings to Clipboard", and "Save Settings to File" buttons with codicons
+  - Works offline in standalone mode and integrates with VS Code file picker/clipboard in extension mode
+  - Settings properly serialize computed columns and class rules as strings for JSON export
+
+- **Display Name Support**
+  - Custom `headerName` values now reflected in sidebar checkbox labels, X-axis dropdown, plot legends, plot titles, and axis labels
+  - Plot commands use display names instead of field names for better readability
+  - Tooltip and tab titles show custom display names
+
+- **UI/UX Improvements**
+  - Theme-aware tab icons: blue codicons (graph and table) for dark theme, gray for light theme
+  - Expandable row search input matching column search styling
+  - Filter toggle buttons use VS Code codicon style with active state highlighting
+  - Context menu with proper opacity for standalone HTML mode
+  - Codicons added to "Autofit" and "Plot" buttons for visual consistency
+
+- **TypeScript and Schema Support**
+  - TypeScript definitions for all AG Grid filter types: `TextFilterModel`, `NumberFilterModel`, `DateFilterModel`, `SetFilterModel`, `CombinedFilterModel`
+  - Enhanced JSON schema with comprehensive examples for `GridOptions`, `columnDefs`, `cellClassRules`, and all new user options
+  - IntelliSense support for all grid configuration options
+
+### Changed
+- Added Grid Settings to plotTreeDataProvider (VSPlotter Plots tree)
+- Column filtering now operates only on visible column text (headerName) instead of including field names
+
+### Fixed
+- Grid now correctly displays fields with "." in header name
+- Grid correctly detects numeric vs text data for proper filtering
+
 ## [1.4.0] - 2025-11-04
 
 ### Added
