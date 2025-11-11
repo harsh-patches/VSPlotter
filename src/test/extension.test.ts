@@ -1902,6 +1902,66 @@ suite('VSPlotter Test Suite', () => {
         assert.deepStrictEqual(headers, [vsplotter.ROW_NUM_NAME, 'Name', 'Description', 'Value']);
     });
 
+    test('parseFile with columnsToInclude should filter headers and data', async () => {
+        // Parse with column filtering
+        const result = await vsplotter.parseFile(testCsvPath, {
+            convertNumericColumns: true,
+            columnsToInclude: ['Time', 'Temperature'],
+            onProgress: () => {}
+        });
+
+        // Verify headers are filtered (should include <Row>, Time, Temperature only)
+        assert.strictEqual(result.headers.length, 3, 'Should have 3 headers (<Row>, Time, Temperature)');
+        assert.ok(result.headers.includes(vsplotter.ROW_NUM_NAME), 'Should include <Row>');
+        assert.ok(result.headers.includes('Time'), 'Should include Time');
+        assert.ok(result.headers.includes('Temperature'), 'Should include Temperature');
+        assert.ok(!result.headers.includes('Pressure'), 'Should NOT include Pressure');
+
+        // Verify row data only has filtered columns
+        const firstRow = result.rowData[0];
+        const rowKeys = Object.keys(firstRow);
+        assert.strictEqual(rowKeys.length, 3, 'Row should have 3 keys');
+        assert.ok(vsplotter.ROW_NUM_NAME in firstRow, 'Row should have <Row>');
+        assert.ok('Time' in firstRow, 'Row should have Time');
+        assert.ok('Temperature' in firstRow, 'Row should have Temperature');
+        assert.ok(!('Pressure' in firstRow), 'Row should NOT have Pressure');
+
+        // Verify column types are filtered
+        assert.ok(result.columnTypes, 'Should have column types');
+        const columnTypeKeys = Object.keys(result.columnTypes);
+        assert.strictEqual(columnTypeKeys.length, 3, 'Should have 3 column types');
+        assert.ok(!('Pressure' in result.columnTypes), 'Should NOT have Pressure in column types');
+    });
+
+    test('GridSettings.getColumnsToInclude with parseFile integration', async () => {
+        const gridSettings = new vsplotter.GridSettings(undefined, {
+            enableColumnQuickFilter: false,
+            enableAutofitOnLoad: false,
+            visibleColumns: ['Time', 'Temperature'],
+            includeHiddenColumns: false
+        });
+
+        // Get headers first
+        const headers = await vsplotter.parseCSVHeadersOnly(testCsvPath);
+        const columnsToInclude = gridSettings.getColumnsToInclude(headers);
+
+        // Verify getColumnsToInclude returns correct columns
+        assert.deepStrictEqual(columnsToInclude, ['Time', 'Temperature']);
+
+        // Parse with the filtered columns
+        const result = await vsplotter.parseFile(testCsvPath, {
+            convertNumericColumns: true,
+            columnsToInclude: columnsToInclude,
+            onProgress: () => {}
+        });
+
+        // Verify only requested columns are in the result
+        assert.strictEqual(result.headers.length, 3, 'Should have 3 headers');
+        assert.ok(result.headers.includes('Time'));
+        assert.ok(result.headers.includes('Temperature'));
+        assert.ok(!result.headers.includes('Pressure'));
+    });
+
     // Tests for new _autoPlotConfigs functionality
     suite('Auto Plot Configs Integration Tests', () => {
         test('addItem should populate _autoPlotConfigs with new plot settings', async () => {

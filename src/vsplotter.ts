@@ -1932,6 +1932,28 @@ export function parseCSV(filename: string, options?: ParseOptions): Promise<Plot
                 }
 
                 let result: PlotFileData = parseCSVContent(data, options?.convertNumericColumns ?? false);
+                
+                // Filter headers, rowData, and columnTypes if columnsToInclude is specified
+                if (options?.columnsToInclude && options.columnsToInclude.length > 0) {
+                    const columnsToInclude = options.columnsToInclude;
+                    const columnFilterSet = new Set([ROW_NUM_NAME, ...columnsToInclude]);
+                    
+                    // Filter headers
+                    result.headers = result.headers.filter(h => columnFilterSet.has(h));
+                    
+                    // Filter column types
+                    result.columnTypes = Object.fromEntries(
+                        Object.entries(result.columnTypes || {}).filter(([key]) => columnFilterSet.has(key))
+                    );
+                    
+                    // Filter row data to only include specified columns
+                    result.rowData = result.rowData.map(row => 
+                        Object.fromEntries(
+                            Object.entries(row).filter(([key]) => columnFilterSet.has(key))
+                        )
+                    );
+                }
+                
                 resolve(result);
             });
             return;
@@ -2291,7 +2313,21 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                     phase: 'complete'
                 });
 
-                resolve({ headers, rowData, columnTypes });
+                // Filter headers to match the columns that were actually parsed
+                const filteredHeaders = columnsToInclude 
+                    ? headers.filter(h => h === ROW_NUM_NAME || columnsToInclude.includes(h))
+                    : headers;
+
+                // Filter column types to match filtered headers
+                const filteredColumnTypes = columnsToInclude
+                    ? Object.fromEntries(
+                        Object.entries(columnTypes).filter(([key]) => 
+                            key === ROW_NUM_NAME || columnsToInclude.includes(key)
+                        )
+                    )
+                    : columnTypes;
+
+                resolve({ headers: filteredHeaders, rowData, columnTypes: filteredColumnTypes });
             });
 
             stream.on('error', (err) => {

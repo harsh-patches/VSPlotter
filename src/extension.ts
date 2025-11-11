@@ -302,7 +302,9 @@ export async function activate(context: vscode.ExtensionContext) {
                 
                 // Log optimization when enabled
                 if (columnsToInclude) {
-                    console.log(`Grid optimization: parsing ${columnsToInclude.length} of ${headers.length} columns for ${path.basename(uri.fsPath)}`);
+                    console.log(`✓ Grid optimization for ${path.basename(uri.fsPath)}: parsing ${columnsToInclude.length} of ${headers.length} columns`);
+                } else if (gridUserOptions.visibleColumns && gridUserOptions.visibleColumns.length > 0) {
+                    console.warn(`✗ Grid optimization disabled for ${path.basename(uri.fsPath)} - visibleColumns specified but none matched headers`);
                 }
                 
                 // Parse the full file with progress reporting
@@ -353,6 +355,11 @@ export async function activate(context: vscode.ExtensionContext) {
         // Merge custom settings with global defaults BEFORE parsing
         const gridOptions = gridSettings?.gridOptions || userSettings.gridOptions;
         const gridUserOptions = gridSettings?.userOptions || userSettings.gridUserOptions;
+
+        // Add grid settings to tree if provided
+        if (gridSettings) {
+            plotTreeDataProvider.addGridItem(filePath, gridSettings);
+        }
         
         // Determine which columns to parse based on MERGED settings
         let columnsToInclude: string[] | undefined = undefined;
@@ -366,11 +373,17 @@ export async function activate(context: vscode.ExtensionContext) {
             
             // Log optimization when enabled
             if (columnsToInclude) {
-                console.log(`Grid optimization: parsing ${columnsToInclude.length} of ${headers.length} columns`);
+                console.log(`✓ Grid optimization: parsing ${columnsToInclude.length} of ${headers.length} columns: ${columnsToInclude.join(', ')}`);
+            } else {
+                console.log(`✗ Grid optimization disabled - parsing all ${headers.length} columns`);
+                if (gridUserOptions.visibleColumns && gridUserOptions.visibleColumns.length > 0) {
+                    console.warn(`Warning: visibleColumns specified but none matched file headers. Check column names for typos or case sensitivity.`);
+                    console.warn(`  Requested: ${gridUserOptions.visibleColumns.join(', ')}`);
+                }
             }
         }
         
-        const fileData = (filePath.length > 1) ? await parseFile(filePath, {
+        const fileData = existingData ? existingData : (filePath.length > 1) ? await parseFile(filePath, {
             onProgress: (progress: ParseProgress) => {
                 vscode.window.setStatusBarMessage(
                     `Parsing ${path.basename(filePath)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,
@@ -379,7 +392,7 @@ export async function activate(context: vscode.ExtensionContext) {
             },
             convertNumericColumns: true,  // Grids display all columns, so convert during parsing
             columnsToInclude: columnsToInclude  // Only parse visible columns if specified
-        }) : existingData;
+        }) : undefined;
 
         if (fileData) { 
             // Create a webview panel with the file data
