@@ -1197,6 +1197,12 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         if (settings && !settingsNode) {
             const gridNode = new PlotTreeItem(settings.title || 'Grid Settings', undefined, settings);
             gridNode.contextValue = 'gridSettings';
+            gridNode.tooltip = settings.tooltip;
+            gridNode.command = {
+                command: 'vsplotter.createNewGrid',
+                title: 'Create new grid from saved settings',
+                arguments: [settings]
+            };
             this.gridSettingsRoot.addChild(gridNode);
             changed = true;
         }

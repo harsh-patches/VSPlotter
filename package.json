@@ -41,6 +41,11 @@
         "icon": "$(plus)"
       },
       {
+        "command": "vsplotter.createNewGrid",
+        "title": "VSPlotter: Create new grid from a workspace file",
+        "icon": "$(table)"
+      },
+      {
         "command": "vsplotter.deleteItem",
         "title": "VSPlotter: Delete Tree Item(s)",
         "icon": "$(trash)"

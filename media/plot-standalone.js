@@ -13,6 +13,7 @@ let enableAutofitOnLoad = true;
 let rowFilterText = '';
 let columnFilterText = '';
 let visibleColumns = null;
+let includeHiddenColumns = false;
 let columnFilters = null;
 let contextMenuColumn = null; // Track which column was right-clicked
 let availableCellClasses = {}; // Cache of available cell classes with their styles
@@ -121,6 +122,7 @@ const DEFAULT_GRID_USER_OPTIONS = {
     columnFilterCaseSensitive: false,
     columnFilterWholeWord: false,
     visibleColumns: undefined,
+    includeHiddenColumns: false,
     columnFilters: undefined,
     styles: DEFAULT_GRID_STYLES
 };
@@ -355,6 +357,9 @@ function applyUserOptions(userOptions) {
     }
     if (userOptions.visibleColumns !== undefined) {
         visibleColumns = userOptions.visibleColumns;
+    }
+    if (userOptions.includeHiddenColumns !== undefined) {
+        includeHiddenColumns = userOptions.includeHiddenColumns;
     }
     if (userOptions.columnFilters !== undefined) {
         columnFilters = userOptions.columnFilters;
@@ -791,6 +796,8 @@ function getCurrentGridSettings() {
     });
     if (visibleCols.length > 0 && visibleCols.length < gridData.headers.length) {
         settings.userOptions.visibleColumns = visibleCols;
+        // Save includeHiddenColumns setting (preserves user's preference)
+        settings.userOptions.includeHiddenColumns = includeHiddenColumns;
     }
 
     // Add AG Grid column filters if any exist
