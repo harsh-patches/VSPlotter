@@ -405,6 +405,12 @@
           "description": "List of column names visible by default. If not specified, all columns are visible.",
           "examples": [["Name", "Status", "Score"], ["Col1", "Col2"]]
         },
+        "includeHiddenColumns": {
+          "type": "boolean",
+          "default": false,
+          "description": "When false (default), only columns in 'visibleColumns' are parsed from file, improving performance for large files with many columns. When true, all columns are parsed even if some are hidden. This setting only applies when 'visibleColumns' is specified.",
+          "examples": [false, true]
+        },
         "columnFilters": {
           "type": "object",
           "description": "AG Grid filter model to apply per-column filters",

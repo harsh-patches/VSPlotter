@@ -254,6 +254,20 @@ export async function activate(context: vscode.ExtensionContext) {
                                 gridSettings: GridSettings | undefined = undefined,
                                 existingData: PlotFileData | undefined = undefined) {
         let filePath = getFilePath(arg);
+        
+        // Determine which columns to parse based on grid settings
+        let columnsToInclude: string[] | undefined = undefined;
+        if (gridSettings && !existingData && filePath.length > 1) {
+            // Parse headers first to determine visible columns
+            const headers = await parseCSVHeadersOnly(filePath);
+            columnsToInclude = gridSettings.getColumnsToInclude(headers);
+            
+            // Log optimization when enabled
+            if (columnsToInclude) {
+                console.log(`Grid optimization: parsing ${columnsToInclude.length} of ${headers.length} columns`);
+            }
+        }
+        
         const fileData = (filePath.length > 1) ? await parseFile(filePath, {
             onProgress: (progress: ParseProgress) => {
                 vscode.window.setStatusBarMessage(
@@ -261,7 +275,8 @@ export async function activate(context: vscode.ExtensionContext) {
                     1000
                 );
             },
-            convertNumericColumns: true  // Grids display all columns, so convert during parsing
+            convertNumericColumns: true,  // Grids display all columns, so convert during parsing
+            columnsToInclude: columnsToInclude  // Only parse visible columns if specified
         }) : existingData;
 
         if (fileData) { 

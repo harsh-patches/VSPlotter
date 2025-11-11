@@ -1551,6 +1551,7 @@ export interface GridUserOptions {
     columnFilterCaseSensitive?: boolean; // Enable case-sensitive column filter (default false)
     columnFilterWholeWord?: boolean;  // Enable whole word matching for column filter (default false)
     visibleColumns?: string[];        // List of columns visible by default (if not specified, all columns are visible)
+    includeHiddenColumns?: boolean;   // When false (default), only parse columns in visibleColumns. When true, parse all columns.
     columnFilters?: {                 // AG Grid filter model to apply per-column filters
         [columnName: string]: AGGridFilterModel;
     };
@@ -1637,6 +1638,7 @@ export class UserSettings {
             columnFilterCaseSensitive: this.getConfigurationValue(vscode, 'gridUserOptions.columnFilterCaseSensitive', false),
             columnFilterWholeWord: this.getConfigurationValue(vscode, 'gridUserOptions.columnFilterWholeWord', false),
             visibleColumns: this.getConfigurationValue(vscode, 'gridUserOptions.visibleColumns', undefined),
+            includeHiddenColumns: this.getConfigurationValue(vscode, 'gridUserOptions.includeHiddenColumns', false),
             columnFilters: this.getConfigurationValue(vscode, 'gridUserOptions.columnFilters', undefined),
             styles: this.getConfigurationValue(vscode, 'gridUserOptions.styles', DEFAULT_GRID_STYLES)
         };
@@ -1901,6 +1903,10 @@ export interface ParseOptions {
      * Set to true for grid views that display all columns.
      * Set to false for plots that only use a few selected columns. */
     convertNumericColumns?: boolean;
+    /** Optional array of column names to include during parsing. 
+     * If provided, only these columns will be parsed and stored, reducing memory usage.
+     * If not provided, all columns are parsed. */
+    columnsToInclude?: string[];
 }
 
 /**
@@ -2157,6 +2163,7 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
         const chunkSize = options.chunkSize || 64 * 1024; // 64KB default
         const storeInMemory = options.storeInMemory !== false; // Default to true
         const convertNumericColumns = options.convertNumericColumns ?? false;
+        const columnsToInclude = options.columnsToInclude;
         const onProgress = options.onProgress!;
 
         let headers: string[] = [];
@@ -2210,7 +2217,8 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                     globalRowCount,
                     columnTypes,
                     convertNumericColumns,
-                    typesInferred
+                    typesInferred,
+                    columnsToInclude
                 );
 
                 if (isFirstChunk && completeRows.headers) {
@@ -2258,7 +2266,8 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                         globalRowCount,
                         columnTypes,
                         convertNumericColumns,
-                        typesInferred
+                        typesInferred,
+                        columnsToInclude
                     );
                     
                     if (storeInMemory) {
@@ -2296,6 +2305,7 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
  * @param columnTypes - Column type inference map (updated during processing)
  * @param convertNumericColumns - Whether to convert numeric columns during parsing
  * @param typesInferred - Whether types have already been inferred from first row
+ * @param columnsToInclude - Optional array of column names to filter during parsing
  * @returns Object containing complete rows, remaining buffer, and whether types were inferred
  */
 function processBufferIncremental(
@@ -2306,7 +2316,8 @@ function processBufferIncremental(
     globalRowCount: number = 0,
     columnTypes: { [key: string]: 'number' | 'text' } = {},
     convertNumericColumns: boolean = false,
-    typesInferred: boolean = false
+    typesInferred: boolean = false,
+    columnsToInclude?: string[]
 ): { completeRows: { headers?: string[], rows: Record<string, string | number>[] }, remainingBuffer: string, inferredTypes: boolean } {
     const rows: Record<string, string | number>[] = [];
     let remainingBuffer = buffer;
@@ -2314,6 +2325,12 @@ function processBufferIncremental(
     let currentValue = '';
     let insideQuotes = false;
     let i = 0;
+
+    // Create column filter set if columnsToInclude is provided
+    let columnFilterSet: Set<string> | undefined;
+    if (columnsToInclude && columnsToInclude.length > 0) {
+        columnFilterSet = new Set([ROW_NUM_NAME, ...columnsToInclude]);
+    }
 
     // If this is the first chunk, try to parse headers
     if (isFirstChunk && headers.length === 0) {
@@ -2369,6 +2386,11 @@ function processBufferIncremental(
                     // Infer column types from first data row only
                     if (!typesInferred && rows.length === 0) {
                         headers.forEach((header, index) => {
+                            // Skip columns not in filter set
+                            if (columnFilterSet && !columnFilterSet.has(header)) {
+                                return;
+                            }
+                            
                             const value = index === 0 ? String(globalRowCount + 1) : currentRow[index - 1];
                             
                             // Empty values default to text
@@ -2384,19 +2406,32 @@ function processBufferIncremental(
                         typesInferred = true;
                     }
                     
-                    const rowObject = Object.fromEntries(
-                        headers.map((key, index) => {
-                            const value : string = index === 0 ? String(globalRowCount + rows.length + 1) : currentRow[index - 1] ?? "";
-                            
-                            // Convert to number if flag is set and column type is numeric
-                            if (convertNumericColumns && columnTypes[key] === 'number' && value !== '') {
-                                const num = Number(value);
-                                return [key, isNaN(num) ? value : num];
-                            }
-                            
-                            return [key, value];
-                        })
-                    );
+                    // Build row object with optimized conversion logic
+                    // Check convertNumericColumns once instead of for each column
+                    const filteredHeaders = headers.filter(key => !columnFilterSet || columnFilterSet.has(key));
+                    
+                    const rowObject = convertNumericColumns
+                        ? Object.fromEntries(
+                            filteredHeaders.map(key => {
+                                const index = headers.indexOf(key);
+                                const value: string = index === 0 ? String(globalRowCount + rows.length + 1) : currentRow[index - 1] ?? "";
+                                
+                                // Convert to number if column type is numeric
+                                if (columnTypes[key] === 'number' && value !== '') {
+                                    const num = Number(value);
+                                    return [key, isNaN(num) ? value : num];
+                                }
+                                
+                                return [key, value];
+                            })
+                        )
+                        : Object.fromEntries(
+                            filteredHeaders.map(key => {
+                                const index = headers.indexOf(key);
+                                const value: string = index === 0 ? String(globalRowCount + rows.length + 1) : currentRow[index - 1] ?? "";
+                                return [key, value];
+                            })
+                        );
                     rows.push(rowObject);
                 }
                 lastCompleteRowEnd = i + 1;
@@ -2477,6 +2512,36 @@ export class GridSettings {
         }
         return result;
     }
+
+    /**
+     * Determines which columns should be parsed based on grid settings.
+     * Returns undefined if all columns should be parsed, or an array of column names to include.
+     * 
+     * @param allHeaders - Optional array of all available column headers (for validation)
+     * @returns Array of column names to parse, or undefined to parse all columns
+     */
+    getColumnsToInclude(allHeaders?: string[]): string[] | undefined {
+        // If includeHiddenColumns is true, parse all columns
+        if (this.userOptions?.includeHiddenColumns === true) {
+            return undefined;
+        }
+
+        // If visibleColumns is specified and includeHiddenColumns is false/undefined, use it
+        if (this.userOptions?.visibleColumns && this.userOptions.visibleColumns.length > 0) {
+            const visibleColumns = this.userOptions.visibleColumns;
+            
+            // If we have headers, validate that visible columns exist
+            if (allHeaders) {
+                const validColumns = visibleColumns.filter(col => allHeaders.includes(col));
+                return validColumns.length > 0 ? validColumns : undefined;
+            }
+            
+            return visibleColumns;
+        }
+
+        // No visible columns specified - parse all columns
+        return undefined;
+    }
 }
 
 /**
@@ -2525,6 +2590,7 @@ export function parseGridSettingsFile(filename: string): Promise<GridSettingsFil
 
 /**
  * Processes PlotFileData into EnumeratedData, handling both numeric and non-numeric values.
+ * Optimized to avoid redundant type conversion when data is already numeric.
  * @param fileData - The input PlotFileData object
  * @param settings - The plot settings, including x-axis, y-axes, and optional plot options.
  * @param generateEnumLabels - Flag to control whether enum labels are generated (default: true)
@@ -2538,12 +2604,27 @@ export function processFileData(fileData: PlotFileData, settings: PlotSettings,
     keys.forEach((key, _) => {
         const values = fileData.rowData.map(row => row[key]);
         if (values && values.length > 0) {
-            if (!isNaN(Number(values[0]))) {
+            const firstValue = values[0];
+            
+            // Check if data is already numeric (optimized for pre-converted data)
+            if (typeof firstValue === 'number') {
+                // Data already converted during parsing - use directly
+                result.data[key] = values.map(v => {
+                    if (typeof v === 'number') {
+                        return isNaN(v) ? null : v;
+                    }
+                    // Fallback for mixed types (shouldn't happen with column filtering)
+                    const num = Number(v);
+                    return (isNaN(num) || v === "" || v === null) ? null : num;
+                });
+            } else if (typeof firstValue === 'string' && !isNaN(Number(firstValue))) {
+                // String that represents a number (backward compatibility)
                 result.data[key] = values.map(v => {
                     const num = Number(v);
                     return (isNaN(num) || v === "" || v === null) ? null : num;
                 });
             } else {
+                // Non-numeric data - handle enumeration
                 if (generateEnumLabels) {
                     const enumLabels = [...new Set(values)].sort();
                     result.data[key] = values
@@ -2675,11 +2756,17 @@ export async function createPlotInfo(
     existingData?: PlotFileData,
     parseOptions?: ParseOptions,
 ): Promise<PlotInfo> {
-    const fileData: PlotFileData = (existingData) ? existingData : await parseFile(filename, parseOptions);
-    const enumData: EnumeratedData = processFileData(fileData, settings, generateEnumLabels);
-
-    // Filter enumerations based on settings
+    // Determine columns needed for the plot
     const columns = [settings.x, ...settings.y];
+    
+    // Parse file with optimizations: only needed columns, convert numbers during parse
+    const fileData: PlotFileData = existingData ? existingData : await parseFile(filename, {
+        ...parseOptions,
+        convertNumericColumns: true,  // Enable conversion during parsing
+        columnsToInclude: columns      // Only parse needed columns
+    });
+    
+    const enumData: EnumeratedData = processFileData(fileData, settings, generateEnumLabels);
     const enumLabels : EnumMap = Object.fromEntries(
         Object.entries(enumData.labels).filter(([key]) => columns.includes(key)));
 

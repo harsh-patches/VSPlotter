@@ -3285,6 +3285,87 @@ suite('VSPlotter Test Suite', () => {
                 fs.unlinkSync(testArrayPath);
             }
         });
+
+        test('GridSettings.getColumnsToInclude should return undefined when no visibleColumns specified', () => {
+            const gridSettings = new vsplotter.GridSettings(
+                undefined,
+                { enableColumnQuickFilter: true, enableAutofitOnLoad: false }
+            );
+            
+            const result = gridSettings.getColumnsToInclude(['col1', 'col2', 'col3']);
+            assert.strictEqual(result, undefined);
+        });
+
+        test('GridSettings.getColumnsToInclude should return visibleColumns when specified', () => {
+            const gridSettings = new vsplotter.GridSettings(
+                undefined,
+                { 
+                    enableColumnQuickFilter: true, 
+                    enableAutofitOnLoad: false,
+                    visibleColumns: ['col1', 'col3']
+                }
+            );
+            
+            const result = gridSettings.getColumnsToInclude(['col1', 'col2', 'col3']);
+            assert.deepStrictEqual(result, ['col1', 'col3']);
+        });
+
+        test('GridSettings.getColumnsToInclude should return undefined when includeHiddenColumns is true', () => {
+            const gridSettings = new vsplotter.GridSettings(
+                undefined,
+                { 
+                    enableColumnQuickFilter: true, 
+                    enableAutofitOnLoad: false,
+                    visibleColumns: ['col1', 'col3'],
+                    includeHiddenColumns: true
+                }
+            );
+            
+            const result = gridSettings.getColumnsToInclude(['col1', 'col2', 'col3']);
+            assert.strictEqual(result, undefined, 'Should parse all columns when includeHiddenColumns is true');
+        });
+
+        test('GridSettings.getColumnsToInclude should filter invalid columns', () => {
+            const gridSettings = new vsplotter.GridSettings(
+                undefined,
+                { 
+                    enableColumnQuickFilter: true, 
+                    enableAutofitOnLoad: false,
+                    visibleColumns: ['col1', 'nonexistent', 'col3']
+                }
+            );
+            
+            const result = gridSettings.getColumnsToInclude(['col1', 'col2', 'col3']);
+            assert.deepStrictEqual(result, ['col1', 'col3'], 'Should filter out non-existent columns');
+        });
+
+        test('GridSettings.getColumnsToInclude should return undefined if no valid columns found', () => {
+            const gridSettings = new vsplotter.GridSettings(
+                undefined,
+                { 
+                    enableColumnQuickFilter: true, 
+                    enableAutofitOnLoad: false,
+                    visibleColumns: ['nonexistent1', 'nonexistent2']
+                }
+            );
+            
+            const result = gridSettings.getColumnsToInclude(['col1', 'col2', 'col3']);
+            assert.strictEqual(result, undefined, 'Should return undefined when no valid columns remain');
+        });
+
+        test('GridSettings.getColumnsToInclude should work without allHeaders parameter', () => {
+            const gridSettings = new vsplotter.GridSettings(
+                undefined,
+                { 
+                    enableColumnQuickFilter: true, 
+                    enableAutofitOnLoad: false,
+                    visibleColumns: ['col1', 'col3']
+                }
+            );
+            
+            const result = gridSettings.getColumnsToInclude();
+            assert.deepStrictEqual(result, ['col1', 'col3'], 'Should return visibleColumns without validation');
+        });
     });
 
     // Tests for GridSettingsRootItem

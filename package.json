@@ -430,6 +430,11 @@
           "default": null,
           "description": "List of column names that should be visible by default when opening a grid. If not specified or null, all columns will be visible."
         },
+        "vsplotter.gridUserOptions.includeHiddenColumns": {
+          "type": "boolean",
+          "default": false,
+          "description": "When false (default), only columns in 'visibleColumns' are parsed from file, improving performance for large files with many columns. When true, all columns are parsed even if some are hidden. This setting only applies when 'visibleColumns' is specified."
+        },
         "vsplotter.gridUserOptions.columnFilters": {
           "type": "object",
           "default": null,
