@@ -987,13 +987,31 @@ function showContextMenu(x, y, columnId = null) {
         }
     }
 
-    // Update "Edit Column Rules" menu item state
-    const editRulesItem = document.getElementById('context-edit-rules');
-    if (editRulesItem) {
+    // Update "Edit Column Settings" menu item state
+    const editColumnItem = document.getElementById('context-edit-column');
+    if (editColumnItem) {
         if (columnId) {
-            editRulesItem.classList.remove('disabled');
+            editColumnItem.classList.remove('disabled');
         } else {
-            editRulesItem.classList.add('disabled');
+            editColumnItem.classList.add('disabled');
+        }
+    }
+    
+    // Update "Delete Column" menu item state
+    const deleteColumnItem = document.getElementById('context-delete-column');
+    if (deleteColumnItem) {
+        if (columnId) {
+            // Check if it's a deletable column (has colId or valueGetter)
+            const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === columnId);
+            const isDeletable = colDef && (colDef.colId || colDef._valueGetterString);
+            
+            if (isDeletable) {
+                deleteColumnItem.classList.remove('disabled');
+            } else {
+                deleteColumnItem.classList.add('disabled');
+            }
+        } else {
+            deleteColumnItem.classList.add('disabled');
         }
     }
 
@@ -1716,6 +1734,58 @@ function insertCustomColumn() {
     openColumnSettingsEditor();
     
     console.log('Inserted custom column:', newField);
+}
+
+function deleteColumn() {
+    if (!contextMenuColumn || !gridInstance) {
+        return;
+    }
+    
+    // Find the column definition (contextMenuColumn could be a field or colId)
+    const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === contextMenuColumn);
+    if (!colDef) {
+        console.error("Column definition not found:", contextMenuColumn);
+        return;
+    }
+    
+    // Check if it's a data column (has no colId and no valueGetter)
+    if (!colDef.colId && !colDef._valueGetterString) {
+        alert('Cannot delete data columns. Only computed or copied columns can be deleted.');
+        return;
+    }
+    
+    const columnName = colDef.headerName || colDef.field;
+    if (!confirm(`Delete column "${columnName}"?`)) {
+        return;
+    }
+    
+    // Remove from column definitions
+    const colIndex = gridOptions.columnDefs.findIndex(c => (c.colId || c.field) === contextMenuColumn);
+    if (colIndex !== -1) {
+        gridOptions.columnDefs.splice(colIndex, 1);
+    }
+    
+    // Update the grid
+    gridInstance.setGridOption('columnDefs', gridOptions.columnDefs);
+    
+    // Remove from selected columns if selected
+    selectedColumns.delete(contextMenuColumn);
+    
+    // If this was the X-axis column, reset to first column
+    if (xAxisColumn === contextMenuColumn) {
+        if (gridOptions.columnDefs.length > 0) {
+            xAxisColumn = gridOptions.columnDefs[0].field;
+        }
+    }
+    
+    // Recreate sidebar to remove deleted column
+    createSidebarControls(gridOptions.columnDefs);
+    
+    // Update selection UI
+    updateColumnSelectionUI();
+    togglePlotButton();
+    
+    console.log('Deleted column:', contextMenuColumn);
 }
 
 function filterColumnList(searchText) {

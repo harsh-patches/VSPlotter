@@ -1764,15 +1764,16 @@ export function toPlotOptions(
 
     // Build series array
     let series: uPlot.Series[] = [
-        { label: settings.x } // X axis
+        { label: xLabel } // X axis - use display label
     ];
 
     settings.y.forEach((name, index) => {
         const colorIndex = index % userSettings.seriesColors.length;
         const isEnumerated = enumeratedAxes.has(name);
+        const displayLabel = labelMap.get(name) || name;
         
         series.push({
-            label: name,
+            label: displayLabel,
             stroke: userSettings.seriesColors[colorIndex][0],
             fill: userSettings.seriesColors[colorIndex][1],
             width: userSettings.seriesWidth,
@@ -1785,13 +1786,25 @@ export function toPlotOptions(
     const width = opts?.width !== undefined ? opts.width : userSettings.plotWidth;
     const height = opts?.height !== undefined ? opts.height : userSettings.plotHeight;
 
+    // Merge series if opts.series exists (to preserve labels while keeping scales)
+    let finalSeries = series;
+    if (opts?.series) {
+        finalSeries = series.map((s, index) => {
+            const optSeries = opts.series?.[index];
+            if (optSeries && typeof optSeries === 'object') {
+                return { ...s, ...optSeries };
+            }
+            return s;
+        });
+    }
+    
     return {
         title: undefined, // No title needed (shown in tab and Y-axis label)
         id: opts?.id || 'chart',
         width: width as number,
         height: height as number,
         scales: opts?.scales || scales,
-        series: opts?.series || series,
+        series: finalSeries,
         axes: opts?.axes || axes as uPlot.Axis[],
         legend: { show: true }
     };

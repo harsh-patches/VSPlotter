@@ -385,6 +385,10 @@
             <span class="codicon codicon-add"></span>
             <span>Insert Custom Column...</span>
         </div>
+        <div class="context-menu-item" id="context-delete-column" onclick="if (!this.classList.contains('disabled')) { deleteColumn(); hideContextMenu(); }">
+            <span class="codicon codicon-trash"></span>
+            <span>Delete Column</span>
+        </div>
         <div class="context-menu-separator"></div>
         <div class="context-menu-item" onclick="copySettingsToClipboard(); hideContextMenu();">
             <span class="codicon codicon-copy"></span>
