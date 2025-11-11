@@ -137,6 +137,24 @@ function isVsCodeEnvironment() {
     return typeof acquireVsCodeApi === 'function';
 }
 
+// Helper to get value from a column (handles both data and computed columns)
+function getColumnValue(columnId, node) {
+    const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === columnId);
+    if (colDef && colDef.valueGetter) {
+        // Call valueGetter for computed columns
+        return colDef.valueGetter({ 
+            data: node.data, 
+            node: node, 
+            colDef: colDef, 
+            api: gridInstance, 
+            columnApi: gridInstance 
+        });
+    }
+    // For regular data columns, use the field name
+    const field = colDef ? colDef.field : columnId;
+    return node.data[field];
+}
+
 function showElement(elementId) {
     const element = document.getElementById(elementId);
     if (element && (element.style.display === 'none' || element.classList.contains('hidden'))) {
@@ -1709,11 +1727,19 @@ function insertCustomColumn() {
         newField = `CustomColumn${columnNumber}`;
     }
     
-    // Create new custom column definition
+    // Get defaults from grid options
+    const defaults = gridOptions.defaultColDef || {};
+    const defaultSortable = defaults.sortable !== undefined ? defaults.sortable : false;
+    const defaultEditable = defaults.editable !== undefined ? defaults.editable : false;
+    const defaultResizable = defaults.resizable !== undefined ? defaults.resizable : true;
+    
+    // Create new custom column definition with grid defaults
     const newColDef = {
         field: newField,
         headerName: newField,
-        sortable: true,
+        sortable: defaultSortable,
+        editable: defaultEditable,
+        resizable: defaultResizable,
         _valueGetterString: '0',  // Default formula
         valueGetter: new Function('params', 'return 0')
     };
@@ -1735,6 +1761,7 @@ function insertCustomColumn() {
     // Select the new column
     selectedColumns.add(newField);
     updateColumnSelectionUI();
+    togglePlotButton();
     
     // Open settings editor for the new column
     contextMenuColumn = newField;
@@ -2019,7 +2046,7 @@ function plotColumns(xAxisColumn, selectedColumns) {
                 "Y-Axes:", Array.from(selectedColumns), "→", yAxisFields, "(", yAxisLabels, ")");
 
     if (isVsCodeEnvironment()) {
-        // Get filtered row data if any filters are active
+        // Get row data from grid if any filters are active OR if any columns are computed
         let dataToPlot = null;
         
         if (gridInstance) {
@@ -2027,7 +2054,14 @@ function plotColumns(xAxisColumn, selectedColumns) {
             const filterModel = gridInstance.getFilterModel();
             const hasActiveFilters = Object.keys(filterModel).length > 0;
             
-            if (hasActiveFilters) {
+            // Check if any selected columns are computed (custom formulas)
+            const allColumnIds = [xAxisColumn, ...selectedColumns];
+            const hasComputedColumns = allColumnIds.some(id => {
+                const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === id);
+                return colDef && colDef._valueGetterString;
+            });
+            
+            if (hasActiveFilters || hasComputedColumns) {
                 // Extract only the necessary columns (x + y columns) in a single pass
                 const columnsToExtract = [xAxisField, ...yAxisFields];
                 const filteredData = [];
@@ -2036,9 +2070,13 @@ function plotColumns(xAxisColumn, selectedColumns) {
                     if (node.data) {
                         // Create object with only the columns needed for plotting
                         const rowData = {};
-                        for (const col of columnsToExtract) {
-                            rowData[col] = node.data[col];
-                        }
+                        
+                        // Get values (works for both data and computed columns)
+                        rowData[xAxisField] = getColumnValue(xAxisColumn, node);
+                        selectedColumns.forEach((colId, index) => {
+                            rowData[yAxisFields[index]] = getColumnValue(colId, node);
+                        });
+                        
                         filteredData.push(rowData);
                     }
                 });
@@ -2060,6 +2098,8 @@ function plotColumns(xAxisColumn, selectedColumns) {
                 };
                 
                 console.log(`Plotting ${filteredData.length} filtered rows with ${columnsToExtract.length} columns (out of ${gridData.rowData.length} total rows)`);
+            } else {
+                console.log(`Using original file data (no filters or computed columns)`);
             }
         }
         
@@ -2070,12 +2110,46 @@ function plotColumns(xAxisColumn, selectedColumns) {
                 y: yAxisFields,
                 xLabel: xAxisLabel,
                 yLabels: yAxisLabels,
-                filteredData: dataToPlot  // Will be null if no filters active
+                filteredData: dataToPlot  // Null if using original fileData; otherwise grid-extracted data
             } 
         });
     }
     else {
-        openPlotInNewTab(xAxisField, yAxisFields, xAxisLabel, yAxisLabels);
+        // For standalone, also extract from grid if computed columns are present
+        const allColumnIds = [xAxisColumn, ...selectedColumns];
+        const hasComputedColumns = allColumnIds.some(id => {
+            const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === id);
+            return colDef && colDef._valueGetterString;
+        });
+        
+        let dataToPlot = null;
+        if (hasComputedColumns && gridInstance) {
+            // Extract data from grid (includes computed values)
+            const columnsToExtract = [xAxisField, ...yAxisFields];
+            const extractedData = [];
+            
+            gridInstance.forEachNodeAfterFilter((node) => {
+                if (node.data) {
+                    const rowData = {};
+                    
+                    // Get values (works for both data and computed columns)
+                    rowData[xAxisField] = getColumnValue(xAxisColumn, node);
+                    selectedColumns.forEach((colId, index) => {
+                        rowData[yAxisFields[index]] = getColumnValue(colId, node);
+                    });
+                    
+                    extractedData.push(rowData);
+                }
+            });
+            
+            dataToPlot = {
+                headers: columnsToExtract,
+                rowData: extractedData,
+                columnTypes: {} // Type inference not needed for computed columns
+            };
+        }
+        
+        openPlotInNewTab(xAxisField, yAxisFields, xAxisLabel, yAxisLabels, dataToPlot);
     }
 }
 
@@ -2422,10 +2496,10 @@ function validateData(data) {
 }
 
 
-function openPlotInNewTab(xAxisColumn, columns, xLabel, yLabels) {
+function openPlotInNewTab(xAxisColumn, columns, xLabel, yLabels, dataToPlot = null) {
 
-    // Use current grid data (which reflects any column modifications)
-    const fileData = gridData || (createPlot.currentChart ? createPlot.currentChart.fileData : null);
+    // Use provided data (for computed columns), otherwise use current grid data
+    const fileData = dataToPlot || gridData || (createPlot.currentChart ? createPlot.currentChart.fileData : null);
     if (!fileData) {
         console.error('No data available for plotting');
         return;
