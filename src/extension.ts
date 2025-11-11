@@ -21,7 +21,10 @@ export async function activate(context: vscode.ExtensionContext) {
                 }
             );
 
-            panel.iconPath = vscode.Uri.file(path.join(context.extensionPath, 'vsplotter-icon.png'));
+            panel.iconPath = {
+                light: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-graph-light.svg')),
+                dark: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-graph-dark.svg'))
+            };
             const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
                 path.join(context.extensionPath, 'media'))).toString();
 
@@ -121,7 +124,10 @@ export async function activate(context: vscode.ExtensionContext) {
                             }
                         );
                     
-                    panel.iconPath = vscode.Uri.file(path.join(context.extensionPath, 'vsplotter-icon.png'));
+                    panel.iconPath = {
+                        light: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-graph-light.svg')),
+                        dark: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-graph-dark.svg'))
+                    };
                     
                         const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
                             path.join(context.extensionPath, 'media'))).toString();
@@ -280,6 +286,12 @@ export async function activate(context: vscode.ExtensionContext) {
                     retainContextWhenHidden: userSettings.retainGridContextWhenHidden
                 }
             );
+            
+            panel.iconPath = {
+                light: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-table-light.svg')),
+                dark: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-table-dark.svg'))
+            };
+            
             const gridInfo = {
                 data : fileData,
                 gridOptions : gridOptions,
@@ -604,7 +616,10 @@ export async function activate(context: vscode.ExtensionContext) {
             }
         );
         
-        panel.iconPath = vscode.Uri.file(path.join(context.extensionPath, 'vsplotter-icon.png'));
+        panel.iconPath = {
+            light: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-graph-light.svg')),
+            dark: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-graph-dark.svg'))
+        };
 
         const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
             path.join(context.extensionPath, 'media'))).toString();
