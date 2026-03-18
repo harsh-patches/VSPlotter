@@ -66,6 +66,11 @@
         <span class="file-path">File: <span id="file-path-text">Loading...</span></span>
         <span class="row-count">Rows: <span id="row-count-text">-</span></span>
     </div>
+    <div id="export-toolbar" style="margin: 5px; display: flex; gap: 8px; align-items: center;">
+        <button onclick="copyChartToClipboard()" style="padding: 4px 10px; background: rgba(14, 99, 156, 0.7); color: #4FC1FF; border: 1px solid rgba(79, 193, 255, 0.3); border-radius: 3px; cursor: pointer; font-size: 12px;">📋 Copy to Clipboard</button>
+        <button onclick="saveChartAsPng()" style="padding: 4px 10px; background: rgba(14, 99, 156, 0.7); color: #4FC1FF; border: 1px solid rgba(79, 193, 255, 0.3); border-radius: 3px; cursor: pointer; font-size: 12px;">💾 Save as PNG</button>
+        <span id="export-status" style="font-size: 11px; color: #888;"></span>
+    </div>
     <div id="chart"></div>
     <script src="{{MEDIA_URI}}/lib/uPlot.iife.min.js"></script>
     <script>
@@ -340,6 +345,66 @@
         
         // Start observing the chart container after it's created
         // This will be triggered in createPlot function
+
+        function getChartCanvas() {
+            // uPlot renders into a canvas inside the chart div
+            const canvases = document.querySelectorAll('#chart canvas, .subplot canvas');
+            if (canvases.length === 0) return null;
+            
+            if (canvases.length === 1) return canvases[0];
+            
+            // Multiple canvases (subplots) - composite them
+            const compositeCanvas = document.createElement('canvas');
+            const ctx = compositeCanvas.getContext('2d');
+            const chartDiv = document.getElementById('chart');
+            compositeCanvas.width = chartDiv.offsetWidth;
+            compositeCanvas.height = chartDiv.offsetHeight;
+            
+            // Fill with dark background
+            ctx.fillStyle = '#1e1e1e';
+            ctx.fillRect(0, 0, compositeCanvas.width, compositeCanvas.height);
+            
+            canvases.forEach(canvas => {
+                const rect = canvas.getBoundingClientRect();
+                const chartRect = chartDiv.getBoundingClientRect();
+                ctx.drawImage(canvas, rect.left - chartRect.left, rect.top - chartRect.top);
+            });
+            
+            return compositeCanvas;
+        }
+
+        function showExportStatus(msg) {
+            const el = document.getElementById('export-status');
+            if (el) {
+                el.textContent = msg;
+                setTimeout(() => { el.textContent = ''; }, 3000);
+            }
+        }
+
+        async function copyChartToClipboard() {
+            const canvas = getChartCanvas();
+            if (!canvas) { showExportStatus('No chart to export'); return; }
+            
+            try {
+                const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+                await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+                showExportStatus('Copied to clipboard!');
+            } catch (err) {
+                // Fallback: send data URL to extension for clipboard
+                const dataUrl = canvas.toDataURL('image/png');
+                vscode.postMessage({ command: 'copyChartToClipboard', data: { dataUrl } });
+                showExportStatus('Copied to clipboard!');
+            }
+        }
+
+        function saveChartAsPng() {
+            const canvas = getChartCanvas();
+            if (!canvas) { showExportStatus('No chart to export'); return; }
+            
+            const dataUrl = canvas.toDataURL('image/png');
+            vscode.postMessage({ command: 'saveChartAsPng', data: { dataUrl } });
+            showExportStatus('Saving...');
+        }
 
         window.addEventListener('message', event => {
             const message = event.data;

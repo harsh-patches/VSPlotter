@@ -290,6 +290,29 @@
         <span class="file-path">File: <span id="file-path-text">Loading...</span></span>
         <span class="row-count">Rows: <span id="row-count-text">-</span></span>
     </div>
+    <div id="stats-panel" style="margin: 0 5px 5px 5px; display: none;">
+        <div onclick="toggleStatsPanel()" style="cursor: pointer; padding: 5px; background: rgba(255,255,255,0.05); border-left: 3px solid rgba(100,180,255,0.5); font-size: 12px; color: #ccc; user-select: none; display: flex; align-items: center; gap: 5px;">
+            <span id="stats-toggle-icon" style="font-size: 10px;">▶</span>
+            <span style="font-weight: 600;">Summary Statistics</span>
+        </div>
+        <div id="stats-content" style="display: none; max-height: 200px; overflow: auto; border: 1px solid rgba(255,255,255,0.1); border-top: none;">
+            <table id="stats-table" style="width: 100%; border-collapse: collapse; font-size: 11px; font-family: 'Consolas', 'Monaco', monospace;">
+                <thead>
+                    <tr style="position: sticky; top: 0; background: #252526; z-index: 1;">
+                        <th style="text-align: left; padding: 3px 6px; border-bottom: 1px solid #444; color: #4FC1FF;">Column</th>
+                        <th style="text-align: right; padding: 3px 6px; border-bottom: 1px solid #444; color: #4FC1FF;">Count</th>
+                        <th style="text-align: right; padding: 3px 6px; border-bottom: 1px solid #444; color: #4FC1FF;">Nulls</th>
+                        <th style="text-align: right; padding: 3px 6px; border-bottom: 1px solid #444; color: #4FC1FF;">Min</th>
+                        <th style="text-align: right; padding: 3px 6px; border-bottom: 1px solid #444; color: #4FC1FF;">Max</th>
+                        <th style="text-align: right; padding: 3px 6px; border-bottom: 1px solid #444; color: #4FC1FF;">Mean</th>
+                        <th style="text-align: right; padding: 3px 6px; border-bottom: 1px solid #444; color: #4FC1FF;">Median</th>
+                        <th style="text-align: right; padding: 3px 6px; border-bottom: 1px solid #444; color: #4FC1FF;">Std Dev</th>
+                    </tr>
+                </thead>
+                <tbody id="stats-body"></tbody>
+            </table>
+        </div>
+    </div>
     <div id="top-layout" class="horizontal-layout">
         <div id="sidebar">
             <button id="collapse-btn" onclick="toggleSidebar()">☰</button>

@@ -19,6 +19,58 @@ let contextMenuColumn = null; // Track which column was right-clicked
 let availableCellClasses = {}; // Cache of available cell classes with their styles
 
 // =========================================
+// Statistics Panel
+// =========================================
+
+function toggleStatsPanel() {
+    const content = document.getElementById('stats-content');
+    const icon = document.getElementById('stats-toggle-icon');
+    if (content.style.display === 'none') {
+        content.style.display = 'block';
+        icon.textContent = '▼';
+    } else {
+        content.style.display = 'none';
+        icon.textContent = '▶';
+    }
+}
+
+function renderStatistics(statistics) {
+    if (!statistics) return;
+    
+    const panel = document.getElementById('stats-panel');
+    const tbody = document.getElementById('stats-body');
+    if (!panel || !tbody) return;
+    
+    panel.style.display = 'block';
+    tbody.innerHTML = '';
+    
+    const fmt = (v) => {
+        if (v === undefined || v === null) return '-';
+        if (typeof v === 'number') {
+            if (Number.isInteger(v)) return v.toLocaleString();
+            return v.toFixed(4);
+        }
+        return String(v);
+    };
+    
+    for (const [col, stat] of Object.entries(statistics)) {
+        const row = document.createElement('tr');
+        row.style.borderBottom = '1px solid rgba(255,255,255,0.05)';
+        row.innerHTML = `
+            <td style="padding: 2px 6px; color: #ccc;">${col}</td>
+            <td style="padding: 2px 6px; text-align: right; color: #aaa;">${fmt(stat.count)}</td>
+            <td style="padding: 2px 6px; text-align: right; color: ${stat.nullCount > 0 ? '#f48771' : '#aaa'};">${fmt(stat.nullCount)}</td>
+            <td style="padding: 2px 6px; text-align: right; color: #aaa;">${fmt(stat.min)}</td>
+            <td style="padding: 2px 6px; text-align: right; color: #aaa;">${fmt(stat.max)}</td>
+            <td style="padding: 2px 6px; text-align: right; color: #aaa;">${fmt(stat.mean)}</td>
+            <td style="padding: 2px 6px; text-align: right; color: #aaa;">${fmt(stat.median)}</td>
+            <td style="padding: 2px 6px; text-align: right; color: #aaa;">${fmt(stat.stdDev)}</td>
+        `;
+        tbody.appendChild(row);
+    }
+}
+
+// =========================================
 // Constants
 // =========================================
 
@@ -2008,6 +2060,9 @@ function handleVSCodeMessage(message) {
                 }
                 applyUserOptions(message.data.userOptions);
                 createGrid(message.data.data, message.data.gridOptions);
+                if (message.data.statistics) {
+                    renderStatistics(message.data.statistics);
+                }
                 // Initialize regex mode toggle state (sets whole word disabled state)
                 toggleRegexMode();
                 break;

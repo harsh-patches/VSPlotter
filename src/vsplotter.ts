@@ -1427,6 +1427,46 @@ function validateSeriesColors(colors: SeriesColor[]): boolean {
 // Array of supported file extensions
 export const SUPPORTED_FILE_TYPES = ['.csv', '.json'];
 
+/**
+ * Auto-detects the delimiter used in CSV content by analyzing the first few lines.
+ * Tests comma, tab, semicolon, and pipe characters.
+ * @param content - A sample of the CSV content (first ~1KB is sufficient)
+ * @returns The detected delimiter character
+ */
+export function detectDelimiter(content: string): string {
+    const candidates = [',', '\t', ';', '|'];
+    const lines = content.split('\n').slice(0, 5).filter(l => l.trim().length > 0);
+    if (lines.length === 0) { return ','; }
+    
+    let bestDelimiter = ',';
+    let bestScore = 0;
+    
+    for (const delimiter of candidates) {
+        const counts = lines.map(line => {
+            let count = 0;
+            let insideQuotes = false;
+            for (const char of line) {
+                if (char === '"') { insideQuotes = !insideQuotes; }
+                else if (char === delimiter && !insideQuotes) { count++; }
+            }
+            return count;
+        });
+        
+        // Good delimiter: consistent non-zero count across all lines
+        const nonZeroCounts = counts.filter(c => c > 0);
+        if (nonZeroCounts.length === lines.length) {
+            const isConsistent = new Set(counts).size === 1;
+            const score = (isConsistent ? 1000 : 0) + counts[0];
+            if (score > bestScore) {
+                bestScore = score;
+                bestDelimiter = delimiter;
+            }
+        }
+    }
+    
+    return bestDelimiter;
+}
+
 // Create an instance of PlotTreeDataProvider
 export const plotTreeDataProvider = new PlotTreeDataProvider();
 
@@ -1595,6 +1635,7 @@ export class UserSettings {
     public readonly retainGridContextWhenHidden: boolean;
     public readonly defaultOpenAllPlotsMax: number;
     public readonly openInSubPlots: SubplotLayout;
+    public readonly csvDelimiter: string;
 
     /**
      * Constructs a UserSettings instance, retrieving configuration values from the VS Code workspace settings.
@@ -1652,6 +1693,7 @@ export class UserSettings {
         this.retainGridContextWhenHidden = this.getConfigurationValue(vscode, 'retainGridContextWhenHidden', true);
         this.defaultOpenAllPlotsMax = this.getConfigurationValue(vscode, 'defaultOpenAllPlotsMax', 4);
         this.openInSubPlots = this.getConfigurationValue(vscode, 'openInSubPlots', 'none');
+        this.csvDelimiter = this.getConfigurationValue(vscode, 'csvDelimiter', 'auto');
     }
 
     /**
@@ -1913,6 +1955,8 @@ export interface ParseOptions {
      * If provided, only these columns will be parsed and stored, reducing memory usage.
      * If not provided, all columns are parsed. */
     columnsToInclude?: string[];
+    /** Delimiter character for CSV parsing (default: ','). Use 'auto' to auto-detect. */
+    delimiter?: string;
 }
 
 /**
@@ -1923,6 +1967,8 @@ export interface ParseOptions {
  */
 export function parseCSV(filename: string, options?: ParseOptions): Promise<PlotFileData> {
     return new Promise((resolve, reject) => {
+        let delimiter = options?.delimiter || 'auto';
+
         // If no progress callback is provided, use the simple synchronous approach
         if (!options?.onProgress) {
             fs.readFile(filename, 'utf8', (err, data) => {
@@ -1931,7 +1977,10 @@ export function parseCSV(filename: string, options?: ParseOptions): Promise<Plot
                     return;
                 }
 
-                let result: PlotFileData = parseCSVContent(data, options?.convertNumericColumns ?? false);
+                if (delimiter === 'auto') {
+                    delimiter = detectDelimiter(data);
+                }
+                let result: PlotFileData = parseCSVContent(data, options?.convertNumericColumns ?? false, delimiter);
                 
                 // Filter headers, rowData, and columnTypes if columnsToInclude is specified
                 if (options?.columnsToInclude && options.columnsToInclude.length > 0) {
@@ -1972,7 +2021,7 @@ export function parseCSV(filename: string, options?: ParseOptions): Promise<Plot
  * @param filename - The path to the CSV file
  * @returns A Promise that resolves to an array of header strings
  */
-export function parseCSVHeadersOnly(filename: string): Promise<string[]> {
+export function parseCSVHeadersOnly(filename: string, delimiter?: string): Promise<string[]> {
     return new Promise((resolve, reject) => {
         const stream = fs.createReadStream(filename, { 
             encoding: 'utf8',
@@ -1994,7 +2043,10 @@ export function parseCSVHeadersOnly(filename: string): Promise<string[]> {
             const newlineIndex = buffer.indexOf('\n');
             if (newlineIndex !== -1) {
                 const headerLine = buffer.substring(0, newlineIndex);
-                headers = parseCSVHeaders(headerLine);
+                if (delimiter === undefined || delimiter === 'auto') {
+                    delimiter = detectDelimiter(headerLine);
+                }
+                headers = parseCSVHeaders(headerLine, delimiter);
                 foundHeaders = true;
                 stream.destroy(); // Stop reading the file
                 resolve(headers);
@@ -2004,7 +2056,10 @@ export function parseCSVHeadersOnly(filename: string): Promise<string[]> {
         stream.on('end', () => {
             if (!foundHeaders) {
                 // If no newline found, treat the entire content as header
-                headers = parseCSVHeaders(buffer);
+                if (delimiter === undefined || delimiter === 'auto') {
+                    delimiter = detectDelimiter(buffer);
+                }
+                headers = parseCSVHeaders(buffer, delimiter);
                 resolve(headers);
             }
         });
@@ -2018,7 +2073,7 @@ export function parseCSVHeadersOnly(filename: string): Promise<string[]> {
 /**
  * Parses only the header line of a CSV string.
  */
-export function parseCSVHeaders(content: string): string[] {
+export function parseCSVHeaders(content: string, delimiter: string = ','): string[] {
 	let currentValue = '';
 	let insideQuotes = false;
 	const headers: string[] = [];
@@ -2032,7 +2087,7 @@ export function parseCSVHeaders(content: string): string[] {
 			} else {
 				insideQuotes = !insideQuotes;
 			}
-		} else if (char === ',' && !insideQuotes) {
+		} else if (char === delimiter && !insideQuotes) {
 			headers.push(currentValue);
 			currentValue = '';
 		} else if ((char === '\n' || char === '\r') && !insideQuotes) {
@@ -2053,7 +2108,7 @@ export function parseCSVHeaders(content: string): string[] {
  * @param headers - The header row
  * @param convertNumericColumns - Whether to convert numeric columns to numbers during parsing
  */
-export function parseCSVRows(content: string, headers: string[], convertNumericColumns: boolean = false): { rows: Record<string, string | number>[], columnTypes: { [key: string]: 'number' | 'text' } } {
+export function parseCSVRows(content: string, headers: string[], convertNumericColumns: boolean = false, delimiter: string = ','): { rows: Record<string, string | number>[], columnTypes: { [key: string]: 'number' | 'text' } } {
 	let rows: Record<string, string | number>[] = [];
 	const columnTypes: { [key: string]: 'number' | 'text' } = {};
 
@@ -2079,7 +2134,7 @@ export function parseCSVRows(content: string, headers: string[], convertNumericC
 			} else {
 				insideQuotes = !insideQuotes;
 			}
-		} else if (char === ',' && !insideQuotes) {
+		} else if (char === delimiter && !insideQuotes) {
 			currentRow.push(currentValue);
 			currentValue = '';
 		} else if ((char === '\n' || char === '\r') && !insideQuotes) {
@@ -2173,9 +2228,9 @@ export function parseCSVRows(content: string, headers: string[], convertNumericC
  * @param content - The CSV content to parse
  * @param convertNumericColumns - Whether to convert numeric columns to numbers during parsing
  */
-export function parseCSVContent(content: string, convertNumericColumns: boolean = false): PlotFileData {
-	const headers = parseCSVHeaders(content);
-	const { rows, columnTypes } = parseCSVRows(content, headers, convertNumericColumns);
+export function parseCSVContent(content: string, convertNumericColumns: boolean = false, delimiter: string = ','): PlotFileData {
+	const headers = parseCSVHeaders(content, delimiter);
+	const { rows, columnTypes } = parseCSVRows(content, headers, convertNumericColumns, delimiter);
 	return { headers, rowData: rows, columnTypes };
 }
 
@@ -2193,6 +2248,7 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
         const convertNumericColumns = options.convertNumericColumns ?? false;
         const columnsToInclude = options.columnsToInclude;
         const onProgress = options.onProgress!;
+        const delimiter = options.delimiter && options.delimiter !== 'auto' ? options.delimiter : ',';
 
         let headers: string[] = [];
         let rowData: Record<string, string | number>[] = [];
@@ -2246,7 +2302,8 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                     columnTypes,
                     convertNumericColumns,
                     typesInferred,
-                    columnsToInclude
+                    columnsToInclude,
+                    delimiter
                 );
 
                 if (isFirstChunk && completeRows.headers) {
@@ -2295,7 +2352,8 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                         columnTypes,
                         convertNumericColumns,
                         typesInferred,
-                        columnsToInclude
+                        columnsToInclude,
+                        delimiter
                     );
                     
                     if (storeInMemory) {
@@ -2359,7 +2417,8 @@ function processBufferIncremental(
     columnTypes: { [key: string]: 'number' | 'text' } = {},
     convertNumericColumns: boolean = false,
     typesInferred: boolean = false,
-    columnsToInclude?: string[]
+    columnsToInclude?: string[],
+    delimiter: string = ','
 ): { completeRows: { headers?: string[], rows: Record<string, string | number>[] }, remainingBuffer: string, inferredTypes: boolean } {
     const rows: Record<string, string | number>[] = [];
     let remainingBuffer = buffer;
@@ -2385,7 +2444,7 @@ function processBufferIncremental(
                 } else {
                     insideQuotes = !insideQuotes;
                 }
-            } else if (char === ',' && !insideQuotes) {
+            } else if (char === delimiter && !insideQuotes) {
                 currentRow.push(currentValue);
                 currentValue = '';
             } else if ((char === '\n' || char === '\r') && !insideQuotes) {
@@ -2416,7 +2475,7 @@ function processBufferIncremental(
             } else {
                 insideQuotes = !insideQuotes;
             }
-        } else if (char === ',' && !insideQuotes) {
+        } else if (char === delimiter && !insideQuotes) {
             currentRow.push(currentValue);
             currentValue = '';
         } else if ((char === '\n' || char === '\r') && !insideQuotes) {
@@ -2507,8 +2566,78 @@ export function parseFile(filename: string, options?: ParseOptions): Promise<Plo
     if (ext === '.json') {
         return parseJSON(filename);
     }
-    // Default to CSV for all other extensions
-    return parseCSV(filename, options);
+    // For CSV files, resolve delimiter from options or settings
+    const resolvedOptions = options ? { ...options } : {};
+    if (!resolvedOptions.delimiter) {
+        const userSettings = new UserSettings();
+        resolvedOptions.delimiter = userSettings.csvDelimiter;
+    }
+    return parseCSV(filename, resolvedOptions);
+}
+
+/**
+ * Statistics for a single column
+ */
+export interface ColumnStatistics {
+    count: number;
+    nullCount: number;
+    min?: number;
+    max?: number;
+    mean?: number;
+    median?: number;
+    stdDev?: number;
+    type: 'number' | 'text';
+}
+
+/**
+ * Computes summary statistics for all columns in a PlotFileData object.
+ * @param data - The parsed file data
+ * @returns A map of column name to ColumnStatistics
+ */
+export function computeColumnStatistics(data: PlotFileData): { [column: string]: ColumnStatistics } {
+    const stats: { [column: string]: ColumnStatistics } = {};
+    
+    for (const header of data.headers) {
+        if (header === ROW_NUM_NAME) { continue; }
+        
+        const values = data.rowData.map(row => row[header]);
+        const nullCount = values.filter(v => v === null || v === undefined || v === '').length;
+        const columnType = data.columnTypes?.[header] || 'text';
+        
+        if (columnType === 'number') {
+            const numericValues = values
+                .filter(v => v !== null && v !== undefined && v !== '')
+                .map(v => typeof v === 'number' ? v : Number(v))
+                .filter(v => !isNaN(v));
+            
+            if (numericValues.length > 0) {
+                const sorted = [...numericValues].sort((a, b) => a - b);
+                const sum = numericValues.reduce((a, b) => a + b, 0);
+                const mean = sum / numericValues.length;
+                const variance = numericValues.reduce((acc, v) => acc + (v - mean) ** 2, 0) / numericValues.length;
+                
+                const mid = Math.floor(sorted.length / 2);
+                const median = sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+                
+                stats[header] = {
+                    count: values.length,
+                    nullCount,
+                    min: sorted[0],
+                    max: sorted[sorted.length - 1],
+                    mean,
+                    median,
+                    stdDev: Math.sqrt(variance),
+                    type: 'number'
+                };
+            } else {
+                stats[header] = { count: values.length, nullCount, type: 'number' };
+            }
+        } else {
+            stats[header] = { count: values.length, nullCount, type: 'text' };
+        }
+    }
+    
+    return stats;
 }
 
 /**

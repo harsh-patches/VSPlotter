@@ -104,6 +104,11 @@
         "command": "vsplotter.duplicatePlotSettings",
         "title": "VSPlotter: Duplicate Plot Settings",
         "icon": "$(copy)"
+      },
+      {
+        "command": "vsplotter.overlayPlot",
+        "title": "VSPlotter: Overlay Plot from Multiple Files",
+        "icon": "$(layers)"
       }
     ],
     "menus": {
@@ -513,6 +518,19 @@
             "Arrange subplots horizontally side-by-side",
             "Arrange subplots in a grid pattern"
           ]
+        },
+        "vsplotter.csvDelimiter": {
+          "type": "string",
+          "enum": ["auto", ",", "\\t", ";", "|"],
+          "enumDescriptions": [
+            "Auto-detect delimiter from file content",
+            "Comma (default CSV)",
+            "Tab (TSV files)",
+            "Semicolon (common in European locales)",
+            "Pipe"
+          ],
+          "default": "auto",
+          "description": "Delimiter used for parsing CSV/TSV files. Use 'auto' to detect automatically."
         }
       }
     }
