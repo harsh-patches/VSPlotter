@@ -352,10 +352,10 @@
                               onclick="saveSettingsToFile()"></span>
                     </div>
                     <div style="display: flex; flex-direction: column; gap: 2px;">
-                        <input type="text" id="row-search" placeholder="Filter rows..." oninput="filterGridRows(this.value)" class="text-search">
+                        <input type="text" id="row-search" placeholder="Filter rows..." oninput="debouncedFilterGridRows(this.value)" class="text-search">
                     </div>
                     <div style="display: flex; flex-direction: column; gap: 2px;">
-                        <input type="text" id="column-search" placeholder="Filter columns..." oninput="filterColumnList(this.value)" class="text-search">
+                        <input type="text" id="column-search" placeholder="Filter columns..." oninput="debouncedFilterColumnList(this.value)" class="text-search">
                     </div>
                     <div class="sidebar-title">Plot Columns</div>
                     <label for="x-axis-select" class="label-small">Select X-Axis:</i></label>

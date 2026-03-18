@@ -1505,7 +1505,7 @@ export const DEFAULT_GRID_OPTIONS : GridOptions = {
     },
     domLayout: 'normal',
     enableCellTextSelection: false,
-    rowBuffer: 10,
+    rowBuffer: 20,
     pagination: false,
     paginationPageSize: 100000,
     suppressAnimationFrame: true,
@@ -1968,42 +1968,60 @@ export interface ParseOptions {
 export function parseCSV(filename: string, options?: ParseOptions): Promise<PlotFileData> {
     return new Promise((resolve, reject) => {
         let delimiter = options?.delimiter || 'auto';
+        const LARGE_FILE_THRESHOLD = 5 * 1024 * 1024;
 
-        // If no progress callback is provided, use the simple synchronous approach
         if (!options?.onProgress) {
-            fs.readFile(filename, 'utf8', (err, data) => {
-                if (err) {
-                    reject(err);
+            fs.stat(filename, (statErr, stats) => {
+                if (statErr) {
+                    reject(statErr);
                     return;
                 }
 
-                if (delimiter === 'auto') {
-                    delimiter = detectDelimiter(data);
+                if (stats.size > LARGE_FILE_THRESHOLD) {
+                    const streamOptions: ParseOptions = {
+                        ...options,
+                        onProgress: () => {}
+                    };
+                    parseCSVIncremental(filename, streamOptions)
+                        .then(resolve)
+                        .catch(reject);
+                    return;
                 }
-                let result: PlotFileData = parseCSVContent(data, options?.convertNumericColumns ?? false, delimiter);
-                
-                // Filter headers, rowData, and columnTypes if columnsToInclude is specified
-                if (options?.columnsToInclude && options.columnsToInclude.length > 0) {
-                    const columnsToInclude = options.columnsToInclude;
-                    const columnFilterSet = new Set([ROW_NUM_NAME, ...columnsToInclude]);
+
+                fs.readFile(filename, 'utf8', (err, data) => {
+                    if (err) {
+                        reject(err);
+                        return;
+                    }
+
+                    if (delimiter === 'auto') {
+                        delimiter = detectDelimiter(data);
+                    }
+                    let result: PlotFileData = parseCSVContent(data, options?.convertNumericColumns ?? false, delimiter);
                     
-                    // Filter headers
-                    result.headers = result.headers.filter(h => columnFilterSet.has(h));
+                    // Filter headers, rowData, and columnTypes if columnsToInclude is specified
+                    if (options?.columnsToInclude && options.columnsToInclude.length > 0) {
+                        const columnsToInclude = options.columnsToInclude;
+                        const columnFilterSet = new Set([ROW_NUM_NAME, ...columnsToInclude]);
+                        
+                        // Filter headers
+                        result.headers = result.headers.filter(h => columnFilterSet.has(h));
+                        
+                        // Filter column types
+                        result.columnTypes = Object.fromEntries(
+                            Object.entries(result.columnTypes || {}).filter(([key]) => columnFilterSet.has(key))
+                        );
+                        
+                        // Filter row data to only include specified columns
+                        result.rowData = result.rowData.map(row => 
+                            Object.fromEntries(
+                                Object.entries(row).filter(([key]) => columnFilterSet.has(key))
+                            )
+                        );
+                    }
                     
-                    // Filter column types
-                    result.columnTypes = Object.fromEntries(
-                        Object.entries(result.columnTypes || {}).filter(([key]) => columnFilterSet.has(key))
-                    );
-                    
-                    // Filter row data to only include specified columns
-                    result.rowData = result.rowData.map(row => 
-                        Object.fromEntries(
-                            Object.entries(row).filter(([key]) => columnFilterSet.has(key))
-                        )
-                    );
-                }
-                
-                resolve(result);
+                    resolve(result);
+                });
             });
             return;
         }

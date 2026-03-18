@@ -18,6 +18,13 @@ let columnFilters = null;
 let contextMenuColumn = null; // Track which column was right-clicked
 let availableCellClasses = {}; // Cache of available cell classes with their styles
 
+// Debounce timers for filter inputs
+let _rowFilterTimer = null;
+let _columnFilterTimer = null;
+let _rulesPreviewTimer = null;
+const FILTER_DEBOUNCE_MS = 200;
+const RULES_PREVIEW_DEBOUNCE_MS = 300;
+
 // =========================================
 // Statistics Panel
 // =========================================
@@ -151,7 +158,7 @@ const DEFAULT_USER_GRID_OPTIONS = {
     },
     domLayout: 'normal',
     enableCellTextSelection: false,
-    rowBuffer: 10,
+    rowBuffer: 20,
     pagination: false,
     paginationPageSize: 100000,
     suppressAnimationFrame: true,
@@ -466,18 +473,23 @@ function applyUserOptions(userOptions) {
 
 // Utility to safely evaluate simple expressions like "value === 'PASS' && X > 0"
 function buildCellClassRules(rulesObj) {
-  // Check if it's already a function
   if (typeof(rulesObj) === "function")  {
     return rulesObj;
   }
 
   const result = {};
   for (const [className, expr] of Object.entries(rulesObj)) {
+    // Pre-compile the function once per rule for performance
+    let compiledFn;
+    try {
+      compiledFn = Function('params', 'value', `return ${expr}`);
+    } catch {
+      compiledFn = null;
+    }
     result[className] = params => {
-      const value = params.value;
+      if (!compiledFn) return false;
       try {
-        const fn = Function('params', "value", `return ${expr}`);
-        return fn(params, value);
+        return compiledFn(params, params.value);
       } catch {
         return false;
       }
@@ -650,10 +662,28 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
         onColumnHeaderClicked: toggleColumnSelection
     };
 
+    // Auto-enable pagination for large datasets to improve rendering performance
+    const LARGE_DATASET_THRESHOLD = 10000;
+    if (parsedData.rowData.length > LARGE_DATASET_THRESHOLD && !gridOptions.pagination) {
+        gridOptions.pagination = true;
+        gridOptions.paginationPageSize = 500;
+        console.log(`Auto-enabled pagination for ${parsedData.rowData.length.toLocaleString()} rows (page size: 500)`);
+    }
+
     // Initialize AG Grid
     gridInstance = agGrid.createGrid(gridContainer, gridOptions);
 
     return gridInstance;
+}
+
+function debouncedFilterGridRows(filterText) {
+    clearTimeout(_rowFilterTimer);
+    _rowFilterTimer = setTimeout(() => filterGridRows(filterText), FILTER_DEBOUNCE_MS);
+}
+
+function debouncedFilterColumnList(filterText) {
+    clearTimeout(_columnFilterTimer);
+    _columnFilterTimer = setTimeout(() => filterColumnList(filterText), FILTER_DEBOUNCE_MS);
 }
 
 // Function to apply the quick filter on the grid
@@ -1277,7 +1307,7 @@ function openColumnSettingsEditor() {
     document.getElementById('column-settings-modal').style.display = 'flex';
     
     // Update preview
-    updateRulesPreview();
+    debouncedUpdateRulesPreview();
 }
 
 function closeColumnSettingsEditor() {
@@ -1307,7 +1337,7 @@ function switchTab(tabName) {
 
 function addNewRule() {
     addRuleToEditor('', '');
-    updateRulesPreview();
+    debouncedUpdateRulesPreview();
 }
 
 function addRuleToEditor(className, expression) {
@@ -1395,13 +1425,13 @@ function addRuleToEditor(className, expression) {
         const selectedClass = classSelect.value === '__custom__' ? customInput.value : classSelect.value;
         colorPreview.dataset.className = selectedClass;
         updateColorPreview(colorPreview, selectedClass);
-        updateRulesPreview();
+        debouncedUpdateRulesPreview();
     };
     
     customInput.oninput = () => {
         colorPreview.dataset.className = customInput.value;
         updateColorPreview(colorPreview, customInput.value);
-        updateRulesPreview();
+        debouncedUpdateRulesPreview();
     };
     
     // Add "switch to custom" button next to dropdown
@@ -1432,7 +1462,7 @@ function addRuleToEditor(className, expression) {
     exprInput.style.padding = '4px 8px';
     exprInput.style.fontSize = '12px';
     exprInput.style.fontFamily = "'Consolas', 'Monaco', monospace";
-    exprInput.oninput = () => updateRulesPreview();
+    exprInput.oninput = () => debouncedUpdateRulesPreview();
     
     // Delete button
     const deleteBtn = document.createElement('span');
@@ -1440,7 +1470,7 @@ function addRuleToEditor(className, expression) {
     deleteBtn.title = 'Delete rule';
     deleteBtn.onclick = () => {
         ruleItem.remove();
-        updateRulesPreview();
+        debouncedUpdateRulesPreview();
     };
     
     ruleItem.appendChild(colorPreview);
@@ -1502,22 +1532,38 @@ function updateRulesPreview() {
     const matchingCounts = {};
     let totalCells = 0;
     
+    // Pre-compile rule functions once for efficiency
+    const compiledRules = {};
+    for (const [className, expr] of Object.entries(rules)) {
+        try {
+            compiledRules[className] = { fn: Function('params', 'value', `return ${expr}`), expr };
+        } catch (e) {
+            // Skip invalid expressions
+        }
+    }
+    
+    // Sample up to 10000 rows for preview performance
+    const MAX_PREVIEW_ROWS = 10000;
+    let sampled = false;
+    
     gridInstance.forEachNode((node) => {
+        if (totalCells >= MAX_PREVIEW_ROWS) {
+            sampled = true;
+            return;
+        }
         if (node.data && node.data[contextMenuColumn] !== undefined) {
             totalCells++;
             const value = node.data[contextMenuColumn];
             
-            Object.entries(rules).forEach(([className, expr]) => {
+            for (const [className, rule] of Object.entries(compiledRules)) {
                 try {
-                    const fn = Function('params', 'value', `return ${expr}`);
-                    const matches = fn({ value, data: node.data }, value);
-                    if (matches) {
+                    if (rule.fn({ value, data: node.data }, value)) {
                         matchingCounts[className] = (matchingCounts[className] || 0) + 1;
                     }
                 } catch (e) {
                     // Invalid expression
                 }
-            });
+            }
         }
     });
     
@@ -1526,10 +1572,18 @@ function updateRulesPreview() {
         const lines = Object.entries(matchingCounts).map(([className, count]) => 
             `${className}: ${count} / ${totalCells} cells`
         );
+        if (sampled) {
+            lines.push(`<em>(sampled first ${MAX_PREVIEW_ROWS.toLocaleString()} rows)</em>`);
+        }
         preview.innerHTML = lines.join('<br>');
     } else {
-        preview.textContent = 'No cells match any rules';
+        preview.textContent = sampled ? `No matches in first ${MAX_PREVIEW_ROWS.toLocaleString()} rows` : 'No cells match any rules';
     }
+}
+
+function debouncedUpdateRulesPreview() {
+    clearTimeout(_rulesPreviewTimer);
+    _rulesPreviewTimer = setTimeout(updateRulesPreview, RULES_PREVIEW_DEBOUNCE_MS);
 }
 
 function saveColumnSettings() {
