@@ -4,6 +4,29 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.6.0] - 2026-03-18
+
+### Added
+- **Chart Export**
+  - Copy chart to clipboard as PNG image directly from the plot panel
+  - Save chart as PNG file via file dialog
+  - Works with single plots and subplot layouts
+
+- **Custom CSV Delimiter Support**
+  - Auto-detect delimiter from file content (comma, tab, semicolon, pipe)
+  - New `vsplotter.csvDelimiter` setting to override delimiter manually
+  - Full support for TSV files and European-style semicolon-delimited files
+
+- **Multi-File Overlay Plot**
+  - New command `VSPlotter: Overlay Plot from Multiple Files`
+  - Select 2+ files and overlay their data on a single chart
+  - Series labeled with filename prefix for easy comparison
+
+- **Summary Statistics Panel**
+  - Collapsible statistics panel in grid view showing per-column metrics
+  - Displays Count, Nulls, Min, Max, Mean, Median, and Std Dev for numeric columns
+  - Null values highlighted in the statistics table
+
 ## [1.5.0] - 2025-11-11
 
 ### Added
