@@ -1536,7 +1536,7 @@ function updateRulesPreview() {
     const compiledRules = {};
     for (const [className, expr] of Object.entries(rules)) {
         try {
-            compiledRules[className] = { fn: Function('params', 'value', `return ${expr}`), expr };
+            compiledRules[className] = Function('params', 'value', `return ${expr}`);
         } catch (e) {
             // Skip invalid expressions
         }
@@ -1555,9 +1555,9 @@ function updateRulesPreview() {
             totalCells++;
             const value = node.data[contextMenuColumn];
             
-            for (const [className, rule] of Object.entries(compiledRules)) {
+            for (const [className, fn] of Object.entries(compiledRules)) {
                 try {
-                    if (rule.fn({ value, data: node.data }, value)) {
+                    if (fn({ value, data: node.data }, value)) {
                         matchingCounts[className] = (matchingCounts[className] || 0) + 1;
                     }
                 } catch (e) {

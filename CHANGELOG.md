@@ -33,6 +33,13 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ### Changed
 - Bumped version to 1.6.0
+- **Grid Performance Optimizations for Large Files**
+  - Debounced row and column filter inputs (200ms) to prevent excessive re-rendering during typing
+  - Debounced cell class rules preview (300ms) with row sampling (max 10,000 rows) for instant feedback
+  - Pre-compiled `cellClassRules` functions once per rule instead of per-cell-render
+  - Auto-enabled pagination (page size 500) for datasets exceeding 10,000 rows
+  - Increased default `rowBuffer` from 10 to 20 for smoother scrolling
+  - Large CSV files (>5MB) now automatically use streaming incremental parser to reduce peak memory usage
 
 ## [1.5.0] - 2025-11-11
 
