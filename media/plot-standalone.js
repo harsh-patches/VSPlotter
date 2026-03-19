@@ -2103,7 +2103,9 @@ function handleVSCodeMessage(message) {
             case 'createGrid':
                 // Update file info display
                 if (message.data.filename) {
-                    document.getElementById('file-path-text').textContent = message.data.filename;
+                    const el = document.getElementById('file-path-text');
+                    el.textContent = message.data.filename;
+                    el.title = message.data.filename;
                 }
                 if (message.data.rowCount !== undefined) {
                     document.getElementById('row-count-text').textContent = message.data.rowCount.toLocaleString();
