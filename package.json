@@ -536,6 +536,11 @@
           ],
           "default": "auto",
           "description": "Delimiter used for parsing CSV/TSV files. Use 'auto' to detect automatically."
+        },
+        "vsplotter.computeColumnStatistics": {
+          "type": "boolean",
+          "default": true,
+          "description": "Compute column statistics (count, min, max, mean, median, std dev) for the grid view. Disabling can improve performance for large files."
         }
       }
     }

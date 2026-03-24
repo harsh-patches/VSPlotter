@@ -1637,6 +1637,7 @@ export class UserSettings {
     public readonly openInSubPlots: SubplotLayout;
     public readonly autoOpenAfterEdit: boolean;
     public readonly csvDelimiter: string;
+    public readonly computeColumnStatistics: boolean;
 
     /**
      * Constructs a UserSettings instance, retrieving configuration values from the VS Code workspace settings.
@@ -1696,6 +1697,7 @@ export class UserSettings {
         this.openInSubPlots = this.getConfigurationValue(vscode, 'openInSubPlots', 'none');
         this.autoOpenAfterEdit = this.getConfigurationValue(vscode, 'autoOpenAfterEdit', true);
         this.csvDelimiter = this.getConfigurationValue(vscode, 'csvDelimiter', 'auto');
+        this.computeColumnStatistics = this.getConfigurationValue(vscode, 'computeColumnStatistics', true);
     }
 
     /**
@@ -1713,10 +1715,10 @@ export class UserSettings {
      */
     getConfigurationValue(vscode : any, key : string, defaultValue : any) {
         const value = vscode.workspace.getConfiguration('vsplotter').get(key, defaultValue);
-        if (!value                                           ||
+        if (value === undefined || value === null ||
             (typeof value === 'string' && value.length <= 0) ||
             (Array.isArray(value) && value.length <= 0) ||
-            (key === 'gridOptions' && value.pagination === undefined) || 
+            (key === 'gridOptions' && value.pagination === undefined) ||
             (key === 'seriesColors' && !validateSeriesColors(value)))
         {
             return defaultValue;

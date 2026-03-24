@@ -466,7 +466,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 dark: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-table-dark.svg'))
             };
             
-            const statistics = computeColumnStatistics(fileData);
+            const statistics = userSettings.computeColumnStatistics ? computeColumnStatistics(fileData) : undefined;
             const gridInfo = {
                 data : fileData,
                 gridOptions : gridOptions,
@@ -555,7 +555,7 @@ export async function activate(context: vscode.ExtensionContext) {
                                         filename: filePath,
                                         rowCount: fileData.rowData.length,
                                         userSettings: userSettings,
-                                        statistics: computeColumnStatistics(fileData)
+                                        statistics: userSettings.computeColumnStatistics ? computeColumnStatistics(fileData) : undefined
                                     };
                                     
                                     panel.webview.postMessage({ command: 'createGrid', data: gridInfo });

@@ -4533,6 +4533,30 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(settings.csvDelimiter, 'auto');
         });
 
+        test('UserSettings should include computeColumnStatistics setting', () => {
+            const mockVSCode = {
+                workspace: {
+                    getConfiguration: () => ({
+                        get: (key: string, defaultValue: any) => defaultValue
+                    })
+                }
+            };
+            const settings = new vsplotter.UserSettings(mockVSCode);
+            assert.strictEqual(settings.computeColumnStatistics, true);
+        });
+
+        test('UserSettings should respect computeColumnStatistics when set to false', () => {
+            const mockVSCode = {
+                workspace: {
+                    getConfiguration: () => ({
+                        get: (key: string, defaultValue: any) => key === 'computeColumnStatistics' ? false : defaultValue
+                    })
+                }
+            };
+            const settings = new vsplotter.UserSettings(mockVSCode);
+            assert.strictEqual(settings.computeColumnStatistics, false);
+        });
+
         test('backward compatibility: comma CSV still parses correctly', async () => {
             const result = await vsplotter.parseCSV(testCsvPath);
             assert.deepStrictEqual(result.headers, ['<Row>', 'Time', 'Temperature', 'Pressure']);
