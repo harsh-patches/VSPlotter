@@ -668,6 +668,7 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
     if (parsedData.rowData.length > LARGE_DATASET_THRESHOLD && !gridOptions.pagination) {
         gridOptions.pagination = true;
         gridOptions.paginationPageSize = 500;
+        gridOptions.paginationPageSizeSelector = [100, 500, 1000, 5000];
         console.log(`Auto-enabled pagination for ${parsedData.rowData.length.toLocaleString()} rows (page size: 500)`);
     }
 
