@@ -4,7 +4,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 
 ## Features
 
-- ✅ Supported file types: CSV, JSON
+- ✅ Supported file types: CSV, TSV, JSON (with custom delimiter support)
 - ✅ Create plots from CSV files within VS Code
 - ✅ Create AG Grid Tables from CSV files
 - ✅ Lightweight and high-performance plotting using [uPlot](https://github.com/leeoniya/uPlot)
@@ -15,6 +15,10 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - ✅ Saved plot settings to easily recreate plots for multiple CSV files
 - ✅ Auto-plot configuration support with JSON file import/export
 - ✅ File Explorer integration with automatic file discovery
+- ✅ **Chart Export**: Copy charts to clipboard or save as PNG
+- ✅ **Overlay Plots**: Compare data from multiple files on one chart
+- ✅ **Summary Statistics**: View min/max/mean/median/std dev per column in grids
+- ✅ **Custom Delimiters**: Auto-detect or manually select CSV delimiters (comma, tab, semicolon, pipe)
 - ✅ Seamless integration with VS Code's interface
 
 ## Quick Start
@@ -30,6 +34,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - `VSPlotter: Show Sample Plot`: Displays a sample chart to show the extension's capabilities
 - `VSPlotter: Create Plot from file`: Creates a plot from the selected CSV file
 - `VSPlotter: Create Grid Table from file`: Creates a grid table from the selected CSV file
+- `VSPlotter: Overlay Plot from Multiple Files`: Select multiple files and overlay their data on a single chart for comparison
 - `VSPlotter: Save Auto-Plot Configuration` - Export current configurations to a JSON file
 - `VSPlotter: Load Auto-Plot Configuration` - Import configurations from a JSON file
 - `VSPlotter: Open Settings` - Quick access to VSPlotter configuration
@@ -114,6 +119,53 @@ VSPlotter now supports auto-plot configurations that can be saved and loaded fro
 3. Export configurations to share with team members
 4. Import configurations from other projects
 
+
+## Chart Export
+
+Charts can be exported directly from the plot panel:
+
+1. Open any plot (from a file, saved plot, or overlay).
+2. Use the toolbar buttons at the top of the chart panel:
+   - **Copy to Clipboard** – Copies the chart as a PNG image to the system clipboard.
+   - **Save as PNG** – Opens a file dialog to save the chart as a `.png` file.
+
+This works for both single plots and subplot layouts.
+
+---
+
+> Overlay Plot from Multiple Files
+
+Compare data from different files side-by-side on a single chart:
+
+1. Run the command `VSPlotter: Overlay Plot from Multiple Files` from the Command Palette.
+2. Select 2 or more files from your workspace.
+3. Choose the X-axis column and one or more Y-axis columns.
+4. Each file's data is plotted as a separate series, with the filename prefix in the legend for easy identification.
+
+---
+
+> Summary Statistics
+
+When opening a grid table, a **Summary Statistics** panel appears above the data grid:
+
+- Click the **Summary Statistics** header to expand/collapse the panel.
+- Shows per-column statistics for numeric columns: **Count**, **Nulls**, **Min**, **Max**, **Mean**, **Median**, and **Std Dev**.
+- Text columns show count and null count.
+
+---
+
+> Custom Delimiter Support
+
+VSPlotter supports CSV files with different delimiters:
+
+- **Auto-detect** (default): Automatically detects comma, tab, semicolon, or pipe delimiters by analyzing the first few lines.
+- **Manual override**: Set `vsplotter.csvDelimiter` in settings to force a specific delimiter:
+  - `,` (comma – standard CSV)
+  - `\t` (tab – TSV files)
+  - `;` (semicolon – common in European locales)
+  - `|` (pipe)
+
+---
 
 ## Known Issues
 

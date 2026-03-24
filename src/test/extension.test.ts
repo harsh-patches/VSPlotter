@@ -1104,6 +1104,12 @@ suite('VSPlotter Test Suite', () => {
 		assert.ok(validLayouts.includes(userSettings.openInSubPlots));
 	});
 
+	test('UserSettings should include autoOpenAfterEdit setting', () => {
+		const userSettings = new vsplotter.UserSettings();
+		assert.strictEqual(userSettings.autoOpenAfterEdit, true);
+		assert.strictEqual(typeof userSettings.autoOpenAfterEdit, 'boolean');
+	});
+
 	test('FileExplorerRootItem should respect autoRefreshFileExplorer setting', async () => {
 		const rootItem = new vsplotter.FileExplorerRootItem();
 		let watchersCreated = 0;
@@ -4401,6 +4407,303 @@ suite('VSPlotter Test Suite', () => {
             assert.notStrictEqual(foundSavedPlotsItem, undefined);
             assert.notStrictEqual(foundFileExplorerItem, undefined);
             assert.notStrictEqual(foundSettingsItem, undefined);
+        });
+    });
+
+    suite('Custom Delimiter Tests', () => {
+        const testTsvPath = path.join(testDataDir, 'test_tab.tsv');
+        const testSemicolonPath = path.join(testDataDir, 'test_semicolon.csv');
+        const testPipePath = path.join(testDataDir, 'test_pipe.csv');
+
+        suiteSetup(() => {
+            fs.writeFileSync(testTsvPath, 'Name\tAge\tCity\nAlice\t30\tNY\nBob\t25\tLA\n');
+            fs.writeFileSync(testSemicolonPath, 'Name;Age;City\nAlice;30;NY\nBob;25;LA\n');
+            fs.writeFileSync(testPipePath, 'Name|Age|City\nAlice|30|NY\nBob|25|LA\n');
+        });
+
+        suiteTeardown(() => {
+            [testTsvPath, testSemicolonPath, testPipePath].forEach(f => {
+                if (fs.existsSync(f)) { fs.unlinkSync(f); }
+            });
+        });
+
+        test('detectDelimiter should detect comma', () => {
+            const result = vsplotter.detectDelimiter('Name,Age,City\nAlice,30,NY\n');
+            assert.strictEqual(result, ',');
+        });
+
+        test('detectDelimiter should detect tab', () => {
+            const result = vsplotter.detectDelimiter('Name\tAge\tCity\nAlice\t30\tNY\n');
+            assert.strictEqual(result, '\t');
+        });
+
+        test('detectDelimiter should detect semicolon', () => {
+            const result = vsplotter.detectDelimiter('Name;Age;City\nAlice;30;NY\n');
+            assert.strictEqual(result, ';');
+        });
+
+        test('detectDelimiter should detect pipe', () => {
+            const result = vsplotter.detectDelimiter('Name|Age|City\nAlice|30|NY\n');
+            assert.strictEqual(result, '|');
+        });
+
+        test('detectDelimiter should default to comma for empty input', () => {
+            const result = vsplotter.detectDelimiter('');
+            assert.strictEqual(result, ',');
+        });
+
+        test('parseCSVHeaders should parse tab-delimited headers', () => {
+            const headers = vsplotter.parseCSVHeaders('Name\tAge\tCity\n', '\t');
+            assert.deepStrictEqual(headers, ['<Row>', 'Name', 'Age', 'City']);
+        });
+
+        test('parseCSVHeaders should parse semicolon-delimited headers', () => {
+            const headers = vsplotter.parseCSVHeaders('Name;Age;City\n', ';');
+            assert.deepStrictEqual(headers, ['<Row>', 'Name', 'Age', 'City']);
+        });
+
+        test('parseCSVHeaders should parse pipe-delimited headers', () => {
+            const headers = vsplotter.parseCSVHeaders('Name|Age|City\n', '|');
+            assert.deepStrictEqual(headers, ['<Row>', 'Name', 'Age', 'City']);
+        });
+
+        test('parseCSVRows should parse tab-delimited rows', () => {
+            const headers = ['<Row>', 'Name', 'Age', 'City'];
+            const content = 'Name\tAge\tCity\nAlice\t30\tNY\nBob\t25\tLA\n';
+            const { rows } = vsplotter.parseCSVRows(content, headers, false, '\t');
+            assert.strictEqual(rows.length, 2);
+            assert.strictEqual(rows[0]['Name'], 'Alice');
+            assert.strictEqual(rows[0]['Age'], '30');
+            assert.strictEqual(rows[1]['Name'], 'Bob');
+        });
+
+        test('parseCSVContent should parse tab-delimited content', () => {
+            const content = 'Name\tAge\tCity\nAlice\t30\tNY\nBob\t25\tLA\n';
+            const result = vsplotter.parseCSVContent(content, false, '\t');
+            assert.deepStrictEqual(result.headers, ['<Row>', 'Name', 'Age', 'City']);
+            assert.strictEqual(result.rowData.length, 2);
+            assert.strictEqual(result.rowData[0]['Name'], 'Alice');
+        });
+
+        test('parseCSVContent should parse semicolon-delimited content', () => {
+            const content = 'Name;Age;City\nAlice;30;NY\nBob;25;LA\n';
+            const result = vsplotter.parseCSVContent(content, false, ';');
+            assert.deepStrictEqual(result.headers, ['<Row>', 'Name', 'Age', 'City']);
+            assert.strictEqual(result.rowData.length, 2);
+        });
+
+        test('parseCSV with explicit delimiter should parse TSV file', async () => {
+            const result = await vsplotter.parseCSV(testTsvPath, { delimiter: '\t' });
+            assert.deepStrictEqual(result.headers, ['<Row>', 'Name', 'Age', 'City']);
+            assert.strictEqual(result.rowData.length, 2);
+            assert.strictEqual(result.rowData[0]['Name'], 'Alice');
+        });
+
+        test('parseCSV with auto delimiter should detect TSV', async () => {
+            const result = await vsplotter.parseCSV(testTsvPath, { delimiter: 'auto' });
+            assert.deepStrictEqual(result.headers, ['<Row>', 'Name', 'Age', 'City']);
+            assert.strictEqual(result.rowData.length, 2);
+        });
+
+        test('parseCSV with explicit semicolon delimiter', async () => {
+            const result = await vsplotter.parseCSV(testSemicolonPath, { delimiter: ';' });
+            assert.deepStrictEqual(result.headers, ['<Row>', 'Name', 'Age', 'City']);
+            assert.strictEqual(result.rowData.length, 2);
+        });
+
+        test('parseCSVHeadersOnly should parse tab-delimited headers', async () => {
+            const headers = await vsplotter.parseCSVHeadersOnly(testTsvPath, '\t');
+            assert.deepStrictEqual(headers, ['<Row>', 'Name', 'Age', 'City']);
+        });
+
+        test('parseCSVHeadersOnly with auto-detect on TSV', async () => {
+            const headers = await vsplotter.parseCSVHeadersOnly(testTsvPath, 'auto');
+            assert.deepStrictEqual(headers, ['<Row>', 'Name', 'Age', 'City']);
+        });
+
+        test('UserSettings should include csvDelimiter setting', () => {
+            const mockVSCode = {
+                workspace: {
+                    getConfiguration: () => ({
+                        get: (key: string, defaultValue: any) => defaultValue
+                    })
+                }
+            };
+            const settings = new vsplotter.UserSettings(mockVSCode);
+            assert.strictEqual(settings.csvDelimiter, 'auto');
+        });
+
+        test('UserSettings should include computeColumnStatistics setting', () => {
+            const mockVSCode = {
+                workspace: {
+                    getConfiguration: () => ({
+                        get: (key: string, defaultValue: any) => defaultValue
+                    })
+                }
+            };
+            const settings = new vsplotter.UserSettings(mockVSCode);
+            assert.strictEqual(settings.computeColumnStatistics, true);
+        });
+
+        test('UserSettings should respect computeColumnStatistics when set to false', () => {
+            const mockVSCode = {
+                workspace: {
+                    getConfiguration: () => ({
+                        get: (key: string, defaultValue: any) => key === 'computeColumnStatistics' ? false : defaultValue
+                    })
+                }
+            };
+            const settings = new vsplotter.UserSettings(mockVSCode);
+            assert.strictEqual(settings.computeColumnStatistics, false);
+        });
+
+        test('backward compatibility: comma CSV still parses correctly', async () => {
+            const result = await vsplotter.parseCSV(testCsvPath);
+            assert.deepStrictEqual(result.headers, ['<Row>', 'Time', 'Temperature', 'Pressure']);
+            assert.strictEqual(result.rowData.length, 3);
+        });
+    });
+
+    suite('Summary Statistics Tests', () => {
+        test('computeColumnStatistics should compute numeric statistics', () => {
+            const data: vsplotter.PlotFileData = {
+                headers: ['<Row>', 'Value', 'Name'],
+                rowData: [
+                    { '<Row>': '1', 'Value': 10, 'Name': 'Alice' },
+                    { '<Row>': '2', 'Value': 20, 'Name': 'Bob' },
+                    { '<Row>': '3', 'Value': 30, 'Name': 'Charlie' },
+                    { '<Row>': '4', 'Value': 40, 'Name': 'Dave' },
+                ],
+                columnTypes: { '<Row>': 'number', 'Value': 'number', 'Name': 'text' }
+            };
+
+            const stats = vsplotter.computeColumnStatistics(data);
+
+            assert.ok(stats['Value']);
+            assert.strictEqual(stats['Value'].count, 4);
+            assert.strictEqual(stats['Value'].nullCount, 0);
+            assert.strictEqual(stats['Value'].min, 10);
+            assert.strictEqual(stats['Value'].max, 40);
+            assert.strictEqual(stats['Value'].mean, 25);
+            assert.strictEqual(stats['Value'].median, 25);
+            assert.strictEqual(stats['Value'].type, 'number');
+        });
+
+        test('computeColumnStatistics should handle text columns', () => {
+            const data: vsplotter.PlotFileData = {
+                headers: ['<Row>', 'Name'],
+                rowData: [
+                    { '<Row>': '1', 'Name': 'Alice' },
+                    { '<Row>': '2', 'Name': 'Bob' },
+                ],
+                columnTypes: { '<Row>': 'number', 'Name': 'text' }
+            };
+
+            const stats = vsplotter.computeColumnStatistics(data);
+            assert.ok(stats['Name']);
+            assert.strictEqual(stats['Name'].type, 'text');
+            assert.strictEqual(stats['Name'].count, 2);
+            assert.strictEqual(stats['Name'].min, undefined);
+        });
+
+        test('computeColumnStatistics should handle null values', () => {
+            const data: vsplotter.PlotFileData = {
+                headers: ['<Row>', 'Score'],
+                rowData: [
+                    { '<Row>': '1', 'Score': 100 },
+                    { '<Row>': '2', 'Score': '' },
+                    { '<Row>': '3', 'Score': null },
+                    { '<Row>': '4', 'Score': 50 },
+                ],
+                columnTypes: { '<Row>': 'number', 'Score': 'number' }
+            };
+
+            const stats = vsplotter.computeColumnStatistics(data);
+            assert.strictEqual(stats['Score'].count, 4);
+            assert.strictEqual(stats['Score'].nullCount, 2);
+            assert.strictEqual(stats['Score'].min, 50);
+            assert.strictEqual(stats['Score'].max, 100);
+            assert.strictEqual(stats['Score'].mean, 75);
+        });
+
+        test('computeColumnStatistics should skip Row column', () => {
+            const data: vsplotter.PlotFileData = {
+                headers: ['<Row>', 'Value'],
+                rowData: [
+                    { '<Row>': '1', 'Value': 5 },
+                ],
+                columnTypes: { '<Row>': 'number', 'Value': 'number' }
+            };
+
+            const stats = vsplotter.computeColumnStatistics(data);
+            assert.strictEqual(stats['<Row>'], undefined);
+            assert.ok(stats['Value']);
+        });
+
+        test('computeColumnStatistics should handle empty data', () => {
+            const data: vsplotter.PlotFileData = {
+                headers: ['<Row>', 'Value'],
+                rowData: [],
+                columnTypes: { 'Value': 'number' }
+            };
+
+            const stats = vsplotter.computeColumnStatistics(data);
+            assert.ok(stats['Value']);
+            assert.strictEqual(stats['Value'].count, 0);
+            assert.strictEqual(stats['Value'].nullCount, 0);
+        });
+
+        test('computeColumnStatistics should compute correct stdDev', () => {
+            const data: vsplotter.PlotFileData = {
+                headers: ['<Row>', 'V'],
+                rowData: [
+                    { '<Row>': '1', 'V': 2 },
+                    { '<Row>': '2', 'V': 4 },
+                    { '<Row>': '3', 'V': 4 },
+                    { '<Row>': '4', 'V': 4 },
+                    { '<Row>': '5', 'V': 5 },
+                    { '<Row>': '6', 'V': 5 },
+                    { '<Row>': '7', 'V': 7 },
+                    { '<Row>': '8', 'V': 9 },
+                ],
+                columnTypes: { '<Row>': 'number', 'V': 'number' }
+            };
+
+            const stats = vsplotter.computeColumnStatistics(data);
+            assert.strictEqual(stats['V'].mean, 5);
+            assert.ok(Math.abs(stats['V'].stdDev! - 2) < 0.01);
+        });
+
+        test('computeColumnStatistics should compute correct median for odd count', () => {
+            const data: vsplotter.PlotFileData = {
+                headers: ['<Row>', 'X'],
+                rowData: [
+                    { '<Row>': '1', 'X': 1 },
+                    { '<Row>': '2', 'X': 3 },
+                    { '<Row>': '3', 'X': 5 },
+                ],
+                columnTypes: { '<Row>': 'number', 'X': 'number' }
+            };
+
+            const stats = vsplotter.computeColumnStatistics(data);
+            assert.strictEqual(stats['X'].median, 3);
+        });
+
+        test('computeColumnStatistics should handle single value', () => {
+            const data: vsplotter.PlotFileData = {
+                headers: ['<Row>', 'X'],
+                rowData: [
+                    { '<Row>': '1', 'X': 42 },
+                ],
+                columnTypes: { '<Row>': 'number', 'X': 'number' }
+            };
+
+            const stats = vsplotter.computeColumnStatistics(data);
+            assert.strictEqual(stats['X'].min, 42);
+            assert.strictEqual(stats['X'].max, 42);
+            assert.strictEqual(stats['X'].mean, 42);
+            assert.strictEqual(stats['X'].median, 42);
+            assert.strictEqual(stats['X'].stdDev, 0);
         });
     });
 });
