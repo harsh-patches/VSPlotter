@@ -1635,6 +1635,7 @@ export class UserSettings {
     public readonly retainGridContextWhenHidden: boolean;
     public readonly defaultOpenAllPlotsMax: number;
     public readonly openInSubPlots: SubplotLayout;
+    public readonly autoOpenAfterEdit: boolean;
     public readonly csvDelimiter: string;
 
     /**
@@ -1693,6 +1694,7 @@ export class UserSettings {
         this.retainGridContextWhenHidden = this.getConfigurationValue(vscode, 'retainGridContextWhenHidden', true);
         this.defaultOpenAllPlotsMax = this.getConfigurationValue(vscode, 'defaultOpenAllPlotsMax', 4);
         this.openInSubPlots = this.getConfigurationValue(vscode, 'openInSubPlots', 'none');
+        this.autoOpenAfterEdit = this.getConfigurationValue(vscode, 'autoOpenAfterEdit', true);
         this.csvDelimiter = this.getConfigurationValue(vscode, 'csvDelimiter', 'auto');
     }
 

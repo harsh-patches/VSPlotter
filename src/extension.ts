@@ -1149,6 +1149,13 @@ export async function activate(context: vscode.ExtensionContext) {
                         }
 
                         vscode.window.setStatusBarMessage('Plot settings updated successfully', 3000);
+
+                        // Auto-open plot with updated settings if enabled
+                        const autoOpen = new UserSettings().autoOpenAfterEdit;
+                        if (autoOpen && item.filename) {
+                            createChart(vscode.Uri.file(item.filename), updatedSettings);
+                        }
+
                         return; // Exit the loop
                     }
 
@@ -1194,13 +1201,17 @@ export async function activate(context: vscode.ExtensionContext) {
                             if (item.filename) {
                                 try {
                                     const headers = await parseCSVHeadersOnly(item.filename);
-                                const yColumns = await vscode.window.showQuickPick(headers, {
-                                    placeHolder: '$(symbol-array) Select Y-axis column(s)',
-                                    canPickMany: true,
-                                    matchOnDescription: true
-                                });
+                                    const yPickItems = headers.map(h => ({
+                                        label: h,
+                                        picked: currentSettings.y.includes(h)
+                                    }));
+                                    const yColumns = await vscode.window.showQuickPick(yPickItems, {
+                                        placeHolder: '$(symbol-array) Select Y-axis column(s)',
+                                        canPickMany: true,
+                                        matchOnDescription: true
+                                    });
                                     if (yColumns && yColumns.length > 0) {
-                                        newValue = yColumns;
+                                        newValue = yColumns.map(c => c.label);
                                     }
                                 } catch (error) {
                                     vscode.window.showErrorMessage(`Error reading file headers: ${error}`);

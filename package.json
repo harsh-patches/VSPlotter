@@ -2,7 +2,7 @@
   "name": "vsplotter",
   "displayName": "VS Plotter",
   "description": "Lightweight, high-performance CSV Plotting extension for Visual Studio Code",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "publisher": "RafaelArvelo",
   "engines": {
     "vscode": "^1.60.0"
@@ -518,6 +518,11 @@
             "Arrange subplots horizontally side-by-side",
             "Arrange subplots in a grid pattern"
           ]
+        },
+        "vsplotter.autoOpenAfterEdit": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically open a new plot window after editing saved plot settings."
         },
         "vsplotter.csvDelimiter": {
           "type": "string",

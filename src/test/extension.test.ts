@@ -1104,6 +1104,12 @@ suite('VSPlotter Test Suite', () => {
 		assert.ok(validLayouts.includes(userSettings.openInSubPlots));
 	});
 
+	test('UserSettings should include autoOpenAfterEdit setting', () => {
+		const userSettings = new vsplotter.UserSettings();
+		assert.strictEqual(userSettings.autoOpenAfterEdit, true);
+		assert.strictEqual(typeof userSettings.autoOpenAfterEdit, 'boolean');
+	});
+
 	test('FileExplorerRootItem should respect autoRefreshFileExplorer setting', async () => {
 		const rootItem = new vsplotter.FileExplorerRootItem();
 		let watchersCreated = 0;
