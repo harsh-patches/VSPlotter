@@ -2,7 +2,7 @@
   "name": "vsplotter",
   "displayName": "VS Plotter",
   "description": "Lightweight, high-performance CSV Plotting extension for Visual Studio Code",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "publisher": "RafaelArvelo",
   "engines": {
     "vscode": "^1.60.0"
@@ -104,6 +104,11 @@
         "command": "vsplotter.duplicatePlotSettings",
         "title": "VSPlotter: Duplicate Plot Settings",
         "icon": "$(copy)"
+      },
+      {
+        "command": "vsplotter.overlayPlot",
+        "title": "VSPlotter: Overlay Plot from Multiple Files",
+        "icon": "$(layers)"
       }
     ],
     "menus": {
@@ -359,7 +364,7 @@
         },
         "vsplotter.gridOptions.rowBuffer": {
           "type": "number",
-          "default": 10,
+          "default": 20,
           "description": "Number of rows rendered outside of viewport"
         },
         "vsplotter.gridOptions.suppressAnimationFrame": {
@@ -513,6 +518,29 @@
             "Arrange subplots horizontally side-by-side",
             "Arrange subplots in a grid pattern"
           ]
+        },
+        "vsplotter.autoOpenAfterEdit": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically open a new plot window after editing saved plot settings."
+        },
+        "vsplotter.csvDelimiter": {
+          "type": "string",
+          "enum": ["auto", ",", "\\t", ";", "|"],
+          "enumDescriptions": [
+            "Auto-detect delimiter from file content",
+            "Comma (default CSV)",
+            "Tab (TSV files)",
+            "Semicolon (common in European locales)",
+            "Pipe"
+          ],
+          "default": "auto",
+          "description": "Delimiter used for parsing CSV/TSV files. Use 'auto' to detect automatically."
+        },
+        "vsplotter.computeColumnStatistics": {
+          "type": "boolean",
+          "default": true,
+          "description": "Compute column statistics (count, min, max, mean, median, std dev) for the grid view. Disabling can improve performance for large files."
         }
       }
     }

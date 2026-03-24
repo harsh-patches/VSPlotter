@@ -273,22 +273,57 @@
             display: flex;
             align-items: center;
             gap: 15px;
+            min-width: 0;
+            flex: 1;
         }
         #file-info .file-path {
             font-weight: 600;
             color: #fff;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
         }
         #file-info .row-count {
             color: #aaa;
+            flex-shrink: 0;
+        }
+        #info-bar #file-info {
+            margin: 0;
         }
     </style>
 </head>
 <body>
     <script src="./lib/ag-grid-community.min.js"></script>
     <script src="./lib/uPlot.iife.min.js"></script>
-    <div id="file-info">
-        <span class="file-path">File: <span id="file-path-text">Loading...</span></span>
-        <span class="row-count">Rows: <span id="row-count-text">-</span></span>
+    <div id="info-bar" class="horizontal-layout" style="margin: 5px; gap: 10px; align-items: center; min-width: 0;">
+        <div id="stats-panel" style="display: none;">
+        <div onclick="toggleStatsPanel()" style="cursor: pointer; padding: 5px; background: rgba(255,255,255,0.05); border-left: 3px solid rgba(100,180,255,0.5); font-size: 12px; color: #ccc; user-select: none; display: flex; align-items: center; gap: 5px;">
+            <span id="stats-toggle-icon" style="font-size: 10px;">▶</span>
+            <span style="font-weight: 600;">Summary Statistics</span>
+        </div>
+        <div id="stats-content" style="display: none; max-height: 200px; overflow: auto; border: 1px solid rgba(255,255,255,0.1); border-top: none;">
+            <table id="stats-table" style="width: 100%; border-collapse: collapse; font-size: 11px; font-family: 'Consolas', 'Monaco', monospace;">
+                <thead>
+                    <tr style="position: sticky; top: 0; background: #252526; z-index: 1;">
+                        <th style="text-align: left; padding: 3px 6px; border-bottom: 1px solid #444; color: #4FC1FF;">Column</th>
+                        <th style="text-align: right; padding: 3px 6px; border-bottom: 1px solid #444; color: #4FC1FF;">Count</th>
+                        <th style="text-align: right; padding: 3px 6px; border-bottom: 1px solid #444; color: #4FC1FF;">Nulls</th>
+                        <th style="text-align: right; padding: 3px 6px; border-bottom: 1px solid #444; color: #4FC1FF;">Min</th>
+                        <th style="text-align: right; padding: 3px 6px; border-bottom: 1px solid #444; color: #4FC1FF;">Max</th>
+                        <th style="text-align: right; padding: 3px 6px; border-bottom: 1px solid #444; color: #4FC1FF;">Mean</th>
+                        <th style="text-align: right; padding: 3px 6px; border-bottom: 1px solid #444; color: #4FC1FF;">Median</th>
+                        <th style="text-align: right; padding: 3px 6px; border-bottom: 1px solid #444; color: #4FC1FF;">Std Dev</th>
+                    </tr>
+                </thead>
+                <tbody id="stats-body"></tbody>
+            </table>
+        </div>
+        </div>
+        <div id="file-info">
+            <span class="file-path">File: <span id="file-path-text">Loading...</span></span>
+            <span class="row-count">Rows: <span id="row-count-text">-</span></span>
+        </div>
     </div>
     <div id="top-layout" class="horizontal-layout">
         <div id="sidebar">
@@ -329,10 +364,10 @@
                               onclick="saveSettingsToFile()"></span>
                     </div>
                     <div style="display: flex; flex-direction: column; gap: 2px;">
-                        <input type="text" id="row-search" placeholder="Filter rows..." oninput="filterGridRows(this.value)" class="text-search">
+                        <input type="text" id="row-search" placeholder="Filter rows..." oninput="debouncedFilterGridRows(this.value)" class="text-search">
                     </div>
                     <div style="display: flex; flex-direction: column; gap: 2px;">
-                        <input type="text" id="column-search" placeholder="Filter columns..." oninput="filterColumnList(this.value)" class="text-search">
+                        <input type="text" id="column-search" placeholder="Filter columns..." oninput="debouncedFilterColumnList(this.value)" class="text-search">
                     </div>
                     <div class="sidebar-title">Plot Columns</div>
                     <label for="x-axis-select" class="label-small">Select X-Axis:</i></label>
