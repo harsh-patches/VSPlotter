@@ -393,7 +393,7 @@ export async function activate(context: vscode.ExtensionContext) {
         }
     }
 
-    const GRID_CHUNK_SIZE = 5000;
+    const GRID_CHUNK_SIZE = 50000;
 
     async function sendGridDataChunked(
         panel: vscode.WebviewPanel,
@@ -403,7 +403,7 @@ export async function activate(context: vscode.ExtensionContext) {
         const totalRows = data.rowData.length;
 
         // Send init message with headers, column types, options — but no row data
-        await panel.webview.postMessage({
+        panel.webview.postMessage({
             command: 'createGridInit',
             data: {
                 ...metadata,
@@ -412,17 +412,17 @@ export async function activate(context: vscode.ExtensionContext) {
             }
         });
 
-        // Send row data in chunks
+        // Fire-and-forget row chunks; VS Code guarantees in-order delivery
         for (let offset = 0; offset < totalRows; offset += GRID_CHUNK_SIZE) {
             const chunk = data.rowData.slice(offset, offset + GRID_CHUNK_SIZE);
-            await panel.webview.postMessage({
+            panel.webview.postMessage({
                 command: 'createGridChunk',
                 data: { rows: chunk, offset }
             });
         }
 
         // Signal completion
-        await panel.webview.postMessage({ command: 'createGridComplete' });
+        panel.webview.postMessage({ command: 'createGridComplete' });
     }
 
     async function createAGGrid(arg: vscode.Uri | string | PlotTreeItem | undefined = undefined, 
