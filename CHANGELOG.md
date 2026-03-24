@@ -27,6 +27,13 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
   - Displays Count, Nulls, Min, Max, Mean, Median, and Std Dev for numeric columns
   - Null values highlighted in the statistics table
 
+- **Edit Plot Settings UX Improvements**
+  - Y-axis columns are now pre-selected when editing existing plot settings, making it easy to add or remove columns without re-selecting from scratch
+  - New `vsplotter.autoOpenAfterEdit` setting (default: `true`) automatically opens a plot window with the updated settings after saving
+
+### Changed
+- Bumped version to 1.6.0
+
 ## [1.5.0] - 2025-11-11
 
 ### Added
