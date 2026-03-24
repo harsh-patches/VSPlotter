@@ -393,6 +393,38 @@ export async function activate(context: vscode.ExtensionContext) {
         }
     }
 
+    const GRID_CHUNK_SIZE = 50000;
+
+    async function sendGridDataChunked(
+        panel: vscode.WebviewPanel,
+        gridInfo: { data: PlotFileData; gridOptions: any; userOptions: any; filename: string; rowCount: number; userSettings: any; statistics?: any }
+    ) {
+        const { data, ...metadata } = gridInfo;
+        const totalRows = data.rowData.length;
+
+        // Send init message with headers, column types, options — but no row data
+        panel.webview.postMessage({
+            command: 'createGridInit',
+            data: {
+                ...metadata,
+                data: { headers: data.headers, rowData: [], columnTypes: data.columnTypes },
+                totalRows
+            }
+        });
+
+        // Fire-and-forget row chunks; VS Code guarantees in-order delivery
+        for (let offset = 0; offset < totalRows; offset += GRID_CHUNK_SIZE) {
+            const chunk = data.rowData.slice(offset, offset + GRID_CHUNK_SIZE);
+            panel.webview.postMessage({
+                command: 'createGridChunk',
+                data: { rows: chunk, offset }
+            });
+        }
+
+        // Signal completion
+        panel.webview.postMessage({ command: 'createGridComplete' });
+    }
+
     async function createAGGrid(arg: vscode.Uri | string | PlotTreeItem | undefined = undefined, 
                                 gridSettings: GridSettings | undefined = undefined,
                                 existingData: PlotFileData | undefined = undefined) {
@@ -481,7 +513,11 @@ export async function activate(context: vscode.ExtensionContext) {
                 switch (message.command) {
                     case 'initComplete':
                         try {
-                            panel.webview.postMessage({ command: 'createGrid', data: gridInfo });
+                            if (fileData.rowData.length > GRID_CHUNK_SIZE) {
+                                await sendGridDataChunked(panel, gridInfo);
+                            } else {
+                                panel.webview.postMessage({ command: 'createGrid', data: gridInfo });
+                            }
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
                             vscode.window.showErrorMessage(`Error loading Grid: ${errorMessage}`);
@@ -533,7 +569,7 @@ export async function activate(context: vscode.ExtensionContext) {
                                 }
                             };
                             
-                            vscode.window.showOpenDialog(options).then(fileUri => {
+                            vscode.window.showOpenDialog(options).then(async fileUri => {
                                 if (fileUri && fileUri[0]) {
                                     const fs = require('fs');
                                     const settingsContent = fs.readFileSync(fileUri[0].fsPath, 'utf8');
@@ -558,7 +594,11 @@ export async function activate(context: vscode.ExtensionContext) {
                                         statistics: userSettings.computeColumnStatistics ? computeColumnStatistics(fileData) : undefined
                                     };
                                     
-                                    panel.webview.postMessage({ command: 'createGrid', data: gridInfo });
+                                    if (fileData.rowData.length > GRID_CHUNK_SIZE) {
+                                        await sendGridDataChunked(panel, gridInfo);
+                                    } else {
+                                        panel.webview.postMessage({ command: 'createGrid', data: gridInfo });
+                                    }
                                     vscode.window.showInformationMessage('Grid settings loaded and saved to tree');
                                 }
                             });

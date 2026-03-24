@@ -1974,7 +1974,9 @@ export function parseCSV(filename: string, options?: ParseOptions): Promise<Plot
         let delimiter = options?.delimiter || 'auto';
         const LARGE_FILE_THRESHOLD = 5 * 1024 * 1024;
 
+        // If no progress callback is provided, use the simple synchronous approach
         if (!options?.onProgress) {
+            // Check file size first — use streaming for large files to reduce peak memory
             fs.stat(filename, (statErr, stats) => {
                 if (statErr) {
                     reject(statErr);

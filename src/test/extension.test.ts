@@ -4706,4 +4706,39 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(stats['X'].stdDev, 0);
         });
     });
+
+    suite('Grid Performance Tests', () => {
+        test('parseCSV should handle small files synchronously', async () => {
+            const result = await vsplotter.parseCSV(testCsvPath);
+            assert.deepStrictEqual(result.headers, ['<Row>', 'Time', 'Temperature', 'Pressure']);
+            assert.strictEqual(result.rowData.length, 3);
+        });
+
+        test('parseCSV should parse large generated file via incremental path', async () => {
+            const largeCsvPath = path.join(testDataDir, 'test_large.csv');
+            
+            // Generate a CSV just over 5MB to trigger the streaming threshold
+            let content = 'ID,Value,Category\n';
+            const row = '12345,67890.12345,"Category_Value_Long_Text_Padding"\n';
+            const targetSize = 5.1 * 1024 * 1024;
+            while (content.length < targetSize) {
+                content += row;
+            }
+            fs.writeFileSync(largeCsvPath, content);
+            
+            try {
+                const result = await vsplotter.parseCSV(largeCsvPath);
+                assert.deepStrictEqual(result.headers, ['<Row>', 'ID', 'Value', 'Category']);
+                assert.ok(result.rowData.length > 100000);
+            } finally {
+                if (fs.existsSync(largeCsvPath)) {
+                    fs.unlinkSync(largeCsvPath);
+                }
+            }
+        });
+
+        test('DEFAULT_GRID_OPTIONS should have rowBuffer of 20', () => {
+            assert.strictEqual(vsplotter.DEFAULT_GRID_OPTIONS.rowBuffer, 20);
+        });
+    });
 });
