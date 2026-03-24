@@ -17,6 +17,7 @@ let includeHiddenColumns = false;
 let columnFilters = null;
 let contextMenuColumn = null; // Track which column was right-clicked
 let availableCellClasses = {}; // Cache of available cell classes with their styles
+let _pendingGridInit = null; // Accumulator for chunked grid data loading
 
 // Debounce timers for filter inputs
 let _rowFilterTimer = null;
@@ -667,6 +668,7 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
     if (parsedData.rowData.length > LARGE_DATASET_THRESHOLD && !gridOptions.pagination) {
         gridOptions.pagination = true;
         gridOptions.paginationPageSize = 500;
+        gridOptions.paginationPageSizeSelector = [100, 500, 1000, 5000];
         console.log(`Auto-enabled pagination for ${parsedData.rowData.length.toLocaleString()} rows (page size: 500)`);
     }
 
@@ -1536,7 +1538,7 @@ function updateRulesPreview() {
     const compiledRules = {};
     for (const [className, expr] of Object.entries(rules)) {
         try {
-            compiledRules[className] = { fn: Function('params', 'value', `return ${expr}`), expr };
+            compiledRules[className] = Function('params', 'value', `return ${expr}`);
         } catch (e) {
             // Skip invalid expressions
         }
@@ -1555,9 +1557,9 @@ function updateRulesPreview() {
             totalCells++;
             const value = node.data[contextMenuColumn];
             
-            for (const [className, rule] of Object.entries(compiledRules)) {
+            for (const [className, fn] of Object.entries(compiledRules)) {
                 try {
-                    if (rule.fn({ value, data: node.data }, value)) {
+                    if (fn({ value, data: node.data }, value)) {
                         matchingCounts[className] = (matchingCounts[className] || 0) + 1;
                     }
                 } catch (e) {
@@ -2121,6 +2123,42 @@ function handleVSCodeMessage(message) {
                 }
                 // Initialize regex mode toggle state (sets whole word disabled state)
                 toggleRegexMode();
+                break;
+            case 'createGridInit':
+                // Chunked loading: receive metadata and prepare accumulator
+                _pendingGridInit = message.data;
+                _pendingGridInit.data.rowData = [];
+                if (message.data.filename) {
+                    const el = document.getElementById('file-path-text');
+                    el.textContent = message.data.filename;
+                    el.title = message.data.filename;
+                }
+                if (message.data.totalRows !== undefined) {
+                    document.getElementById('row-count-text').textContent = message.data.totalRows.toLocaleString();
+                }
+                break;
+            case 'createGridChunk':
+                // Chunked loading: append rows
+                if (_pendingGridInit) {
+                    _pendingGridInit.data.rowData.push(...message.data.rows);
+                }
+                break;
+            case 'createGridComplete':
+                // Chunked loading: all rows received — create the grid
+                if (_pendingGridInit) {
+                    const init = _pendingGridInit;
+                    _pendingGridInit = null;
+                    if (init.userSettings) {
+                        init.gridOptions = deepMerge(init.userSettings.gridOptions, init.gridOptions);
+                        init.userOptions = deepMerge(init.userSettings.gridUserOptions, init.userOptions);
+                    }
+                    applyUserOptions(init.userOptions);
+                    createGrid(init.data, init.gridOptions);
+                    if (init.statistics) {
+                        renderStatistics(init.statistics);
+                    }
+                    toggleRegexMode();
+                }
                 break;
             case 'updateData':
                 document.getElementById('data').innerText = message.data;

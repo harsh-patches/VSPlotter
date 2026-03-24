@@ -45,6 +45,14 @@ VSPlotter is built on top of the [uPlot](https://github.com/leeoniya/uPlot) char
 
 For Data Grid visualizations, [AG Grid](https://www.ag-grid.com/charts) is used for a full-featured, high-performance spreadsheet like viewer for CSV files.
 
+### Large File Optimizations
+
+- **Auto-pagination**: Datasets exceeding 10,000 rows automatically enable pagination (500 rows/page) to reduce DOM load.
+- **Streaming parser**: CSV files larger than 5MB use an incremental streaming parser to reduce peak memory usage.
+- **Debounced filters**: Row and column filter inputs are debounced (200ms) to avoid excessive re-rendering while typing.
+- **Cached cell rules**: Cell class rule functions are pre-compiled once rather than re-created on every cell render.
+- **Row buffer**: 20 rows are pre-rendered above/below the viewport for smoother scrolling.
+
 ## Requirements
 
 - Visual Studio Code v1.60.0 or higher
