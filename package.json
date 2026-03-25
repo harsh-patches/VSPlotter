@@ -111,6 +111,35 @@
         "icon": "$(layers)"
       }
     ],
+    "keybindings": [
+        {
+            "command": "vsplotter.createChart",
+            "key": "ctrl+shift+p",
+            "mac": "cmd+shift+p",
+            "when": "resourceExtname == .csv || resourceExtname == .json"
+        },
+        {
+            "command": "vsplotter.createAGGrid",
+            "key": "ctrl+shift+g",
+            "mac": "cmd+shift+g",
+            "when": "resourceExtname == .csv || resourceExtname == .json"
+        },
+        {
+            "command": "vsplotter.overlayPlot",
+            "key": "ctrl+shift+o",
+            "mac": "cmd+shift+o"
+        },
+        {
+            "command": "vsplotter.showSampleChart",
+            "key": "ctrl+shift+s",
+            "mac": "cmd+shift+s"
+        },
+        {
+            "command": "vsplotter.refreshExplorer",
+            "key": "ctrl+shift+r",
+            "mac": "cmd+shift+r"
+        }
+    ],
     "menus": {
       "explorer/context": [
           {

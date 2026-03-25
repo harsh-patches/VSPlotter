@@ -393,7 +393,7 @@ export async function activate(context: vscode.ExtensionContext) {
         }
     }
 
-    const GRID_CHUNK_SIZE = 50000;
+    const GRID_CHUNK_SIZE = 10000;
 
     async function sendGridDataChunked(
         panel: vscode.WebviewPanel,
@@ -412,13 +412,15 @@ export async function activate(context: vscode.ExtensionContext) {
             }
         });
 
-        // Fire-and-forget row chunks; VS Code guarantees in-order delivery
+        // Send row chunks with small yields so the webview can render progressively
         for (let offset = 0; offset < totalRows; offset += GRID_CHUNK_SIZE) {
             const chunk = data.rowData.slice(offset, offset + GRID_CHUNK_SIZE);
             panel.webview.postMessage({
                 command: 'createGridChunk',
                 data: { rows: chunk, offset }
             });
+            // Yield to event loop so webview can process and render the chunk
+            await new Promise(resolve => setTimeout(resolve, 0));
         }
 
         // Signal completion
@@ -513,7 +515,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 switch (message.command) {
                     case 'initComplete':
                         try {
-                            if (fileData.rowData.length > GRID_CHUNK_SIZE) {
+                            if (fileData.rowData.length > 50000) {
                                 await sendGridDataChunked(panel, gridInfo);
                             } else {
                                 panel.webview.postMessage({ command: 'createGrid', data: gridInfo });
@@ -594,7 +596,7 @@ export async function activate(context: vscode.ExtensionContext) {
                                         statistics: userSettings.computeColumnStatistics ? computeColumnStatistics(fileData) : undefined
                                     };
                                     
-                                    if (fileData.rowData.length > GRID_CHUNK_SIZE) {
+                                    if (fileData.rowData.length > 50000) {
                                         await sendGridDataChunked(panel, gridInfo);
                                     } else {
                                         panel.webview.postMessage({ command: 'createGrid', data: gridInfo });
@@ -1535,7 +1537,20 @@ export async function activate(context: vscode.ExtensionContext) {
                 const userSettings = new UserSettings();
                 const allSeriesData: { name: string; x: (number | null)[]; y: Map<string, (number | null)[]> }[] = [];
 
-                for (const file of selectedFiles) {
+                // Build disambiguated display names for files with the same basename
+                const baseNames = selectedFiles.map(f => path.basename(f.filename, path.extname(f.filename)));
+                const displayNames = selectedFiles.map((f, i) => {
+                    const base = baseNames[i];
+                    const hasDuplicate = baseNames.some((b, j) => b === base && j !== i);
+                    if (hasDuplicate) {
+                        const parentDir = path.basename(path.dirname(f.filename));
+                        return `${parentDir}/${base}`;
+                    }
+                    return base;
+                });
+
+                for (let fileIdx = 0; fileIdx < selectedFiles.length; fileIdx++) {
+                    const file = selectedFiles[fileIdx];
                     const fileData = await parseFile(file.filename, {
                         onProgress: (progress: ParseProgress) => {
                             vscode.window.setStatusBarMessage(
@@ -1544,7 +1559,7 @@ export async function activate(context: vscode.ExtensionContext) {
                         }
                     });
                     
-                    const basename = path.basename(file.filename, path.extname(file.filename));
+                    const basename = displayNames[fileIdx];
                     const settings = new PlotSettings(xColumn, yColumns);
                     const enumData = processFileData(fileData, settings, userSettings.enumerateStrings);
                     

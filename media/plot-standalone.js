@@ -2124,10 +2124,10 @@ function handleVSCodeMessage(message) {
                 // Initialize regex mode toggle state (sets whole word disabled state)
                 toggleRegexMode();
                 break;
-            case 'createGridInit':
-                // Chunked loading: receive metadata and prepare accumulator
+            case 'createGridInit': {
+                // Progressive loading: create grid with metadata immediately
                 _pendingGridInit = message.data;
-                _pendingGridInit.data.rowData = [];
+                _pendingGridInit._loadedRows = 0;
                 if (message.data.filename) {
                     const el = document.getElementById('file-path-text');
                     el.textContent = message.data.filename;
@@ -2136,30 +2136,51 @@ function handleVSCodeMessage(message) {
                 if (message.data.totalRows !== undefined) {
                     document.getElementById('row-count-text').textContent = message.data.totalRows.toLocaleString();
                 }
+                // Show loading indicator
+                const loadingEl = document.getElementById('loading-status');
+                if (loadingEl) {
+                    loadingEl.style.display = 'inline';
+                    loadingEl.textContent = `Loading 0 of ${message.data.totalRows.toLocaleString()} rows...`;
+                }
+                // Prepare grid options and create grid with empty data
+                if (_pendingGridInit.userSettings) {
+                    _pendingGridInit.gridOptions = deepMerge(_pendingGridInit.userSettings.gridOptions, _pendingGridInit.gridOptions);
+                    _pendingGridInit.userOptions = deepMerge(_pendingGridInit.userSettings.gridUserOptions, _pendingGridInit.userOptions);
+                }
+                applyUserOptions(_pendingGridInit.userOptions);
+                createGrid(_pendingGridInit.data, _pendingGridInit.gridOptions);
+                toggleRegexMode();
                 break;
-            case 'createGridChunk':
-                // Chunked loading: append rows
-                if (_pendingGridInit) {
-                    _pendingGridInit.data.rowData.push(...message.data.rows);
+            }
+            case 'createGridChunk': {
+                // Progressive loading: append rows to existing grid
+                if (_pendingGridInit && gridInstance) {
+                    const rows = message.data.rows;
+                    gridInstance.applyTransaction({ add: rows });
+                    _pendingGridInit._loadedRows += rows.length;
+                    const loadingEl = document.getElementById('loading-status');
+                    if (loadingEl) {
+                        loadingEl.textContent = `Loading ${_pendingGridInit._loadedRows.toLocaleString()} of ${_pendingGridInit.totalRows.toLocaleString()} rows...`;
+                    }
                 }
                 break;
-            case 'createGridComplete':
-                // Chunked loading: all rows received — create the grid
+            }
+            case 'createGridComplete': {
+                // Progressive loading: finalize
                 if (_pendingGridInit) {
                     const init = _pendingGridInit;
                     _pendingGridInit = null;
-                    if (init.userSettings) {
-                        init.gridOptions = deepMerge(init.userSettings.gridOptions, init.gridOptions);
-                        init.userOptions = deepMerge(init.userSettings.gridUserOptions, init.userOptions);
+                    const loadingEl = document.getElementById('loading-status');
+                    if (loadingEl) {
+                        loadingEl.textContent = '';
+                        loadingEl.style.display = 'none';
                     }
-                    applyUserOptions(init.userOptions);
-                    createGrid(init.data, init.gridOptions);
                     if (init.statistics) {
                         renderStatistics(init.statistics);
                     }
-                    toggleRegexMode();
                 }
                 break;
+            }
             case 'updateData':
                 document.getElementById('data').innerText = message.data;
                 break;
