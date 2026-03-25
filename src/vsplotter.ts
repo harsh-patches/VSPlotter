@@ -166,7 +166,7 @@ export type PlotInfo = {
     enumAxisConfigs?: EnumAxisConfig[];
     subplots?: SubplotConfig[];
     subplotLayout?: SubplotLayout;
-    filename?: string;
+    filenames?: string[];
     rowCount?: number;
 };
 
@@ -1426,6 +1426,52 @@ function validateSeriesColors(colors: SeriesColor[]): boolean {
 
 // Array of supported file extensions
 export const SUPPORTED_FILE_TYPES = ['.csv', '.json'];
+
+/**
+ * Disambiguates file paths by progressively adding parent directory segments
+ * until all labels are unique. For example, given:
+ *   ['/a/run1/data/file.csv', '/a/run2/data/file.csv']
+ * returns: ['run1/data/file', 'run2/data/file']
+ *
+ * @param filePaths - Array of full file paths
+ * @returns Array of minimal unique display labels (no extension)
+ */
+export function disambiguateFilePaths(filePaths: string[]): string[] {
+    const segments = filePaths.map(fp => {
+        const parts = fp.replace(/\\/g, '/').split('/');
+        const last = parts[parts.length - 1];
+        const ext = path.extname(last);
+        parts[parts.length - 1] = ext ? last.slice(0, -ext.length) : last;
+        return parts;
+    });
+
+    const labels = segments.map(s => s[s.length - 1]);
+    let depth = 1;
+    const maxDepth = Math.max(...segments.map(s => s.length));
+
+    while (depth < maxDepth) {
+        // Find all indices that have duplicate labels (snapshot before modifying)
+        const duplicateIndices = new Set<number>();
+        for (let i = 0; i < labels.length; i++) {
+            for (let j = i + 1; j < labels.length; j++) {
+                if (labels[i] === labels[j]) {
+                    duplicateIndices.add(i);
+                    duplicateIndices.add(j);
+                }
+            }
+        }
+        if (duplicateIndices.size === 0) { break; }
+
+        depth++;
+        for (const i of duplicateIndices) {
+            const s = segments[i];
+            const start = Math.max(0, s.length - depth);
+            labels[i] = s.slice(start).join('/');
+        }
+    }
+
+    return labels;
+}
 
 /**
  * Auto-detects the delimiter used in CSV content by analyzing the first few lines.
@@ -3004,7 +3050,7 @@ export async function createPlotInfo(
         opts: options,
         settings: settings,
         enumLabels: enumLabelsOrUndefined,
-        filename: filename,
+        filenames: [filename],
         rowCount: plotData[0]?.length || 0,
         enumAxisConfigs: enumAxisConfigs.length > 0 ? enumAxisConfigs : undefined,
         subplots: subplotConfigs,

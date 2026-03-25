@@ -4,7 +4,8 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot,
          PlotTreeItem, plotTreeDataProvider, showFileQuickPick,
          PlotFileData, UserSettings, parseFile, parseCSVHeadersOnly, ParseProgress,
          AutoPlotConfig, createAllSavedPlotsForFile, getWorkspaceFilenames, SubplotLayout, GridSettings,
-         detectDelimiter, processFileData, computeColumnStatistics, ColumnStatistics} from './vsplotter';
+         detectDelimiter, processFileData, computeColumnStatistics, ColumnStatistics,
+         disambiguateFilePaths} from './vsplotter';
 import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
 
@@ -1537,17 +1538,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 const userSettings = new UserSettings();
                 const allSeriesData: { name: string; x: (number | null)[]; y: Map<string, (number | null)[]> }[] = [];
 
-                // Build disambiguated display names for files with the same basename
-                const baseNames = selectedFiles.map(f => path.basename(f.filename, path.extname(f.filename)));
-                const displayNames = selectedFiles.map((f, i) => {
-                    const base = baseNames[i];
-                    const hasDuplicate = baseNames.some((b, j) => b === base && j !== i);
-                    if (hasDuplicate) {
-                        const parentDir = path.basename(path.dirname(f.filename));
-                        return `${parentDir}/${base}`;
-                    }
-                    return base;
-                });
+                const displayNames = disambiguateFilePaths(selectedFiles.map(f => f.filename));
 
                 for (let fileIdx = 0; fileIdx < selectedFiles.length; fileIdx++) {
                     const file = selectedFiles[fileIdx];
@@ -1634,7 +1625,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     data: plotData,
                     opts: opts,
                     settings: new PlotSettings(xColumn, yColumns, { ...opts, title: plotTitle } as uPlot.Options),
-                    filename: selectedFiles[0].filename,
+                    filenames: selectedFiles.map(f => f.filename),
                     rowCount: mergedX.length
                 };
 

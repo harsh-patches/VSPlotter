@@ -4741,4 +4741,68 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(vsplotter.DEFAULT_GRID_OPTIONS.rowBuffer, 20);
         });
     });
+
+    suite('disambiguateFilePaths Tests', () => {
+        test('unique basenames remain unchanged', () => {
+            const result = vsplotter.disambiguateFilePaths([
+                '/data/alpha.csv',
+                '/data/beta.csv',
+                '/data/gamma.csv'
+            ]);
+            assert.deepStrictEqual(result, ['alpha', 'beta', 'gamma']);
+        });
+
+        test('same basename different parents adds one parent level', () => {
+            const result = vsplotter.disambiguateFilePaths([
+                '/data/run1/results.csv',
+                '/data/run2/results.csv'
+            ]);
+            assert.deepStrictEqual(result, ['run1/results', 'run2/results']);
+        });
+
+        test('same basename and parent adds grandparent level', () => {
+            const result = vsplotter.disambiguateFilePaths([
+                '/a/run1/data/output/file.csv',
+                '/a/run2/data/output/file.csv'
+            ]);
+            assert.ok(result[0] !== result[1], 'labels should be unique');
+            assert.ok(result[0].endsWith('output/file'));
+            assert.ok(result[0].includes('run1') || result[1].includes('run1'));
+        });
+
+        test('deeply identical paths disambiguate fully', () => {
+            const result = vsplotter.disambiguateFilePaths([
+                '/x/y/z/file.csv',
+                '/a/y/z/file.csv'
+            ]);
+            assert.ok(result[0] !== result[1]);
+        });
+
+        test('single file returns just basename', () => {
+            const result = vsplotter.disambiguateFilePaths(['/some/path/to/data.csv']);
+            assert.deepStrictEqual(result, ['data']);
+        });
+
+        test('mix of unique and duplicate basenames', () => {
+            const result = vsplotter.disambiguateFilePaths([
+                '/data/run1/results.csv',
+                '/data/run2/results.csv',
+                '/data/summary.csv'
+            ]);
+            assert.strictEqual(result[2], 'summary');
+            assert.ok(result[0].includes('run1'));
+            assert.ok(result[1].includes('run2'));
+        });
+
+        test('PlotInfo uses filenames array', async () => {
+            const info = await vsplotter.createPlotInfo(
+                testCsvPath,
+                new vsplotter.PlotSettings('Time', ['Temperature']),
+                true
+            );
+            assert.ok(Array.isArray(info.filenames));
+            assert.strictEqual(info.filenames!.length, 1);
+            assert.strictEqual(info.filenames![0], testCsvPath);
+        });
+    });
 });

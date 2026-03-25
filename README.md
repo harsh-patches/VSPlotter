@@ -39,6 +39,16 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - `VSPlotter: Load Auto-Plot Configuration` - Import configurations from a JSON file
 - `VSPlotter: Open Settings` - Quick access to VSPlotter configuration
 
+## Keyboard Shortcuts
+
+| Shortcut (Win/Linux) | Shortcut (Mac) | Command | Context |
+|---|---|---|---|
+| `Ctrl+Alt+P` | `Cmd+Alt+P` | Create Plot from file | Active CSV/JSON file |
+| `Ctrl+Alt+G` | `Cmd+Alt+G` | Create Grid Table from file | Active CSV/JSON file |
+| `Ctrl+Alt+O` | `Cmd+Alt+O` | Overlay Plot from Multiple Files | Any |
+| `Ctrl+Alt+D` | `Cmd+Alt+D` | Show Sample Chart | Any |
+| `Ctrl+Alt+R` | `Cmd+Alt+R` | Refresh File Explorer | Any |
+
 ## Performance
 
 VSPlotter is built on top of the [uPlot](https://github.com/leeoniya/uPlot) charting library, known for its exceptional performance and small footprint. This ensures that VSPlotter can handle large datasets with ease, providing a smooth and responsive plotting experience even for complex visualizations.
