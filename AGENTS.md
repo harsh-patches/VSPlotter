@@ -21,6 +21,13 @@ This is a VS Code extension (VSPlotter) — a single-package TypeScript project,
 - DBus errors in test output (e.g. `Failed to connect to the bus`) are harmless noise from the headless environment and do not affect test results.
 - The `pretest` script runs both `compile` and `lint` automatically before tests.
 
+### Versioning
+
+When making changes, update **all three** of these in the same commit:
+- `CHANGELOG.md` — add entry under a new version heading
+- `package.json` — bump the `"version"` field
+- `package-lock.json` — bump both `"version"` fields (root and `packages[""]`)
+
 ### Project structure
 
 - `src/extension.ts` — extension entry point

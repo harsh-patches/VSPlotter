@@ -4,6 +4,23 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.7.0] - 2026-03-24
+
+### Added
+- **Keyboard Shortcuts**
+  - `Ctrl+Shift+P` / `Cmd+Shift+P` — Create Plot from active CSV/JSON file
+  - `Ctrl+Shift+G` / `Cmd+Shift+G` — Create Grid Table from active CSV/JSON file
+  - `Ctrl+Shift+O` / `Cmd+Shift+O` — Overlay Plot from Multiple Files
+  - `Ctrl+Shift+S` / `Cmd+Shift+S` — Show Sample Chart
+  - `Ctrl+Shift+R` / `Cmd+Shift+R` — Refresh File Explorer
+
+### Changed
+- **Progressive Grid Loading**
+  - Large datasets (>50K rows) now load progressively: the grid appears immediately and rows stream in with a live progress indicator ("Loading X of Y rows...")
+  - Uses AG Grid's `applyTransaction` API to add rows in 10K-row batches without blocking the UI
+- **Overlay Plot Legend Disambiguation**
+  - Files with the same name in different directories now show `parentDir/filename` in the legend instead of just the filename (e.g. `run1/results` vs `run2/results`)
+
 ## [1.6.0] - 2026-03-18
 
 ### Added
