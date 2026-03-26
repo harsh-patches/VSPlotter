@@ -46,9 +46,11 @@ All shortcuts use `Ctrl+Alt` (`⌃⌥` on Mac) to avoid conflicts with VS Code d
 | Shortcut | Command | Context |
 |---|---|---|
 | `Ctrl+Alt+P` | Create Plot from file | Active CSV/JSON file |
+| `Ctrl+Alt+P` | Plot Selected Grid Columns | Active Grid Table panel |
 | `Ctrl+Alt+G` | Create Grid Table from file | Active CSV/JSON file |
 | `Ctrl+Alt+O` | Overlay Plot from Multiple Files | Any |
 | `Ctrl+Alt+D` | Show Sample Chart | Any |
+| `Ctrl+Alt+T` | Show Sample Grid Table | Any |
 | `Ctrl+Alt+R` | Refresh File Explorer | Any |
 
 ## Performance

@@ -10,6 +10,8 @@ import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
 
 export async function activate(context: vscode.ExtensionContext) {
+    let activeGridPanel: vscode.WebviewPanel | undefined;
+
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.showSampleChart', async () => {
             const panel = vscode.window.createWebviewPanel(
@@ -514,6 +516,10 @@ export async function activate(context: vscode.ExtensionContext) {
                 light: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-table-light.svg')),
                 dark: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-table-dark.svg'))
             };
+
+            activeGridPanel = panel;
+            panel.onDidDispose(() => { if (activeGridPanel === panel) { activeGridPanel = undefined; } });
+            panel.onDidChangeViewState(e => { if (e.webviewPanel.active) { activeGridPanel = panel; } });
             
             const statistics = userSettings.computeColumnStatistics ? computeColumnStatistics(fileData) : undefined;
             const gridInfo = {
@@ -725,6 +731,16 @@ export async function activate(context: vscode.ExtensionContext) {
             createAGGrid(path.join(context.extensionPath, 'media', 'sampledata.csv'));
         }
     ));
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.plotFromGrid', () => {
+            if (activeGridPanel) {
+                activeGridPanel.webview.postMessage({ command: 'triggerPlotSelectedColumns' });
+            } else {
+                vscode.window.showWarningMessage('No active grid table. Open a grid first.');
+            }
+        })
+    );
 
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.saveConfigToFile', async () => {

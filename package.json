@@ -109,12 +109,18 @@
         "command": "vsplotter.overlayPlot",
         "title": "VSPlotter: Overlay Plot from Multiple Files",
         "icon": "$(layers)"
+      },
+      {
+        "command": "vsplotter.plotFromGrid",
+        "title": "VSPlotter: Plot Selected Grid Columns",
+        "icon": "$(graph)"
       }
     ],
     "keybindings": [
         {
             "command": "vsplotter.createChart",
-            "key": "ctrl+alt+p"
+            "key": "ctrl+alt+p",
+            "when": "activeWebviewPanelId != 'AGGrid'"
         },
         {
             "command": "vsplotter.createAGGrid",
@@ -131,6 +137,15 @@
         {
             "command": "vsplotter.refreshExplorer",
             "key": "ctrl+alt+r"
+        },
+        {
+            "command": "vsplotter.showSampleGrid",
+            "key": "ctrl+alt+t"
+        },
+        {
+            "command": "vsplotter.plotFromGrid",
+            "key": "ctrl+alt+p",
+            "when": "activeWebviewPanelId == 'AGGrid'"
         }
     ],
     "menus": {

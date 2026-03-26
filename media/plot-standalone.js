@@ -2014,8 +2014,20 @@ function autofitVisibleColumns(api = gridInstance) {
 }
 
 // Toggle Sidebar Collapse
+let _lastSidebarWidth = null;
+
 function toggleSidebar() {
-    document.getElementById("sidebar").classList.toggle("collapsed");
+    const sidebar = document.getElementById("sidebar");
+    if (sidebar.classList.contains("collapsed")) {
+        sidebar.classList.remove("collapsed");
+        if (_lastSidebarWidth) {
+            sidebar.style.width = _lastSidebarWidth;
+        }
+    } else {
+        _lastSidebarWidth = sidebar.style.width || sidebar.offsetWidth + 'px';
+        sidebar.style.width = '';
+        sidebar.classList.add("collapsed");
+    }
 }
 
 // Sidebar resize handle
@@ -2216,6 +2228,9 @@ function handleVSCodeMessage(message) {
                 }
                 break;
             }
+            case 'triggerPlotSelectedColumns':
+                plotSelectedColumns();
+                break;
             case 'updateData':
                 document.getElementById('data').innerText = message.data;
                 break;
