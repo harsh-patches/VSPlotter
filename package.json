@@ -114,13 +114,11 @@
     "keybindings": [
         {
             "command": "vsplotter.createChart",
-            "key": "ctrl+alt+p",
-            "when": "resourceExtname == .csv || resourceExtname == .json"
+            "key": "ctrl+alt+p"
         },
         {
             "command": "vsplotter.createAGGrid",
-            "key": "ctrl+alt+g",
-            "when": "resourceExtname == .csv || resourceExtname == .json"
+            "key": "ctrl+alt+g"
         },
         {
             "command": "vsplotter.overlayPlot",
