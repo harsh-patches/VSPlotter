@@ -61,7 +61,7 @@ For Data Grid visualizations, [AG Grid](https://www.ag-grid.com/charts) is used 
 
 ### Large File Optimizations
 
-- **Auto-pagination**: Datasets exceeding 10,000 rows automatically enable pagination (500 rows/page) to reduce DOM load.
+- **Progressive loading**: Datasets above 50K rows load in chunks in the webview; **pagination** and **page size** always follow your VS Code settings (`vsplotter.gridOptions.*`) and optional grid JSON — they are not forced by row count.
 - **Streaming parser**: CSV files larger than 5MB use an incremental streaming parser to reduce peak memory usage.
 - **Debounced filters**: Row and column filter inputs are debounced (200ms) to avoid excessive re-rendering while typing.
 - **Cached cell rules**: Cell class rule functions are pre-compiled once rather than re-created on every cell render.

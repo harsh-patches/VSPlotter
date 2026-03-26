@@ -665,14 +665,8 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
         onColumnHeaderClicked: toggleColumnSelection
     };
 
-    // Auto-enable pagination for large datasets to improve rendering performance
-    const LARGE_DATASET_THRESHOLD = 10000;
-    if (parsedData.rowData.length > LARGE_DATASET_THRESHOLD && !gridOptions.pagination) {
-        gridOptions.pagination = true;
-        gridOptions.paginationPageSize = 500;
-        gridOptions.paginationPageSizeSelector = [100, 500, 1000, 5000];
-        console.log(`Auto-enabled pagination for ${parsedData.rowData.length.toLocaleString()} rows (page size: 500)`);
-    }
+    // Pagination and paginationPageSize come only from VS Code settings, merged grid JSON,
+    // and defaults — do not override based on row count (disabled pagination must stay off).
 
     // Initialize AG Grid
     gridInstance = agGrid.createGrid(gridContainer, gridOptions);

@@ -4,6 +4,11 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.7.1] - 2026-03-26
+
+### Fixed
+- **Grid pagination**: Removed client-side logic that turned on pagination (500 rows/page) for datasets over 10K rows whenever `pagination` was `false`. That condition treated “pagination off” as “please enable pagination”, so large grids ignored `vsplotter.gridOptions.pagination`, `paginationPageSize`, and per-file grid JSON. Pagination now follows settings and merged options only.
+
 ## [1.7.0] - 2026-03-26
 
 ### Added
