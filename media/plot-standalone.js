@@ -336,7 +336,9 @@ function createSidebarControls(columnDefs) {
         const label = document.createElement("label");
         label.classList.add("column-label");
         // Use headerName if defined, otherwise fall back to field name
-        label.textContent = col.headerName || col.field;
+        const labelText = col.headerName || col.field;
+        label.textContent = labelText;
+        label.title = labelText;
         label.onclick = () => {
             // Toggle column selection
             toggleColumnSelection(colIdentifier);
@@ -2012,9 +2014,54 @@ function autofitVisibleColumns(api = gridInstance) {
 }
 
 // Toggle Sidebar Collapse
+let _lastSidebarWidth = null;
+
 function toggleSidebar() {
-    document.getElementById("sidebar").classList.toggle("collapsed");
+    const sidebar = document.getElementById("sidebar");
+    if (sidebar.classList.contains("collapsed")) {
+        sidebar.classList.remove("collapsed");
+        if (_lastSidebarWidth) {
+            sidebar.style.width = _lastSidebarWidth;
+        }
+    } else {
+        _lastSidebarWidth = sidebar.style.width || sidebar.offsetWidth + 'px';
+        sidebar.style.width = '';
+        sidebar.classList.add("collapsed");
+    }
 }
+
+// Sidebar resize handle
+(function initSidebarResize() {
+    const handle = document.getElementById('sidebar-resize-handle');
+    const sidebar = document.getElementById('sidebar');
+    if (!handle || !sidebar) return;
+
+    let startX, startWidth;
+
+    handle.addEventListener('mousedown', (e) => {
+        startX = e.clientX;
+        startWidth = sidebar.offsetWidth;
+        handle.classList.add('active');
+        document.body.style.cursor = 'col-resize';
+        document.body.style.userSelect = 'none';
+
+        const onMouseMove = (e) => {
+            const newWidth = startWidth + (e.clientX - startX);
+            sidebar.style.width = newWidth + 'px';
+        };
+
+        const onMouseUp = () => {
+            handle.classList.remove('active');
+            document.body.style.cursor = '';
+            document.body.style.userSelect = '';
+            document.removeEventListener('mousemove', onMouseMove);
+            document.removeEventListener('mouseup', onMouseUp);
+        };
+
+        document.addEventListener('mousemove', onMouseMove);
+        document.addEventListener('mouseup', onMouseUp);
+    });
+})();
 
 // Show custom context menu
 function showCustomContextMenu(x, y) {
@@ -2124,10 +2171,10 @@ function handleVSCodeMessage(message) {
                 // Initialize regex mode toggle state (sets whole word disabled state)
                 toggleRegexMode();
                 break;
-            case 'createGridInit':
-                // Chunked loading: receive metadata and prepare accumulator
+            case 'createGridInit': {
+                // Progressive loading: create grid with metadata immediately
                 _pendingGridInit = message.data;
-                _pendingGridInit.data.rowData = [];
+                _pendingGridInit._loadedRows = 0;
                 if (message.data.filename) {
                     const el = document.getElementById('file-path-text');
                     el.textContent = message.data.filename;
@@ -2136,29 +2183,53 @@ function handleVSCodeMessage(message) {
                 if (message.data.totalRows !== undefined) {
                     document.getElementById('row-count-text').textContent = message.data.totalRows.toLocaleString();
                 }
+                // Show loading indicator
+                const loadingEl = document.getElementById('loading-status');
+                if (loadingEl) {
+                    loadingEl.style.display = 'inline';
+                    loadingEl.textContent = `Loading 0 of ${message.data.totalRows.toLocaleString()} rows...`;
+                }
+                // Prepare grid options and create grid with empty data
+                if (_pendingGridInit.userSettings) {
+                    _pendingGridInit.gridOptions = deepMerge(_pendingGridInit.userSettings.gridOptions, _pendingGridInit.gridOptions);
+                    _pendingGridInit.userOptions = deepMerge(_pendingGridInit.userSettings.gridUserOptions, _pendingGridInit.userOptions);
+                }
+                applyUserOptions(_pendingGridInit.userOptions);
+                createGrid(_pendingGridInit.data, _pendingGridInit.gridOptions);
+                toggleRegexMode();
                 break;
-            case 'createGridChunk':
-                // Chunked loading: append rows
-                if (_pendingGridInit) {
-                    _pendingGridInit.data.rowData.push(...message.data.rows);
+            }
+            case 'createGridChunk': {
+                // Progressive loading: append rows to existing grid
+                if (_pendingGridInit && gridInstance) {
+                    const rows = message.data.rows;
+                    gridInstance.applyTransaction({ add: rows });
+                    _pendingGridInit._loadedRows += rows.length;
+                    const loadingEl = document.getElementById('loading-status');
+                    if (loadingEl) {
+                        loadingEl.textContent = `Loading ${_pendingGridInit._loadedRows.toLocaleString()} of ${_pendingGridInit.totalRows.toLocaleString()} rows...`;
+                    }
                 }
                 break;
-            case 'createGridComplete':
-                // Chunked loading: all rows received — create the grid
+            }
+            case 'createGridComplete': {
+                // Progressive loading: finalize
                 if (_pendingGridInit) {
                     const init = _pendingGridInit;
                     _pendingGridInit = null;
-                    if (init.userSettings) {
-                        init.gridOptions = deepMerge(init.userSettings.gridOptions, init.gridOptions);
-                        init.userOptions = deepMerge(init.userSettings.gridUserOptions, init.userOptions);
+                    const loadingEl = document.getElementById('loading-status');
+                    if (loadingEl) {
+                        loadingEl.textContent = '';
+                        loadingEl.style.display = 'none';
                     }
-                    applyUserOptions(init.userOptions);
-                    createGrid(init.data, init.gridOptions);
                     if (init.statistics) {
                         renderStatistics(init.statistics);
                     }
-                    toggleRegexMode();
                 }
+                break;
+            }
+            case 'triggerPlotSelectedColumns':
+                plotSelectedColumns();
                 break;
             case 'updateData':
                 document.getElementById('data').innerText = message.data;

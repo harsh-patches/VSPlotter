@@ -224,18 +224,32 @@ color: #007bff;
 /* Sidebar Styling */
 #sidebar {
     width: 240px;
+    min-width: 100px;
+    max-width: 50%;
     background: var(--sidebar-bg);
     padding: 5px;
-    border-right: 1px solid var(--lighter-dark-bg);
+    border-right: none;
     display: flex;
     flex-direction: column;
     height: 100%;
-    transition: width 0.3s ease-in-out;
     overflow: hidden;
-    flex-shrink: 0; /* Sidebar should keep its width */
+    flex-shrink: 0;
 }
 
 /* Sidebar Content Wrapper */
+#sidebar-resize-handle {
+    width: 4px;
+    cursor: col-resize;
+    background: transparent;
+    flex-shrink: 0;
+    transition: background 0.15s;
+}
+
+#sidebar-resize-handle:hover,
+#sidebar-resize-handle.active {
+    background: rgba(100, 180, 255, 0.5);
+}
+
 #sidebar-content {
     flex-grow: 1;
     transition: opacity 0.2s ease-in-out;
@@ -286,6 +300,15 @@ color: #007bff;
 
 .column-toggle input {
     margin-right: 8px;
+    flex-shrink: 0;
+}
+
+.column-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+    cursor: pointer;
 }
 
 .horizontal-layout {

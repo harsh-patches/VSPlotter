@@ -39,6 +39,20 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - `VSPlotter: Load Auto-Plot Configuration` - Import configurations from a JSON file
 - `VSPlotter: Open Settings` - Quick access to VSPlotter configuration
 
+## Keyboard Shortcuts
+
+All shortcuts use `Ctrl+Alt` (`⌃⌥` on Mac) to avoid conflicts with VS Code defaults.
+
+| Shortcut | Command | Context |
+|---|---|---|
+| `Ctrl+Alt+P` | Create Plot from file | Active CSV/JSON file |
+| `Ctrl+Alt+P` | Plot Selected Grid Columns | Active Grid Table panel |
+| `Ctrl+Alt+G` | Create Grid Table from file | Active CSV/JSON file |
+| `Ctrl+Alt+O` | Overlay Plot from Multiple Files | Any |
+| `Ctrl+Alt+D` | Show Sample Chart | Any |
+| `Ctrl+Alt+T` | Show Sample Grid Table | Any |
+| `Ctrl+Alt+R` | Refresh File Explorer | Any |
+
 ## Performance
 
 VSPlotter is built on top of the [uPlot](https://github.com/leeoniya/uPlot) charting library, known for its exceptional performance and small footprint. This ensures that VSPlotter can handle large datasets with ease, providing a smooth and responsive plotting experience even for complex visualizations.
@@ -127,6 +141,26 @@ VSPlotter now supports auto-plot configurations that can be saved and loaded fro
 3. Export configurations to share with team members
 4. Import configurations from other projects
 
+
+## Subplot Groups
+
+When using subplot layouts (`vertical`, `horizontal`, or `grid`), you can group Y-axis columns so that each group shares a single subplot panel:
+
+```json
+{
+  "x": "Time",
+  "y": ["Temp", "Pressure", "Voltage", "Current"],
+  "subplots": "vertical",
+  "subplotGroups": [
+    ["Temp", "Pressure"],
+    ["Voltage", "Current"]
+  ]
+}
+```
+
+This produces 2 subplots instead of 4 — each panel renders its columns overlaid like a `subplots: "none"` plot. Colors are assigned continuously across all groups. Columns not assigned to any group automatically go into a catch-all panel.
+
+You can also configure groups interactively via `Edit Plot Settings` → `Subplot Groups`.
 
 ## Chart Export
 

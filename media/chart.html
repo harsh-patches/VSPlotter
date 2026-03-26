@@ -151,8 +151,15 @@
             }
             
             // Update file info display
-            if (info.filename) {
-                document.getElementById('file-path-text').textContent = info.filename;
+            if (info.filenames && info.filenames.length > 0) {
+                const el = document.getElementById('file-path-text');
+                if (info.filenames.length === 1) {
+                    el.textContent = info.filenames[0];
+                    el.title = info.filenames[0];
+                } else {
+                    el.textContent = info.filenames.length + ' files overlaid';
+                    el.title = info.filenames.join('\n');
+                }
             }
             if (info.rowCount !== undefined) {
                 document.getElementById('row-count-text').textContent = info.rowCount.toLocaleString();

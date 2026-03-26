@@ -4,6 +4,42 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.7.0] - 2026-03-26
+
+### Added
+- **Keyboard Shortcuts** (`Ctrl+Alt` on all platforms, conflict-free with VS Code defaults)
+  - `Ctrl+Alt+P` — Create Plot from active file, or plot selected columns when a grid is focused
+  - `Ctrl+Alt+G` — Create Grid Table from active CSV/JSON file
+  - `Ctrl+Alt+O` — Overlay Plot from Multiple Files
+  - `Ctrl+Alt+D` — Show Sample Chart
+  - `Ctrl+Alt+T` — Show Sample Grid Table
+  - `Ctrl+Alt+R` — Refresh File Explorer
+  - Shortcuts fall back to the active editor when invoked without a file argument
+- **Resizable Grid Sidebar**
+  - Drag handle between sidebar and grid to resize the controls pane
+  - Collapse/expand (☰) preserves the user's resized width
+- **Plot from Grid Shortcut**
+  - New `VSPlotter: Plot Selected Grid Columns` command
+  - `Ctrl+Alt+P` is context-sensitive: plots selected columns when a grid panel is active
+- **Subplot Groups**
+  - Group Y-axis columns into subplot panels where each group shares one subplot
+  - Each group renders identically to a `subplots: "none"` plot for those columns
+  - Global continuous color indexing across groups
+  - Configurable via JSON (`subplotGroups` field) or interactive Quick Pick in Edit Plot Settings
+  - Ungrouped columns automatically go into a catch-all panel
+
+### Changed
+- **Progressive Grid Loading**
+  - Large datasets (>50K rows) now load progressively: the grid appears immediately and rows stream in with a live progress indicator ("Loading X of Y rows...")
+  - Uses AG Grid's `applyTransaction` API to add rows in 10K-row batches without blocking the UI
+- **Overlay Plot Legend Disambiguation**
+  - Iterative path disambiguation: progressively adds parent directory segments until all labels are unique (e.g. two `output/file` → `run1/data/output/file` vs `run2/data/output/file`)
+  - Overlay file-info bar now shows "N files overlaid" with a tooltip listing all full paths on hover
+- **Grid Sidebar UX**
+  - Long column labels truncate with ellipsis and show full name on hover
+- **PlotInfo API**
+  - `filename` field replaced with `filenames` (string array) to support multi-file overlay plots
+
 ## [1.6.0] - 2026-03-18
 
 ### Added
