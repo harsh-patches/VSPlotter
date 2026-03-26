@@ -41,13 +41,15 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 
 ## Keyboard Shortcuts
 
-| Shortcut (Win/Linux) | Shortcut (Mac) | Command | Context |
-|---|---|---|---|
-| `Ctrl+Alt+P` | `Cmd+Alt+P` | Create Plot from file | Active CSV/JSON file |
-| `Ctrl+Alt+G` | `Cmd+Alt+G` | Create Grid Table from file | Active CSV/JSON file |
-| `Ctrl+Alt+O` | `Cmd+Alt+O` | Overlay Plot from Multiple Files | Any |
-| `Ctrl+Alt+D` | `Cmd+Alt+D` | Show Sample Chart | Any |
-| `Ctrl+Alt+R` | `Cmd+Alt+R` | Refresh File Explorer | Any |
+All shortcuts use `Ctrl+Alt` (`⌃⌥` on Mac) to avoid conflicts with VS Code defaults.
+
+| Shortcut | Command | Context |
+|---|---|---|
+| `Ctrl+Alt+P` | Create Plot from file | Active CSV/JSON file |
+| `Ctrl+Alt+G` | Create Grid Table from file | Active CSV/JSON file |
+| `Ctrl+Alt+O` | Overlay Plot from Multiple Files | Any |
+| `Ctrl+Alt+D` | Show Sample Chart | Any |
+| `Ctrl+Alt+R` | Refresh File Explorer | Any |
 
 ## Performance
 

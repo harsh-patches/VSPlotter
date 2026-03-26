@@ -115,29 +115,24 @@
         {
             "command": "vsplotter.createChart",
             "key": "ctrl+alt+p",
-            "mac": "cmd+alt+p",
             "when": "resourceExtname == .csv || resourceExtname == .json"
         },
         {
             "command": "vsplotter.createAGGrid",
             "key": "ctrl+alt+g",
-            "mac": "cmd+alt+g",
             "when": "resourceExtname == .csv || resourceExtname == .json"
         },
         {
             "command": "vsplotter.overlayPlot",
-            "key": "ctrl+alt+o",
-            "mac": "cmd+alt+o"
+            "key": "ctrl+alt+o"
         },
         {
             "command": "vsplotter.showSampleChart",
-            "key": "ctrl+alt+d",
-            "mac": "cmd+alt+d"
+            "key": "ctrl+alt+d"
         },
         {
             "command": "vsplotter.refreshExplorer",
-            "key": "ctrl+alt+r",
-            "mac": "cmd+alt+r"
+            "key": "ctrl+alt+r"
         }
     ],
     "menus": {

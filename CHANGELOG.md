@@ -7,12 +7,12 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ## [1.7.0] - 2026-03-25
 
 ### Added
-- **Keyboard Shortcuts** (conflict-free with VS Code defaults)
-  - `Ctrl+Alt+P` / `Cmd+Alt+P` — Create Plot from active CSV/JSON file
-  - `Ctrl+Alt+G` / `Cmd+Alt+G` — Create Grid Table from active CSV/JSON file
-  - `Ctrl+Alt+O` / `Cmd+Alt+O` — Overlay Plot from Multiple Files
-  - `Ctrl+Alt+D` / `Cmd+Alt+D` — Show Sample Chart
-  - `Ctrl+Alt+R` / `Cmd+Alt+R` — Refresh File Explorer
+- **Keyboard Shortcuts** (`Ctrl+Alt` on all platforms, conflict-free with VS Code defaults)
+  - `Ctrl+Alt+P` — Create Plot from active CSV/JSON file
+  - `Ctrl+Alt+G` — Create Grid Table from active CSV/JSON file
+  - `Ctrl+Alt+O` — Overlay Plot from Multiple Files
+  - `Ctrl+Alt+D` — Show Sample Chart
+  - `Ctrl+Alt+R` — Refresh File Explorer
 
 ### Changed
 - **Progressive Grid Loading**

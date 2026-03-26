@@ -336,7 +336,9 @@ function createSidebarControls(columnDefs) {
         const label = document.createElement("label");
         label.classList.add("column-label");
         // Use headerName if defined, otherwise fall back to field name
-        label.textContent = col.headerName || col.field;
+        const labelText = col.headerName || col.field;
+        label.textContent = labelText;
+        label.title = labelText;
         label.onclick = () => {
             // Toggle column selection
             toggleColumnSelection(colIdentifier);

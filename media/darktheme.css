@@ -286,6 +286,15 @@ color: #007bff;
 
 .column-toggle input {
     margin-right: 8px;
+    flex-shrink: 0;
+}
+
+.column-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+    cursor: pointer;
 }
 
 .horizontal-layout {
