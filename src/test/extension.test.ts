@@ -4741,4 +4741,179 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(vsplotter.DEFAULT_GRID_OPTIONS.rowBuffer, 20);
         });
     });
+
+    suite('disambiguateFilePaths Tests', () => {
+        test('unique basenames remain unchanged', () => {
+            const result = vsplotter.disambiguateFilePaths([
+                '/data/alpha.csv',
+                '/data/beta.csv',
+                '/data/gamma.csv'
+            ]);
+            assert.deepStrictEqual(result, ['alpha', 'beta', 'gamma']);
+        });
+
+        test('same basename different parents adds one parent level', () => {
+            const result = vsplotter.disambiguateFilePaths([
+                '/data/run1/results.csv',
+                '/data/run2/results.csv'
+            ]);
+            assert.deepStrictEqual(result, ['run1/results', 'run2/results']);
+        });
+
+        test('same basename and parent adds grandparent level', () => {
+            const result = vsplotter.disambiguateFilePaths([
+                '/a/run1/data/output/file.csv',
+                '/a/run2/data/output/file.csv'
+            ]);
+            assert.ok(result[0] !== result[1], 'labels should be unique');
+            assert.ok(result[0].endsWith('output/file'));
+            assert.ok(result[0].includes('run1') || result[1].includes('run1'));
+        });
+
+        test('deeply identical paths disambiguate fully', () => {
+            const result = vsplotter.disambiguateFilePaths([
+                '/x/y/z/file.csv',
+                '/a/y/z/file.csv'
+            ]);
+            assert.ok(result[0] !== result[1]);
+        });
+
+        test('single file returns just basename', () => {
+            const result = vsplotter.disambiguateFilePaths(['/some/path/to/data.csv']);
+            assert.deepStrictEqual(result, ['data']);
+        });
+
+        test('mix of unique and duplicate basenames', () => {
+            const result = vsplotter.disambiguateFilePaths([
+                '/data/run1/results.csv',
+                '/data/run2/results.csv',
+                '/data/summary.csv'
+            ]);
+            assert.strictEqual(result[2], 'summary');
+            assert.ok(result[0].includes('run1'));
+            assert.ok(result[1].includes('run2'));
+        });
+
+        test('PlotInfo uses filenames array', async () => {
+            const info = await vsplotter.createPlotInfo(
+                testCsvPath,
+                new vsplotter.PlotSettings('Time', ['Temperature']),
+                true
+            );
+            assert.ok(Array.isArray(info.filenames));
+            assert.strictEqual(info.filenames!.length, 1);
+            assert.strictEqual(info.filenames![0], testCsvPath);
+        });
+    });
+
+    suite('Subplot Groups Tests', () => {
+        test('PlotSettings serializes subplotGroups correctly', () => {
+            const groups = [['A', 'B'], ['C']];
+            const settings = new vsplotter.PlotSettings('X', ['A', 'B', 'C'], undefined, 'vertical', groups);
+            const json = settings.toJSON();
+            assert.deepStrictEqual(json.subplotGroups, groups);
+            assert.strictEqual(json.x, 'X');
+            assert.deepStrictEqual(json.y, ['A', 'B', 'C']);
+        });
+
+        test('PlotSettings omits subplotGroups when undefined', () => {
+            const settings = new vsplotter.PlotSettings('X', ['A', 'B']);
+            const json = settings.toJSON();
+            assert.strictEqual(json.subplotGroups, undefined);
+        });
+
+        test('PlotSettings omits subplotGroups when empty', () => {
+            const settings = new vsplotter.PlotSettings('X', ['A', 'B'], undefined, undefined, []);
+            const json = settings.toJSON();
+            assert.strictEqual(json.subplotGroups, undefined);
+        });
+
+        test('PlotSettings is reconstructable with subplotGroups', () => {
+            const original = new vsplotter.PlotSettings('X', ['A', 'B', 'C'], undefined, 'grid', [['A', 'B'], ['C']]);
+            const json = original.toJSON();
+            const reconstructed = new vsplotter.PlotSettings(json.x, json.y, json.opts, json.subplots, json.subplotGroups);
+            assert.deepStrictEqual(reconstructed.toJSON(), json);
+        });
+
+        test('generateSubplotConfigs without groups produces one config per Y column', () => {
+            const settings = new vsplotter.PlotSettings('X', ['Y1', 'Y2', 'Y3']);
+            const data: any = [[1, 2], [10, 20], [30, 40], [50, 60]];
+            const options = vsplotter.toPlotOptions(settings);
+            const configs = vsplotter.generateSubplotConfigs(data, settings, options);
+            assert.strictEqual(configs.length, 3);
+            assert.strictEqual(configs[0].data.length, 2); // X + 1 Y
+            assert.strictEqual(configs[1].data.length, 2);
+        });
+
+        test('generateSubplotConfigs with groups produces one config per group', () => {
+            const groups = [['Y1', 'Y2'], ['Y3']];
+            const settings = new vsplotter.PlotSettings('X', ['Y1', 'Y2', 'Y3'], undefined, 'vertical', groups);
+            const data: any = [[1, 2], [10, 20], [30, 40], [50, 60]];
+            const options = vsplotter.toPlotOptions(settings);
+            const configs = vsplotter.generateSubplotConfigs(data, settings, options);
+            assert.strictEqual(configs.length, 2);
+            assert.strictEqual(configs[0].data.length, 3); // X + Y1 + Y2
+            assert.strictEqual(configs[1].data.length, 2); // X + Y3
+        });
+
+        test('generateSubplotConfigs adds catch-all group for ungrouped columns', () => {
+            const groups = [['Y1']];
+            const settings = new vsplotter.PlotSettings('X', ['Y1', 'Y2', 'Y3'], undefined, 'vertical', groups);
+            const data: any = [[1, 2], [10, 20], [30, 40], [50, 60]];
+            const options = vsplotter.toPlotOptions(settings);
+            const configs = vsplotter.generateSubplotConfigs(data, settings, options);
+            assert.strictEqual(configs.length, 2); // group [Y1] + catch-all [Y2, Y3]
+            assert.strictEqual(configs[0].data.length, 2); // X + Y1
+            assert.strictEqual(configs[1].data.length, 3); // X + Y2 + Y3
+        });
+
+        test('generateSubplotConfigs uses global continuous color indexing', () => {
+            const groups = [['Y1', 'Y2'], ['Y3']];
+            const settings = new vsplotter.PlotSettings('X', ['Y1', 'Y2', 'Y3'], undefined, 'vertical', groups);
+            const data: any = [[1, 2], [10, 20], [30, 40], [50, 60]];
+            const options = vsplotter.toPlotOptions(settings);
+            const configs = vsplotter.generateSubplotConfigs(data, settings, options);
+
+            // Group 1 series: colors[0] and colors[1]
+            // Group 2 series: colors[2] (offset by group 1's length)
+            const defaultColors = vsplotter.DEFAULT_COLORS;
+            assert.strictEqual((configs[0].opts.series[1] as any).stroke, defaultColors[0][0]);
+            assert.strictEqual((configs[0].opts.series[2] as any).stroke, defaultColors[1][0]);
+            assert.strictEqual((configs[1].opts.series[1] as any).stroke, defaultColors[2][0]);
+        });
+
+        test('generateSubplotConfigs maps opts.series labels to group column order (not global y index)', () => {
+            const groups = [['B', 'A']];
+            const opts = {
+                series: [
+                    { label: 'X disp' },
+                    { label: 'DispA' },
+                    { label: 'DispB' },
+                    { label: 'DispC' }
+                ]
+            } as uPlot.Options;
+            const settings = new vsplotter.PlotSettings('X', ['A', 'B', 'C'], opts, 'vertical', groups);
+            const data: any = [[1, 2], [10, 20], [30, 40], [50, 60]];
+            const options = vsplotter.toPlotOptions(settings);
+            const configs = vsplotter.generateSubplotConfigs(data, settings, options);
+            assert.strictEqual(configs.length, 2);
+            // Data order is B then A; legend entries must match, not swap with global [A,B] indices
+            assert.strictEqual((configs[0].opts.series[1] as any).label, 'DispB');
+            assert.strictEqual((configs[0].opts.series[2] as any).label, 'DispA');
+            const yAxisLabel = String((configs[0].opts.axes![1] as any).label);
+            assert.strictEqual(yAxisLabel, 'DispB, DispA');
+            assert.strictEqual((configs[1].opts.series[1] as any).label, 'DispC');
+        });
+
+        test('single group with all columns behaves like subplots=none in a panel', () => {
+            const groups = [['Y1', 'Y2']];
+            const settings = new vsplotter.PlotSettings('X', ['Y1', 'Y2'], undefined, 'vertical', groups);
+            const data: any = [[1, 2], [10, 20], [30, 40]];
+            const options = vsplotter.toPlotOptions(settings);
+            const configs = vsplotter.generateSubplotConfigs(data, settings, options);
+            assert.strictEqual(configs.length, 1);
+            assert.strictEqual(configs[0].data.length, 3); // X + Y1 + Y2
+            assert.strictEqual(configs[0].opts.series.length, 3); // X + Y1 + Y2 series
+        });
+    });
 });

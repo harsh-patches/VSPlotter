@@ -2,7 +2,7 @@
   "name": "vsplotter",
   "displayName": "VS Plotter",
   "description": "Lightweight, high-performance CSV Plotting extension for Visual Studio Code",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "publisher": "RafaelArvelo",
   "engines": {
     "vscode": "^1.60.0"
@@ -109,7 +109,44 @@
         "command": "vsplotter.overlayPlot",
         "title": "VSPlotter: Overlay Plot from Multiple Files",
         "icon": "$(layers)"
+      },
+      {
+        "command": "vsplotter.plotFromGrid",
+        "title": "VSPlotter: Plot Selected Grid Columns",
+        "icon": "$(graph)"
       }
+    ],
+    "keybindings": [
+        {
+            "command": "vsplotter.createChart",
+            "key": "ctrl+alt+p",
+            "when": "activeWebviewPanelId != 'AGGrid'"
+        },
+        {
+            "command": "vsplotter.createAGGrid",
+            "key": "ctrl+alt+g"
+        },
+        {
+            "command": "vsplotter.overlayPlot",
+            "key": "ctrl+alt+o"
+        },
+        {
+            "command": "vsplotter.showSampleChart",
+            "key": "ctrl+alt+d"
+        },
+        {
+            "command": "vsplotter.refreshExplorer",
+            "key": "ctrl+alt+r"
+        },
+        {
+            "command": "vsplotter.showSampleGrid",
+            "key": "ctrl+alt+t"
+        },
+        {
+            "command": "vsplotter.plotFromGrid",
+            "key": "ctrl+alt+p",
+            "when": "activeWebviewPanelId == 'AGGrid'"
+        }
     ],
     "menus": {
       "explorer/context": [

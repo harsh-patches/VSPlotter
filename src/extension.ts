@@ -4,11 +4,14 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot,
          PlotTreeItem, plotTreeDataProvider, showFileQuickPick,
          PlotFileData, UserSettings, parseFile, parseCSVHeadersOnly, ParseProgress,
          AutoPlotConfig, createAllSavedPlotsForFile, getWorkspaceFilenames, SubplotLayout, GridSettings,
-         detectDelimiter, processFileData, computeColumnStatistics, ColumnStatistics} from './vsplotter';
+         detectDelimiter, processFileData, computeColumnStatistics, ColumnStatistics,
+         disambiguateFilePaths, getActiveFile} from './vsplotter';
 import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
 
 export async function activate(context: vscode.ExtensionContext) {
+    let activeGridPanel: vscode.WebviewPanel | undefined;
+
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.showSampleChart', async () => {
             const panel = vscode.window.createWebviewPanel(
@@ -113,8 +116,14 @@ export async function activate(context: vscode.ExtensionContext) {
                                existingData: PlotFileData | undefined = undefined) {
             try {
                 let filePath = getFilePath(arg);
-                if (filePath.length < 1 && !existingData) { 
-                    return; 
+                if (filePath.length < 1 && !existingData) {
+                    // Fallback: try active editor when invoked via keybinding
+                    const activeUri = getActiveFile(vscode);
+                    if (activeUri) {
+                        filePath = activeUri.fsPath;
+                    } else {
+                        return;
+                    }
                 }
 
                 let plotInfo: PlotInfo | null = null;
@@ -393,7 +402,7 @@ export async function activate(context: vscode.ExtensionContext) {
         }
     }
 
-    const GRID_CHUNK_SIZE = 50000;
+    const GRID_CHUNK_SIZE = 10000;
 
     async function sendGridDataChunked(
         panel: vscode.WebviewPanel,
@@ -412,13 +421,15 @@ export async function activate(context: vscode.ExtensionContext) {
             }
         });
 
-        // Fire-and-forget row chunks; VS Code guarantees in-order delivery
+        // Send row chunks with small yields so the webview can render progressively
         for (let offset = 0; offset < totalRows; offset += GRID_CHUNK_SIZE) {
             const chunk = data.rowData.slice(offset, offset + GRID_CHUNK_SIZE);
             panel.webview.postMessage({
                 command: 'createGridChunk',
                 data: { rows: chunk, offset }
             });
+            // Yield to event loop so webview can process and render the chunk
+            await new Promise(resolve => setTimeout(resolve, 0));
         }
 
         // Signal completion
@@ -429,6 +440,14 @@ export async function activate(context: vscode.ExtensionContext) {
                                 gridSettings: GridSettings | undefined = undefined,
                                 existingData: PlotFileData | undefined = undefined) {
         let filePath = getFilePath(arg);
+        
+        // Fallback: try active editor when invoked via keybinding
+        if (filePath.length < 1 && !existingData) {
+            const activeUri = getActiveFile(vscode);
+            if (activeUri) {
+                filePath = activeUri.fsPath;
+            }
+        }
         
         // Load user settings first to merge with custom settings
         const userSettings = new UserSettings();
@@ -497,6 +516,10 @@ export async function activate(context: vscode.ExtensionContext) {
                 light: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-table-light.svg')),
                 dark: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-table-dark.svg'))
             };
+
+            activeGridPanel = panel;
+            panel.onDidDispose(() => { if (activeGridPanel === panel) { activeGridPanel = undefined; } });
+            panel.onDidChangeViewState(e => { if (e.webviewPanel.active) { activeGridPanel = panel; } });
             
             const statistics = userSettings.computeColumnStatistics ? computeColumnStatistics(fileData) : undefined;
             const gridInfo = {
@@ -513,7 +536,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 switch (message.command) {
                     case 'initComplete':
                         try {
-                            if (fileData.rowData.length > GRID_CHUNK_SIZE) {
+                            if (fileData.rowData.length > 50000) {
                                 await sendGridDataChunked(panel, gridInfo);
                             } else {
                                 panel.webview.postMessage({ command: 'createGrid', data: gridInfo });
@@ -594,7 +617,7 @@ export async function activate(context: vscode.ExtensionContext) {
                                         statistics: userSettings.computeColumnStatistics ? computeColumnStatistics(fileData) : undefined
                                     };
                                     
-                                    if (fileData.rowData.length > GRID_CHUNK_SIZE) {
+                                    if (fileData.rowData.length > 50000) {
                                         await sendGridDataChunked(panel, gridInfo);
                                     } else {
                                         panel.webview.postMessage({ command: 'createGrid', data: gridInfo });
@@ -708,6 +731,16 @@ export async function activate(context: vscode.ExtensionContext) {
             createAGGrid(path.join(context.extensionPath, 'media', 'sampledata.csv'));
         }
     ));
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.plotFromGrid', () => {
+            if (activeGridPanel) {
+                activeGridPanel.webview.postMessage({ command: 'triggerPlotSelectedColumns' });
+            } else {
+                vscode.window.showWarningMessage('No active grid table. Open a grid first.');
+            }
+        })
+    );
 
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.saveConfigToFile', async () => {
@@ -1057,7 +1090,7 @@ export async function activate(context: vscode.ExtensionContext) {
             }
 
             const settings = item.settings as PlotSettings;
-            let currentSettings = { ...settings.toJSON() } as { x: string; y: string[]; opts?: uPlot.Options; subplots?: SubplotLayout };
+            let currentSettings = { ...settings.toJSON() } as { x: string; y: string[]; opts?: uPlot.Options; subplots?: SubplotLayout; subplotGroups?: string[][] };
             let hasChanges = false;
 
             try {
@@ -1105,6 +1138,12 @@ export async function activate(context: vscode.ExtensionContext) {
                             detail: 'Set subplot layout: horizontal, vertical, grid, or none'
                         },
                         { 
+                            label: '$(list-tree) Subplot Groups', 
+                            value: 'subplotGroups', 
+                            description: currentSettings.subplotGroups ? `${currentSettings.subplotGroups.length} group(s)` : '<Not set>',
+                            detail: 'Group Y columns into subplot panels (each group shares one subplot)'
+                        },
+                        { 
                             label: '$(symbol-object) Plot Options', 
                             value: 'opts', 
                             description: 'Advanced plot configuration',
@@ -1140,7 +1179,8 @@ export async function activate(context: vscode.ExtensionContext) {
                             currentSettings.x,
                             currentSettings.y,
                             currentSettings.opts,
-                            currentSettings.subplots
+                            currentSettings.subplots,
+                            currentSettings.subplotGroups
                         );
 
                         // Update the tree item by finding and replacing it in each root where it exists
@@ -1341,6 +1381,68 @@ export async function activate(context: vscode.ExtensionContext) {
                             }
                             break;
 
+                        case 'subplotGroups':
+                            if (currentSettings.y.length < 2) {
+                                vscode.window.showWarningMessage('Need at least 2 Y columns to create subplot groups.');
+                                continue;
+                            }
+
+                            // Ask how many groups
+                            const maxGroups = currentSettings.y.length;
+                            const groupCountOptions = Array.from({ length: maxGroups - 1 }, (_, i) => String(i + 2));
+                            groupCountOptions.push('Clear groups');
+                            const groupCountPick = await vscode.window.showQuickPick(groupCountOptions, {
+                                placeHolder: 'How many subplot groups?'
+                            });
+                            if (!groupCountPick) { continue; }
+                            if (groupCountPick === 'Clear groups') {
+                                newValue = undefined;
+                                break;
+                            }
+
+                            const numGroups = parseInt(groupCountPick);
+                            const newGroups: string[][] = [];
+                            const remaining = [...currentSettings.y];
+
+                            for (let g = 0; g < numGroups; g++) {
+                                if (remaining.length === 0) { break; }
+                                const isLast = g === numGroups - 1;
+                                const existingGroup = currentSettings.subplotGroups?.[g] || [];
+
+                                const pickItems = remaining.map(col => ({
+                                    label: col,
+                                    picked: existingGroup.includes(col) || (isLast && true)
+                                }));
+
+                                const picked = await vscode.window.showQuickPick(pickItems, {
+                                    placeHolder: `Select columns for group ${g + 1} of ${numGroups}${isLast ? ' (remaining columns auto-included)' : ''}`,
+                                    canPickMany: true
+                                });
+
+                                if (!picked || picked.length === 0) {
+                                    if (isLast && remaining.length > 0) {
+                                        newGroups.push([...remaining]);
+                                    }
+                                    continue;
+                                }
+
+                                const groupCols = picked.map(p => p.label);
+                                newGroups.push(groupCols);
+                                groupCols.forEach(col => {
+                                    const idx = remaining.indexOf(col);
+                                    if (idx !== -1) { remaining.splice(idx, 1); }
+                                });
+                            }
+
+                            if (remaining.length > 0) {
+                                newGroups.push(remaining);
+                            }
+
+                            if (newGroups.length > 0) {
+                                newValue = newGroups;
+                            }
+                            break;
+
                         case 'opts':
                             // For advanced options, show a JSON editor
                             const currentOpts = JSON.stringify(currentSettings.opts || {}, null, 2);
@@ -1368,7 +1470,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     }
 
                     // Update the current settings if a new value was provided
-                    if (newValue !== null || selectedOption.value === 'title' || selectedOption.value === 'width' || selectedOption.value === 'height' || selectedOption.value === 'subplots') {
+                    if (newValue !== null || newValue === undefined || selectedOption.value === 'title' || selectedOption.value === 'width' || selectedOption.value === 'height' || selectedOption.value === 'subplots' || selectedOption.value === 'subplotGroups') {
                         switch (selectedOption.value) {
                             case 'x':
                                 currentSettings.x = newValue;
@@ -1392,6 +1494,10 @@ export async function activate(context: vscode.ExtensionContext) {
                                 break;
                             case 'subplots':
                                 currentSettings.subplots = newValue;
+                                hasChanges = true;
+                                break;
+                            case 'subplotGroups':
+                                currentSettings.subplotGroups = newValue;
                                 hasChanges = true;
                                 break;
                             case 'opts':
@@ -1535,7 +1641,10 @@ export async function activate(context: vscode.ExtensionContext) {
                 const userSettings = new UserSettings();
                 const allSeriesData: { name: string; x: (number | null)[]; y: Map<string, (number | null)[]> }[] = [];
 
-                for (const file of selectedFiles) {
+                const displayNames = disambiguateFilePaths(selectedFiles.map(f => f.filename));
+
+                for (let fileIdx = 0; fileIdx < selectedFiles.length; fileIdx++) {
+                    const file = selectedFiles[fileIdx];
                     const fileData = await parseFile(file.filename, {
                         onProgress: (progress: ParseProgress) => {
                             vscode.window.setStatusBarMessage(
@@ -1544,7 +1653,7 @@ export async function activate(context: vscode.ExtensionContext) {
                         }
                     });
                     
-                    const basename = path.basename(file.filename, path.extname(file.filename));
+                    const basename = displayNames[fileIdx];
                     const settings = new PlotSettings(xColumn, yColumns);
                     const enumData = processFileData(fileData, settings, userSettings.enumerateStrings);
                     
@@ -1619,7 +1728,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     data: plotData,
                     opts: opts,
                     settings: new PlotSettings(xColumn, yColumns, { ...opts, title: plotTitle } as uPlot.Options),
-                    filename: selectedFiles[0].filename,
+                    filenames: selectedFiles.map(f => f.filename),
                     rowCount: mergedX.length
                 };
 

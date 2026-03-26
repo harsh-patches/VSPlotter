@@ -75,12 +75,14 @@ export class PlotSettings {
         public readonly x: string,
         public readonly y: Array<string>,
         public readonly opts?: uPlot.Options,
-        public readonly subplots?: SubplotLayout
+        public readonly subplots?: SubplotLayout,
+        public readonly subplotGroups?: string[][]
     ) {
         this.x = x;
         this.y = Array.isArray(y) ? y : [y];
         this.opts = opts;
         this.subplots = subplots;
+        this.subplotGroups = subplotGroups;
         
         // Extract labels from opts.series if provided (for custom display names)
         const xLabel = (opts?.series?.[0] as any)?.label || this.x;
@@ -120,8 +122,8 @@ export class PlotSettings {
      * This ensures that when the object is deserialized, it can be properly reconstructed.
      * @returns A plain object containing only the constructor parameters
      */
-    toJSON(): { x: string; y: string[]; opts?: uPlot.Options; subplots?: SubplotLayout } {
-        const result: { x: string; y: string[]; opts?: uPlot.Options; subplots?: SubplotLayout } = {
+    toJSON(): { x: string; y: string[]; opts?: uPlot.Options; subplots?: SubplotLayout; subplotGroups?: string[][] } {
+        const result: { x: string; y: string[]; opts?: uPlot.Options; subplots?: SubplotLayout; subplotGroups?: string[][] } = {
             x: this.x,
             y: this.y
         };
@@ -130,6 +132,9 @@ export class PlotSettings {
         }
         if (this.subplots !== undefined) {
             result.subplots = this.subplots;
+        }
+        if (this.subplotGroups && this.subplotGroups.length > 0) {
+            result.subplotGroups = this.subplotGroups;
         }
         return result;
     }
@@ -166,7 +171,7 @@ export type PlotInfo = {
     enumAxisConfigs?: EnumAxisConfig[];
     subplots?: SubplotConfig[];
     subplotLayout?: SubplotLayout;
-    filename?: string;
+    filenames?: string[];
     rowCount?: number;
 };
 
@@ -1426,6 +1431,52 @@ function validateSeriesColors(colors: SeriesColor[]): boolean {
 
 // Array of supported file extensions
 export const SUPPORTED_FILE_TYPES = ['.csv', '.json'];
+
+/**
+ * Disambiguates file paths by progressively adding parent directory segments
+ * until all labels are unique. For example, given:
+ *   ['/a/run1/data/file.csv', '/a/run2/data/file.csv']
+ * returns: ['run1/data/file', 'run2/data/file']
+ *
+ * @param filePaths - Array of full file paths
+ * @returns Array of minimal unique display labels (no extension)
+ */
+export function disambiguateFilePaths(filePaths: string[]): string[] {
+    const segments = filePaths.map(fp => {
+        const parts = fp.replace(/\\/g, '/').split('/');
+        const last = parts[parts.length - 1];
+        const ext = path.extname(last);
+        parts[parts.length - 1] = ext ? last.slice(0, -ext.length) : last;
+        return parts;
+    });
+
+    const labels = segments.map(s => s[s.length - 1]);
+    let depth = 1;
+    const maxDepth = Math.max(...segments.map(s => s.length));
+
+    while (depth < maxDepth) {
+        // Find all indices that have duplicate labels (snapshot before modifying)
+        const duplicateIndices = new Set<number>();
+        for (let i = 0; i < labels.length; i++) {
+            for (let j = i + 1; j < labels.length; j++) {
+                if (labels[i] === labels[j]) {
+                    duplicateIndices.add(i);
+                    duplicateIndices.add(j);
+                }
+            }
+        }
+        if (duplicateIndices.size === 0) { break; }
+
+        depth++;
+        for (const i of duplicateIndices) {
+            const s = segments[i];
+            const start = Math.max(0, s.length - depth);
+            labels[i] = s.slice(start).join('/');
+        }
+    }
+
+    return labels;
+}
 
 /**
  * Auto-detects the delimiter used in CSV content by analyzing the first few lines.
@@ -2838,6 +2889,25 @@ export function processFileData(fileData: PlotFileData, settings: PlotSettings,
 }
 
 /**
+ * Rebuilds opts.series for a subplot group so indices match `group` order.
+ * Parent opts.series is ordered as [X, ...settingsY]; merging by index in toPlotOptions
+ * would mis-assign labels when group order differs from settings.y.
+ */
+function rebuildSeriesForSubplotGroup(
+    fullSeries: uPlot.Series[],
+    fullY: string[],
+    group: string[]
+): uPlot.Series[] {
+    const xSeries = fullSeries[0] ?? { label: '' };
+    const rebuilt: uPlot.Series[] = [xSeries];
+    for (const col of group) {
+        const yi = fullY.indexOf(col);
+        rebuilt.push(fullSeries[yi + 1] ?? { label: col });
+    }
+    return rebuilt;
+}
+
+/**
  * Generates subplot configurations from plot data.
  * 
  * @param plotData - The plot data in uPlot format
@@ -2853,76 +2923,140 @@ export function generateSubplotConfigs(
     enumLabels?: EnumMap
 ): SubplotConfig[] {
     const userSettings = new UserSettings();
-    const subplotConfigs: SubplotConfig[] = [];
-
-    // Get display labels from options.series if available
     const xLabel = (options.series?.[0] as any)?.label || settings.x;
-    
-    settings.y.forEach((yAxis, index) => {
-        const colorIndex = index % userSettings.seriesColors.length;
-        const yLabel = (options.series?.[index + 1] as any)?.label || yAxis;
-        
-        // Create options for this subplot
-        const subOpts: uPlot.Options = {
-            ...options,
-            id: `subplot-${index}`,
-            title: undefined, // No title for subplots (Y-axis label is sufficient)
-            scales: {
-                x: options.scales?.x || { time: false },
-                y: {}
-            } as any,
-            axes: [
-                options.axes?.[0] || { 
-                    label: xLabel,
-                    stroke: '#fff',
-                    ticks: { stroke: '#fff' },
-                    side: uPlot.Axis.Side.Bottom
-                }, // X-axis
-                {
-                    label: yLabel,
-                    stroke: '#fff',
-                    ticks: { stroke: '#fff', font: userSettings.tickFont } as any,
-                    grid: { stroke: userSettings.gridStroke },
-                    side: uPlot.Axis.Side.Left,
-                    scale: 'y'
-                } as uPlot.Axis
-            ],
-            series: [
-                options.series?.[0] || { label: xLabel }, // X series
-                {
-                    label: yLabel,
-                    stroke: userSettings.seriesColors[colorIndex][0],
-                    fill: userSettings.seriesColors[colorIndex][1],
-                    width: userSettings.seriesWidth,
-                    scale: 'y'
-                }
-            ]
-        };
 
-        // Create subplot data (X + this Y series only)
-        const subplotData: uPlot.AlignedData = [
-            plotData[0], // X data
-            plotData[index + 1] // This Y series
+    // Determine groups: use subplotGroups if defined, otherwise one series per subplot
+    const hasGroups = settings.subplotGroups && settings.subplotGroups.length > 0;
+
+    if (!hasGroups) {
+        // Original behavior: one subplot per Y column
+        const subplotConfigs: SubplotConfig[] = [];
+        settings.y.forEach((yAxis, index) => {
+            const colorIndex = index % userSettings.seriesColors.length;
+            const yLabel = (options.series?.[index + 1] as any)?.label || yAxis;
+            
+            const subOpts: uPlot.Options = {
+                ...options,
+                id: `subplot-${index}`,
+                title: undefined,
+                scales: {
+                    x: options.scales?.x || { time: false },
+                    y: {}
+                } as any,
+                axes: [
+                    options.axes?.[0] || { 
+                        label: xLabel, stroke: '#fff',
+                        ticks: { stroke: '#fff' }, side: uPlot.Axis.Side.Bottom
+                    },
+                    {
+                        label: yLabel, stroke: '#fff',
+                        ticks: { stroke: '#fff', font: userSettings.tickFont } as any,
+                        grid: { stroke: userSettings.gridStroke },
+                        side: uPlot.Axis.Side.Left, scale: 'y'
+                    } as uPlot.Axis
+                ],
+                series: [
+                    options.series?.[0] || { label: xLabel },
+                    {
+                        label: yLabel,
+                        stroke: userSettings.seriesColors[colorIndex][0],
+                        fill: userSettings.seriesColors[colorIndex][1],
+                        width: userSettings.seriesWidth, scale: 'y'
+                    }
+                ]
+            };
+
+            const subplotData: uPlot.AlignedData = [plotData[0], plotData[index + 1]];
+            const enumAxisConfig = enumLabels?.[yAxis] 
+                ? {
+                    axisName: yAxis, labels: enumLabels[yAxis],
+                    size: Math.max(...enumLabels[yAxis].map(v => v.length * 10)),
+                    range: [0, Math.max(1, enumLabels[yAxis].length - 1)] as [number, number]
+                  }
+                : undefined;
+
+            subplotConfigs.push({ data: subplotData, opts: subOpts, yAxisName: yAxis, enumAxisConfig });
+        });
+        return subplotConfigs;
+    }
+
+    // Grouped subplots: each group rendered like subplots="none" for those columns
+    const groups: string[][] = [...settings.subplotGroups!];
+
+    // Add catch-all group for ungrouped Y columns
+    const grouped = new Set(groups.flat());
+    const ungrouped = settings.y.filter(col => !grouped.has(col));
+    if (ungrouped.length > 0) {
+        groups.push(ungrouped);
+    }
+
+    const subplotConfigs: SubplotConfig[] = [];
+    let globalColorOffset = 0;
+
+    groups.forEach((group, groupIndex) => {
+        // Build a temporary PlotSettings for this group to reuse toPlotOptions
+        const groupEnumLabels: EnumMap | undefined = enumLabels
+            ? Object.fromEntries(Object.entries(enumLabels).filter(([k]) => group.includes(k)))
+            : undefined;
+        const groupEnumOrUndefined = groupEnumLabels && Object.keys(groupEnumLabels).length > 0
+            ? groupEnumLabels : undefined;
+
+        let groupOptsInput: uPlot.Options | undefined = settings.opts;
+        if (settings.opts?.series && settings.opts.series.length > 0) {
+            groupOptsInput = {
+                ...settings.opts,
+                series: rebuildSeriesForSubplotGroup(settings.opts.series, settings.y, group)
+            };
+        }
+
+        const groupSettings = new PlotSettings(settings.x, group, groupOptsInput);
+        const groupOpts = toPlotOptions(groupSettings, groupEnumOrUndefined);
+
+        // Override series colors with global continuous indexing
+        groupOpts.series = groupOpts.series.map((s, seriesIdx) => {
+            if (seriesIdx === 0) { return s; } // X series
+            const globalIdx = (globalColorOffset + seriesIdx - 1) % userSettings.seriesColors.length;
+            return {
+                ...s,
+                stroke: userSettings.seriesColors[globalIdx][0],
+                fill: userSettings.seriesColors[globalIdx][1]
+            };
+        });
+
+        groupOpts.id = `subplot-${groupIndex}`;
+        groupOpts.title = undefined;
+
+        // Build aligned data for this group: X + each Y column in the group
+        const groupData: uPlot.AlignedData = [
+            plotData[0],
+            ...group.map(col => {
+                const yIndex = settings.y.indexOf(col);
+                return plotData[yIndex + 1];
+            })
         ];
 
-        const enumAxisConfig = enumLabels?.[yAxis] 
-            ? {
-                axisName: yAxis,
-                labels: enumLabels[yAxis],
-                size: Math.max(...enumLabels[yAxis].map(v => v.length * 10)),
-                // For single values, use range [0, 1] instead of [0, 0] to ensure axis renders
-                range: [0, Math.max(1, enumLabels[yAxis].length - 1)] as [number, number]
-              }
-            : undefined;
+        // Build enum axis configs for this group
+        const groupEnumAxisConfigs: EnumAxisConfig[] = [];
+        if (groupEnumOrUndefined) {
+            for (const col of group) {
+                if (groupEnumOrUndefined[col]) {
+                    groupEnumAxisConfigs.push({
+                        axisName: col, labels: groupEnumOrUndefined[col],
+                        size: Math.max(...groupEnumOrUndefined[col].map(v => v.length * 10)),
+                        range: [0, Math.max(1, groupEnumOrUndefined[col].length - 1)]
+                    });
+                }
+            }
+        }
 
-        const config: SubplotConfig = {
-            data: subplotData,
-            opts: subOpts,
-            yAxisName: yAxis,
-            enumAxisConfig: enumAxisConfig
-        };
+        subplotConfigs.push({
+            data: groupData,
+            opts: groupOpts,
+            yAxisName: group.join(', '),
+            enumAxisConfig: groupEnumAxisConfigs.length === 1 ? groupEnumAxisConfigs[0] : undefined
+        });
 
-        subplotConfigs.push(config);
+        globalColorOffset += group.length;
     });
 
     return subplotConfigs;
@@ -3004,7 +3138,7 @@ export async function createPlotInfo(
         opts: options,
         settings: settings,
         enumLabels: enumLabelsOrUndefined,
-        filename: filename,
+        filenames: [filename],
         rowCount: plotData[0]?.length || 0,
         enumAxisConfigs: enumAxisConfigs.length > 0 ? enumAxisConfigs : undefined,
         subplots: subplotConfigs,
