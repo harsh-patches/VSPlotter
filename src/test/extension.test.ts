@@ -4882,6 +4882,29 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual((configs[1].opts.series[1] as any).stroke, defaultColors[2][0]);
         });
 
+        test('generateSubplotConfigs maps opts.series labels to group column order (not global y index)', () => {
+            const groups = [['B', 'A']];
+            const opts = {
+                series: [
+                    { label: 'X disp' },
+                    { label: 'DispA' },
+                    { label: 'DispB' },
+                    { label: 'DispC' }
+                ]
+            } as uPlot.Options;
+            const settings = new vsplotter.PlotSettings('X', ['A', 'B', 'C'], opts, 'vertical', groups);
+            const data: any = [[1, 2], [10, 20], [30, 40], [50, 60]];
+            const options = vsplotter.toPlotOptions(settings);
+            const configs = vsplotter.generateSubplotConfigs(data, settings, options);
+            assert.strictEqual(configs.length, 2);
+            // Data order is B then A; legend entries must match, not swap with global [A,B] indices
+            assert.strictEqual((configs[0].opts.series[1] as any).label, 'DispB');
+            assert.strictEqual((configs[0].opts.series[2] as any).label, 'DispA');
+            const yAxisLabel = String((configs[0].opts.axes![1] as any).label);
+            assert.strictEqual(yAxisLabel, 'DispB, DispA');
+            assert.strictEqual((configs[1].opts.series[1] as any).label, 'DispC');
+        });
+
         test('single group with all columns behaves like subplots=none in a panel', () => {
             const groups = [['Y1', 'Y2']];
             const settings = new vsplotter.PlotSettings('X', ['Y1', 'Y2'], undefined, 'vertical', groups);

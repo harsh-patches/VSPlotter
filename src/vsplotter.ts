@@ -2889,6 +2889,25 @@ export function processFileData(fileData: PlotFileData, settings: PlotSettings,
 }
 
 /**
+ * Rebuilds opts.series for a subplot group so indices match `group` order.
+ * Parent opts.series is ordered as [X, ...settingsY]; merging by index in toPlotOptions
+ * would mis-assign labels when group order differs from settings.y.
+ */
+function rebuildSeriesForSubplotGroup(
+    fullSeries: uPlot.Series[],
+    fullY: string[],
+    group: string[]
+): uPlot.Series[] {
+    const xSeries = fullSeries[0] ?? { label: '' };
+    const rebuilt: uPlot.Series[] = [xSeries];
+    for (const col of group) {
+        const yi = fullY.indexOf(col);
+        rebuilt.push(fullSeries[yi + 1] ?? { label: col });
+    }
+    return rebuilt;
+}
+
+/**
  * Generates subplot configurations from plot data.
  * 
  * @param plotData - The plot data in uPlot format
@@ -2982,7 +3001,15 @@ export function generateSubplotConfigs(
         const groupEnumOrUndefined = groupEnumLabels && Object.keys(groupEnumLabels).length > 0
             ? groupEnumLabels : undefined;
 
-        const groupSettings = new PlotSettings(settings.x, group, settings.opts);
+        let groupOptsInput: uPlot.Options | undefined = settings.opts;
+        if (settings.opts?.series && settings.opts.series.length > 0) {
+            groupOptsInput = {
+                ...settings.opts,
+                series: rebuildSeriesForSubplotGroup(settings.opts.series, settings.y, group)
+            };
+        }
+
+        const groupSettings = new PlotSettings(settings.x, group, groupOptsInput);
         const groupOpts = toPlotOptions(groupSettings, groupEnumOrUndefined);
 
         // Override series colors with global continuous indexing
