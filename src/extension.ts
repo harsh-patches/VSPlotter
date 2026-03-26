@@ -1388,7 +1388,8 @@ export async function activate(context: vscode.ExtensionContext) {
                             }
 
                             // Ask how many groups
-                            const groupCountOptions = ['2', '3', '4', '5'].filter(n => parseInt(n) <= currentSettings.y.length);
+                            const maxGroups = currentSettings.y.length;
+                            const groupCountOptions = Array.from({ length: maxGroups - 1 }, (_, i) => String(i + 2));
                             groupCountOptions.push('Clear groups');
                             const groupCountPick = await vscode.window.showQuickPick(groupCountOptions, {
                                 placeHolder: 'How many subplot groups?'
