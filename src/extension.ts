@@ -1090,7 +1090,7 @@ export async function activate(context: vscode.ExtensionContext) {
             }
 
             const settings = item.settings as PlotSettings;
-            let currentSettings = { ...settings.toJSON() } as { x: string; y: string[]; opts?: uPlot.Options; subplots?: SubplotLayout };
+            let currentSettings = { ...settings.toJSON() } as { x: string; y: string[]; opts?: uPlot.Options; subplots?: SubplotLayout; subplotGroups?: string[][] };
             let hasChanges = false;
 
             try {
@@ -1138,6 +1138,12 @@ export async function activate(context: vscode.ExtensionContext) {
                             detail: 'Set subplot layout: horizontal, vertical, grid, or none'
                         },
                         { 
+                            label: '$(list-tree) Subplot Groups', 
+                            value: 'subplotGroups', 
+                            description: currentSettings.subplotGroups ? `${currentSettings.subplotGroups.length} group(s)` : '<Not set>',
+                            detail: 'Group Y columns into subplot panels (each group shares one subplot)'
+                        },
+                        { 
                             label: '$(symbol-object) Plot Options', 
                             value: 'opts', 
                             description: 'Advanced plot configuration',
@@ -1173,7 +1179,8 @@ export async function activate(context: vscode.ExtensionContext) {
                             currentSettings.x,
                             currentSettings.y,
                             currentSettings.opts,
-                            currentSettings.subplots
+                            currentSettings.subplots,
+                            currentSettings.subplotGroups
                         );
 
                         // Update the tree item by finding and replacing it in each root where it exists
@@ -1374,6 +1381,67 @@ export async function activate(context: vscode.ExtensionContext) {
                             }
                             break;
 
+                        case 'subplotGroups':
+                            if (currentSettings.y.length < 2) {
+                                vscode.window.showWarningMessage('Need at least 2 Y columns to create subplot groups.');
+                                continue;
+                            }
+
+                            // Ask how many groups
+                            const groupCountOptions = ['2', '3', '4', '5'].filter(n => parseInt(n) <= currentSettings.y.length);
+                            groupCountOptions.push('Clear groups');
+                            const groupCountPick = await vscode.window.showQuickPick(groupCountOptions, {
+                                placeHolder: 'How many subplot groups?'
+                            });
+                            if (!groupCountPick) { continue; }
+                            if (groupCountPick === 'Clear groups') {
+                                newValue = undefined;
+                                break;
+                            }
+
+                            const numGroups = parseInt(groupCountPick);
+                            const newGroups: string[][] = [];
+                            const remaining = [...currentSettings.y];
+
+                            for (let g = 0; g < numGroups; g++) {
+                                if (remaining.length === 0) { break; }
+                                const isLast = g === numGroups - 1;
+                                const existingGroup = currentSettings.subplotGroups?.[g] || [];
+
+                                const pickItems = remaining.map(col => ({
+                                    label: col,
+                                    picked: existingGroup.includes(col) || (isLast && true)
+                                }));
+
+                                const picked = await vscode.window.showQuickPick(pickItems, {
+                                    placeHolder: `Select columns for group ${g + 1} of ${numGroups}${isLast ? ' (remaining columns auto-included)' : ''}`,
+                                    canPickMany: true
+                                });
+
+                                if (!picked || picked.length === 0) {
+                                    if (isLast && remaining.length > 0) {
+                                        newGroups.push([...remaining]);
+                                    }
+                                    continue;
+                                }
+
+                                const groupCols = picked.map(p => p.label);
+                                newGroups.push(groupCols);
+                                groupCols.forEach(col => {
+                                    const idx = remaining.indexOf(col);
+                                    if (idx !== -1) { remaining.splice(idx, 1); }
+                                });
+                            }
+
+                            if (remaining.length > 0) {
+                                newGroups.push(remaining);
+                            }
+
+                            if (newGroups.length > 0) {
+                                newValue = newGroups;
+                            }
+                            break;
+
                         case 'opts':
                             // For advanced options, show a JSON editor
                             const currentOpts = JSON.stringify(currentSettings.opts || {}, null, 2);
@@ -1401,7 +1469,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     }
 
                     // Update the current settings if a new value was provided
-                    if (newValue !== null || selectedOption.value === 'title' || selectedOption.value === 'width' || selectedOption.value === 'height' || selectedOption.value === 'subplots') {
+                    if (newValue !== null || newValue === undefined || selectedOption.value === 'title' || selectedOption.value === 'width' || selectedOption.value === 'height' || selectedOption.value === 'subplots' || selectedOption.value === 'subplotGroups') {
                         switch (selectedOption.value) {
                             case 'x':
                                 currentSettings.x = newValue;
@@ -1425,6 +1493,10 @@ export async function activate(context: vscode.ExtensionContext) {
                                 break;
                             case 'subplots':
                                 currentSettings.subplots = newValue;
+                                hasChanges = true;
+                                break;
+                            case 'subplotGroups':
+                                currentSettings.subplotGroups = newValue;
                                 hasChanges = true;
                                 break;
                             case 'opts':

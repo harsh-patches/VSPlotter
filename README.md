@@ -142,6 +142,26 @@ VSPlotter now supports auto-plot configurations that can be saved and loaded fro
 4. Import configurations from other projects
 
 
+## Subplot Groups
+
+When using subplot layouts (`vertical`, `horizontal`, or `grid`), you can group Y-axis columns so that each group shares a single subplot panel:
+
+```json
+{
+  "x": "Time",
+  "y": ["Temp", "Pressure", "Voltage", "Current"],
+  "subplots": "vertical",
+  "subplotGroups": [
+    ["Temp", "Pressure"],
+    ["Voltage", "Current"]
+  ]
+}
+```
+
+This produces 2 subplots instead of 4 — each panel renders its columns overlaid like a `subplots: "none"` plot. Colors are assigned continuously across all groups. Columns not assigned to any group automatically go into a catch-all panel.
+
+You can also configure groups interactively via `Edit Plot Settings` → `Subplot Groups`.
+
 ## Chart Export
 
 Charts can be exported directly from the plot panel:

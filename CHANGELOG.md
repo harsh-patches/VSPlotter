@@ -21,6 +21,12 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **Plot from Grid Shortcut**
   - New `VSPlotter: Plot Selected Grid Columns` command
   - `Ctrl+Alt+P` is context-sensitive: plots selected columns when a grid panel is active
+- **Subplot Groups**
+  - Group Y-axis columns into subplot panels where each group shares one subplot
+  - Each group renders identically to a `subplots: "none"` plot for those columns
+  - Global continuous color indexing across groups
+  - Configurable via JSON (`subplotGroups` field) or interactive Quick Pick in Edit Plot Settings
+  - Ungrouped columns automatically go into a catch-all panel
 
 ### Changed
 - **Progressive Grid Loading**

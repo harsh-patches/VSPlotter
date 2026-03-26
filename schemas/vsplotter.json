@@ -47,6 +47,18 @@
           "default": "none",
           "examples": ["none", "vertical", "horizontal", "grid"]
         },
+        "subplotGroups": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "description": "Group Y-axis columns into subplot panels. Each inner array of column names shares one subplot. Columns not in any group go into a catch-all panel. Only used when subplots is not 'none'.",
+          "examples": [
+            [["Temp", "Pressure"], ["Voltage", "Current"]],
+            [["Sensor1", "Sensor2"], ["Status"]]
+          ]
+        },
         "opts": {
           "type": "object",
           "description": "Optional uPlot options. See uPlot documentation for all available options: https://github.com/leeoniya/uPlot/tree/master/docs",
@@ -760,6 +772,15 @@
             "title": "Subplot Test"
           },
           "subplots": "grid"
+        },
+        {
+          "x": "X",
+          "y": ["Sin(x)", "Cos(x)", "EnumTest"],
+          "subplots": "vertical",
+          "subplotGroups": [
+            ["Sin(x)", "Cos(x)"],
+            ["EnumTest"]
+          ]
         },
         {
           "title": "Test Grid",
