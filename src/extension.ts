@@ -5,7 +5,7 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot,
          PlotFileData, UserSettings, parseFile, parseCSVHeadersOnly, ParseProgress,
          AutoPlotConfig, createAllSavedPlotsForFile, getWorkspaceFilenames, SubplotLayout, GridSettings,
          detectDelimiter, processFileData, computeColumnStatistics, ColumnStatistics,
-         disambiguateFilePaths} from './vsplotter';
+         disambiguateFilePaths, getActiveFile} from './vsplotter';
 import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
 
@@ -114,8 +114,14 @@ export async function activate(context: vscode.ExtensionContext) {
                                existingData: PlotFileData | undefined = undefined) {
             try {
                 let filePath = getFilePath(arg);
-                if (filePath.length < 1 && !existingData) { 
-                    return; 
+                if (filePath.length < 1 && !existingData) {
+                    // Fallback: try active editor when invoked via keybinding
+                    const activeUri = getActiveFile(vscode);
+                    if (activeUri) {
+                        filePath = activeUri.fsPath;
+                    } else {
+                        return;
+                    }
                 }
 
                 let plotInfo: PlotInfo | null = null;
@@ -432,6 +438,14 @@ export async function activate(context: vscode.ExtensionContext) {
                                 gridSettings: GridSettings | undefined = undefined,
                                 existingData: PlotFileData | undefined = undefined) {
         let filePath = getFilePath(arg);
+        
+        // Fallback: try active editor when invoked via keybinding
+        if (filePath.length < 1 && !existingData) {
+            const activeUri = getActiveFile(vscode);
+            if (activeUri) {
+                filePath = activeUri.fsPath;
+            }
+        }
         
         // Load user settings first to merge with custom settings
         const userSettings = new UserSettings();
