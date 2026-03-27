@@ -43,37 +43,69 @@ function toggleStatsPanel() {
 }
 
 function renderStatistics(statistics) {
-    if (!statistics) return;
-    
     const panel = document.getElementById('stats-panel');
     const tbody = document.getElementById('stats-body');
-    if (!panel || !tbody) return;
-    
+    if (!panel || !tbody) { return; }
+
+    const isEmpty =
+        !statistics ||
+        (Array.isArray(statistics) && statistics.length === 0) ||
+        (typeof statistics === 'object' && !Array.isArray(statistics) && Object.keys(statistics).length === 0);
+    if (isEmpty) {
+        tbody.innerHTML = '';
+        panel.style.display = 'none';
+        return;
+    }
+
     panel.style.display = 'block';
     tbody.innerHTML = '';
-    
+
     const fmt = (v) => {
-        if (v === undefined || v === null) return '-';
+        if (v === undefined || v === null) { return '-'; }
         if (typeof v === 'number') {
-            if (Number.isInteger(v)) return v.toLocaleString();
+            if (Number.isInteger(v)) {
+                return v.toLocaleString();
+            }
             return v.toFixed(4);
         }
         return String(v);
     };
-    
-    for (const [col, stat] of Object.entries(statistics)) {
+
+    /** @type {{ label: string, field?: string, stats: object }[]} */
+    let rows;
+    if (Array.isArray(statistics)) {
+        rows = statistics.map((r) => ({ label: r.label, field: r.field, stats: r.stats }));
+    } else {
+        rows = Object.entries(statistics).map(([field, stat]) => ({ label: field, field, stats: stat }));
+    }
+
+    const appendTd = (tr, text, alignRight, color) => {
+        const td = document.createElement('td');
+        td.style.padding = '2px 6px';
+        if (alignRight) { td.style.textAlign = 'right'; }
+        td.style.color = color || '#aaa';
+        td.textContent = text;
+        tr.appendChild(td);
+    };
+
+    for (const { label, field, stats: stat } of rows) {
         const row = document.createElement('tr');
         row.style.borderBottom = '1px solid rgba(255,255,255,0.05)';
-        row.innerHTML = `
-            <td style="padding: 2px 6px; color: #ccc;">${col}</td>
-            <td style="padding: 2px 6px; text-align: right; color: #aaa;">${fmt(stat.count)}</td>
-            <td style="padding: 2px 6px; text-align: right; color: ${stat.nullCount > 0 ? '#f48771' : '#aaa'};">${fmt(stat.nullCount)}</td>
-            <td style="padding: 2px 6px; text-align: right; color: #aaa;">${fmt(stat.min)}</td>
-            <td style="padding: 2px 6px; text-align: right; color: #aaa;">${fmt(stat.max)}</td>
-            <td style="padding: 2px 6px; text-align: right; color: #aaa;">${fmt(stat.mean)}</td>
-            <td style="padding: 2px 6px; text-align: right; color: #aaa;">${fmt(stat.median)}</td>
-            <td style="padding: 2px 6px; text-align: right; color: #aaa;">${fmt(stat.stdDev)}</td>
-        `;
+        const td0 = document.createElement('td');
+        td0.style.padding = '2px 6px';
+        td0.style.color = '#ccc';
+        td0.textContent = label;
+        if (field && field !== label) {
+            td0.title = field;
+        }
+        row.appendChild(td0);
+        appendTd(row, fmt(stat.count), true, '#aaa');
+        appendTd(row, fmt(stat.nullCount), true, stat.nullCount > 0 ? '#f48771' : '#aaa');
+        appendTd(row, fmt(stat.min), true, '#aaa');
+        appendTd(row, fmt(stat.max), true, '#aaa');
+        appendTd(row, fmt(stat.mean), true, '#aaa');
+        appendTd(row, fmt(stat.median), true, '#aaa');
+        appendTd(row, fmt(stat.stdDev), true, '#aaa');
         tbody.appendChild(row);
     }
 }
@@ -665,14 +697,8 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
         onColumnHeaderClicked: toggleColumnSelection
     };
 
-    // Auto-enable pagination for large datasets to improve rendering performance
-    const LARGE_DATASET_THRESHOLD = 10000;
-    if (parsedData.rowData.length > LARGE_DATASET_THRESHOLD && !gridOptions.pagination) {
-        gridOptions.pagination = true;
-        gridOptions.paginationPageSize = 500;
-        gridOptions.paginationPageSizeSelector = [100, 500, 1000, 5000];
-        console.log(`Auto-enabled pagination for ${parsedData.rowData.length.toLocaleString()} rows (page size: 500)`);
-    }
+    // Pagination and paginationPageSize come only from VS Code settings, merged grid JSON,
+    // and defaults — do not override based on row count (disabled pagination must stay off).
 
     // Initialize AG Grid
     gridInstance = agGrid.createGrid(gridContainer, gridOptions);
@@ -839,6 +865,29 @@ function toggleRegexMode() {
     }
 }
 
+/**
+ * After applyUserOptions (or initial HTML) sets the regex toggle, sync dependent UI
+ * (whole-word disabled when regex is on) and re-run the column search — without toggling regex.
+ * Calling toggleRegexMode() here used to flip the saved setting (e.g. columnFilterRegex: true became off).
+ */
+function syncRegexModeUiFromToggle() {
+    const regexToggle = document.getElementById('column-regex-toggle');
+    const wholeWordToggle = document.getElementById('column-wholeword-toggle');
+    const regexEnabled = regexToggle && regexToggle.classList.contains('active');
+    if (wholeWordToggle) {
+        if (regexEnabled) {
+            wholeWordToggle.classList.add('disabled');
+            wholeWordToggle.classList.remove('active');
+        } else {
+            wholeWordToggle.classList.remove('disabled');
+        }
+    }
+    const columnSearch = document.getElementById('column-search');
+    if (columnSearch) {
+        filterColumnList(columnSearch.value);
+    }
+}
+
 function toggleCaseSensitive() {
     const toggle = document.getElementById('column-case-toggle');
     if (toggle) {
@@ -991,8 +1040,7 @@ function loadSettingsFromFile() {
                         
                         createGrid(gridData, mergedGridOptions);
                         
-                        // Initialize toggle states
-                        toggleRegexMode();
+                        syncRegexModeUiFromToggle();
                         
                         console.log('Loaded settings from file:', settings);
                     } catch (error) {
@@ -2168,8 +2216,7 @@ function handleVSCodeMessage(message) {
                 if (message.data.statistics) {
                     renderStatistics(message.data.statistics);
                 }
-                // Initialize regex mode toggle state (sets whole word disabled state)
-                toggleRegexMode();
+                syncRegexModeUiFromToggle();
                 break;
             case 'createGridInit': {
                 // Progressive loading: create grid with metadata immediately
@@ -2196,7 +2243,7 @@ function handleVSCodeMessage(message) {
                 }
                 applyUserOptions(_pendingGridInit.userOptions);
                 createGrid(_pendingGridInit.data, _pendingGridInit.gridOptions);
-                toggleRegexMode();
+                syncRegexModeUiFromToggle();
                 break;
             }
             case 'createGridChunk': {
@@ -2845,8 +2892,7 @@ function setupLocalDocument() {
     applyUserOptions(DEFAULT_GRID_USER_OPTIONS);
     createGrid(sampleData);
     
-    // Initialize regex mode toggle state (sets whole word disabled state)
-    toggleRegexMode();
+    syncRegexModeUiFromToggle();
 
     // Prevent browser default behavior globally
     window.addEventListener("dragover", (e) => e.preventDefault());

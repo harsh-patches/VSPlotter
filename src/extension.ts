@@ -4,7 +4,7 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot,
          PlotTreeItem, plotTreeDataProvider, showFileQuickPick,
          PlotFileData, UserSettings, parseFile, parseCSVHeadersOnly, ParseProgress,
          AutoPlotConfig, createAllSavedPlotsForFile, getWorkspaceFilenames, SubplotLayout, GridSettings,
-         detectDelimiter, processFileData, computeColumnStatistics, ColumnStatistics,
+         detectDelimiter, processFileData, computeColumnStatistics, buildGridStatisticsPresentation,
          disambiguateFilePaths, getActiveFile} from './vsplotter';
 import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
@@ -521,7 +521,9 @@ export async function activate(context: vscode.ExtensionContext) {
             panel.onDidDispose(() => { if (activeGridPanel === panel) { activeGridPanel = undefined; } });
             panel.onDidChangeViewState(e => { if (e.webviewPanel.active) { activeGridPanel = panel; } });
             
-            const statistics = userSettings.computeColumnStatistics ? computeColumnStatistics(fileData) : undefined;
+            const statistics = userSettings.computeColumnStatistics
+                ? buildGridStatisticsPresentation(fileData, computeColumnStatistics(fileData), gridOptions)
+                : undefined;
             const gridInfo = {
                 data : fileData,
                 gridOptions : gridOptions,
@@ -565,7 +567,13 @@ export async function activate(context: vscode.ExtensionContext) {
                                 };
                             }
                             
-                            const settings : PlotSettings  = new PlotSettings(message.data.x, message.data.y, plotOpts);
+                            const settings = PlotSettings.fromJSON({
+                                x: message.data.x,
+                                y: message.data.y,
+                                opts: plotOpts,
+                                subplots: message.data.subplots,
+                                subplotGroups: message.data.subplotGroups
+                            });
                             // Use filtered data if provided, otherwise use the full fileData
                             const dataToPlot = message.data.filteredData || fileData;
                             
@@ -614,7 +622,13 @@ export async function activate(context: vscode.ExtensionContext) {
                                         filename: filePath,
                                         rowCount: fileData.rowData.length,
                                         userSettings: userSettings,
-                                        statistics: userSettings.computeColumnStatistics ? computeColumnStatistics(fileData) : undefined
+                                        statistics: userSettings.computeColumnStatistics
+                                            ? buildGridStatisticsPresentation(
+                                                fileData,
+                                                computeColumnStatistics(fileData),
+                                                gridOptions
+                                            )
+                                            : undefined
                                     };
                                     
                                     if (fileData.rowData.length > 50000) {
@@ -1175,13 +1189,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     // Handle the selected option
                     if (selectedOption.value === 'save') {
                         // Save changes and exit
-                        const updatedSettings = new PlotSettings(
-                            currentSettings.x,
-                            currentSettings.y,
-                            currentSettings.opts,
-                            currentSettings.subplots,
-                            currentSettings.subplotGroups
-                        );
+                        const updatedSettings = PlotSettings.fromJSON(currentSettings);
 
                         // Update the tree item by finding and replacing it in each root where it exists
                         if (item.filename) {
@@ -1574,12 +1582,10 @@ export async function activate(context: vscode.ExtensionContext) {
 
                 // Create new settings with the duplicated values but new title
                 const newOpts = settings.opts ? { ...settings.opts, title: newTitle } : { title: newTitle } as uPlot.Options;
-                const duplicatedSettings = new PlotSettings(
-                    settings.x,
-                    settings.y,
-                    newOpts,
-                    settings.subplots
-                );
+                const duplicatedSettings = PlotSettings.fromJSON({
+                    ...settings.toJSON(),
+                    opts: newOpts
+                });
 
                 // Add the duplicated plot to the tree
                 if (item.filename) {

@@ -4,6 +4,17 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.7.1] - 2026-03-26
+
+### Fixed
+- **PlotSettings hydration**: Added `PlotSettings.fromJSON()` so rehydrating from `toJSON()` / config objects always passes `subplots` and `subplotGroups`. Auto-apply config, **Edit Plot Settings → Save**, and **Duplicate Plot Settings** use it; **Plot from Grid** forwards optional `subplots` / `subplotGroups` from the webview when present.
+- **Duplicate plot settings**: `VSPlotter: Duplicate Plot Settings` now copies `subplotGroups` into the new `PlotSettings` (same gap as auto-plot load previously had).
+- **Grid summary statistics labels**: The statistics panel now lists columns in the same order as the loaded grid data and uses AG Grid `headerName` when set, so labels match the column headers shown in the grid (e.g. “Sine” vs `Sin(x)`).
+- **Grid column regex toggle**: After loading grid `userOptions` (saved settings, auto-config, or JSON), the webview no longer calls `toggleRegexMode()`, which was flipping the regex button and disabling regex even when `columnFilterRegex` was `true`. Dependent UI (whole-word toggle) is synced without toggling regex.
+- **Auto-plot subplot groups**: Applying `.vscode/vsplotter.json` (or imported auto-plot JSON) now passes `subplotGroups` into `PlotSettings`; previously only `x`, `y`, `opts`, and `subplots` were read, so grouped subplot layouts from config were ignored.
+- **Grid pagination**: Removed client-side logic that turned on pagination (500 rows/page) for datasets over 10K rows whenever `pagination` was `false`. That condition treated “pagination off” as “please enable pagination”, so large grids ignored `vsplotter.gridOptions.pagination`, `paginationPageSize`, and per-file grid JSON. Pagination now follows settings and merged options only.
+- **Subplot groups X-axis**: Grouped subplots no longer reuse `opts.axes` / `opts.scales` from the full-chart options inside `toPlotOptions`, so a stale bottom-axis label (often `<Row>`) no longer overrides the real X label and first legend entry; axes are recomputed per group from `x` and rebuilt `series`.
+
 ## [1.7.0] - 2026-03-26
 
 ### Added
