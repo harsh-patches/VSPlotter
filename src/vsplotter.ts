@@ -138,6 +138,20 @@ export class PlotSettings {
         }
         return result;
     }
+
+    /**
+     * Rebuild from {@link PlotSettings.toJSON} output or the same plain-object shape in `.vscode/vsplotter.json`.
+     * Prefer this over calling `new PlotSettings(...)` with a subset of fields so `subplots` / `subplotGroups` are not dropped.
+     */
+    static fromJSON(obj: {
+        x: string;
+        y: string[];
+        opts?: uPlot.Options;
+        subplots?: SubplotLayout;
+        subplotGroups?: string[][];
+    }): PlotSettings {
+        return new PlotSettings(obj.x, obj.y, obj.opts, obj.subplots, obj.subplotGroups);
+    }
 };
 
 /**
@@ -1076,8 +1090,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                                 const gridSettings = new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title);
                                 this.addGridItem('', gridSettings);
                             } else {
-                                const plotSettings = new PlotSettings(objAny.x, objAny.y, objAny.opts, objAny.subplots, objAny.subplotGroups);
-                                this.addItem('', plotSettings);
+                                this.addItem('', PlotSettings.fromJSON(objAny));
                             }
                         }
                     } else {
@@ -1089,8 +1102,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                                     const gridSettings = new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title);
                                     this.addGridItem(filePath, gridSettings);
                                 } else {
-                                    const plotSettings = new PlotSettings(objAny.x, objAny.y, objAny.opts, objAny.subplots, objAny.subplotGroups);
-                                    this.addItem(filePath, plotSettings);
+                                    this.addItem(filePath, PlotSettings.fromJSON(objAny));
                                 }
                             }
                         }

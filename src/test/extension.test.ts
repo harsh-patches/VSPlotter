@@ -2229,13 +2229,8 @@ suite('VSPlotter Test Suite', () => {
             const serialized = JSON.stringify(originalSettings);
             const deserialized = JSON.parse(serialized);
             
-            // Create new PlotSettings from deserialized data
-            const reconstructedSettings = new vsplotter.PlotSettings(
-                deserialized.x,
-                deserialized.y,
-                deserialized.opts,
-                deserialized.subplots
-            );
+            // Create new PlotSettings from deserialized data (use fromJSON so subplots / subplotGroups are never dropped)
+            const reconstructedSettings = vsplotter.PlotSettings.fromJSON(deserialized);
             
             // Should have the same constructor parameters
             assert.strictEqual(reconstructedSettings.x, originalSettings.x);
@@ -2305,20 +2300,12 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(settingsArray.length, 2);
             
             // First settings
-            const reconstructed1 = new vsplotter.PlotSettings(
-                settingsArray[0].x,
-                settingsArray[0].y,
-                settingsArray[0].opts
-            );
+            const reconstructed1 = vsplotter.PlotSettings.fromJSON(settingsArray[0]);
             assert.strictEqual(reconstructed1.x, 'Time');
             assert.deepStrictEqual(reconstructed1.y, ['Temperature']);
             
             // Second settings
-            const reconstructed2 = new vsplotter.PlotSettings(
-                settingsArray[1].x,
-                settingsArray[1].y,
-                settingsArray[1].opts
-            );
+            const reconstructed2 = vsplotter.PlotSettings.fromJSON(settingsArray[1]);
             assert.strictEqual(reconstructed2.x, 'Time');
             assert.deepStrictEqual(reconstructed2.y, ['Pressure']);
             assert.strictEqual(reconstructed2.opts, undefined);
@@ -4893,8 +4880,42 @@ suite('VSPlotter Test Suite', () => {
         test('PlotSettings is reconstructable with subplotGroups', () => {
             const original = new vsplotter.PlotSettings('X', ['A', 'B', 'C'], undefined, 'grid', [['A', 'B'], ['C']]);
             const json = original.toJSON();
-            const reconstructed = new vsplotter.PlotSettings(json.x, json.y, json.opts, json.subplots, json.subplotGroups);
+            const reconstructed = vsplotter.PlotSettings.fromJSON(json);
             assert.deepStrictEqual(reconstructed.toJSON(), json);
+        });
+
+        test('PlotSettings.fromJSON round-trips subplots and subplotGroups', () => {
+            const groups = [['a', 'b'], ['c']];
+            const plain = {
+                x: 't',
+                y: ['a', 'b', 'c'],
+                subplots: 'vertical' as const,
+                subplotGroups: groups
+            };
+            const s = vsplotter.PlotSettings.fromJSON(plain);
+            assert.strictEqual(s.subplots, 'vertical');
+            assert.deepStrictEqual(s.subplotGroups, groups);
+        });
+
+        test('PlotSettings duplicate (same as duplicatePlotSettings) preserves subplotGroups via fromJSON', () => {
+            const groups = [['Sin(x)', 'Cos(x)'], ['X * 2 + 7']];
+            const original = new vsplotter.PlotSettings(
+                'X',
+                ['Sin(x)', 'Cos(x)', 'X * 2 + 7', 'EnumTest'],
+                { title: 'Grouped subplots + catch-all EnumTest panel' } as uPlot.Options,
+                'vertical',
+                groups
+            );
+            const newTitle = 'Grouped subplots + catch-all EnumTest panel (1)';
+            const newOpts = original.opts ? { ...original.opts, title: newTitle } : ({ title: newTitle } as uPlot.Options);
+            const duplicate = vsplotter.PlotSettings.fromJSON({
+                ...original.toJSON(),
+                opts: newOpts
+            });
+            assert.deepStrictEqual(duplicate.subplotGroups, groups);
+            assert.strictEqual(duplicate.subplots, 'vertical');
+            assert.strictEqual(duplicate.opts?.title, newTitle);
+            assert.deepStrictEqual(duplicate.y, original.y);
         });
 
         test('generateSubplotConfigs without groups produces one config per Y column', () => {

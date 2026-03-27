@@ -7,6 +7,8 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ## [1.7.1] - 2026-03-26
 
 ### Fixed
+- **PlotSettings hydration**: Added `PlotSettings.fromJSON()` so rehydrating from `toJSON()` / config objects always passes `subplots` and `subplotGroups`. Auto-apply config, **Edit Plot Settings → Save**, and **Duplicate Plot Settings** use it; **Plot from Grid** forwards optional `subplots` / `subplotGroups` from the webview when present.
+- **Duplicate plot settings**: `VSPlotter: Duplicate Plot Settings` now copies `subplotGroups` into the new `PlotSettings` (same gap as auto-plot load previously had).
 - **Grid summary statistics labels**: The statistics panel now lists columns in the same order as the loaded grid data and uses AG Grid `headerName` when set, so labels match the column headers shown in the grid (e.g. “Sine” vs `Sin(x)`).
 - **Grid column regex toggle**: After loading grid `userOptions` (saved settings, auto-config, or JSON), the webview no longer calls `toggleRegexMode()`, which was flipping the regex button and disabling regex even when `columnFilterRegex` was `true`. Dependent UI (whole-word toggle) is synced without toggling regex.
 - **Auto-plot subplot groups**: Applying `.vscode/vsplotter.json` (or imported auto-plot JSON) now passes `subplotGroups` into `PlotSettings`; previously only `x`, `y`, `opts`, and `subplots` were read, so grouped subplot layouts from config were ignored.
