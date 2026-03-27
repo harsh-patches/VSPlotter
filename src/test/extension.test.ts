@@ -653,6 +653,31 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(addItemCalls[0].settings.y[0], 'value');
 	});
 
+	test('AutoPlotConfig applyAutoPlotConfigs passes subplotGroups into PlotSettings', () => {
+		const provider = new vsplotter.PlotTreeDataProvider();
+		const groups = [['Temp', 'Pressure'], ['Voltage', 'Current']];
+		(provider as any)._autoPlotConfigs = [
+			{
+				'.*\\.csv$': [
+					{
+						x: 'Time',
+						y: ['Temp', 'Pressure', 'Voltage', 'Current'],
+						subplots: 'vertical',
+						subplotGroups: groups
+					}
+				]
+			}
+		];
+		const addItemCalls: Array<{ filePath: string; settings: vsplotter.PlotSettings }> = [];
+		(provider as any).addItem = (filePath: string, settings: vsplotter.PlotSettings) => {
+			addItemCalls.push({ filePath, settings });
+		};
+		(provider as any).applyAutoPlotConfigs('/path/to/data.csv', {});
+		assert.strictEqual(addItemCalls.length, 1);
+		assert.deepStrictEqual(addItemCalls[0].settings.subplotGroups, groups);
+		assert.strictEqual(addItemCalls[0].settings.subplots, 'vertical');
+	});
+
 	test('AutoPlotConfig should handle invalid regex patterns gracefully', () => {
 		const provider = new vsplotter.PlotTreeDataProvider();
 		

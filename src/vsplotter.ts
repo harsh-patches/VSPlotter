@@ -1076,7 +1076,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                                 const gridSettings = new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title);
                                 this.addGridItem('', gridSettings);
                             } else {
-                                const plotSettings = new PlotSettings(objAny.x, objAny.y, objAny.opts, objAny.subplots);
+                                const plotSettings = new PlotSettings(objAny.x, objAny.y, objAny.opts, objAny.subplots, objAny.subplotGroups);
                                 this.addItem('', plotSettings);
                             }
                         }
@@ -1089,7 +1089,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                                     const gridSettings = new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title);
                                     this.addGridItem(filePath, gridSettings);
                                 } else {
-                                    const plotSettings = new PlotSettings(objAny.x, objAny.y, objAny.opts, objAny.subplots);
+                                    const plotSettings = new PlotSettings(objAny.x, objAny.y, objAny.opts, objAny.subplots, objAny.subplotGroups);
                                     this.addItem(filePath, plotSettings);
                                 }
                             }
