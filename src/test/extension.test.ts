@@ -4915,5 +4915,39 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(configs[0].data.length, 3); // X + Y1 + Y2
             assert.strictEqual(configs[0].opts.series.length, 3); // X + Y1 + Y2 series
         });
+
+        test('generateSubplotConfigs grouped ignores parent opts.axes for x label and legend', () => {
+            const groups = [['Y1', 'Y2']];
+            const opts = {
+                axes: [
+                    {
+                        label: vsplotter.ROW_NUM_NAME,
+                        stroke: '#fff',
+                        ticks: { stroke: '#fff' },
+                        side: 2
+                    },
+                    {
+                        label: 'stale',
+                        stroke: '#fff',
+                        ticks: { stroke: '#fff' },
+                        grid: { stroke: 'rgba(255,255,255,0.1)' },
+                        side: 3,
+                        scale: 'numeric'
+                    }
+                ],
+                series: [
+                    { label: 'Elapsed' },
+                    { label: 'L1' },
+                    { label: 'L2' }
+                ]
+            } as uPlot.Options;
+            const settings = new vsplotter.PlotSettings('Time', ['Y1', 'Y2'], opts, 'vertical', groups);
+            const data: any = [[1, 2], [10, 20], [30, 40]];
+            const options = vsplotter.toPlotOptions(settings);
+            const configs = vsplotter.generateSubplotConfigs(data, settings, options);
+            assert.strictEqual(configs.length, 1);
+            assert.strictEqual((configs[0].opts.axes![0] as any).label, 'Elapsed');
+            assert.strictEqual((configs[0].opts.series![0] as any).label, 'Elapsed');
+        });
     });
 });

@@ -3001,12 +3001,17 @@ export function generateSubplotConfigs(
         const groupEnumOrUndefined = groupEnumLabels && Object.keys(groupEnumLabels).length > 0
             ? groupEnumLabels : undefined;
 
-        let groupOptsInput: uPlot.Options | undefined = settings.opts;
-        if (settings.opts?.series && settings.opts.series.length > 0) {
-            groupOptsInput = {
-                ...settings.opts,
-                series: rebuildSeriesForSubplotGroup(settings.opts.series, settings.y, group)
-            };
+        // Drop parent axes/scales so toPlotOptions rebuilds them for this group. Otherwise
+        // opts.axes from the full chart (e.g. stale bottom label "<Row>") overrides the
+        // computed x-axis label and legend for every subplot panel.
+        let groupOptsInput: uPlot.Options | undefined;
+        if (settings.opts) {
+            const { axes: _omitAxes, scales: _omitScales, series, ...rest } = settings.opts;
+            const merged = { ...rest } as uPlot.Options;
+            if (series && series.length > 0) {
+                merged.series = rebuildSeriesForSubplotGroup(series, settings.y, group);
+            }
+            groupOptsInput = merged;
         }
 
         const groupSettings = new PlotSettings(settings.x, group, groupOptsInput);

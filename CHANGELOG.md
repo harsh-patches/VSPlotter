@@ -8,6 +8,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ### Fixed
 - **Grid pagination**: Removed client-side logic that turned on pagination (500 rows/page) for datasets over 10K rows whenever `pagination` was `false`. That condition treated “pagination off” as “please enable pagination”, so large grids ignored `vsplotter.gridOptions.pagination`, `paginationPageSize`, and per-file grid JSON. Pagination now follows settings and merged options only.
+- **Subplot groups X-axis**: Grouped subplots no longer reuse `opts.axes` / `opts.scales` from the full-chart options inside `toPlotOptions`, so a stale bottom-axis label (often `<Row>`) no longer overrides the real X label and first legend entry; axes are recomputed per group from `x` and rebuilt `series`.
 
 ## [1.7.0] - 2026-03-26
 
