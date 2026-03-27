@@ -138,6 +138,20 @@ export class PlotSettings {
         }
         return result;
     }
+
+    /**
+     * Rebuild from {@link PlotSettings.toJSON} output or the same plain-object shape in `.vscode/vsplotter.json`.
+     * Prefer this over calling `new PlotSettings(...)` with a subset of fields so `subplots` / `subplotGroups` are not dropped.
+     */
+    static fromJSON(obj: {
+        x: string;
+        y: string[];
+        opts?: uPlot.Options;
+        subplots?: SubplotLayout;
+        subplotGroups?: string[][];
+    }): PlotSettings {
+        return new PlotSettings(obj.x, obj.y, obj.opts, obj.subplots, obj.subplotGroups);
+    }
 };
 
 /**
@@ -1076,8 +1090,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                                 const gridSettings = new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title);
                                 this.addGridItem('', gridSettings);
                             } else {
-                                const plotSettings = new PlotSettings(objAny.x, objAny.y, objAny.opts, objAny.subplots);
-                                this.addItem('', plotSettings);
+                                this.addItem('', PlotSettings.fromJSON(objAny));
                             }
                         }
                     } else {
@@ -1089,8 +1102,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                                     const gridSettings = new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title);
                                     this.addGridItem(filePath, gridSettings);
                                 } else {
-                                    const plotSettings = new PlotSettings(objAny.x, objAny.y, objAny.opts, objAny.subplots);
-                                    this.addItem(filePath, plotSettings);
+                                    this.addItem(filePath, PlotSettings.fromJSON(objAny));
                                 }
                             }
                         }
@@ -2715,6 +2727,45 @@ export function computeColumnStatistics(data: PlotFileData): { [column: string]:
     return stats;
 }
 
+/** One row for the grid summary statistics panel (labels match AG Grid header names). */
+export type GridStatisticsRow = {
+    /** Display name: `columnDefs[].headerName` when set, otherwise the field / data column name */
+    label: string;
+    /** Data column key in row objects */
+    field: string;
+    stats: ColumnStatistics;
+};
+
+/**
+ * Orders statistics like {@link PlotFileData.headers} and sets {@link GridStatisticsRow.label}
+ * from AG Grid `columnDefs` so the stats table matches on-screen column titles.
+ */
+export function buildGridStatisticsPresentation(
+    data: PlotFileData,
+    raw: { [column: string]: ColumnStatistics },
+    /** Merged grid options from settings; may include AG Grid `columnDefs` (not on our narrow {@link GridOptions} type). */
+    gridOptions?: unknown
+): GridStatisticsRow[] {
+    const defs = (gridOptions as { columnDefs?: Array<{ field?: string; headerName?: string }> } | null | undefined)?.columnDefs;
+    const labelForField = (field: string): string => {
+        const def = defs?.find(c => c.field === field);
+        const name = def?.headerName;
+        return typeof name === 'string' && name.length > 0 ? name : field;
+    };
+    const rows: GridStatisticsRow[] = [];
+    for (const header of data.headers) {
+        if (header === ROW_NUM_NAME) {
+            continue;
+        }
+        const stat = raw[header];
+        if (!stat) {
+            continue;
+        }
+        rows.push({ field: header, label: labelForField(header), stats: stat });
+    }
+    return rows;
+}
+
 /**
  * Interface for AG Grid settings that can be saved and applied to files
  */
@@ -3001,12 +3052,17 @@ export function generateSubplotConfigs(
         const groupEnumOrUndefined = groupEnumLabels && Object.keys(groupEnumLabels).length > 0
             ? groupEnumLabels : undefined;
 
-        let groupOptsInput: uPlot.Options | undefined = settings.opts;
-        if (settings.opts?.series && settings.opts.series.length > 0) {
-            groupOptsInput = {
-                ...settings.opts,
-                series: rebuildSeriesForSubplotGroup(settings.opts.series, settings.y, group)
-            };
+        // Drop parent axes/scales so toPlotOptions rebuilds them for this group. Otherwise
+        // opts.axes from the full chart (e.g. stale bottom label "<Row>") overrides the
+        // computed x-axis label and legend for every subplot panel.
+        let groupOptsInput: uPlot.Options | undefined;
+        if (settings.opts) {
+            const { axes: _omitAxes, scales: _omitScales, series, ...rest } = settings.opts;
+            const merged = { ...rest } as uPlot.Options;
+            if (series && series.length > 0) {
+                merged.series = rebuildSeriesForSubplotGroup(series, settings.y, group);
+            }
+            groupOptsInput = merged;
         }
 
         const groupSettings = new PlotSettings(settings.x, group, groupOptsInput);

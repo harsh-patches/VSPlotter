@@ -653,6 +653,31 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(addItemCalls[0].settings.y[0], 'value');
 	});
 
+	test('AutoPlotConfig applyAutoPlotConfigs passes subplotGroups into PlotSettings', () => {
+		const provider = new vsplotter.PlotTreeDataProvider();
+		const groups = [['Temp', 'Pressure'], ['Voltage', 'Current']];
+		(provider as any)._autoPlotConfigs = [
+			{
+				'.*\\.csv$': [
+					{
+						x: 'Time',
+						y: ['Temp', 'Pressure', 'Voltage', 'Current'],
+						subplots: 'vertical',
+						subplotGroups: groups
+					}
+				]
+			}
+		];
+		const addItemCalls: Array<{ filePath: string; settings: vsplotter.PlotSettings }> = [];
+		(provider as any).addItem = (filePath: string, settings: vsplotter.PlotSettings) => {
+			addItemCalls.push({ filePath, settings });
+		};
+		(provider as any).applyAutoPlotConfigs('/path/to/data.csv', {});
+		assert.strictEqual(addItemCalls.length, 1);
+		assert.deepStrictEqual(addItemCalls[0].settings.subplotGroups, groups);
+		assert.strictEqual(addItemCalls[0].settings.subplots, 'vertical');
+	});
+
 	test('AutoPlotConfig should handle invalid regex patterns gracefully', () => {
 		const provider = new vsplotter.PlotTreeDataProvider();
 		
@@ -2204,13 +2229,8 @@ suite('VSPlotter Test Suite', () => {
             const serialized = JSON.stringify(originalSettings);
             const deserialized = JSON.parse(serialized);
             
-            // Create new PlotSettings from deserialized data
-            const reconstructedSettings = new vsplotter.PlotSettings(
-                deserialized.x,
-                deserialized.y,
-                deserialized.opts,
-                deserialized.subplots
-            );
+            // Create new PlotSettings from deserialized data (use fromJSON so subplots / subplotGroups are never dropped)
+            const reconstructedSettings = vsplotter.PlotSettings.fromJSON(deserialized);
             
             // Should have the same constructor parameters
             assert.strictEqual(reconstructedSettings.x, originalSettings.x);
@@ -2280,20 +2300,12 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(settingsArray.length, 2);
             
             // First settings
-            const reconstructed1 = new vsplotter.PlotSettings(
-                settingsArray[0].x,
-                settingsArray[0].y,
-                settingsArray[0].opts
-            );
+            const reconstructed1 = vsplotter.PlotSettings.fromJSON(settingsArray[0]);
             assert.strictEqual(reconstructed1.x, 'Time');
             assert.deepStrictEqual(reconstructed1.y, ['Temperature']);
             
             // Second settings
-            const reconstructed2 = new vsplotter.PlotSettings(
-                settingsArray[1].x,
-                settingsArray[1].y,
-                settingsArray[1].opts
-            );
+            const reconstructed2 = vsplotter.PlotSettings.fromJSON(settingsArray[1]);
             assert.strictEqual(reconstructed2.x, 'Time');
             assert.deepStrictEqual(reconstructed2.y, ['Pressure']);
             assert.strictEqual(reconstructed2.opts, undefined);
@@ -4705,6 +4717,43 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(stats['X'].median, 42);
             assert.strictEqual(stats['X'].stdDev, 0);
         });
+
+        test('buildGridStatisticsPresentation orders by file headers and maps headerName labels', () => {
+            const data: vsplotter.PlotFileData = {
+                headers: ['A', 'B'],
+                rowData: [
+                    { A: 1, B: 2 },
+                    { A: 3, B: 4 },
+                ],
+                columnTypes: { A: 'number', B: 'number' }
+            };
+            const raw = vsplotter.computeColumnStatistics(data);
+            const gridOptions = {
+                columnDefs: [
+                    { field: 'B', headerName: 'Bee' },
+                    { field: 'A', headerName: 'Ay' }
+                ]
+            };
+            const rows = vsplotter.buildGridStatisticsPresentation(data, raw, gridOptions);
+            assert.strictEqual(rows.length, 2);
+            assert.strictEqual(rows[0].field, 'A');
+            assert.strictEqual(rows[0].label, 'Ay');
+            assert.strictEqual(rows[1].field, 'B');
+            assert.strictEqual(rows[1].label, 'Bee');
+        });
+
+        test('buildGridStatisticsPresentation uses field as label when headerName missing', () => {
+            const data: vsplotter.PlotFileData = {
+                headers: ['X'],
+                rowData: [{ X: 1 }],
+                columnTypes: { X: 'number' }
+            };
+            const raw = vsplotter.computeColumnStatistics(data);
+            const rows = vsplotter.buildGridStatisticsPresentation(data, raw, undefined);
+            assert.strictEqual(rows.length, 1);
+            assert.strictEqual(rows[0].field, 'X');
+            assert.strictEqual(rows[0].label, 'X');
+        });
     });
 
     suite('Grid Performance Tests', () => {
@@ -4831,8 +4880,42 @@ suite('VSPlotter Test Suite', () => {
         test('PlotSettings is reconstructable with subplotGroups', () => {
             const original = new vsplotter.PlotSettings('X', ['A', 'B', 'C'], undefined, 'grid', [['A', 'B'], ['C']]);
             const json = original.toJSON();
-            const reconstructed = new vsplotter.PlotSettings(json.x, json.y, json.opts, json.subplots, json.subplotGroups);
+            const reconstructed = vsplotter.PlotSettings.fromJSON(json);
             assert.deepStrictEqual(reconstructed.toJSON(), json);
+        });
+
+        test('PlotSettings.fromJSON round-trips subplots and subplotGroups', () => {
+            const groups = [['a', 'b'], ['c']];
+            const plain = {
+                x: 't',
+                y: ['a', 'b', 'c'],
+                subplots: 'vertical' as const,
+                subplotGroups: groups
+            };
+            const s = vsplotter.PlotSettings.fromJSON(plain);
+            assert.strictEqual(s.subplots, 'vertical');
+            assert.deepStrictEqual(s.subplotGroups, groups);
+        });
+
+        test('PlotSettings duplicate (same as duplicatePlotSettings) preserves subplotGroups via fromJSON', () => {
+            const groups = [['Sin(x)', 'Cos(x)'], ['X * 2 + 7']];
+            const original = new vsplotter.PlotSettings(
+                'X',
+                ['Sin(x)', 'Cos(x)', 'X * 2 + 7', 'EnumTest'],
+                { title: 'Grouped subplots + catch-all EnumTest panel' } as uPlot.Options,
+                'vertical',
+                groups
+            );
+            const newTitle = 'Grouped subplots + catch-all EnumTest panel (1)';
+            const newOpts = original.opts ? { ...original.opts, title: newTitle } : ({ title: newTitle } as uPlot.Options);
+            const duplicate = vsplotter.PlotSettings.fromJSON({
+                ...original.toJSON(),
+                opts: newOpts
+            });
+            assert.deepStrictEqual(duplicate.subplotGroups, groups);
+            assert.strictEqual(duplicate.subplots, 'vertical');
+            assert.strictEqual(duplicate.opts?.title, newTitle);
+            assert.deepStrictEqual(duplicate.y, original.y);
         });
 
         test('generateSubplotConfigs without groups produces one config per Y column', () => {
@@ -4914,6 +4997,40 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(configs.length, 1);
             assert.strictEqual(configs[0].data.length, 3); // X + Y1 + Y2
             assert.strictEqual(configs[0].opts.series.length, 3); // X + Y1 + Y2 series
+        });
+
+        test('generateSubplotConfigs grouped ignores parent opts.axes for x label and legend', () => {
+            const groups = [['Y1', 'Y2']];
+            const opts = {
+                axes: [
+                    {
+                        label: vsplotter.ROW_NUM_NAME,
+                        stroke: '#fff',
+                        ticks: { stroke: '#fff' },
+                        side: 2
+                    },
+                    {
+                        label: 'stale',
+                        stroke: '#fff',
+                        ticks: { stroke: '#fff' },
+                        grid: { stroke: 'rgba(255,255,255,0.1)' },
+                        side: 3,
+                        scale: 'numeric'
+                    }
+                ],
+                series: [
+                    { label: 'Elapsed' },
+                    { label: 'L1' },
+                    { label: 'L2' }
+                ]
+            } as uPlot.Options;
+            const settings = new vsplotter.PlotSettings('Time', ['Y1', 'Y2'], opts, 'vertical', groups);
+            const data: any = [[1, 2], [10, 20], [30, 40]];
+            const options = vsplotter.toPlotOptions(settings);
+            const configs = vsplotter.generateSubplotConfigs(data, settings, options);
+            assert.strictEqual(configs.length, 1);
+            assert.strictEqual((configs[0].opts.axes![0] as any).label, 'Elapsed');
+            assert.strictEqual((configs[0].opts.series![0] as any).label, 'Elapsed');
         });
     });
 });
