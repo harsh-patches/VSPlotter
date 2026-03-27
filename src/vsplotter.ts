@@ -2715,6 +2715,45 @@ export function computeColumnStatistics(data: PlotFileData): { [column: string]:
     return stats;
 }
 
+/** One row for the grid summary statistics panel (labels match AG Grid header names). */
+export type GridStatisticsRow = {
+    /** Display name: `columnDefs[].headerName` when set, otherwise the field / data column name */
+    label: string;
+    /** Data column key in row objects */
+    field: string;
+    stats: ColumnStatistics;
+};
+
+/**
+ * Orders statistics like {@link PlotFileData.headers} and sets {@link GridStatisticsRow.label}
+ * from AG Grid `columnDefs` so the stats table matches on-screen column titles.
+ */
+export function buildGridStatisticsPresentation(
+    data: PlotFileData,
+    raw: { [column: string]: ColumnStatistics },
+    /** Merged grid options from settings; may include AG Grid `columnDefs` (not on our narrow {@link GridOptions} type). */
+    gridOptions?: unknown
+): GridStatisticsRow[] {
+    const defs = (gridOptions as { columnDefs?: Array<{ field?: string; headerName?: string }> } | null | undefined)?.columnDefs;
+    const labelForField = (field: string): string => {
+        const def = defs?.find(c => c.field === field);
+        const name = def?.headerName;
+        return typeof name === 'string' && name.length > 0 ? name : field;
+    };
+    const rows: GridStatisticsRow[] = [];
+    for (const header of data.headers) {
+        if (header === ROW_NUM_NAME) {
+            continue;
+        }
+        const stat = raw[header];
+        if (!stat) {
+            continue;
+        }
+        rows.push({ field: header, label: labelForField(header), stats: stat });
+    }
+    return rows;
+}
+
 /**
  * Interface for AG Grid settings that can be saved and applied to files
  */

@@ -4730,6 +4730,43 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(stats['X'].median, 42);
             assert.strictEqual(stats['X'].stdDev, 0);
         });
+
+        test('buildGridStatisticsPresentation orders by file headers and maps headerName labels', () => {
+            const data: vsplotter.PlotFileData = {
+                headers: ['A', 'B'],
+                rowData: [
+                    { A: 1, B: 2 },
+                    { A: 3, B: 4 },
+                ],
+                columnTypes: { A: 'number', B: 'number' }
+            };
+            const raw = vsplotter.computeColumnStatistics(data);
+            const gridOptions = {
+                columnDefs: [
+                    { field: 'B', headerName: 'Bee' },
+                    { field: 'A', headerName: 'Ay' }
+                ]
+            };
+            const rows = vsplotter.buildGridStatisticsPresentation(data, raw, gridOptions);
+            assert.strictEqual(rows.length, 2);
+            assert.strictEqual(rows[0].field, 'A');
+            assert.strictEqual(rows[0].label, 'Ay');
+            assert.strictEqual(rows[1].field, 'B');
+            assert.strictEqual(rows[1].label, 'Bee');
+        });
+
+        test('buildGridStatisticsPresentation uses field as label when headerName missing', () => {
+            const data: vsplotter.PlotFileData = {
+                headers: ['X'],
+                rowData: [{ X: 1 }],
+                columnTypes: { X: 'number' }
+            };
+            const raw = vsplotter.computeColumnStatistics(data);
+            const rows = vsplotter.buildGridStatisticsPresentation(data, raw, undefined);
+            assert.strictEqual(rows.length, 1);
+            assert.strictEqual(rows[0].field, 'X');
+            assert.strictEqual(rows[0].label, 'X');
+        });
     });
 
     suite('Grid Performance Tests', () => {

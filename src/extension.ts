@@ -4,7 +4,7 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot,
          PlotTreeItem, plotTreeDataProvider, showFileQuickPick,
          PlotFileData, UserSettings, parseFile, parseCSVHeadersOnly, ParseProgress,
          AutoPlotConfig, createAllSavedPlotsForFile, getWorkspaceFilenames, SubplotLayout, GridSettings,
-         detectDelimiter, processFileData, computeColumnStatistics, ColumnStatistics,
+         detectDelimiter, processFileData, computeColumnStatistics, buildGridStatisticsPresentation,
          disambiguateFilePaths, getActiveFile} from './vsplotter';
 import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
@@ -521,7 +521,9 @@ export async function activate(context: vscode.ExtensionContext) {
             panel.onDidDispose(() => { if (activeGridPanel === panel) { activeGridPanel = undefined; } });
             panel.onDidChangeViewState(e => { if (e.webviewPanel.active) { activeGridPanel = panel; } });
             
-            const statistics = userSettings.computeColumnStatistics ? computeColumnStatistics(fileData) : undefined;
+            const statistics = userSettings.computeColumnStatistics
+                ? buildGridStatisticsPresentation(fileData, computeColumnStatistics(fileData), gridOptions)
+                : undefined;
             const gridInfo = {
                 data : fileData,
                 gridOptions : gridOptions,
@@ -614,7 +616,13 @@ export async function activate(context: vscode.ExtensionContext) {
                                         filename: filePath,
                                         rowCount: fileData.rowData.length,
                                         userSettings: userSettings,
-                                        statistics: userSettings.computeColumnStatistics ? computeColumnStatistics(fileData) : undefined
+                                        statistics: userSettings.computeColumnStatistics
+                                            ? buildGridStatisticsPresentation(
+                                                fileData,
+                                                computeColumnStatistics(fileData),
+                                                gridOptions
+                                            )
+                                            : undefined
                                     };
                                     
                                     if (fileData.rowData.length > 50000) {
