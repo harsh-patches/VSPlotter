@@ -335,6 +335,8 @@
                             <input type="number" id="ps-height" class="input" min="50" placeholder="Auto">
                         </div>
                     </div>
+                    <p id="ps-subplot-overlay-hint" class="hint" style="display: none;">Multi-file overlay plots use one combined chart only; subplot layout is not supported.</p>
+                    <div id="ps-subplot-section">
                     <div class="form-group">
                         <label for="ps-subplots">Subplot layout</label>
                         <select id="ps-subplots" class="input">
@@ -349,6 +351,7 @@
                         <label>Subplot groups <span class="hint">(each group is one panel; at most as many groups as Y columns; Y columns not checked in any group share one catch‑all panel)</span></label>
                         <div id="ps-subplot-groups"></div>
                         <button type="button" id="ps-subplot-add-group-btn" class="toolbar-btn" style="margin-top:8px;" onclick="plotSettingsAddSubplotGroup()"><span class="codicon codicon-add"></span> Add group</button>
+                    </div>
                     </div>
                 </div>
                 <div id="tab-ps-series" class="tab-content">
@@ -443,6 +446,10 @@
                 return '';
             }
             return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+        }
+
+        function isOverlayPlotDraft(d) {
+            return !!(d && Array.isArray(d.overlayFiles) && d.overlayFiles.length >= 2);
         }
 
         function buildDraftFromSettings(s) {
@@ -548,6 +555,10 @@
             }
             showPlotSettingsError('');
             plotSettingsDraft = buildDraftFromSettings(lastChartPayload.settings);
+            if (isOverlayPlotDraft(plotSettingsDraft)) {
+                plotSettingsDraft.subplots = undefined;
+                plotSettingsDraft.subplotGroups = undefined;
+            }
             plotSettingsActiveTab = 'ps-data';
             document.querySelectorAll('#plot-settings-modal .modal-tab').forEach(t => {
                 t.classList.toggle('active', t.getAttribute('data-tab') === 'ps-data');
@@ -687,12 +698,38 @@
             if (!plotSettingsDraft) {
                 return;
             }
+            const overlay = isOverlayPlotDraft(plotSettingsDraft);
+            const subSection = document.getElementById('ps-subplot-section');
+            const overlayHint = document.getElementById('ps-subplot-overlay-hint');
+            if (subSection) {
+                subSection.style.display = overlay ? 'none' : '';
+            }
+            if (overlayHint) {
+                overlayHint.style.display = overlay ? 'block' : 'none';
+            }
             const o = plotSettingsDraft.opts || {};
             document.getElementById('ps-title').value = o.title != null ? String(o.title) : '';
             document.getElementById('ps-width').value =
                 o.width !== undefined && o.width !== null && o.width !== '' ? String(o.width) : '';
             document.getElementById('ps-height').value =
                 o.height !== undefined && o.height !== null && o.height !== '' ? String(o.height) : '';
+            if (overlay) {
+                document.getElementById('ps-subplots').value = '';
+                const groupsWrap = document.getElementById('ps-subplot-groups-wrap');
+                if (groupsWrap) {
+                    groupsWrap.style.display = 'none';
+                }
+                const host = document.getElementById('ps-subplot-groups');
+                if (host) {
+                    host.innerHTML = '';
+                }
+                const addBtn = document.getElementById('ps-subplot-add-group-btn');
+                if (addBtn) {
+                    addBtn.disabled = true;
+                    addBtn.title = 'Not available for multi-file overlay plots';
+                }
+                return;
+            }
             const sp = plotSettingsDraft.subplots;
             document.getElementById('ps-subplots').value = sp === undefined || sp === null ? '' : sp;
             const groupsWrap = document.getElementById('ps-subplot-groups-wrap');
@@ -1023,22 +1060,27 @@
                 });
                 plotSettingsDraft.y = yChecked;
             }
-            const spVal = document.getElementById('ps-subplots').value;
-            plotSettingsDraft.subplots = spVal === '' ? undefined : spVal;
-            if (!plotSettingsDraft.subplots || plotSettingsDraft.subplots === 'none') {
+            if (isOverlayPlotDraft(plotSettingsDraft)) {
+                plotSettingsDraft.subplots = undefined;
                 plotSettingsDraft.subplotGroups = undefined;
             } else {
-                const groups = [];
-                document.querySelectorAll('.subplot-group-row').forEach(row => {
-                    const cols = [];
-                    row.querySelectorAll('input[type=checkbox]:checked').forEach(cb => {
-                        cols.push(cb.getAttribute('data-col'));
+                const spVal = document.getElementById('ps-subplots').value;
+                plotSettingsDraft.subplots = spVal === '' ? undefined : spVal;
+                if (!plotSettingsDraft.subplots || plotSettingsDraft.subplots === 'none') {
+                    plotSettingsDraft.subplotGroups = undefined;
+                } else {
+                    const groups = [];
+                    document.querySelectorAll('.subplot-group-row').forEach(row => {
+                        const cols = [];
+                        row.querySelectorAll('input[type=checkbox]:checked').forEach(cb => {
+                            cols.push(cb.getAttribute('data-col'));
+                        });
+                        if (cols.length > 0) {
+                            groups.push(cols);
+                        }
                     });
-                    if (cols.length > 0) {
-                        groups.push(cols);
-                    }
-                });
-                plotSettingsDraft.subplotGroups = groups.length > 0 ? groups : undefined;
+                    plotSettingsDraft.subplotGroups = groups.length > 0 ? groups : undefined;
+                }
             }
             plotSettingsDraft.opts = plotSettingsDraft.opts || {};
             const title = document.getElementById('ps-title').value.trim();
@@ -1211,11 +1253,13 @@
             ) {
                 draftOut.opts = op;
             }
-            if (plotSettingsDraft.subplots !== undefined) {
-                draftOut.subplots = plotSettingsDraft.subplots;
-            }
-            if (plotSettingsDraft.subplotGroups && plotSettingsDraft.subplotGroups.length > 0) {
-                draftOut.subplotGroups = plotSettingsDraft.subplotGroups;
+            if (!isOverlayPlotDraft(plotSettingsDraft)) {
+                if (plotSettingsDraft.subplots !== undefined) {
+                    draftOut.subplots = plotSettingsDraft.subplots;
+                }
+                if (plotSettingsDraft.subplotGroups && plotSettingsDraft.subplotGroups.length > 0) {
+                    draftOut.subplotGroups = plotSettingsDraft.subplotGroups;
+                }
             }
             if (plotSettingsDraft.overlayFiles && plotSettingsDraft.overlayFiles.length > 0) {
                 draftOut.overlayFiles = plotSettingsDraft.overlayFiles;

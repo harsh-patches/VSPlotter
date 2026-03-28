@@ -333,6 +333,88 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(aligned.opts?.scales, undefined);
 	});
 
+	test('overlayAutoTitle omits vs when X is row column', () => {
+		assert.strictEqual(
+			vsplotter.overlayAutoTitle(vsplotter.ROW_NUM_NAME, ['A', 'B']),
+			'Overlay: A, B'
+		);
+		assert.strictEqual(vsplotter.overlayAutoTitle('Time', ['A']), 'Overlay: A vs Time');
+	});
+
+	test('overlayAutoTitle omits vs when X is null, undefined, blank, or None', () => {
+		assert.strictEqual(vsplotter.overlayAutoTitle(null as any, ['A']), 'Overlay: A');
+		assert.strictEqual(vsplotter.overlayAutoTitle(undefined as any, ['A']), 'Overlay: A');
+		assert.strictEqual(vsplotter.overlayAutoTitle('', ['A']), 'Overlay: A');
+	});
+
+	test('realignPlotSettingsAfterColumnChange - overlay updates auto title when Y columns change', () => {
+		const ov = ['/a.csv', '/b.csv'];
+		const prevAuto = vsplotter.overlayAutoTitle('Time', ['A', 'B']);
+		const previous = new vsplotter.PlotSettings(
+			'Time',
+			['A', 'B'],
+			{ title: prevAuto } as any,
+			undefined,
+			undefined,
+			ov
+		);
+		const next = new vsplotter.PlotSettings(
+			'Time',
+			['C'],
+			{ title: prevAuto } as any,
+			undefined,
+			undefined,
+			ov
+		);
+		const aligned = vsplotter.realignPlotSettingsAfterColumnChange(previous, next);
+		assert.strictEqual(aligned.opts?.title, vsplotter.overlayAutoTitle('Time', ['C']));
+	});
+
+	test('realignPlotSettingsAfterColumnChange - overlay keeps custom title when Y columns change', () => {
+		const ov = ['/a.csv', '/b.csv'];
+		const previous = new vsplotter.PlotSettings(
+			'Time',
+			['A', 'B'],
+			{ title: 'My comparison' } as any,
+			undefined,
+			undefined,
+			ov
+		);
+		const next = new vsplotter.PlotSettings(
+			'Time',
+			['C'],
+			{ title: 'My comparison' } as any,
+			undefined,
+			undefined,
+			ov
+		);
+		const aligned = vsplotter.realignPlotSettingsAfterColumnChange(previous, next);
+		assert.strictEqual(aligned.opts?.title, 'My comparison');
+	});
+
+	test('realignPlotSettingsAfterColumnChange - overlay updates auto title when X column changes', () => {
+		const ov = ['/a.csv', '/b.csv'];
+		const prevAuto = vsplotter.overlayAutoTitle('Time', ['A']);
+		const previous = new vsplotter.PlotSettings(
+			'Time',
+			['A'],
+			{ title: prevAuto } as any,
+			undefined,
+			undefined,
+			ov
+		);
+		const next = new vsplotter.PlotSettings(
+			'Date',
+			['A'],
+			{ title: prevAuto } as any,
+			undefined,
+			undefined,
+			ov
+		);
+		const aligned = vsplotter.realignPlotSettingsAfterColumnChange(previous, next);
+		assert.strictEqual(aligned.opts?.title, vsplotter.overlayAutoTitle('Date', ['A']));
+	});
+
 	test('generateSubplotConfigs - creates subplot for each Y-axis', () => {
 		const settings = new vsplotter.PlotSettings('Time', ['Temp', 'Pressure']);
 		const plotData: uPlot.AlignedData = [

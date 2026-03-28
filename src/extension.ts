@@ -5,7 +5,7 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, cre
          PlotFileData, UserSettings, parseFile, parseCSVHeadersOnly, ParseProgress,
          AutoPlotConfig, createAllSavedPlotsForFile, getWorkspaceFilenames, SubplotLayout, GridSettings,
          detectDelimiter, computeColumnStatistics, buildGridStatisticsPresentation,
-         getActiveFile, realignPlotSettingsAfterColumnChange} from './vsplotter';
+         getActiveFile, realignPlotSettingsAfterColumnChange, overlayAutoTitle} from './vsplotter';
 import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
 
@@ -1991,7 +1991,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 );
                 if (!yColumns || yColumns.length === 0) { return; }
 
-                const plotTitle = `Overlay: ${yColumns.join(', ')} vs ${xColumn}`;
+                const plotTitle = overlayAutoTitle(xColumn, yColumns);
                 const overlayPaths = selectedFiles.map(f => f.filename);
                 const overlaySettings = new PlotSettings(
                     xColumn,

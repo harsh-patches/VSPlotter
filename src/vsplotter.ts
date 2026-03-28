@@ -225,6 +225,47 @@ export function isEffectivelyEmptyPlotOpts(opts: uPlot.Options | undefined | nul
     return Object.keys(opts as object).length === 0;
 }
 
+/**
+ * Default chart title for multi-file overlay plots (see {@link createOverlayPlotInfo}).
+ * When `xColumn` is {@link ROW_NUM_NAME}, omits the `vs …` suffix like {@link PlotSettings} auto-titles.
+ */
+export function overlayAutoTitle(xColumn: string, yColumns: string[]): string {
+    const yPart = yColumns.join(', ');
+    if (xColumn === ROW_NUM_NAME || xColumn === undefined || xColumn === null || xColumn === '') {
+        return `Overlay: ${yPart}`;
+    }
+    return `Overlay: ${yPart} vs ${xColumn}`;
+}
+
+/**
+ * When overlay X/Y columns change, refresh `opts.title` only if it was left blank or still matches
+ * the auto title for the **previous** columns (user customization is preserved).
+ */
+function refreshOverlayTitleIfDefaultForColumnChange(
+    previous: PlotSettings,
+    next: PlotSettings,
+    opts: uPlot.Options
+): void {
+    if (!PlotSettings.isOverlay(next)) {
+        return;
+    }
+    const prevAuto = overlayAutoTitle(previous.x, previous.y);
+    const t = opts.title;
+    if (t === undefined || t === null) {
+        opts.title = overlayAutoTitle(next.x, next.y);
+        return;
+    }
+    if (typeof t === 'string') {
+        if (t.trim() === '') {
+            opts.title = overlayAutoTitle(next.x, next.y);
+            return;
+        }
+        if (t === prevAuto) {
+            opts.title = overlayAutoTitle(next.x, next.y);
+        }
+    }
+}
+
 function stripSeriesAxesScalesFromOpts(opts: uPlot.Options): uPlot.Options | undefined {
     const o = { ...opts } as Record<string, unknown>;
     delete o.series;
@@ -263,10 +304,16 @@ export function realignPlotSettingsAfterColumnChange(previous: PlotSettings, nex
     }
 
     if (isEffectivelyEmptyPlotOpts(previous.opts)) {
-        const optsOut =
+        let optsOut =
             next.opts && !isEffectivelyEmptyPlotOpts(next.opts)
                 ? stripSeriesAxesScalesFromOpts({ ...next.opts } as uPlot.Options)
                 : undefined;
+        if (optsOut && PlotSettings.isOverlay(next)) {
+            refreshOverlayTitleIfDefaultForColumnChange(previous, next, optsOut);
+            if (isEffectivelyEmptyPlotOpts(optsOut)) {
+                optsOut = undefined;
+            }
+        }
         return new PlotSettings(next.x, next.y, optsOut, next.subplots, subplotGroups, next.overlayFiles);
     }
 
@@ -307,6 +354,10 @@ export function realignPlotSettingsAfterColumnChange(previous: PlotSettings, nex
             }
         }
         opts.series = newSeries;
+    }
+
+    if (opts && PlotSettings.isOverlay(next)) {
+        refreshOverlayTitleIfDefaultForColumnChange(previous, next, opts);
     }
 
     return new PlotSettings(next.x, next.y, opts, next.subplots, subplotGroups, next.overlayFiles);
@@ -3836,7 +3887,7 @@ export async function createOverlayPlotInfo(
 
     const width = settings.opts?.width ?? userSettings.plotWidth;
     const height = settings.opts?.height ?? userSettings.plotHeight;
-    const plotTitle = settings.opts?.title ?? `Overlay: ${yColumns.join(', ')} vs ${xColumn}`;
+    const plotTitle = settings.opts?.title ?? overlayAutoTitle(xColumn, yColumns);
 
     const baseAxes: uPlot.Axis[] = [
         { label: xColumn, stroke: '#fff', ticks: { stroke: '#fff' }, side: 2 },

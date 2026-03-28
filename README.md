@@ -180,7 +180,7 @@ This works for both single plots and subplot layouts.
 From any chart panel, click **Settings** (gear icon) in the toolbar to open a modal editor (VS Code–style tabs and Codicons, similar to the grid column settings UI).
 
 - **Data** – X column and Y columns (populated from CSV headers; for **overlay** plots, headers come from the first overlay file). Use **Select all** / **Unselect all** next to Y-axis columns when you want every column on or off the plot quickly.
-- **Layout** – Title, width/height (leave empty for automatic sizing), subplot layout, and optional subplot groups (each group row has **Select all** / **Unselect all** for its member checkboxes).
+- **Layout** – Title, width/height (leave empty for automatic sizing). For single-file plots: subplot layout and optional subplot groups (each group row has **Select all** / **Unselect all** for its member checkboxes). **Overlay** plots always use one combined chart; subplot controls are not shown. On overlays, the default title (`Overlay: … vs …`, or `Overlay: …` when X is the built-in `<Row>` column, matching single-file auto-titles) is recomputed when you change X or Y only if the title was still that default for the *previous* columns; a customized title is kept.
 - **Series** – Per–Y-series line options (label, stroke, fill, width, visibility, gaps, points).
 - **Axes** – Labels, axis **side** (dropdown: top/right/bottom/left → uPlot 0–3), scale key, stroke, grid; add extra axes if needed.
 - **Scales** – Time/auto flags, direction, numeric min/max range; add custom scale keys.
