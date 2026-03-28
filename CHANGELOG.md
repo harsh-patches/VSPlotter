@@ -4,6 +4,29 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.8.0] - 2026-03-27
+
+### Changed
+- **Sample plot** (`VSPlotter: Show Sample Plot` / `Ctrl+Alt+D`): Y columns **Sin(x)**, **Cos(x)**, and **EnumTest** with **vertical** subplots and **subplot groups** `[["Sin(x)","Cos(x)"],["EnumTest"]]` so the demo shows grouped panels plus **string/enum** tick labels on the second panel. Saved `opts` include series styling and legend/cursor (axes/scales come from `toPlotOptions`). Schema examples, `test/.vscode/vsplotter.json`, and `media/vsplotter.sampledata.comprehensive.json` are aligned; sample grid presets still include **EnumTest** where relevant.
+
+### Fixed
+- **Subplot groups + multiple enum Y columns**: A grouped subplot panel with two (or more) string/enum Y series omitted enum tick metadata (`enumAxisConfig` was only set for a single enum column), and the chart webview always wired enum formatting to `axes[1]` / scale `y` even though grouped panels use each column name as its scale. Panels now carry `enumAxisConfigs` for every enum column in the group, and the webview applies label conversion per scale like the single-chart path.
+- **Plot settings column changes**: Changing X or Y from the chart webview or **Edit Plot Settings** left stale `opts.axes`, `opts.scales`, and misaligned `opts.series`, which broke axis/scale keys and legend labels relative to the data. Saves now call `realignPlotSettingsAfterColumnChange` to drop axes and scales (rebuilt in `toPlotOptions`), remap series styling by matching Y column names, and prune invalid subplot groups. Plots that never had saved `opts` skip series remapping and only strip stray `series` / `axes` / `scales` from the incoming draft.
+- **Chart plot settings dialog**: Series, Axes, Scales, and Legend/Cursor tabs are always available (removed “light” mode that hid them until **Advanced** had JSON). **Save** may persist structured `opts` from those forms even for plots that previously had no saved `opts`; clear unwanted keys in **Advanced** or delete `opts` in saved JSON if you want the extension to rebuild defaults.
+- **Grid webview scrolling**: `grid.html` used `body` centering and `#top-layout { height: 100vh }` above the info bar, so content could extend past the panel without a proper scroll region. The page now fills the webview with a flex column, `min-height: 0` on the main row, and `overflow: auto` on `#grid-container` (and horizontal overflow on the sidebar and info bar when needed).
+- **Chart webview toolbar vs plot height**: After restoring `main`-style scrolling, `#chart` still used `height: calc(100% - 10px)` (full body height), so the plot competed with the info bar and the top could look clipped when the panel was short; the toolbar row also stayed on one line, so **Settings** and export actions could sit outside the useful horizontal scroll width. The body is now a column flex with `min-height: 100%`, `#chart` grows only in the remaining space (`flex: 1`), and the info bar / export toolbar wrap. Single-plot `ResizeObserver` sizing again uses `offsetWidth` / `offsetHeight` to match `createSinglePlot`.
+
+### Added
+- **Plot settings → Axes tab**: Placeholders and short hints for Label, Scale key, and Stroke; card titles **Axis 0 (X)** / **Axis n (Y)**; notes that the legend follows **Series** labels and that with subplot groups the shared bottom title can be set on **Axis 0** or the first **Series** row.
+- **Plot settings: Select all / Unselect all columns**: On the chart **Settings** dialog **Data** tab, Y-axis checkboxes have **Select all** and **Unselect all**. When subplot layout uses **Subplot groups**, each group row has the same actions for its Y checkboxes. Saving with no Y columns selected now persists an empty Y list when headers are present (was previously ignored).
+- **Edit Plot Settings → Overlay files**: For saved overlay plots, the quick-pick editor includes **Overlay files** to reselect two or more workspace CSV/JSON files (each must contain the current X and Y columns).
+- **Overlay plot persistence**: Creating an overlay from **VSPlotter: Overlay Plot from Multiple Files** now saves it under **Saved Plots → Overlays** and **Saved Plot Settings**, and registers it for **Save Auto-Plot Configuration** under the reserved JSON key `"__overlays__"` (array of objects with `overlayFiles`, `x`, `y`, optional `opts`).
+- **Open Saved Overlay Plot** command (`vsplotter.openOverlayPlot`) for tree items and scripting; **Create new plot from saved settings** opens overlays directly when the saved settings include `overlayFiles`.
+- **Edit / Duplicate / Delete / Copy JSON** context menu support for overlay tree items (`overlayPlot`).
+- **Plot settings dialog in the chart webview**: Toolbar button **Settings** (gear) opens a tabbed modal (Data, Layout, Series, Axes, Scales, Legend / Cursor, Advanced JSON) styled like the grid column editor, with Codicons and VS Code theme variables. **Save** updates saved plot entries the same way as **VSPlotter: Edit Plot Settings**, then reloads the chart in the same panel. **Cancel** discards changes. Overlay plots use the first overlay file for column headers when picking X/Y columns.
+- **`createPlotInfo(..., skipTreeAdd)`**: Optional flag to build `PlotInfo` without calling `plotTreeDataProvider.addItem` (used for in-place webview refresh after saving settings from the chart).
+- **`SavedPlotsRootItem.findOverlayPlotItemBySettingsJson`**: Locates an overlay tree item by settings JSON for shared save logic.
+
 ## [1.7.1] - 2026-03-26
 
 ### Fixed

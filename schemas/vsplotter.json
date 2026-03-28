@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "VSPlotter Auto-Configuration",
-  "description": "Configuration file for automatically applying plot and grid settings to files based on patterns",
+  "description": "Configuration file for automatically applying plot and grid settings to files based on patterns. Use the reserved key \"__overlays__\" for an array of PlotSettings objects that include \"overlayFiles\" (multi-file overlays).",
   "type": "object",
   "patternProperties": {
     "^.*$": {
@@ -53,11 +53,17 @@
             "type": "array",
             "items": { "type": "string" }
           },
-          "description": "Group Y-axis columns into subplot panels. Each inner array of column names shares one subplot. Columns not in any group go into a catch-all panel. Only used when subplots is not 'none'.",
+          "description": "Group Y-axis columns into subplot panels. Each inner array of column names shares one subplot. Columns not in any group go into a catch-all panel. Only used when subplots is not 'none'. Use at most as many groups as there are Y columns (meaningful splits rarely need more).",
           "examples": [
             [["Temp", "Pressure"], ["Voltage", "Current"]],
             [["Sensor1", "Sensor2"], ["Status"]]
           ]
+        },
+        "overlayFiles": {
+          "type": "array",
+          "description": "Absolute paths to 2+ data files for a multi-file overlay. When present, store under Saved Plots → Overlays and optional top-level key \"__overlays__\" in this file.",
+          "items": { "type": "string" },
+          "minItems": 2
         },
         "opts": {
           "type": "object",
@@ -758,29 +764,36 @@
       "sampledata.csv": [
         {
           "x": "X",
-          "y": ["Sin(x)"],
+          "y": ["Sin(x)", "Cos(x)", "EnumTest"],
+          "subplots": "vertical",
+          "subplotGroups": [["Sin(x)", "Cos(x)"], ["EnumTest"]],
           "opts": {
             "title": "Sample Plot",
             "width": 1000,
-            "height": 500
+            "height": 500,
+            "series": [
+              { "label": "X" },
+              {
+                "label": "Sin(x)",
+                "stroke": "#0e639c",
+                "fill": "rgba(14,99,156,0.12)",
+                "width": 2,
+                "show": true
+              },
+              { "label": "Cos(x)", "stroke": "#c5860a", "width": 2, "show": true },
+              { "label": "EnumTest", "stroke": "#6a9955", "width": 2, "show": true }
+            ],
+            "legend": { "show": true, "live": true },
+            "cursor": { "show": true, "lock": false }
           }
         },
         {
           "x": "X",
-          "y": ["Sin(x)", "EnumTest"],
+          "y": ["Sin(x)", "Cos(x)"],
           "opts": {
             "title": "Subplot Test"
           },
           "subplots": "grid"
-        },
-        {
-          "x": "X",
-          "y": ["Sin(x)", "Cos(x)", "EnumTest"],
-          "subplots": "vertical",
-          "subplotGroups": [
-            ["Sin(x)", "Cos(x)"],
-            ["EnumTest"]
-          ]
         },
         {
           "title": "Test Grid",
@@ -810,7 +823,7 @@
             "columnFilterRegex": true,
             "columnFilterCaseSensitive": false,
             "columnFilterWholeWord": false,
-            "visibleColumns": ["X", "Sin(x)", "EnumTest"],
+            "visibleColumns": ["X", "Sin(x)", "Cos(x)", "EnumTest"],
             "columnFilters": {
               "X": {
                 "filterType": "number",

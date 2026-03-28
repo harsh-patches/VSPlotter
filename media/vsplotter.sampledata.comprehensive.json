@@ -2,11 +2,27 @@
   "": [
     {
       "x": "X",
-      "y": ["Sin(x)"],
+      "y": ["Sin(x)", "Cos(x)", "EnumTest"],
+      "subplots": "vertical",
+      "subplotGroups": [["Sin(x)", "Cos(x)"], ["EnumTest"]],
       "opts": {
         "title": "Global saved plot (any workspace) — sample columns",
         "width": 640,
-        "height": 360
+        "height": 360,
+        "series": [
+          { "label": "X" },
+          {
+            "label": "Sin(x)",
+            "stroke": "#0e639c",
+            "fill": "rgba(14,99,156,0.12)",
+            "width": 2,
+            "show": true
+          },
+          { "label": "Cos(x)", "stroke": "#c5860a", "width": 2, "show": true },
+          { "label": "EnumTest", "stroke": "#6a9955", "width": 2, "show": true }
+        ],
+        "legend": { "show": true, "live": true },
+        "cursor": { "show": true, "lock": false }
       }
     },
     {
@@ -14,7 +30,7 @@
       "userOptions": {
         "enableColumnQuickFilter": true,
         "enableAutofitOnLoad": true,
-        "visibleColumns": ["X", "Sin(x)", "EnumTest"]
+        "visibleColumns": ["X", "Sin(x)", "Cos(x)", "EnumTest"]
       }
     }
   ],

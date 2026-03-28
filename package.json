@@ -2,7 +2,7 @@
   "name": "vsplotter",
   "displayName": "VS Plotter",
   "description": "Lightweight, high-performance CSV Plotting extension for Visual Studio Code",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "publisher": "RafaelArvelo",
   "engines": {
     "vscode": "^1.60.0"
@@ -111,6 +111,11 @@
         "icon": "$(layers)"
       },
       {
+        "command": "vsplotter.openOverlayPlot",
+        "title": "VSPlotter: Open Saved Overlay Plot",
+        "icon": "$(layers)"
+      },
+      {
         "command": "vsplotter.plotFromGrid",
         "title": "VSPlotter: Plot Selected Grid Columns",
         "icon": "$(graph)"
@@ -196,25 +201,25 @@
         },
         {
           "command": "vsplotter.editPlotSettings",
-          "when": "view == vsplotterPlots && viewItem == plot",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == overlayPlot)",
           "group": "inline",
           "order": 1
         },
         {
           "command": "vsplotter.duplicatePlotSettings",
-          "when": "view == vsplotterPlots && viewItem == plot",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == overlayPlot)",
           "group": "inline",
           "order": 2
         },
         {
           "command": "vsplotter.deleteItem",
-          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == savedPlotFile || viewItem == settingsRootItem || viewItem == savedPlotsRootItem || viewItem == gridSettingsRootItem || viewItem == gridSettings)",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == overlayPlot || viewItem == savedPlotFile || viewItem == settingsRootItem || viewItem == savedPlotsRootItem || viewItem == gridSettingsRootItem || viewItem == gridSettings)",
           "group": "inline",
           "order": 3
         },
         {
           "command": "vsplotter.copyJSONSettings",
-          "when": "view == vsplotterPlots && (viewItem == file || viewItem == plot || viewItem == savedPlotFile || viewItem == gridSettings)",
+          "when": "view == vsplotterPlots && (viewItem == file || viewItem == plot || viewItem == overlayPlot || viewItem == savedPlotFile || viewItem == gridSettings)",
           "group": "context"
         }
       ],

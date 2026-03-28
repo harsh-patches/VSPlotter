@@ -16,6 +16,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - ✅ Auto-plot configuration support with JSON file import/export
 - ✅ File Explorer integration with automatic file discovery
 - ✅ **Chart Export**: Copy charts to clipboard or save as PNG
+- ✅ **Plot settings dialog**: Edit X/Y columns (including **Select all** / **Unselect all** for Y and per subplot group), layout, uPlot series/axes/scales, legend/cursor, and raw `opts` JSON from the chart toolbar (**Settings**, gear icon); **Save** updates the plot tree like **Edit Plot Settings** and refreshes the open chart
 - ✅ **Overlay Plots**: Compare data from multiple files on one chart
 - ✅ **Summary Statistics**: View min/max/mean/median/std dev per column in grids
 - ✅ **Custom Delimiters**: Auto-detect or manually select CSV delimiters (comma, tab, semicolon, pipe)
@@ -31,7 +32,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 ## Commands
 
 - `VSPlotter: Show Sample Grid Table`: Displays a sample grid to show the extension's capabilities
-- `VSPlotter: Show Sample Plot`: Displays a sample chart to show the extension's capabilities
+- `VSPlotter: Show Sample Plot`: Opens `media/sampledata.csv` with **Sin(x)** + **Cos(x)** in one subplot group, **EnumTest** (enumerated strings) in another, **vertical** layout, and saved **opts** so the plot-settings dialog demonstrates subgroups, enums, and the Series / Legend / Cursor tabs
 - `VSPlotter: Create Plot from file`: Creates a plot from the selected CSV file
 - `VSPlotter: Create Grid Table from file`: Creates a grid table from the selected CSV file
 - `VSPlotter: Overlay Plot from Multiple Files`: Select multiple files and overlay their data on a single chart for comparison
@@ -140,6 +141,7 @@ VSPlotter now supports auto-plot configurations that can be saved and loaded fro
 2. Save configurations to `.vscode/vsplotter.json` for workspace-specific settings
 3. Export configurations to share with team members
 4. Import configurations from other projects
+5. **Multi-file overlays**: use the reserved top-level key `"__overlays__"` with an array of plot objects that include `"overlayFiles"` (two or more absolute paths), plus `"x"`, `"y"`, and optional `"opts"`. On load, entries appear under **Saved Plots → Overlays** and in **Saved Plot Settings**.
 
 
 ## Subplot Groups
@@ -173,6 +175,22 @@ Charts can be exported directly from the plot panel:
 
 This works for both single plots and subplot layouts.
 
+## Plot settings (chart webview)
+
+From any chart panel, click **Settings** (gear icon) in the toolbar to open a modal editor (VS Code–style tabs and Codicons, similar to the grid column settings UI).
+
+- **Data** – X column and Y columns (populated from CSV headers; for **overlay** plots, headers come from the first overlay file). Use **Select all** / **Unselect all** next to Y-axis columns when you want every column on or off the plot quickly.
+- **Layout** – Title, width/height (leave empty for automatic sizing), subplot layout, and optional subplot groups (each group row has **Select all** / **Unselect all** for its member checkboxes).
+- **Series** – Per–Y-series line options (label, stroke, fill, width, visibility, gaps, points).
+- **Axes** – Labels, axis **side** (dropdown: top/right/bottom/left → uPlot 0–3), scale key, stroke, grid; add extra axes if needed.
+- **Scales** – Time/auto flags, direction, numeric min/max range; add custom scale keys.
+- **Legend / Cursor** – Legend and cursor visibility options.
+- **Advanced** – Full `opts` object as JSON (functions and hooks cannot be round-tripped from the webview).
+
+**Save** applies changes to saved plot settings (same tree update as the command **VSPlotter: Edit Plot Settings**) and reloads the chart **in the same panel** (no second tab). **Cancel** closes without saving. If the **Advanced** tab is active when you save, its JSON replaces the structured `opts` built from the other tabs for that save.
+
+The command **VSPlotter: Edit Plot Settings** adds **Overlay files** to its menu when the item is a multi-file overlay, so you can change which workspace files are combined (each file must still include the current X and Y columns).
+
 ---
 
 > Overlay Plot from Multiple Files
@@ -183,6 +201,8 @@ Compare data from different files side-by-side on a single chart:
 2. Select 2 or more files from your workspace.
 3. Choose the X-axis column and one or more Y-axis columns.
 4. Each file's data is plotted as a separate series, with the filename prefix in the legend for easy identification.
+
+The overlay is saved automatically under **Saved Plots → Overlays** and in **Saved Plot Settings**, and is included when you use **Save Auto-Plot Configuration** (under the `"__overlays__"` key). Click an overlay entry or run **VSPlotter: Open Saved Overlay Plot** to reopen it. Edit, duplicate, delete, and copy JSON work like other saved plots (subplot layout options are not shown for overlays).
 
 ---
 

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="vsplotter-grid-root">
     <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -291,9 +291,55 @@
         #info-bar #file-info {
             margin: 0;
         }
+
+        /* Fill the webview and let the grid region scroll (flex min-height chain). */
+        html.vsplotter-grid-root,
+        body.vsplotter-grid-page {
+            height: 100%;
+            max-height: 100%;
+        }
+        body.vsplotter-grid-page {
+            align-items: stretch;
+            justify-content: flex-start;
+            width: 100%;
+            max-width: 100%;
+            box-sizing: border-box;
+            overflow: hidden;
+        }
+        body.vsplotter-grid-page #info-bar {
+            flex-shrink: 0;
+            min-width: 0;
+            overflow-x: auto;
+            overflow-y: visible;
+        }
+        body.vsplotter-grid-page #top-layout {
+            flex: 1 1 0;
+            min-height: 0;
+            height: auto;
+            overflow: hidden;
+            align-items: stretch;
+            justify-content: flex-start;
+        }
+        body.vsplotter-grid-page #sidebar {
+            min-height: 0;
+            overflow: hidden;
+        }
+        body.vsplotter-grid-page #sidebar-content {
+            min-height: 0;
+            overflow-x: auto;
+            overflow-y: auto;
+        }
+        body.vsplotter-grid-page #grid-container {
+            flex: 1 1 0;
+            min-width: 0;
+            min-height: 0;
+            width: auto;
+            height: auto;
+            overflow: auto;
+        }
     </style>
 </head>
-<body>
+<body class="vsplotter-grid-page">
     <script src="./lib/ag-grid-community.min.js"></script>
     <script src="./lib/uPlot.iife.min.js"></script>
     <div id="info-bar" class="horizontal-layout" style="margin: 5px; gap: 10px; align-items: center; min-width: 0;">

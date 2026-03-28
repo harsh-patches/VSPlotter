@@ -6,28 +6,41 @@
     <title>VSPlotter Chart</title>
     <link rel="stylesheet" href="{{MEDIA_URI}}/lib/uPlot.min.css">
     <link rel="stylesheet" href="{{MEDIA_URI}}/darktheme.css">
+    <link rel="stylesheet" href="{{MEDIA_URI}}/lib/codicon.css">
     <style>
-        html, body {
-            width: 100%;
+        html {
             height: 100%;
+            overflow: auto;
+        }
+        body {
+            display: flex;
+            flex-direction: column;
+            min-height: 100%;
             margin: 0;
             padding: 0;
-            overflow: auto;
+            box-sizing: border-box;
         }
         #info-bar {
             display: flex;
+            flex-wrap: wrap;
             align-items: center;
+            align-content: flex-start;
             gap: 10px;
             margin: 5px;
             min-width: 0;
+            width: 100%;
+            flex-shrink: 0;
+            box-sizing: border-box;
         }
         #export-toolbar {
             display: flex;
+            flex-wrap: wrap;
             gap: 8px;
             align-items: center;
-            flex-shrink: 0;
+            flex: 0 1 auto;
+            min-width: 0;
         }
-        #export-toolbar button {
+        #export-toolbar button, #export-toolbar .toolbar-btn {
             padding: 4px 10px;
             background: rgba(14, 99, 156, 0.7);
             color: #4FC1FF;
@@ -35,7 +48,166 @@
             border-radius: 3px;
             cursor: pointer;
             font-size: 12px;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            white-space: nowrap;
+            flex-shrink: 0;
         }
+        #export-toolbar .toolbar-btn {
+            background: transparent;
+            color: var(--vscode-foreground, #ccc);
+            border-color: var(--vscode-panel-border, #454545);
+        }
+        #export-toolbar .toolbar-btn:hover {
+            background: var(--vscode-toolbar-hoverBackground, rgba(255,255,255,0.06));
+        }
+        .modal {
+            display: none;
+            position: fixed;
+            z-index: 2000;
+            left: 0;
+            top: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.55);
+            align-items: center;
+            justify-content: center;
+        }
+        .modal.show {
+            display: flex;
+        }
+        .modal-content {
+            background: var(--vscode-editor-background, #1e1e1e);
+            border: 1px solid var(--vscode-panel-border, #454545);
+            border-radius: 6px;
+            width: min(720px, 96vw);
+            max-height: 90vh;
+            display: flex;
+            flex-direction: column;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+        }
+        .modal-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 12px 16px;
+            border-bottom: 1px solid var(--vscode-panel-border, #454545);
+        }
+        .modal-header h3 {
+            margin: 0;
+            font-size: 14px;
+            font-weight: 600;
+            color: var(--vscode-foreground, #ccc);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .modal-tabs {
+            display: flex;
+            gap: 0;
+            border-bottom: 1px solid var(--vscode-panel-border, #454545);
+            padding: 0 12px;
+            flex-wrap: wrap;
+            background: var(--vscode-editor-background, #1e1e1e);
+        }
+        .modal-tab {
+            padding: 8px 12px;
+            background: transparent;
+            border: none;
+            border-bottom: 2px solid transparent;
+            color: var(--vscode-foreground, #ccc);
+            cursor: pointer;
+            font-size: 11px;
+            opacity: 0.75;
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+        }
+        .modal-tab:hover { opacity: 1; }
+        .modal-tab.active {
+            opacity: 1;
+            border-bottom-color: #4FC1FF;
+            font-weight: 600;
+        }
+        .tab-content { display: none; padding: 12px 16px; }
+        .tab-content.active { display: block; }
+        .modal-body { overflow-y: auto; flex: 1; max-height: 55vh; }
+        .modal-footer {
+            display: flex;
+            justify-content: flex-end;
+            gap: 8px;
+            padding: 12px 16px;
+            border-top: 1px solid var(--vscode-panel-border, #454545);
+        }
+        .form-group { margin-bottom: 12px; }
+        .form-group label {
+            display: block;
+            font-size: 11px;
+            font-weight: 600;
+            color: var(--vscode-foreground, #ccc);
+            margin-bottom: 4px;
+        }
+        .form-group .input, .form-group input, .form-group textarea, .form-group select {
+            width: 100%;
+            box-sizing: border-box;
+            background: var(--vscode-input-background, #3c3c3c);
+            color: var(--vscode-input-foreground, #ccc);
+            border: 1px solid var(--vscode-input-border, #454545);
+            border-radius: 3px;
+            padding: 6px 8px;
+            font-size: 12px;
+        }
+        .form-group textarea { resize: vertical; min-height: 80px; font-family: Consolas, Monaco, monospace; }
+        .form-group input[type="checkbox"] { width: auto; margin-right: 6px; }
+        .form-row { display: flex; gap: 10px; flex-wrap: wrap; }
+        .form-row .form-group { flex: 1; min-width: 120px; }
+        .dyn-card {
+            border: 1px solid var(--vscode-input-border, #454545);
+            border-radius: 4px;
+            padding: 10px;
+            margin-bottom: 10px;
+            background: rgba(255,255,255,0.03);
+        }
+        .dyn-card h4 { margin: 0 0 8px 0; font-size: 11px; color: #4FC1FF; }
+        #plot-settings-error { font-size: 11px; color: #f48771; margin-top: 6px; min-height: 1.2em; }
+        .ps-col-heading {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin-bottom: 4px;
+        }
+        .ps-col-heading-label {
+            font-size: 11px;
+            font-weight: 600;
+            color: var(--vscode-foreground, #ccc);
+        }
+        .ps-inline-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+        .modal-body .toolbar-btn {
+            padding: 3px 10px;
+            background: transparent;
+            color: var(--vscode-foreground, #ccc);
+            border: 1px solid var(--vscode-panel-border, #454545);
+            border-radius: 3px;
+            cursor: pointer;
+            font-size: 11px;
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+        }
+        .modal-body .toolbar-btn:hover {
+            background: var(--vscode-toolbar-hoverBackground, rgba(255, 255, 255, 0.06));
+        }
+        .modal-body .toolbar-btn:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+        }
+        .y-col-list { max-height: 140px; overflow-y: auto; border: 1px solid var(--vscode-input-border); border-radius: 3px; padding: 6px; }
+        .y-col-list label { display: flex; align-items: center; gap: 6px; font-weight: normal; margin: 4px 0; cursor: pointer; }
+        .subplot-group-row { border: 1px dashed var(--vscode-panel-border); padding: 8px; margin-bottom: 8px; border-radius: 4px; }
+        .hint { font-size: 10px; color: #888; margin-top: 4px; }
         #file-info {
             margin: 0;
             padding: 5px;
@@ -48,7 +220,7 @@
             align-items: center;
             gap: 15px;
             min-width: 0;
-            flex: 1;
+            flex: 1 1 200px;
         }
         #file-info .file-path {
             font-weight: 600;
@@ -63,13 +235,20 @@
             flex-shrink: 0;
         }
         #chart {
-            width: calc(100% - 10px);
-            height: calc(100% - 10px);
+            flex: 1 1 auto;
+            min-height: 200px;
+            min-width: 0;
+            align-self: stretch;
             margin: 5px;
+            box-sizing: border-box;
         }
         .subplot-container {
-            width: calc(100% - 10px);
+            flex: 1 1 auto;
+            min-height: 200px;
+            min-width: 0;
+            align-self: stretch;
             margin: 5px;
+            box-sizing: border-box;
         }
         .subplot {
             margin-bottom: 3px;
@@ -93,6 +272,10 @@
 <body>
     <div id="info-bar">
         <div id="export-toolbar">
+            <button type="button" class="toolbar-btn" onclick="openPlotSettingsModal()" title="Edit plot settings">
+                <span class="codicon codicon-gear"></span>
+                Settings
+            </button>
             <button onclick="copyChartToClipboard()">📋 Copy to Clipboard</button>
             <button onclick="saveChartAsPng()">💾 Save as PNG</button>
             <span id="export-status" style="font-size: 11px; color: #888;"></span>
@@ -103,12 +286,955 @@
         </div>
     </div>
     <div id="chart"></div>
+
+    <div id="plot-settings-modal" class="modal" aria-hidden="true">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3><span class="codicon codicon-settings-gear"></span> Plot settings</h3>
+                <span class="codicon codicon-close" style="cursor:pointer;font-size:16px;" onclick="closePlotSettingsModal()" title="Close"></span>
+            </div>
+            <div class="modal-tabs" role="tablist">
+                <button type="button" class="modal-tab active" data-tab="ps-data" onclick="switchPlotSettingsTab('ps-data')"><span class="codicon codicon-table"></span> Data</button>
+                <button type="button" class="modal-tab" data-tab="ps-layout" onclick="switchPlotSettingsTab('ps-layout')"><span class="codicon codicon-layout-panel"></span> Layout</button>
+                <button type="button" class="modal-tab" data-tab="ps-series" onclick="switchPlotSettingsTab('ps-series')"><span class="codicon codicon-graph"></span> Series</button>
+                <button type="button" class="modal-tab" data-tab="ps-axes" onclick="switchPlotSettingsTab('ps-axes')"><span class="codicon codicon-symbol-ruler"></span> Axes</button>
+                <button type="button" class="modal-tab" data-tab="ps-scales" onclick="switchPlotSettingsTab('ps-scales')"><span class="codicon codicon-arrow-swap"></span> Scales</button>
+                <button type="button" class="modal-tab" data-tab="ps-legend" onclick="switchPlotSettingsTab('ps-legend')"><span class="codicon codicon-list-tree"></span> Legend / Cursor</button>
+                <button type="button" class="modal-tab" data-tab="ps-advanced" onclick="switchPlotSettingsTab('ps-advanced')"><span class="codicon codicon-json"></span> Advanced</button>
+            </div>
+            <div class="modal-body">
+                <div id="tab-ps-data" class="tab-content active">
+                    <div class="form-group">
+                        <label for="ps-x">X-axis column</label>
+                        <select id="ps-x" class="input"></select>
+                        <div class="hint">Uses the first overlay file’s headers when multiple files are overlaid.</div>
+                    </div>
+                    <div class="form-group">
+                        <div class="ps-col-heading">
+                            <span class="ps-col-heading-label">Y-axis columns</span>
+                            <div class="ps-inline-actions" id="ps-y-col-actions">
+                                <button type="button" class="toolbar-btn" id="ps-y-select-all" onclick="plotSettingsYSelectAll()">Select all</button>
+                                <button type="button" class="toolbar-btn" id="ps-y-unselect-all" onclick="plotSettingsYUnselectAll()">Unselect all</button>
+                            </div>
+                        </div>
+                        <div id="ps-y-list" class="y-col-list"></div>
+                    </div>
+                </div>
+                <div id="tab-ps-layout" class="tab-content">
+                    <div class="form-group">
+                        <label for="ps-title">Plot title (empty = auto)</label>
+                        <input type="text" id="ps-title" class="input" placeholder="Auto from columns">
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="ps-width">Width (px, empty = auto)</label>
+                            <input type="number" id="ps-width" class="input" min="50" placeholder="Auto">
+                        </div>
+                        <div class="form-group">
+                            <label for="ps-height">Height (px, empty = auto)</label>
+                            <input type="number" id="ps-height" class="input" min="50" placeholder="Auto">
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="ps-subplots">Subplot layout</label>
+                        <select id="ps-subplots" class="input">
+                            <option value="">(use VSPlotter default)</option>
+                            <option value="none">None (single plot)</option>
+                            <option value="vertical">Vertical</option>
+                            <option value="horizontal">Horizontal</option>
+                            <option value="grid">Grid</option>
+                        </select>
+                    </div>
+                    <div class="form-group" id="ps-subplot-groups-wrap">
+                        <label>Subplot groups <span class="hint">(each group is one panel; at most as many groups as Y columns; Y columns not checked in any group share one catch‑all panel)</span></label>
+                        <div id="ps-subplot-groups"></div>
+                        <button type="button" id="ps-subplot-add-group-btn" class="toolbar-btn" style="margin-top:8px;" onclick="plotSettingsAddSubplotGroup()"><span class="codicon codicon-add"></span> Add group</button>
+                    </div>
+                </div>
+                <div id="tab-ps-series" class="tab-content">
+                    <div id="ps-series-wrap"></div>
+                </div>
+                <div id="tab-ps-axes" class="tab-content">
+                    <div id="ps-axes-wrap"></div>
+                    <button type="button" class="toolbar-btn" onclick="plotSettingsAddAxis()"><span class="codicon codicon-add"></span> Add axis</button>
+                </div>
+                <div id="tab-ps-scales" class="tab-content">
+                    <div id="ps-scales-wrap"></div>
+                    <div class="form-row" style="margin-top:8px; gap:8px; align-items:flex-end; flex-wrap:wrap;">
+                        <div class="form-group" style="flex:1; min-width:140px;">
+                            <label for="ps-new-scale-key">New scale key</label>
+                            <input type="text" id="ps-new-scale-key" class="input" placeholder="e.g. y2" autocomplete="off" spellcheck="false">
+                        </div>
+                        <button type="button" class="toolbar-btn" onclick="plotSettingsAddScale()"><span class="codicon codicon-add"></span> Add scale</button>
+                    </div>
+                </div>
+                <div id="tab-ps-legend" class="tab-content">
+                    <div class="form-group">
+                        <label><input type="checkbox" id="ps-legend-show"> Show legend</label>
+                    </div>
+                    <div class="form-group">
+                        <label><input type="checkbox" id="ps-legend-live"> Live legend (cursor)</label>
+                    </div>
+                    <div class="form-group">
+                        <label><input type="checkbox" id="ps-cursor-show"> Show cursor</label>
+                    </div>
+                    <div class="form-group">
+                        <label><input type="checkbox" id="ps-cursor-lock"> Lock cursor to points</label>
+                    </div>
+                    <div class="form-group">
+                        <label><input type="checkbox" id="ps-cursor-points"> Show cursor points</label>
+                    </div>
+                </div>
+                <div id="tab-ps-advanced" class="tab-content">
+                    <p class="hint" style="margin-top:0;">Full <code>opts</code> object (JSON). Functions and hooks cannot be restored from the webview; merge carefully with subplot sync.</p>
+                    <div class="form-group">
+                        <label for="ps-opts-json">opts JSON</label>
+                        <textarea id="ps-opts-json" class="input" rows="14" spellcheck="false"></textarea>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer" style="flex-wrap: wrap;">
+                <div id="plot-settings-error" style="flex: 1 1 100%;"></div>
+                <div style="display: flex; gap: 8px; margin-left: auto;">
+                <button type="button" class="toolbar-btn" onclick="closePlotSettingsModal()"><span class="codicon codicon-close"></span> Cancel</button>
+                <button type="button" onclick="savePlotSettingsFromModal()" style="background: rgba(14, 99, 156, 0.7); color: #4FC1FF; border: 1px solid rgba(79, 193, 255, 0.3); padding: 6px 14px; border-radius: 3px; cursor: pointer; font-size: 12px; display: inline-flex; align-items: center; gap: 6px;">
+                    <span class="codicon codicon-save"></span> Save
+                </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <script src="{{MEDIA_URI}}/lib/uPlot.iife.min.js"></script>
     <script>
         let chart = null;
         let charts = []; // For subplots
         let currentSubplotLayout = 'vertical'; // Track the current layout for resize
         const vscode = acquireVsCodeApi();
+
+        let chartEditorMeta = null;
+        let lastChartPayload = null;
+        let plotSettingsDraft = null;
+        let columnHeadersForSettings = [];
+        let plotSettingsActiveTab = 'ps-data';
+
+        function stripEditorMeta(raw) {
+            if (!raw || typeof raw !== 'object') {
+                return raw;
+            }
+            const copy = { ...raw };
+            delete copy.editorMeta;
+            return copy;
+        }
+
+        function deepCloneJson(obj) {
+            return JSON.parse(JSON.stringify(obj === undefined ? null : obj));
+        }
+
+        function showPlotSettingsError(msg) {
+            const el = document.getElementById('plot-settings-error');
+            if (el) {
+                el.textContent = msg || '';
+            }
+        }
+
+        function escapeHtml(s) {
+            if (s === undefined || s === null) {
+                return '';
+            }
+            return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+        }
+
+        function buildDraftFromSettings(s) {
+            if (!s) {
+                return null;
+            }
+            const hasSavedOpts =
+                s.opts != null &&
+                typeof s.opts === 'object' &&
+                !Array.isArray(s.opts) &&
+                Object.keys(s.opts).length > 0;
+            const d = {
+                x: s.x,
+                y: Array.isArray(s.y) ? [...s.y] : [],
+                opts: hasSavedOpts ? deepCloneJson(s.opts) : undefined,
+                subplots: s.subplots,
+                subplotGroups: s.subplotGroups ? deepCloneJson(s.subplotGroups) : undefined,
+                overlayFiles: s.overlayFiles ? [...s.overlayFiles] : undefined
+            };
+            return d;
+        }
+
+        function mergeOptsFromAdvancedTextarea() {
+            const ta = document.getElementById('ps-opts-json');
+            if (!ta) {
+                return true;
+            }
+            const text = ta.value.trim();
+            if (!text) {
+                plotSettingsDraft.opts = undefined;
+                return true;
+            }
+            try {
+                plotSettingsDraft.opts = JSON.parse(text);
+                return true;
+            } catch (e) {
+                showPlotSettingsError('Invalid JSON in Advanced tab: ' + e.message);
+                return false;
+            }
+        }
+
+        function syncAdvancedTextareaFromDraft() {
+            const ta = document.getElementById('ps-opts-json');
+            if (ta && plotSettingsDraft) {
+                const o = plotSettingsDraft.opts;
+                ta.value = JSON.stringify(o !== undefined && o !== null ? o : {}, null, 2);
+            }
+        }
+
+        function switchPlotSettingsTab(id) {
+            if (plotSettingsActiveTab === 'ps-advanced' && id !== 'ps-advanced') {
+                if (!mergeOptsFromAdvancedTextarea()) {
+                    return;
+                }
+            }
+            plotSettingsActiveTab = id;
+            document.querySelectorAll('#plot-settings-modal .modal-tab').forEach(t => {
+                t.classList.toggle('active', t.getAttribute('data-tab') === id);
+            });
+            document.querySelectorAll('#plot-settings-modal .tab-content').forEach(c => {
+                c.classList.toggle('active', c.id === 'tab-' + id);
+            });
+            if (id === 'ps-advanced') {
+                syncAdvancedTextareaFromDraft();
+            } else if (id === 'ps-layout' && plotSettingsDraft) {
+                plotSettingsDraft.x = document.getElementById('ps-x').value;
+                const yBoxes = document.querySelectorAll('#ps-y-list input[type=checkbox]');
+                if (yBoxes.length > 0) {
+                    const yChecked = [];
+                    document.querySelectorAll('#ps-y-list input[type=checkbox]:checked').forEach(cb => {
+                        yChecked.push(cb.getAttribute('data-col'));
+                    });
+                    plotSettingsDraft.y = yChecked;
+                }
+                populatePlotSettingsLayoutTab();
+            } else if (id === 'ps-series' && plotSettingsDraft) {
+                plotSettingsDraft.x = document.getElementById('ps-x').value;
+                const yBoxes = document.querySelectorAll('#ps-y-list input[type=checkbox]');
+                if (yBoxes.length > 0) {
+                    const yChecked = [];
+                    document.querySelectorAll('#ps-y-list input[type=checkbox]:checked').forEach(cb => {
+                        yChecked.push(cb.getAttribute('data-col'));
+                    });
+                    plotSettingsDraft.y = yChecked;
+                }
+            }
+            if (id === 'ps-series') {
+                renderPlotSettingsSeriesTab();
+            } else if (id === 'ps-axes') {
+                renderPlotSettingsAxesTab();
+            } else if (id === 'ps-scales') {
+                renderPlotSettingsScalesTab();
+            } else if (id === 'ps-legend') {
+                populatePlotSettingsLegendTab();
+            }
+            showPlotSettingsError('');
+        }
+
+        function openPlotSettingsModal() {
+            if (!chartEditorMeta || !lastChartPayload || !lastChartPayload.settings) {
+                showExportStatus('Plot settings are not available for this view.');
+                return;
+            }
+            showPlotSettingsError('');
+            plotSettingsDraft = buildDraftFromSettings(lastChartPayload.settings);
+            plotSettingsActiveTab = 'ps-data';
+            document.querySelectorAll('#plot-settings-modal .modal-tab').forEach(t => {
+                t.classList.toggle('active', t.getAttribute('data-tab') === 'ps-data');
+            });
+            document.querySelectorAll('#plot-settings-modal .tab-content').forEach(c => {
+                c.classList.toggle('active', c.id === 'tab-ps-data');
+            });
+            vscode.postMessage({
+                command: 'requestColumnHeaders',
+                headerFile: chartEditorMeta.headerFile || chartEditorMeta.filename
+            });
+            populatePlotSettingsLayoutTab();
+            renderPlotSettingsSeriesTab();
+            renderPlotSettingsAxesTab();
+            renderPlotSettingsScalesTab();
+            populatePlotSettingsLegendTab();
+            syncAdvancedTextareaFromDraft();
+            document.getElementById('plot-settings-modal').classList.add('show');
+            document.getElementById('plot-settings-modal').setAttribute('aria-hidden', 'false');
+        }
+
+        function closePlotSettingsModal() {
+            document.getElementById('plot-settings-modal').classList.remove('show');
+            document.getElementById('plot-settings-modal').setAttribute('aria-hidden', 'true');
+            plotSettingsDraft = null;
+            showPlotSettingsError('');
+        }
+
+        function populatePlotSettingsDataTab() {
+            if (!plotSettingsDraft) {
+                return;
+            }
+            const xSel = document.getElementById('ps-x');
+            const headers = columnHeadersForSettings.slice();
+            if (plotSettingsDraft.x && headers.indexOf(plotSettingsDraft.x) === -1) {
+                headers.unshift(plotSettingsDraft.x);
+            }
+            xSel.innerHTML = headers.map(h => '<option value="' + escapeHtml(h) + '">' + escapeHtml(h) + '</option>').join('');
+            if (plotSettingsDraft.x) {
+                xSel.value = plotSettingsDraft.x;
+            }
+            const yList = document.getElementById('ps-y-list');
+            yList.innerHTML = '';
+            if (headers.length === 0) {
+                yList.innerHTML = '<span class="hint">No column headers loaded — edit Y columns in Advanced JSON.</span>';
+                const yAct0 = document.getElementById('ps-y-col-actions');
+                const ySel0 = document.getElementById('ps-y-select-all');
+                const yUn0 = document.getElementById('ps-y-unselect-all');
+                if (yAct0 && ySel0 && yUn0) {
+                    yAct0.style.display = 'none';
+                    ySel0.disabled = true;
+                    yUn0.disabled = true;
+                }
+                return;
+            }
+            headers.forEach(h => {
+                const id = 'ps-y-' + h.replace(/[^a-zA-Z0-9]/g, '_');
+                const lab = document.createElement('label');
+                lab.innerHTML = '<input type="checkbox" id="' + id + '" data-col="' + escapeHtml(h) + '"> ' + escapeHtml(h);
+                const cb = lab.querySelector('input');
+                cb.checked = plotSettingsDraft.y.indexOf(h) !== -1;
+                yList.appendChild(lab);
+            });
+            const yAct = document.getElementById('ps-y-col-actions');
+            const ySel = document.getElementById('ps-y-select-all');
+            const yUn = document.getElementById('ps-y-unselect-all');
+            if (yAct && ySel && yUn) {
+                const has = headers.length > 0;
+                yAct.style.display = has ? '' : 'none';
+                ySel.disabled = !has;
+                yUn.disabled = !has;
+            }
+        }
+
+        function syncPlotSettingsYFromDataCheckboxes() {
+            if (!plotSettingsDraft) {
+                return;
+            }
+            const yBoxes = document.querySelectorAll('#ps-y-list input[type=checkbox]');
+            if (yBoxes.length === 0) {
+                return;
+            }
+            const yChecked = [];
+            document.querySelectorAll('#ps-y-list input[type=checkbox]:checked').forEach(cb => {
+                yChecked.push(cb.getAttribute('data-col'));
+            });
+            plotSettingsDraft.y = yChecked;
+        }
+
+        function plotSettingsYSelectAll() {
+            if (!plotSettingsDraft) {
+                return;
+            }
+            document.querySelectorAll('#ps-y-list input[type=checkbox]').forEach(cb => {
+                cb.checked = true;
+            });
+            syncPlotSettingsYFromDataCheckboxes();
+            populatePlotSettingsLayoutTab();
+            showPlotSettingsError('');
+        }
+
+        function plotSettingsYUnselectAll() {
+            if (!plotSettingsDraft) {
+                return;
+            }
+            document.querySelectorAll('#ps-y-list input[type=checkbox]').forEach(cb => {
+                cb.checked = false;
+            });
+            syncPlotSettingsYFromDataCheckboxes();
+            populatePlotSettingsLayoutTab();
+            showPlotSettingsError('');
+        }
+
+        function plotSettingsSubplotGroupSelectAll(gi) {
+            const rows = document.querySelectorAll('#ps-subplot-groups .subplot-group-row');
+            const row = rows[gi];
+            if (!row) {
+                return;
+            }
+            row.querySelectorAll('input[type=checkbox]').forEach(cb => {
+                cb.checked = true;
+            });
+        }
+
+        function plotSettingsSubplotGroupUnselectAll(gi) {
+            const rows = document.querySelectorAll('#ps-subplot-groups .subplot-group-row');
+            const row = rows[gi];
+            if (!row) {
+                return;
+            }
+            row.querySelectorAll('input[type=checkbox]').forEach(cb => {
+                cb.checked = false;
+            });
+        }
+
+        function populatePlotSettingsLayoutTab() {
+            if (!plotSettingsDraft) {
+                return;
+            }
+            const o = plotSettingsDraft.opts || {};
+            document.getElementById('ps-title').value = o.title != null ? String(o.title) : '';
+            document.getElementById('ps-width').value =
+                o.width !== undefined && o.width !== null && o.width !== '' ? String(o.width) : '';
+            document.getElementById('ps-height').value =
+                o.height !== undefined && o.height !== null && o.height !== '' ? String(o.height) : '';
+            const sp = plotSettingsDraft.subplots;
+            document.getElementById('ps-subplots').value = sp === undefined || sp === null ? '' : sp;
+            const groupsWrap = document.getElementById('ps-subplot-groups-wrap');
+            const sub = document.getElementById('ps-subplots').value;
+            groupsWrap.style.display = sub && sub !== 'none' ? 'block' : 'none';
+            const yset = new Set(plotSettingsDraft.y);
+            if (plotSettingsDraft.subplotGroups && plotSettingsDraft.subplotGroups.length > 0) {
+                plotSettingsDraft.subplotGroups = plotSettingsDraft.subplotGroups
+                    .map(g => g.filter(c => yset.has(c)))
+                    .filter(g => g.length > 0);
+                if (plotSettingsDraft.subplotGroups.length === 0) {
+                    plotSettingsDraft.subplotGroups = undefined;
+                }
+            }
+            const yl = plotSettingsDraft.y.length;
+            if (plotSettingsDraft.subplotGroups && plotSettingsDraft.subplotGroups.length > yl) {
+                plotSettingsDraft.subplotGroups = plotSettingsDraft.subplotGroups.slice(0, yl);
+            }
+            renderSubplotGroupsEditor();
+            updateSubplotAddGroupButtonState();
+        }
+
+        function updateSubplotAddGroupButtonState() {
+            const btn = document.getElementById('ps-subplot-add-group-btn');
+            if (!btn || !plotSettingsDraft) {
+                return;
+            }
+            const yl = plotSettingsDraft.y.length;
+            const n = plotSettingsDraft.subplotGroups ? plotSettingsDraft.subplotGroups.length : 0;
+            btn.disabled = yl < 2 || n >= yl;
+            btn.title =
+                yl < 2
+                    ? 'Need at least two Y columns'
+                    : n >= yl
+                      ? 'At most one group per Y column (' + yl + ')'
+                      : 'Add another subplot group';
+        }
+
+        function renderSubplotGroupsEditor() {
+            const host = document.getElementById('ps-subplot-groups');
+            host.innerHTML = '';
+            if (!plotSettingsDraft.subplotGroups || plotSettingsDraft.subplotGroups.length === 0) {
+                host.innerHTML = '<span class="hint">No groups — each Y series gets its own subplot (default).</span>';
+                updateSubplotAddGroupButtonState();
+                return;
+            }
+            plotSettingsDraft.subplotGroups.forEach((grp, gi) => {
+                const row = document.createElement('div');
+                row.className = 'subplot-group-row';
+                row.innerHTML =
+                    '<div class="subplot-group-header" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;">' +
+                    '<span style="font-size:11px;">Group ' +
+                    (gi + 1) +
+                    '</span>' +
+                    '<span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+                    '<button type="button" class="toolbar-btn" style="padding:2px 8px;font-size:10px;" onclick="plotSettingsSubplotGroupSelectAll(' +
+                    gi +
+                    ')">Select all</button>' +
+                    '<button type="button" class="toolbar-btn" style="padding:2px 8px;font-size:10px;" onclick="plotSettingsSubplotGroupUnselectAll(' +
+                    gi +
+                    ')">Unselect all</button>' +
+                    '<button type="button" class="toolbar-btn" title="Remove this group" aria-label="Remove group ' +
+                    (gi + 1) +
+                    '" onclick="plotSettingsRemoveSubplotGroup(' +
+                    gi +
+                    ')" style="padding:2px 8px;flex-shrink:0;">' +
+                    '<span class="codicon codicon-trash"></span></button></span></div>';
+                const inner = document.createElement('div');
+                inner.style.display = 'flex';
+                inner.style.flexWrap = 'wrap';
+                inner.style.gap = '6px';
+                plotSettingsDraft.y.forEach(col => {
+                    const cid = 'ps-sg-' + gi + '-' + col.replace(/[^a-zA-Z0-9]/g, '_');
+                    const lab = document.createElement('label');
+                    lab.style.fontSize = '11px';
+                    lab.innerHTML = '<input type="checkbox" id="' + cid + '" data-gi="' + gi + '" data-col="' + escapeHtml(col) + '"> ' + escapeHtml(col);
+                    const cb = lab.querySelector('input');
+                    cb.checked = grp.indexOf(col) !== -1;
+                    inner.appendChild(lab);
+                });
+                row.appendChild(inner);
+                host.appendChild(row);
+            });
+            updateSubplotAddGroupButtonState();
+        }
+
+        function plotSettingsRemoveSubplotGroup(gi) {
+            if (!plotSettingsDraft || !plotSettingsDraft.subplotGroups) {
+                return;
+            }
+            if (gi < 0 || gi >= plotSettingsDraft.subplotGroups.length) {
+                return;
+            }
+            plotSettingsDraft.subplotGroups.splice(gi, 1);
+            if (plotSettingsDraft.subplotGroups.length === 0) {
+                plotSettingsDraft.subplotGroups = undefined;
+            }
+            showPlotSettingsError('');
+            renderSubplotGroupsEditor();
+        }
+
+        function plotSettingsAddSubplotGroup() {
+            if (!plotSettingsDraft) {
+                return;
+            }
+            const yl = plotSettingsDraft.y.length;
+            if (yl < 2) {
+                showPlotSettingsError('Need at least two Y columns to use subplot groups.');
+                return;
+            }
+            if (!plotSettingsDraft.subplotGroups) {
+                plotSettingsDraft.subplotGroups = [];
+            }
+            if (plotSettingsDraft.subplotGroups.length >= yl) {
+                showPlotSettingsError(
+                    'At most ' + yl + ' groups (one per Y column). Remove a group to add a different split.'
+                );
+                return;
+            }
+            showPlotSettingsError('');
+            plotSettingsDraft.subplotGroups.push([]);
+            renderSubplotGroupsEditor();
+        }
+
+        function ensureSeriesArray() {
+            plotSettingsDraft.opts = plotSettingsDraft.opts || {};
+            if (!Array.isArray(plotSettingsDraft.opts.series)) {
+                plotSettingsDraft.opts.series = [];
+            }
+            const need = plotSettingsDraft.y.length + 1;
+            while (plotSettingsDraft.opts.series.length < need) {
+                plotSettingsDraft.opts.series.push({});
+            }
+        }
+
+        function renderPlotSettingsSeriesTab() {
+            const wrap = document.getElementById('ps-series-wrap');
+            wrap.innerHTML = '';
+            if (!plotSettingsDraft) {
+                return;
+            }
+            ensureSeriesArray();
+            plotSettingsDraft.y.forEach((col, i) => {
+                const si = i + 1;
+                const s = plotSettingsDraft.opts.series[si] || {};
+                const card = document.createElement('div');
+                card.className = 'dyn-card';
+                card.innerHTML =
+                    '<h4>Y: ' + escapeHtml(col) + '</h4>' +
+                    '<div class="form-row">' +
+                    '<div class="form-group"><label>Label</label><input type="text" class="input ps-ser-inp" data-si="' + si + '" data-f="label" value="' + escapeHtml(s.label != null ? s.label : col) + '"></div>' +
+                    '<div class="form-group"><label>Stroke</label><input type="text" class="input ps-ser-inp" data-si="' + si + '" data-f="stroke" value="' + escapeHtml(s.stroke || '') + '" placeholder="#fff or rgba()"></div>' +
+                    '</div><div class="form-row">' +
+                    '<div class="form-group"><label>Fill</label><input type="text" class="input ps-ser-inp" data-si="' + si + '" data-f="fill" value="' + escapeHtml(s.fill || '') + '" placeholder="rgba(0,128,255,0.15) or empty" title="Area under the line; use semi-transparent rgba, or leave empty for no fill"><div class="hint" style="margin-top:2px;">Shades the area under the series; leave empty for a line only.</div></div>' +
+                    '<div class="form-group"><label>Width</label><input type="number" class="input ps-ser-inp" data-si="' + si + '" data-f="width" value="' + (s.width != null ? escapeHtml(s.width) : '') + '" step="0.1"></div>' +
+                    '</div>' +
+                    '<label style="font-size:11px;"><input type="checkbox" class="ps-ser-chk" data-si="' + si + '" data-f="show" ' + (s.show !== false ? 'checked' : '') + '> Show series</label> ' +
+                    '<label style="font-size:11px;margin-left:12px;"><input type="checkbox" class="ps-ser-chk" data-si="' + si + '" data-f="spanGaps" ' + (s.spanGaps ? 'checked' : '') + '> Span gaps</label> ' +
+                    '<label style="font-size:11px;margin-left:12px;"><input type="checkbox" class="ps-ser-chk" data-si="' + si + '" data-f="points" data-sub="show" ' + (s.points && s.points.show ? 'checked' : '') + '> Points</label>';
+                wrap.appendChild(card);
+            });
+        }
+
+        function renderPlotSettingsAxesTab() {
+            const wrap = document.getElementById('ps-axes-wrap');
+            wrap.innerHTML = '';
+            if (!plotSettingsDraft) {
+                return;
+            }
+            plotSettingsDraft.opts = plotSettingsDraft.opts || {};
+            if (!Array.isArray(plotSettingsDraft.opts.axes) || plotSettingsDraft.opts.axes.length === 0) {
+                plotSettingsDraft.opts.axes = [{ label: '', side: 2 }, { label: '', side: 3 }];
+            }
+            plotSettingsDraft.opts.axes.forEach((ax, ai) => {
+                const sn = ax.side != null && ax.side !== '' ? Number(ax.side) : NaN;
+                const sideVal =
+                    Number.isFinite(sn) && sn >= 0 && sn <= 3 && Math.floor(sn) === sn ? String(sn) : '';
+                const sideChoices = [
+                    ['', '(unset)'],
+                    ['0', 'Top'],
+                    ['1', 'Right'],
+                    ['2', 'Bottom'],
+                    ['3', 'Left']
+                ];
+                let sideSelect =
+                    '<div class="form-group"><label for="ps-ax-side-' +
+                    ai +
+                    '">Side</label>' +
+                    '<select id="ps-ax-side-' +
+                    ai +
+                    '" class="input ps-ax-inp" data-ai="' +
+                    ai +
+                    '" data-f="side">';
+                sideChoices.forEach(([val, lab]) => {
+                    sideSelect +=
+                        '<option value="' +
+                        val +
+                        '"' +
+                        (sideVal === val ? ' selected' : '') +
+                        '>' +
+                        escapeHtml(lab) +
+                        '</option>';
+                });
+                sideSelect +=
+                    '</select>' +
+                    '<div class="hint" style="margin-top:2px;">0–3 = top, right, bottom, left (uPlot). Saved JSON unchanged.</div></div>';
+                const xCol = plotSettingsDraft.x ? escapeHtml(plotSettingsDraft.x) : 'X column';
+                const labelPh =
+                    ai === 0
+                        ? 'Empty = auto: X column or Series row 0'
+                        : 'Empty = auto: Series / Y column name';
+                const labelHint =
+                    ai === 0
+                        ? 'Ruler title for the X axis. With <strong>subplot groups</strong>, use this field or the first row on the <strong>Series</strong> tab for the shared bottom title (a saved <code>&lt;Row&gt;</code> label is ignored when X is not row mode). The legend uses Series labels, not this field.'
+                        : 'Ruler title for this Y scale. The legend uses <strong>Series</strong> labels; set those there if you meant the legend.';
+                const card = document.createElement('div');
+                card.className = 'dyn-card';
+                card.innerHTML =
+                    '<h4>Axis ' + ai + (ai === 0 ? ' (X)' : ' (Y)') + '</h4>' +
+                    '<div class="form-row">' +
+                    '<div class="form-group"><label for="ps-ax-label-' + ai + '">Label</label>' +
+                    '<input type="text" id="ps-ax-label-' + ai + '" class="input ps-ax-inp" data-ai="' + ai + '" data-f="label" value="' + escapeHtml(ax.label || '') + '" placeholder="' + escapeHtml(labelPh) + '" spellcheck="false">' +
+                    '<div class="hint" style="margin-top:4px;">' + labelHint + '</div></div>' +
+                    sideSelect +
+                    '</div><div class="form-row">' +
+                    '<div class="form-group"><label for="ps-ax-scale-' + ai + '">Scale key</label>' +
+                    '<input type="text" id="ps-ax-scale-' + ai + '" class="input ps-ax-inp" data-ai="' + ai + '" data-f="scale" value="' + escapeHtml(ax.scale || '') + '" placeholder="e.g. numeric, y, or column name" spellcheck="false">' +
+                    '<div class="hint" style="margin-top:4px;">Links the axis to a scale; leave empty unless you use extra scales in Advanced JSON. Data X: <code>' + xCol + '</code></div></div>' +
+                    '<div class="form-group"><label for="ps-ax-stroke-' + ai + '">Stroke</label>' +
+                    '<input type="text" id="ps-ax-stroke-' + ai + '" class="input ps-ax-inp" data-ai="' + ai + '" data-f="stroke" value="' + escapeHtml(ax.stroke || '') + '" placeholder="#fff or rgba(…)" spellcheck="false">' +
+                    '<div class="hint" style="margin-top:4px;">Axis line and tick color; empty uses the chart theme default.</div></div>' +
+                    '</div>' +
+                    '<label style="font-size:11px;"><input type="checkbox" class="ps-ax-chk" data-ai="' + ai + '" data-f="show" ' + (ax.show !== false ? 'checked' : '') + '> Show axis</label> ' +
+                    '<label style="font-size:11px;margin-left:10px;"><input type="checkbox" class="ps-ax-chk" data-ai="' + ai + '" data-f="grid.show" ' + (ax.grid && ax.grid.show === false ? '' : 'checked') + '> Grid</label>';
+                wrap.appendChild(card);
+            });
+        }
+
+        function plotSettingsAddAxis() {
+            if (!plotSettingsDraft) {
+                return;
+            }
+            plotSettingsDraft.opts = plotSettingsDraft.opts || {};
+            if (!Array.isArray(plotSettingsDraft.opts.axes)) {
+                plotSettingsDraft.opts.axes = [];
+            }
+            plotSettingsDraft.opts.axes.push({ label: '', side: 3 });
+            renderPlotSettingsAxesTab();
+        }
+
+        function renderPlotSettingsScalesTab() {
+            const wrap = document.getElementById('ps-scales-wrap');
+            wrap.innerHTML = '';
+            if (!plotSettingsDraft) {
+                return;
+            }
+            plotSettingsDraft.opts = plotSettingsDraft.opts || {};
+            if (!plotSettingsDraft.opts.scales || typeof plotSettingsDraft.opts.scales !== 'object') {
+                plotSettingsDraft.opts.scales = { x: {}, y: {} };
+            }
+            const keys = Object.keys(plotSettingsDraft.opts.scales);
+            keys.forEach(key => {
+                const sc = plotSettingsDraft.opts.scales[key] || {};
+                const rng = Array.isArray(sc.range) ? sc.range : [null, null];
+                const card = document.createElement('div');
+                card.className = 'dyn-card';
+                card.innerHTML =
+                    '<h4>Scale: ' + escapeHtml(key) + '</h4>' +
+                    '<input type="hidden" class="ps-sc-key" value="' + escapeHtml(key) + '">' +
+                    '<div class="form-row">' +
+                    '<label style="font-size:11px;"><input type="checkbox" class="ps-sc-chk" data-k="' + escapeHtml(key) + '" data-f="time" ' + (sc.time ? 'checked' : '') + '> Time scale</label> ' +
+                    '<label style="font-size:11px;"><input type="checkbox" class="ps-sc-chk" data-k="' + escapeHtml(key) + '" data-f="auto" ' + (sc.auto !== false ? 'checked' : '') + '> Auto range</label>' +
+                    '</div><div class="form-row">' +
+                    '<div class="form-group"><label>Dir (1 / -1)</label><input type="number" class="input ps-sc-inp" data-k="' + escapeHtml(key) + '" data-f="dir" value="' + (sc.dir != null ? escapeHtml(sc.dir) : '') + '" step="1"></div>' +
+                    '<div class="form-group"><label>Min</label><input type="number" class="input ps-sc-inp" data-k="' + escapeHtml(key) + '" data-f="r0" value="' + (rng[0] != null ? escapeHtml(rng[0]) : '') + '" step="any"></div>' +
+                    '<div class="form-group"><label>Max</label><input type="number" class="input ps-sc-inp" data-k="' + escapeHtml(key) + '" data-f="r1" value="' + (rng[1] != null ? escapeHtml(rng[1]) : '') + '" step="any"></div>' +
+                    '</div>';
+                wrap.appendChild(card);
+            });
+        }
+
+        function plotSettingsAddScale() {
+            if (!plotSettingsDraft) {
+                return;
+            }
+            const inp = document.getElementById('ps-new-scale-key');
+            const key = inp ? inp.value : '';
+            if (!key || !key.trim()) {
+                if (inp) {
+                    inp.focus();
+                }
+                return;
+            }
+            plotSettingsDraft.opts = plotSettingsDraft.opts || {};
+            if (!plotSettingsDraft.opts.scales) {
+                plotSettingsDraft.opts.scales = {};
+            }
+            if (!plotSettingsDraft.opts.scales[key.trim()]) {
+                plotSettingsDraft.opts.scales[key.trim()] = { auto: true };
+            }
+            if (inp) {
+                inp.value = '';
+            }
+            renderPlotSettingsScalesTab();
+        }
+
+        function populatePlotSettingsLegendTab() {
+            if (!plotSettingsDraft) {
+                return;
+            }
+            const o = plotSettingsDraft.opts || {};
+            const leg = o.legend || {};
+            const cur = o.cursor || {};
+            document.getElementById('ps-legend-show').checked = leg.show !== false;
+            document.getElementById('ps-legend-live').checked = leg.live !== false;
+            document.getElementById('ps-cursor-show').checked = cur.show !== false;
+            document.getElementById('ps-cursor-lock').checked = !!cur.lock;
+            document.getElementById('ps-cursor-points').checked = !!(cur.points && cur.points.show);
+        }
+
+        function collectPlotSettingsFromDom() {
+            plotSettingsDraft.x = document.getElementById('ps-x').value;
+            const yBoxes = document.querySelectorAll('#ps-y-list input[type=checkbox]');
+            if (yBoxes.length > 0) {
+                const yChecked = [];
+                document.querySelectorAll('#ps-y-list input[type=checkbox]:checked').forEach(cb => {
+                    yChecked.push(cb.getAttribute('data-col'));
+                });
+                plotSettingsDraft.y = yChecked;
+            }
+            const spVal = document.getElementById('ps-subplots').value;
+            plotSettingsDraft.subplots = spVal === '' ? undefined : spVal;
+            if (!plotSettingsDraft.subplots || plotSettingsDraft.subplots === 'none') {
+                plotSettingsDraft.subplotGroups = undefined;
+            } else {
+                const groups = [];
+                document.querySelectorAll('.subplot-group-row').forEach(row => {
+                    const cols = [];
+                    row.querySelectorAll('input[type=checkbox]:checked').forEach(cb => {
+                        cols.push(cb.getAttribute('data-col'));
+                    });
+                    if (cols.length > 0) {
+                        groups.push(cols);
+                    }
+                });
+                plotSettingsDraft.subplotGroups = groups.length > 0 ? groups : undefined;
+            }
+            plotSettingsDraft.opts = plotSettingsDraft.opts || {};
+            const title = document.getElementById('ps-title').value.trim();
+            if (title) {
+                plotSettingsDraft.opts.title = title;
+            } else {
+                delete plotSettingsDraft.opts.title;
+            }
+            const w = document.getElementById('ps-width').value.trim();
+            const h = document.getElementById('ps-height').value.trim();
+            if (w === '') {
+                plotSettingsDraft.opts.width = null;
+            } else {
+                plotSettingsDraft.opts.width = parseInt(w, 10);
+            }
+            if (h === '') {
+                plotSettingsDraft.opts.height = null;
+            } else {
+                plotSettingsDraft.opts.height = parseInt(h, 10);
+            }
+            ensureSeriesArray();
+            document.querySelectorAll('.ps-ser-inp').forEach(inp => {
+                const si = parseInt(inp.getAttribute('data-si'), 10);
+                const f = inp.getAttribute('data-f');
+                if (!plotSettingsDraft.opts.series[si]) {
+                    plotSettingsDraft.opts.series[si] = {};
+                }
+                const v = inp.value.trim();
+                if (f === 'width') {
+                    if (v === '') {
+                        delete plotSettingsDraft.opts.series[si].width;
+                    } else {
+                        plotSettingsDraft.opts.series[si].width = parseFloat(v);
+                    }
+                } else if (v === '') {
+                    delete plotSettingsDraft.opts.series[si][f];
+                } else {
+                    plotSettingsDraft.opts.series[si][f] = v;
+                }
+            });
+            document.querySelectorAll('.ps-ser-chk').forEach(cb => {
+                const si = parseInt(cb.getAttribute('data-si'), 10);
+                const f = cb.getAttribute('data-f');
+                const sub = cb.getAttribute('data-sub');
+                if (!plotSettingsDraft.opts.series[si]) {
+                    plotSettingsDraft.opts.series[si] = {};
+                }
+                if (f === 'points' && sub === 'show') {
+                    if (cb.checked) {
+                        plotSettingsDraft.opts.series[si].points = { show: true };
+                    } else {
+                        delete plotSettingsDraft.opts.series[si].points;
+                    }
+                } else if (f === 'show') {
+                    plotSettingsDraft.opts.series[si].show = cb.checked;
+                } else if (f === 'spanGaps') {
+                    if (cb.checked) {
+                        plotSettingsDraft.opts.series[si].spanGaps = true;
+                    } else {
+                        delete plotSettingsDraft.opts.series[si].spanGaps;
+                    }
+                }
+            });
+            if (!Array.isArray(plotSettingsDraft.opts.axes)) {
+                plotSettingsDraft.opts.axes = [];
+            }
+            document.querySelectorAll('.ps-ax-inp').forEach(inp => {
+                const ai = parseInt(inp.getAttribute('data-ai'), 10);
+                const f = inp.getAttribute('data-f');
+                if (!plotSettingsDraft.opts.axes[ai]) {
+                    plotSettingsDraft.opts.axes[ai] = {};
+                }
+                const v = inp.value.trim();
+                if (f === 'side') {
+                    plotSettingsDraft.opts.axes[ai].side = v === '' ? undefined : parseInt(v, 10);
+                } else if (v === '') {
+                    delete plotSettingsDraft.opts.axes[ai][f];
+                } else {
+                    plotSettingsDraft.opts.axes[ai][f] = v;
+                }
+            });
+            document.querySelectorAll('.ps-ax-chk').forEach(cb => {
+                const ai = parseInt(cb.getAttribute('data-ai'), 10);
+                const f = cb.getAttribute('data-f');
+                if (!plotSettingsDraft.opts.axes[ai]) {
+                    plotSettingsDraft.opts.axes[ai] = {};
+                }
+                if (f === 'show') {
+                    plotSettingsDraft.opts.axes[ai].show = cb.checked;
+                } else if (f === 'grid.show') {
+                    if (!plotSettingsDraft.opts.axes[ai].grid) {
+                        plotSettingsDraft.opts.axes[ai].grid = {};
+                    }
+                    plotSettingsDraft.opts.axes[ai].grid.show = cb.checked;
+                }
+            });
+            document.querySelectorAll('.ps-sc-chk').forEach(cb => {
+                const k = cb.getAttribute('data-k');
+                const f = cb.getAttribute('data-f');
+                if (!plotSettingsDraft.opts.scales[k]) {
+                    plotSettingsDraft.opts.scales[k] = {};
+                }
+                if (f === 'time') {
+                    plotSettingsDraft.opts.scales[k].time = cb.checked;
+                } else if (f === 'auto') {
+                    plotSettingsDraft.opts.scales[k].auto = cb.checked;
+                }
+            });
+            document.querySelectorAll('.ps-sc-inp').forEach(inp => {
+                const k = inp.getAttribute('data-k');
+                const f = inp.getAttribute('data-f');
+                if (!plotSettingsDraft.opts.scales[k]) {
+                    plotSettingsDraft.opts.scales[k] = {};
+                }
+                const v = inp.value.trim();
+                if (f === 'dir') {
+                    plotSettingsDraft.opts.scales[k].dir = v === '' ? undefined : parseInt(v, 10);
+                } else if (f === 'r0' || f === 'r1') {
+                    const r = Array.isArray(plotSettingsDraft.opts.scales[k].range)
+                        ? [...plotSettingsDraft.opts.scales[k].range]
+                        : [null, null];
+                    const idx = f === 'r0' ? 0 : 1;
+                    r[idx] = v === '' ? null : parseFloat(v);
+                    if (r[0] == null && r[1] == null) {
+                        delete plotSettingsDraft.opts.scales[k].range;
+                    } else {
+                        plotSettingsDraft.opts.scales[k].range = r;
+                    }
+                }
+            });
+            plotSettingsDraft.opts.legend = plotSettingsDraft.opts.legend || {};
+            plotSettingsDraft.opts.legend.show = document.getElementById('ps-legend-show').checked;
+            plotSettingsDraft.opts.legend.live = document.getElementById('ps-legend-live').checked;
+            plotSettingsDraft.opts.cursor = plotSettingsDraft.opts.cursor || {};
+            plotSettingsDraft.opts.cursor.show = document.getElementById('ps-cursor-show').checked;
+            plotSettingsDraft.opts.cursor.lock = document.getElementById('ps-cursor-lock').checked;
+            if (document.getElementById('ps-cursor-points').checked) {
+                plotSettingsDraft.opts.cursor.points = { show: true };
+            } else {
+                delete plotSettingsDraft.opts.cursor.points;
+            }
+        }
+
+        function savePlotSettingsFromModal() {
+            if (!chartEditorMeta || !plotSettingsDraft) {
+                return;
+            }
+            showPlotSettingsError('');
+            collectPlotSettingsFromDom();
+            if (plotSettingsActiveTab === 'ps-advanced') {
+                if (!mergeOptsFromAdvancedTextarea()) {
+                    return;
+                }
+            }
+            if (!plotSettingsDraft.y || plotSettingsDraft.y.length === 0) {
+                showPlotSettingsError('Select at least one Y column.');
+                return;
+            }
+            const draftOut = {
+                x: plotSettingsDraft.x,
+                y: plotSettingsDraft.y
+            };
+            const op = plotSettingsDraft.opts;
+            if (
+                op !== undefined &&
+                op !== null &&
+                typeof op === 'object' &&
+                !Array.isArray(op) &&
+                Object.keys(op).length > 0
+            ) {
+                draftOut.opts = op;
+            }
+            if (plotSettingsDraft.subplots !== undefined) {
+                draftOut.subplots = plotSettingsDraft.subplots;
+            }
+            if (plotSettingsDraft.subplotGroups && plotSettingsDraft.subplotGroups.length > 0) {
+                draftOut.subplotGroups = plotSettingsDraft.subplotGroups;
+            }
+            if (plotSettingsDraft.overlayFiles && plotSettingsDraft.overlayFiles.length > 0) {
+                draftOut.overlayFiles = plotSettingsDraft.overlayFiles;
+            }
+            vscode.postMessage({
+                command: 'savePlotSettings',
+                draft: draftOut,
+                previousSettingsJson: chartEditorMeta.previousSettingsJson
+            });
+        }
+
+        document.getElementById('ps-subplots').addEventListener('change', () => {
+            const sub = document.getElementById('ps-subplots').value;
+            document.getElementById('ps-subplot-groups-wrap').style.display = sub && sub !== 'none' ? 'block' : 'none';
+            if (plotSettingsDraft && (!sub || sub === 'none')) {
+                showPlotSettingsError('');
+            }
+            updateSubplotAddGroupButtonState();
+        });
 
         function applyEnumFunctions(info) {
             if (!info.enumAxisConfigs) {
@@ -135,15 +1261,52 @@
             });
         }
 
+        /**
+         * Subplot panels may use scale "y" (one Y per panel) or column names as scales (grouped panel).
+         */
+        function applyEnumFunctionsToSubplot(subplotConfig) {
+            const list = subplotConfig.enumAxisConfigs
+                || (subplotConfig.enumAxisConfig ? [subplotConfig.enumAxisConfig] : []);
+            if (list.length === 0) {
+                return;
+            }
+            const axes = subplotConfig.opts.axes;
+            const scales = subplotConfig.opts.scales;
+            list.forEach(config => {
+                const convertFunc = (u, vals) => vals.map(v => config.labels[v] || "");
+                let axisIndex = axes.findIndex(axis => axis.scale === config.axisName);
+                if (axisIndex === -1 && axes.length === 2) {
+                    axisIndex = 1;
+                }
+                if (axisIndex === -1) {
+                    return;
+                }
+                const scaleKey = axes[axisIndex].scale;
+                axes[axisIndex].size = config.size;
+                axes[axisIndex].values = convertFunc;
+                if (!scales[scaleKey]) {
+                    scales[scaleKey] = { range: config.range };
+                }
+                scales[scaleKey].values = convertFunc;
+            });
+        }
+
         // Store which dimensions are responsive (null)
         let responsiveWidth = false;
         let responsiveHeight = false;
 
         function createPlot(info) {
-            // Clean up existing charts
+            if (!info || !info.opts) {
+                console.error('createPlot: missing info.opts', info);
+                return;
+            }
+            if (!info.opts.id) {
+                info.opts.id = 'chart';
+            }
+            // Clean up existing charts (uPlot instances do not expose chart.opts — do not use chart.opts.id)
             if (chart) {
                 chart.destroy();
-                const oldContainer = document.getElementById(chart.opts.id);
+                const oldContainer = document.getElementById('chart');
                 if (oldContainer) {
                     resizeObserver.unobserve(oldContainer);
                 }
@@ -172,7 +1335,13 @@
                 }
             });
             charts = [];
-            
+            {
+                const host = document.getElementById('chart');
+                if (host) {
+                    resizeObserver.unobserve(host);
+                }
+            }
+
             const mainContainer = document.getElementById(info.opts.id);
             
             // Check if we should create subplots
@@ -294,18 +1463,7 @@
                     ]
                 };
 
-                // Apply enum functions if this Y-axis is enumerated
-                if (subplotConfig.enumAxisConfig) {
-                    const config = subplotConfig.enumAxisConfig;
-                    const convertFunc = (u, vals) => vals.map(v => config.labels[v] || "");
-                    
-                    subplotConfig.opts.axes[1].size = config.size;
-                    subplotConfig.opts.axes[1].values = convertFunc;
-                    subplotConfig.opts.scales.y = {
-                        range: config.range,
-                        values: convertFunc
-                    };
-                }
+                applyEnumFunctionsToSubplot(subplotConfig);
 
                 const subChart = new uPlot(subplotConfig.opts, subplotConfig.data, subplotDiv);
                 charts.push({ chart: subChart, container: subplotDiv });
@@ -327,12 +1485,13 @@
             clearTimeout(resizeTimeout);
             resizeTimeout = setTimeout(() => {
                 if (chart) {
-                    // Single plot mode
+                    // Single plot mode — match createSinglePlot (offset* includes padding/border like uPlot host)
                     for (const entry of entries) {
+                        const el = entry.target;
                         const newSize = {};
                         
-                        newSize.width = (responsiveWidth) ? entry.contentRect.width : chart.width;
-                        newSize.height = (responsiveHeight) ? Math.max(entry.contentRect.height - 50, 200) : chart.height;
+                        newSize.width = (responsiveWidth) ? el.offsetWidth : chart.width;
+                        newSize.height = (responsiveHeight) ? Math.max(el.offsetHeight - 50, 200) : chart.height;
                         
                         if (Object.keys(newSize).length > 0) {
                             chart.setSize(newSize);
@@ -545,8 +1704,23 @@ ${htmlContent}
         window.addEventListener('message', event => {
             const message = event.data;
             switch (message.command) {
-                case 'createPlot':
-                    createPlot(message.data);
+                case 'createPlot': {
+                    const raw = message.data;
+                    chartEditorMeta = raw && raw.editorMeta ? raw.editorMeta : null;
+                    lastChartPayload = stripEditorMeta(raw);
+                    createPlot(lastChartPayload);
+                    break;
+                }
+                case 'columnHeaders':
+                    columnHeadersForSettings = message.headers || [];
+                    populatePlotSettingsDataTab();
+                    break;
+                case 'plotSettingsSaveResult':
+                    if (message.ok) {
+                        closePlotSettingsModal();
+                    } else {
+                        showPlotSettingsError(message.error || 'Save failed');
+                    }
                     break;
             }
         });

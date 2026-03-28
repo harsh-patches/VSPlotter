@@ -206,6 +206,133 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(options.height, 600);
 	});
 
+	test('toPlotOptions - partial opts.axes keeps default light strokes', () => {
+		const settings = new vsplotter.PlotSettings('X', ['Y'], {
+			axes: [
+				{ label: 'Custom X' },
+				{ label: 'Custom Y' }
+			]
+		} as any);
+		const options = vsplotter.toPlotOptions(settings);
+		assert.strictEqual(options.axes?.[0].stroke, '#fff');
+		assert.strictEqual(options.axes?.[0].label, 'Custom X');
+		assert.strictEqual(options.axes?.[1].stroke, '#fff');
+		assert.strictEqual((options.axes?.[1].ticks as { stroke?: string }).stroke, '#fff');
+		assert.strictEqual(options.axes?.[1].label, 'Custom Y');
+	});
+
+	test('toPlotOptions - opts.scales from plot settings modal merges onto defaults (numeric + axis labels)', () => {
+		const settings = new vsplotter.PlotSettings('X', ['Y'], {
+			axes: [{ label: 'Ruler X' }, { label: 'Ruler Y' }],
+			scales: { x: {}, y: {} } as any,
+			series: [{ label: 'LX' }, { label: 'LY' }]
+		} as any);
+		const options = vsplotter.toPlotOptions(settings);
+		assert.strictEqual(options.axes?.[0].label, 'Ruler X');
+		assert.strictEqual(options.axes?.[1].label, 'Ruler Y');
+		assert.ok((options.scales as { numeric?: unknown }).numeric, 'numeric scale must survive partial opts.scales');
+		assert.strictEqual((options.scales as { x: { time?: boolean } }).x.time, false);
+	});
+
+	test('PlotSettings.title lists every Y column when opts.series is shorter than y', () => {
+		const s = new vsplotter.PlotSettings(
+			'Time',
+			['Pressure', 'Temperature'],
+			{
+				series: [{ label: 'Elapsed' }, { label: 'P only' }]
+			} as any
+		);
+		assert.strictEqual(s.title, 'P only, Temperature vs Elapsed');
+	});
+
+	test('PlotSettings.title ignores undefined series.label (falls back to Y column names)', () => {
+		const s = new vsplotter.PlotSettings(
+			'X',
+			['ColA', 'ColB'],
+			{
+				series: [{ label: 'LX' }, { label: undefined }, { stroke: '#f00' }]
+			} as any
+		);
+		assert.strictEqual(s.title, 'ColA, ColB vs LX');
+	});
+
+	test('realignPlotSettingsAfterColumnChange - series styles from previous by column when draft order differs', () => {
+		const previous = new vsplotter.PlotSettings('Time', ['A'], {
+			series: [{ label: 'Time' }, { stroke: '#caf', width: 2 }]
+		} as any);
+		const next = new vsplotter.PlotSettings('Time', ['B', 'A'], {
+			series: [{ label: 'Time' }, { stroke: '#caf', width: 2 }, {}]
+		} as any);
+		const aligned = vsplotter.realignPlotSettingsAfterColumnChange(previous, next);
+		assert.strictEqual(aligned.opts?.series?.length, 3);
+		assert.strictEqual((aligned.opts?.series?.[1] as any).stroke, undefined);
+		assert.strictEqual((aligned.opts?.series?.[2] as any).stroke, '#caf');
+		assert.strictEqual((aligned.opts?.series?.[2] as any).width, 2);
+	});
+
+	test('realignPlotSettingsAfterColumnChange - drops stale axes/scales and remaps series by column', () => {
+		const previous = new vsplotter.PlotSettings(
+			'Time',
+			['A', 'B'],
+			{
+				axes: [{ label: 'bad x' }, { label: 'bad y' }, { label: 'extra' }],
+				scales: { x: {}, A: { range: [0, 1] } as any, stale: { auto: true } as any },
+				series: [
+					{ label: 'Time' },
+					{ label: 'Old A', stroke: '#f00', width: 2 },
+					{ label: 'Old B', stroke: '#00f' }
+				]
+			} as any
+		);
+		const next = new vsplotter.PlotSettings(
+			'Date',
+			['B', 'C'],
+			previous.opts
+		);
+		const aligned = vsplotter.realignPlotSettingsAfterColumnChange(previous, next);
+		assert.strictEqual(aligned.x, 'Date');
+		assert.deepStrictEqual(aligned.y, ['B', 'C']);
+		assert.strictEqual(aligned.opts?.axes, undefined);
+		assert.strictEqual(aligned.opts?.scales, undefined);
+		assert.strictEqual(aligned.opts?.series?.length, 3);
+		assert.strictEqual((aligned.opts?.series?.[1] as any).stroke, '#00f');
+		assert.strictEqual((aligned.opts?.series?.[1] as any).label, undefined);
+		assert.deepStrictEqual(aligned.opts?.series?.[2], {});
+	});
+
+	test('realignPlotSettingsAfterColumnChange - no-op when x and y unchanged', () => {
+		const s = new vsplotter.PlotSettings('X', ['Y'], { title: 'T' } as any);
+		const s2 = new vsplotter.PlotSettings('X', ['Y'], { title: 'T2' } as any);
+		const out = vsplotter.realignPlotSettingsAfterColumnChange(s, s2);
+		assert.strictEqual(out, s2);
+	});
+
+	test('isEffectivelyEmptyPlotOpts', () => {
+		assert.strictEqual(vsplotter.isEffectivelyEmptyPlotOpts(undefined), true);
+		assert.strictEqual(vsplotter.isEffectivelyEmptyPlotOpts(null), true);
+		assert.strictEqual(vsplotter.isEffectivelyEmptyPlotOpts({} as any), true);
+		assert.strictEqual(vsplotter.isEffectivelyEmptyPlotOpts({ title: 'x' } as any), false);
+	});
+
+	test('realignPlotSettingsAfterColumnChange - previous without opts strips series/axes/scales from draft', () => {
+		const previous = new vsplotter.PlotSettings('Time', ['A', 'B']);
+		const next = new vsplotter.PlotSettings(
+			'Date',
+			['C'],
+			{
+				title: 'T',
+				series: [{}, { label: 'x' }, { stroke: '#f00' }],
+				axes: [{ label: 'bad' }],
+				scales: { x: {} }
+			} as any
+		);
+		const aligned = vsplotter.realignPlotSettingsAfterColumnChange(previous, next);
+		assert.strictEqual(aligned.opts?.title, 'T');
+		assert.strictEqual(aligned.opts?.series, undefined);
+		assert.strictEqual(aligned.opts?.axes, undefined);
+		assert.strictEqual(aligned.opts?.scales, undefined);
+	});
+
 	test('generateSubplotConfigs - creates subplot for each Y-axis', () => {
 		const settings = new vsplotter.PlotSettings('Time', ['Temp', 'Pressure']);
 		const plotData: uPlot.AlignedData = [
@@ -258,10 +385,40 @@ suite('VSPlotter Test Suite', () => {
 		assert.deepStrictEqual(subplots[0].enumAxisConfig.labels, ['Idle', 'Running', 'Error']);
 		assert.strictEqual(subplots[0].enumAxisConfig.size, 70); // "Running" is 7 chars * 10
 		assert.deepStrictEqual(subplots[0].enumAxisConfig.range, [0, 2]);
+		assert.ok(subplots[0].enumAxisConfigs);
+		assert.strictEqual(subplots[0].enumAxisConfigs!.length, 1);
+		assert.strictEqual(subplots[0].enumAxisConfigs![0], subplots[0].enumAxisConfig);
 		
 		// Second subplot has no enum config
 		assert.strictEqual(subplots[1].yAxisName, 'Temp');
 		assert.strictEqual(subplots[1].enumAxisConfig, undefined);
+		assert.strictEqual(subplots[1].enumAxisConfigs, undefined);
+	});
+
+	test('generateSubplotConfigs grouped - two enum Y columns each get enum axis config', () => {
+		const groups = [['A', 'B']];
+		const settings = new vsplotter.PlotSettings('Time', ['A', 'B'], undefined, 'vertical', groups);
+		const plotData: uPlot.AlignedData = [
+			[1, 2],
+			[0, 1],
+			[1, 0]
+		];
+		const enumLabels = {
+			A: ['Off', 'On'],
+			B: ['South', 'North']
+		};
+		const options = vsplotter.toPlotOptions(settings, enumLabels);
+		const subplots = vsplotter.generateSubplotConfigs(plotData, settings, options, enumLabels);
+		assert.strictEqual(subplots.length, 1);
+		assert.strictEqual(subplots[0].enumAxisConfig, undefined);
+		assert.ok(subplots[0].enumAxisConfigs);
+		assert.strictEqual(subplots[0].enumAxisConfigs!.length, 2);
+		assert.strictEqual(subplots[0].enumAxisConfigs![0].axisName, 'A');
+		assert.deepStrictEqual(subplots[0].enumAxisConfigs![0].labels, ['Off', 'On']);
+		assert.strictEqual(subplots[0].enumAxisConfigs![1].axisName, 'B');
+		assert.deepStrictEqual(subplots[0].enumAxisConfigs![1].labels, ['South', 'North']);
+		assert.strictEqual((subplots[0].opts.series![1] as { scale?: string }).scale, 'A');
+		assert.strictEqual((subplots[0].opts.series![2] as { scale?: string }).scale, 'B');
 	});
 
 	/**
@@ -605,6 +762,48 @@ suite('VSPlotter Test Suite', () => {
 			]
 		};
 		assert.ok(!validateMethod(invalidSettings));
+	});
+
+	test('AutoPlotConfig validation accepts __overlays__ with valid overlay PlotSettings', () => {
+		const provider = new vsplotter.PlotTreeDataProvider();
+		const validateMethod = (provider as any).validateAutoPlotConfig.bind(provider);
+		const ok = {
+			[vsplotter.VS_OVERLAYS_CONFIG_KEY]: [
+				{ x: 'Time', y: ['A'], overlayFiles: ['/a.csv', '/b.csv'] }
+			]
+		};
+		assert.ok(validateMethod(ok));
+		const badOneFile = {
+			[vsplotter.VS_OVERLAYS_CONFIG_KEY]: [
+				{ x: 'Time', y: ['A'], overlayFiles: ['/a.csv'] }
+			]
+		};
+		assert.ok(!validateMethod(badOneFile));
+	});
+
+	test('PlotSettings overlayFiles round-trip via fromJSON', () => {
+		const s = new vsplotter.PlotSettings('t', ['y'], { title: 'T' } as any, undefined, undefined, ['/f1.csv', '/f2.csv']);
+		assert.ok(vsplotter.PlotSettings.isOverlay(s));
+		const r = vsplotter.PlotSettings.fromJSON(JSON.parse(s.json));
+		assert.deepStrictEqual(r.overlayFiles, ['/f1.csv', '/f2.csv']);
+		assert.strictEqual(r.x, 't');
+		assert.ok(vsplotter.PlotSettings.isOverlay(r));
+	});
+
+	test('applyAutoPlotConfigs ignores __overlays__ for per-file application', () => {
+		const provider = new vsplotter.PlotTreeDataProvider();
+		(provider as any)._autoPlotConfigs = [{
+			[vsplotter.VS_OVERLAYS_CONFIG_KEY]: [{ x: 'Time', y: ['A'], overlayFiles: ['/a.csv', '/b.csv'] }],
+			'.*\\.csv$': [{ x: 'Time', y: ['Temperature'] }]
+		}];
+		const addItemCalls: Array<{ filePath: string; settings: any }> = [];
+		(provider as any).addItem = (filePath: string, settings: any) => {
+			addItemCalls.push({ filePath, settings });
+		};
+		(provider as any).applyAutoPlotConfigs('/x/data.csv', {});
+		assert.strictEqual(addItemCalls.length, 1);
+		assert.strictEqual(addItemCalls[0].settings.x, 'Time');
+		assert.strictEqual(addItemCalls[0].settings.y[0], 'Temperature');
 	});
 
 	test('AutoPlotConfig should apply settings to matching files', () => {
@@ -4999,7 +5198,7 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(configs[0].opts.series.length, 3); // X + Y1 + Y2 series
         });
 
-        test('generateSubplotConfigs grouped ignores parent opts.axes for x label and legend', () => {
+        test('generateSubplotConfigs grouped ignores stale <Row> x ruler from parent opts.axes', () => {
             const groups = [['Y1', 'Y2']];
             const opts = {
                 axes: [
@@ -5031,6 +5230,82 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(configs.length, 1);
             assert.strictEqual((configs[0].opts.axes![0] as any).label, 'Elapsed');
             assert.strictEqual((configs[0].opts.series![0] as any).label, 'Elapsed');
+        });
+
+        test('generateSubplotConfigs grouped applies custom bottom-axis label from opts.axes[0]', () => {
+            const groups = [['Y1', 'Y2']];
+            const opts = {
+                axes: [{ label: 'Shared X title', side: 2 }, { label: '', side: 3 }],
+                series: [{ label: 'Elapsed' }, { label: 'L1' }, { label: 'L2' }]
+            } as uPlot.Options;
+            const settings = new vsplotter.PlotSettings('Time', ['Y1', 'Y2'], opts, 'vertical', groups);
+            const data: any = [[1, 2], [10, 20], [30, 40]];
+            const options = vsplotter.toPlotOptions(settings);
+            const configs = vsplotter.generateSubplotConfigs(data, settings, options);
+            assert.strictEqual(configs.length, 1);
+            assert.strictEqual((configs[0].opts.axes![0] as any).label, 'Shared X title');
+        });
+
+        test('generateSubplotConfigs grouped merges parent opts.scales onto each panel', () => {
+            const groups = [['Y1', 'Y2']];
+            const opts = {
+                scales: { x: { time: true } as any, numeric: { auto: false, range: [0, 99] as [number, number] } }
+            } as unknown as uPlot.Options;
+            const settings = new vsplotter.PlotSettings('Time', ['Y1', 'Y2'], opts, 'vertical', groups);
+            const data: any = [[1, 2], [10, 20], [30, 40]];
+            const options = vsplotter.toPlotOptions(settings);
+            const configs = vsplotter.generateSubplotConfigs(data, settings, options);
+            assert.strictEqual(configs.length, 1);
+            const sc = configs[0].opts.scales as Record<string, any>;
+            assert.strictEqual(sc.x.time, true);
+            assert.strictEqual(sc.numeric.auto, false);
+            assert.deepStrictEqual(sc.numeric.range, [0, 99]);
+        });
+
+        test('generateSubplotConfigs ungrouped merges opts.scales x and y onto each panel', () => {
+            const settings = new vsplotter.PlotSettings(
+                'Time',
+                ['A', 'B'],
+                { scales: { x: { time: true } as any, y: { auto: false } as any } } as any,
+                'vertical'
+            );
+            const data: any = [[1, 2], [10, 20], [30, 40]];
+            const options = vsplotter.toPlotOptions(settings);
+            const configs = vsplotter.generateSubplotConfigs(data, settings, options);
+            assert.strictEqual(configs.length, 2);
+            for (const c of configs) {
+                const sc = c.opts.scales as Record<string, any>;
+                assert.strictEqual(sc.x.time, true);
+                assert.strictEqual(sc.y.auto, false);
+            }
+        });
+    });
+
+    suite('Chart webview helpers', () => {
+        test('createPlotInfo skipTreeAdd skips tree registration', async () => {
+            const title = 'skip-tree-' + Date.now();
+            const settings = new vsplotter.PlotSettings('Time', ['Temperature'], { title } as any);
+            await vsplotter.createPlotInfo(testCsvPath, settings, true, undefined, undefined, true);
+            const inSettingsRoot = vsplotter.plotTreeDataProvider.settingsRoot.children.some(
+                c => c.settings && c.settings.json === settings.json
+            );
+            assert.strictEqual(inSettingsRoot, false);
+        });
+
+        test('SavedPlotsRootItem.findOverlayPlotItemBySettingsJson', () => {
+            const root = new vsplotter.SavedPlotsRootItem();
+            const ps = new vsplotter.PlotSettings(
+                'Time',
+                ['Temperature'],
+                { title: 'ovl-' + Date.now() } as any,
+                undefined,
+                undefined,
+                [testCsvPath, testJsonPath]
+            );
+            root.addOverlayPlot(ps);
+            const item = root.findOverlayPlotItemBySettingsJson(ps.json);
+            assert.ok(item);
+            assert.strictEqual(item!.settings?.json, ps.json);
         });
     });
 });

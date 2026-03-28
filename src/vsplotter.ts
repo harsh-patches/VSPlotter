@@ -62,6 +62,9 @@ export type ScalesConfig = {
  */
 export type SubplotLayout = 'horizontal' | 'vertical' | 'grid' | 'none';
 
+/** Reserved top-level key in `.vscode/vsplotter.json` for multi-file overlay plot entries. */
+export const VS_OVERLAYS_CONFIG_KEY = '__overlays__';
+
 /**
  * Represents the settings for creating a plot.
  */
@@ -76,7 +79,9 @@ export class PlotSettings {
         public readonly y: Array<string>,
         public readonly opts?: uPlot.Options,
         public readonly subplots?: SubplotLayout,
-        public readonly subplotGroups?: string[][]
+        public readonly subplotGroups?: string[][],
+        /** When set with 2+ absolute file paths, these settings describe a multi-file overlay (not a single-file plot). */
+        public readonly overlayFiles?: string[]
     ) {
         this.x = x;
         this.y = Array.isArray(y) ? y : [y];
@@ -84,18 +89,41 @@ export class PlotSettings {
         this.subplots = subplots;
         this.subplotGroups = subplotGroups;
         
-        // Extract labels from opts.series if provided (for custom display names)
+        // Extract labels from opts.series if provided (for custom display names).
+        // Index each Y column with series[i+1]; do not use slice(1).map alone — after adding a Y column,
+        // opts.series is often shorter than y.length and the array is still truthy, which broke titles.
         const xLabel = (opts?.series?.[0] as any)?.label || this.x;
-        const yLabels = opts?.series?.slice(1).map((s: any) => s.label || '') || this.y;
+        const yLabels = this.y.map((col, i) => {
+            const ser = opts?.series?.[i + 1] as { label?: string } | undefined;
+            if (ser && typeof ser === 'object' && !Array.isArray(ser)) {
+                const lab = ser.label;
+                // Exclude undefined/null: String(undefined) is "undefined" (non-empty) and would poison auto-titles.
+                if (lab !== undefined && lab !== null && String(lab).length > 0) {
+                    return String(lab);
+                }
+            }
+            return col;
+        });
         
         if (this.x === ROW_NUM_NAME) {
             this.title = opts?.title || `${yLabels.join(', ')}`;
         } else {
             this.title = opts?.title || `${yLabels.join(', ')} vs ${xLabel}`;
         }
-        this.tooltip = new vscode.MarkdownString(`**X-Axis:** ${xLabel}  
+        const overlayHint = PlotSettings.isOverlay(this)
+            ? `**Files:** ${this.overlayFiles!.length} overlaid  
+`
+            : '';
+        this.tooltip = new vscode.MarkdownString(`${overlayHint}**X-Axis:** ${xLabel}  
                                                   **Y-Axis:** ${yLabels.join(', ')}`);
         this.json = JSON.stringify(this.toJSON());
+    }
+
+    /**
+     * True if these settings describe a saved multi-file overlay (2+ paths in {@link overlayFiles}).
+     */
+    static isOverlay(settings: { overlayFiles?: string[] } | undefined): boolean {
+        return Array.isArray(settings?.overlayFiles) && settings!.overlayFiles!.length >= 2;
     }
 
     /**
@@ -103,7 +131,10 @@ export class PlotSettings {
      * @param data - The PlotFileData to check against
      * @returns true if the x-axis and all y-axis columns are present in the data, false otherwise
      */
-    public appliesTo(data: PlotFileData): boolean { 
+    public appliesTo(data: PlotFileData): boolean {
+        if (PlotSettings.isOverlay(this)) {
+            return false;
+        }
         const keys = data.headers;
         return keys.includes(this.x) && this.y.every(col => keys.includes(col));
     }
@@ -113,8 +144,19 @@ export class PlotSettings {
      * @param settings - The settings object to validate
      * @returns true if settings is defined, has a string 'x' property, and an array 'y' property; false otherwise
      */
-    static isValid(settings : PlotSettings | undefined): boolean {
-        return Boolean(settings && typeof settings.x === 'string' && Array.isArray(settings.y));
+    static isValid(settings: PlotSettings | undefined | any): boolean {
+        if (!settings || typeof settings.x !== 'string' || !Array.isArray(settings.y)) {
+            return false;
+        }
+        if (settings.overlayFiles !== undefined) {
+            if (!Array.isArray(settings.overlayFiles) || settings.overlayFiles.length < 2) {
+                return false;
+            }
+            if (!settings.overlayFiles.every((f: unknown) => typeof f === 'string')) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -122,8 +164,22 @@ export class PlotSettings {
      * This ensures that when the object is deserialized, it can be properly reconstructed.
      * @returns A plain object containing only the constructor parameters
      */
-    toJSON(): { x: string; y: string[]; opts?: uPlot.Options; subplots?: SubplotLayout; subplotGroups?: string[][] } {
-        const result: { x: string; y: string[]; opts?: uPlot.Options; subplots?: SubplotLayout; subplotGroups?: string[][] } = {
+    toJSON(): {
+        x: string;
+        y: string[];
+        opts?: uPlot.Options;
+        subplots?: SubplotLayout;
+        subplotGroups?: string[][];
+        overlayFiles?: string[];
+    } {
+        const result: {
+            x: string;
+            y: string[];
+            opts?: uPlot.Options;
+            subplots?: SubplotLayout;
+            subplotGroups?: string[][];
+            overlayFiles?: string[];
+        } = {
             x: this.x,
             y: this.y
         };
@@ -135,6 +191,9 @@ export class PlotSettings {
         }
         if (this.subplotGroups && this.subplotGroups.length > 0) {
             result.subplotGroups = this.subplotGroups;
+        }
+        if (this.overlayFiles && this.overlayFiles.length > 0) {
+            result.overlayFiles = this.overlayFiles;
         }
         return result;
     }
@@ -149,10 +208,109 @@ export class PlotSettings {
         opts?: uPlot.Options;
         subplots?: SubplotLayout;
         subplotGroups?: string[][];
+        overlayFiles?: string[];
     }): PlotSettings {
-        return new PlotSettings(obj.x, obj.y, obj.opts, obj.subplots, obj.subplotGroups);
+        return new PlotSettings(obj.x, obj.y, obj.opts, obj.subplots, obj.subplotGroups, obj.overlayFiles);
     }
 };
+
+/** True when saved settings never carried uPlot `opts` (or only an empty object). Most plots omit it. */
+export function isEffectivelyEmptyPlotOpts(opts: uPlot.Options | undefined | null): boolean {
+    if (opts === undefined || opts === null) {
+        return true;
+    }
+    if (typeof opts !== 'object' || Array.isArray(opts)) {
+        return true;
+    }
+    return Object.keys(opts as object).length === 0;
+}
+
+function stripSeriesAxesScalesFromOpts(opts: uPlot.Options): uPlot.Options | undefined {
+    const o = { ...opts } as Record<string, unknown>;
+    delete o.series;
+    delete o.axes;
+    delete o.scales;
+    const keys = Object.keys(o);
+    if (keys.length === 0) {
+        return undefined;
+    }
+    return o as unknown as uPlot.Options;
+}
+
+/**
+ * When X/Y columns change, drop {@link uPlot.Options.axes} and {@link uPlot.Options.scales} so
+ * {@link toPlotOptions} rebuilds them (stale axis count, scale keys, and labels otherwise break the chart).
+ * Rebuild {@link uPlot.Options.series} by matching Y column names so stroke/fill/width follow renamed
+ * columns; omit `label` and `scale` so legend and scales stay in sync with the new layout.
+ *
+ * If the **previous** settings had no `opts`, skip series remapping — there was nothing to preserve;
+ * only strip any stray `series` / `axes` / `scales` from the incoming draft.
+ */
+export function realignPlotSettingsAfterColumnChange(previous: PlotSettings, next: PlotSettings): PlotSettings {
+    const sameY =
+        previous.y.length === next.y.length && previous.y.every((v, i) => v === next.y[i]);
+    if (previous.x === next.x && sameY) {
+        return next;
+    }
+
+    let subplotGroups = next.subplotGroups;
+    if (subplotGroups && subplotGroups.length > 0) {
+        const yset = new Set(next.y);
+        const pruned = subplotGroups.map(g => g.filter(c => yset.has(c))).filter(g => g.length > 0);
+        const covered = new Set(pruned.flat());
+        const allCovered = next.y.every(c => covered.has(c));
+        subplotGroups = allCovered && pruned.length > 0 ? pruned : undefined;
+    }
+
+    if (isEffectivelyEmptyPlotOpts(previous.opts)) {
+        const optsOut =
+            next.opts && !isEffectivelyEmptyPlotOpts(next.opts)
+                ? stripSeriesAxesScalesFromOpts({ ...next.opts } as uPlot.Options)
+                : undefined;
+        return new PlotSettings(next.x, next.y, optsOut, next.subplots, subplotGroups, next.overlayFiles);
+    }
+
+    const opts = next.opts ? ({ ...next.opts } as uPlot.Options) : undefined;
+    if (opts) {
+        delete opts.axes;
+        delete opts.scales;
+
+        const prevStyleByCol = new Map<string, uPlot.Series>();
+        const prevSeriesArr = previous.opts?.series;
+        if (prevSeriesArr && previous.y.length > 0) {
+            previous.y.forEach((col, i) => {
+                const ent = prevSeriesArr[i + 1];
+                if (ent && typeof ent === 'object' && !Array.isArray(ent)) {
+                    prevStyleByCol.set(col, ent as uPlot.Series);
+                }
+            });
+        }
+        const newSeries: uPlot.Series[] = [];
+        const next0 = next.opts?.series?.[0];
+        const prev0 = previous.opts?.series?.[0];
+        const s0src =
+            next0 && typeof next0 === 'object' && !Array.isArray(next0)
+                ? next0
+                : prev0 && typeof prev0 === 'object' && !Array.isArray(prev0)
+                  ? prev0
+                  : null;
+        newSeries.push(s0src ? ({ ...s0src } as uPlot.Series) : ({} as uPlot.Series));
+        for (const col of next.y) {
+            const oldEntry = prevStyleByCol.get(col);
+            if (oldEntry && typeof oldEntry === 'object' && !Array.isArray(oldEntry)) {
+                const copy = { ...(oldEntry as object) } as Record<string, unknown>;
+                delete copy.label;
+                delete copy.scale;
+                newSeries.push(copy as uPlot.Series);
+            } else {
+                newSeries.push({} as uPlot.Series);
+            }
+        }
+        opts.series = newSeries;
+    }
+
+    return new PlotSettings(next.x, next.y, opts, next.subplots, subplotGroups, next.overlayFiles);
+}
 
 /**
  * Contains configuration for a single subplot.
@@ -161,7 +319,10 @@ export type SubplotConfig = {
     data: uPlot.AlignedData;
     opts: uPlot.Options;
     yAxisName: string;
+    /** Set when this subplot has exactly one enumerated Y column (legacy / convenience). */
     enumAxisConfig?: EnumAxisConfig;
+    /** All enumerated Y columns in this subplot (e.g. grouped panel with multiple enum series). */
+    enumAxisConfigs?: EnumAxisConfig[];
 };
 
 /**
@@ -220,25 +381,36 @@ export class PlotTreeItem extends vscode.TreeItem {
         } else if (settings && 'x' in settings && 'y' in settings) {
             // This is a PlotSettings
             const plotSettings = settings as PlotSettings;
-            this.iconPath = new vscode.ThemeIcon('graph');
-            this.contextValue = 'plot';
-            if (uri) {
-                this.tooltip = new vscode.MarkdownString(
-                    `**Filename**: ${path.basename(uri.fsPath)}  
-                     **X-Axis:** ${plotSettings.x}  
-                     **Y-Axis:** ${plotSettings.y.join(', ')}`);
-                this.command = {
-                    command: 'vsplotter.createChart',
-                    title: 'Open Saved Plot',
-                    arguments: [uri, this.settings]
-                };
-            } else {
+            if (PlotSettings.isOverlay(plotSettings)) {
+                this.iconPath = new vscode.ThemeIcon('layers');
+                this.contextValue = 'overlayPlot';
                 this.tooltip = plotSettings.tooltip;
                 this.command = {
-                    command: 'vsplotter.createNewChart',
-                    title: 'Create new plot from saved settings',
-                    arguments: [this.settings]
+                    command: 'vsplotter.openOverlayPlot',
+                    title: 'Open overlay plot',
+                    arguments: [plotSettings]
                 };
+            } else {
+                this.iconPath = new vscode.ThemeIcon('graph');
+                this.contextValue = 'plot';
+                if (uri) {
+                    this.tooltip = new vscode.MarkdownString(
+                        `**Filename**: ${path.basename(uri.fsPath)}  
+                         **X-Axis:** ${plotSettings.x}  
+                         **Y-Axis:** ${plotSettings.y.join(', ')}`);
+                    this.command = {
+                        command: 'vsplotter.createChart',
+                        title: 'Open Saved Plot',
+                        arguments: [uri, this.settings]
+                    };
+                } else {
+                    this.tooltip = plotSettings.tooltip;
+                    this.command = {
+                        command: 'vsplotter.createNewChart',
+                        title: 'Create new plot from saved settings',
+                        arguments: [this.settings]
+                    };
+                }
             }
         } else if (uri) {
             this.tooltip = filename;
@@ -299,6 +471,7 @@ export class GridSettingsRootItem extends PlotTreeItem {
  */
 export class SavedPlotsRootItem extends PlotTreeItem {
     private _fileNodes: Map<string, PlotTreeItem> = new Map();
+    private _overlaysGroup: PlotTreeItem | undefined;
 
     constructor() {
         super("Saved Plots");
@@ -308,9 +481,99 @@ export class SavedPlotsRootItem extends PlotTreeItem {
     }
 
     /**
+     * Clears saved file nodes and overlay group (used when deleting the Saved Plots root).
+     */
+    clearSavedPlotsStructure(): void {
+        this.children = [];
+        this._fileNodes.clear();
+        this._overlaysGroup = undefined;
+    }
+
+    private ensureOverlaysGroup(): PlotTreeItem {
+        if (!this._overlaysGroup) {
+            const group = new PlotTreeItem('Overlays', undefined, undefined);
+            group.tooltip = 'Multi-file overlay plots';
+            group.iconPath = new vscode.ThemeIcon('layers');
+            group.contextValue = 'savedOverlaysGroup';
+            group.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
+            this._overlaysGroup = group;
+            this.children.unshift(group);
+        }
+        return this._overlaysGroup;
+    }
+
+    /**
+     * Adds a multi-file overlay entry under Saved Plots → Overlays (deduped by settings JSON).
+     */
+    addOverlayPlot(settings: PlotSettings): void {
+        if (!PlotSettings.isOverlay(settings)) {
+            return;
+        }
+        const group = this.ensureOverlaysGroup();
+        const exists = group.children.some(child => child.settings?.json === settings.json);
+        if (exists) {
+            return;
+        }
+        const plotItem = new PlotTreeItem(settings.title, undefined, settings);
+        plotItem.contextValue = 'overlayPlot';
+        group.addChild(plotItem);
+    }
+
+    removeOverlayPlot(settings: PlotSettings): void {
+        if (!this._overlaysGroup) {
+            return;
+        }
+        const idx = this._overlaysGroup.children.findIndex(child => child.settings?.json === settings.json);
+        if (idx === -1) {
+            return;
+        }
+        this._overlaysGroup.children.splice(idx, 1);
+        if (this._overlaysGroup.children.length === 0) {
+            this.children = this.children.filter(c => c !== this._overlaysGroup);
+            this._overlaysGroup = undefined;
+        }
+    }
+
+    updateOverlayPlotItem(oldPlotItem: PlotTreeItem, newSettings: PlotSettings): void {
+        if (!this._overlaysGroup) {
+            return;
+        }
+        const plotIndex = this._overlaysGroup.children.findIndex(child => child === oldPlotItem);
+        if (plotIndex === -1) {
+            return;
+        }
+        const newPlotItem = new PlotTreeItem(newSettings.title, undefined, newSettings);
+        newPlotItem.contextValue = 'overlayPlot';
+        this._overlaysGroup.children[plotIndex] = newPlotItem;
+    }
+
+    /** Find an overlay plot tree item by its {@link PlotSettings.json} snapshot (e.g. from webview editor). */
+    findOverlayPlotItemBySettingsJson(settingsJson: string): PlotTreeItem | undefined {
+        if (!this._overlaysGroup) {
+            return undefined;
+        }
+        return this._overlaysGroup.children.find(child => child.settings?.json === settingsJson);
+    }
+
+    getOverlayPlotTitles(): string[] {
+        if (!this._overlaysGroup) {
+            return [];
+        }
+        return this._overlaysGroup.children
+            .filter(child => child.settings && 'x' in child.settings)
+            .map(child => {
+                const plotSettings = child.settings as PlotSettings;
+                return plotSettings.opts?.title || plotSettings.title;
+            });
+    }
+
+    /**
      * Adds a saved plot to the hierarchical structure
      */
     addSavedPlot(filename: string, settings: PlotSettings): void {
+        if (PlotSettings.isOverlay(settings)) {
+            return;
+        }
         // Get or create file node
         let fileNode = this._fileNodes.get(filename);
         if (!fileNode) {
@@ -741,6 +1004,9 @@ export class FileExplorerRootItem extends PlotTreeItem {
      * Adds a saved plot under its associated file
      */
     addSavedPlot(filePath: string, settings: PlotSettings): void {
+        if (PlotSettings.isOverlay(settings)) {
+            return;
+        }
         let fileItem = this.findFileItem(filePath);
         
         // Create file item if it doesn't exist
@@ -1059,6 +1325,18 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                 return false;
             }
 
+            if (pattern === VS_OVERLAYS_CONFIG_KEY) {
+                for (const settings of settingsArray) {
+                    if (!PlotSettings.isValid(settings) || !PlotSettings.isOverlay(settings)) {
+                        return false;
+                    }
+                    if (GridSettings.isValid(settings)) {
+                        return false;
+                    }
+                }
+                continue;
+            }
+
             for (const settings of settingsArray) {
                 // Check if it's a valid PlotSettings (backward compatible)
                 const isPlotSettings = PlotSettings.isValid(settings);
@@ -1082,6 +1360,9 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         for (const config of this._autoPlotConfigs) {
             for (const [pattern, settingsArray] of Object.entries(config)) {
                 try {
+                    if (pattern === VS_OVERLAYS_CONFIG_KEY) {
+                        continue;
+                    }
                     // Special case: empty pattern adds settings to settingsRoot only
                     if (pattern === '') {
                         for (const object of settingsArray) {
@@ -1090,7 +1371,12 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                                 const gridSettings = new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title);
                                 this.addGridItem('', gridSettings);
                             } else {
-                                this.addItem('', PlotSettings.fromJSON(objAny));
+                                const ps = PlotSettings.fromJSON(objAny);
+                                if (PlotSettings.isOverlay(ps)) {
+                                    this.addOverlayToTree(ps);
+                                } else {
+                                    this.addItem('', ps);
+                                }
                             }
                         }
                     } else {
@@ -1101,6 +1387,8 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                                 if (GridSettings.isValid(objAny)) {
                                     const gridSettings = new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title);
                                     this.addGridItem(filePath, gridSettings);
+                                } else if (PlotSettings.isValid(objAny) && PlotSettings.isOverlay(objAny)) {
+                                    continue;
                                 } else {
                                     this.addItem(filePath, PlotSettings.fromJSON(objAny));
                                 }
@@ -1126,6 +1414,8 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         
         // Apply auto-plot configurations to all discovered files
         this.applyAutoPlotConfigsToAllFiles(vscode);
+
+        this.applyOverlayAutoConfigs();
         
         this._onDidChangeTreeData.fire();
     }
@@ -1144,6 +1434,25 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         };
 
         applyToTreeItem(this.fileExplorerRoot);
+    }
+
+    /**
+     * Registers overlay entries from loaded `__overlays__` config into the tree (does not duplicate `_autoPlotConfigs`).
+     */
+    applyOverlayAutoConfigs(): void {
+        for (const config of this._autoPlotConfigs) {
+            const arr = config[VS_OVERLAYS_CONFIG_KEY];
+            if (!Array.isArray(arr)) {
+                continue;
+            }
+            for (const object of arr) {
+                const objAny = object as any;
+                if (PlotSettings.isValid(objAny) && PlotSettings.isOverlay(objAny)) {
+                    const ps = object instanceof PlotSettings ? object as PlotSettings : PlotSettings.fromJSON(objAny);
+                    this.addOverlayToTree(ps);
+                }
+            }
+        }
     }
 
     /**
@@ -1175,6 +1484,11 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
      */
     addItem(filename: string, settings : PlotSettings) {
 
+        if (settings && PlotSettings.isOverlay(settings)) {
+            this.addOverlayPlot(settings);
+            return;
+        }
+
         let settingsNode = this.settingsRoot.children.find(item => settings && item.settings?.json === settings.json);
         let changed = false;
 
@@ -1199,6 +1513,56 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         if (changed) {
             this._onDidChangeTreeData.fire();
         }
+    }
+
+    /**
+     * Adds overlay plot to Saved Settings, Saved Plots → Overlays, and in-memory `__overlays__` auto-config (for export).
+     */
+    addOverlayPlot(settings: PlotSettings): void {
+        if (!PlotSettings.isOverlay(settings)) {
+            return;
+        }
+        let settingsNode = this.settingsRoot.children.find(item => settings && item.settings?.json === settings.json);
+        let changed = false;
+        if (settings && !settingsNode) {
+            settingsNode = new PlotTreeItem(settings.title, undefined, settings);
+            this.settingsRoot.addChild(settingsNode);
+            changed = true;
+        }
+        this.savedPlotsRoot.addOverlayPlot(settings);
+        this.addToOverlaysAutoPlotConfigs(settings);
+        changed = true;
+        if (changed) {
+            this._onDidChangeTreeData.fire();
+        }
+    }
+
+    /**
+     * Adds overlay to tree + Saved Settings only (used when applying loaded `__overlays__` without duplicating `_autoPlotConfigs`).
+     */
+    private addOverlayToTree(settings: PlotSettings): void {
+        if (!PlotSettings.isOverlay(settings)) {
+            return;
+        }
+        let settingsNode = this.settingsRoot.children.find(item => settings && item.settings?.json === settings.json);
+        let changed = false;
+        if (settings && !settingsNode) {
+            settingsNode = new PlotTreeItem(settings.title, undefined, settings);
+            this.settingsRoot.addChild(settingsNode);
+            changed = true;
+        }
+        this.savedPlotsRoot.addOverlayPlot(settings);
+        if (changed) {
+            this._onDidChangeTreeData.fire();
+        }
+    }
+
+    replaceOverlayInAutoConfig(oldSettings: PlotSettings, newSettings: PlotSettings): void {
+        if (!PlotSettings.isOverlay(oldSettings) || !PlotSettings.isOverlay(newSettings)) {
+            return;
+        }
+        this.removeFromOverlaysAutoPlotConfigs(oldSettings);
+        this.addToOverlaysAutoPlotConfigs(newSettings);
     }
 
     /**
@@ -1310,6 +1674,57 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         }
     }
 
+    private overlaySettingsJsonKey(s: any): string {
+        if (s && typeof s.json === 'string') {
+            return s.json;
+        }
+        if (PlotSettings.isValid(s)) {
+            return JSON.stringify(PlotSettings.fromJSON(s).toJSON());
+        }
+        return JSON.stringify(s);
+    }
+
+    private addToOverlaysAutoPlotConfigs(settings: PlotSettings): void {
+        if (!settings || !PlotSettings.isOverlay(settings)) {
+            return;
+        }
+        let bucket = this._autoPlotConfigs.find(c => Object.prototype.hasOwnProperty.call(c, VS_OVERLAYS_CONFIG_KEY));
+        if (!bucket) {
+            bucket = { [VS_OVERLAYS_CONFIG_KEY]: [settings] };
+            this._autoPlotConfigs.push(bucket);
+            return;
+        }
+        const existingSettings = bucket[VS_OVERLAYS_CONFIG_KEY] as PlotSettings[];
+        const settingsJson = settings.json;
+        const alreadyExists = existingSettings.some(s => this.overlaySettingsJsonKey(s) === settingsJson);
+        if (!alreadyExists) {
+            existingSettings.push(settings);
+        }
+    }
+
+    private removeFromOverlaysAutoPlotConfigs(settings: PlotSettings): void {
+        if (!settings) {
+            return;
+        }
+        const targetJson = settings.json;
+        for (let i = this._autoPlotConfigs.length - 1; i >= 0; i--) {
+            const config = this._autoPlotConfigs[i];
+            const arr = config[VS_OVERLAYS_CONFIG_KEY] as any[] | undefined;
+            if (!arr) {
+                continue;
+            }
+            const updated = arr.filter(s => this.overlaySettingsJsonKey(s) !== targetJson);
+            if (updated.length === 0) {
+                delete config[VS_OVERLAYS_CONFIG_KEY];
+            } else {
+                config[VS_OVERLAYS_CONFIG_KEY] = updated;
+            }
+            if (Object.keys(config).length === 0) {
+                this._autoPlotConfigs.splice(i, 1);
+            }
+        }
+    }
+
     /**
      * Generates a file pattern based on the file extension.
      * @param filename - The full path of the file.
@@ -1331,9 +1746,11 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
     deleteItem(item: PlotTreeItem) {
 
-        if (item === this.settingsRoot || item === this.fileExplorerRoot || item === this.savedPlotsRoot || item === this.gridSettingsRoot) {
-            // Delete all child items under the root item
+        if (item === this.settingsRoot || item === this.fileExplorerRoot || item === this.gridSettingsRoot) {
             item.children = [];
+        }
+        if (item === this.savedPlotsRoot) {
+            this.savedPlotsRoot.clearSavedPlotsStructure();
         }
 
         if (item.settings && 'x' in item.settings && 'y' in item.settings) {
@@ -1347,6 +1764,10 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                 
                 // Also remove from auto-plot configs
                 this.removeFromAutoPlotConfigs(item.filename, plotSettings);
+            } else if (PlotSettings.isOverlay(plotSettings)) {
+                this.savedPlotsRoot.removeOverlayPlot(plotSettings);
+                this.removeFromOverlaysAutoPlotConfigs(plotSettings);
+                this.settingsRoot.children = this.settingsRoot.children.filter(plot => plot.settings?.json !== item.settings?.json);
             } else {
                 // This is a plot settings item
                 this.settingsRoot.children = this.settingsRoot.children.filter(plot => plot.settings?.json !== item.settings?.json);
@@ -1792,6 +2213,193 @@ export class UserSettings {
 };
 
 /**
+ * Merges saved axis entries from plot settings onto computed defaults. When the web UI or JSON
+ * omits `stroke` / tick colors (empty string or missing), uPlot would otherwise fall back to black.
+ */
+function mergeAxisOntoDefault(built: uPlot.Axis, user?: uPlot.Axis | null): uPlot.Axis {
+    if (!user || typeof user !== 'object') {
+        return built;
+    }
+    const merged: uPlot.Axis = { ...built, ...user };
+    if (merged.stroke === undefined || merged.stroke === '') {
+        merged.stroke = built.stroke;
+    }
+    const builtTicks = built.ticks && typeof built.ticks === 'object' ? (built.ticks as Record<string, unknown>) : undefined;
+    if (user.ticks !== undefined && user.ticks !== null && typeof user.ticks === 'object') {
+        const ut = user.ticks as Record<string, unknown>;
+        merged.ticks = { ...(builtTicks || {}), ...ut } as uPlot.Axis['ticks'];
+        const mt = merged.ticks as Record<string, unknown>;
+        if (mt.stroke === undefined || mt.stroke === '') {
+            mt.stroke = builtTicks?.stroke;
+        }
+    } else if (merged.ticks === undefined && built.ticks !== undefined) {
+        merged.ticks = built.ticks as uPlot.Axis['ticks'];
+    }
+    const builtGrid = built.grid && typeof built.grid === 'object' ? (built.grid as Record<string, unknown>) : undefined;
+    if (user.grid !== undefined && user.grid !== null && typeof user.grid === 'object') {
+        const ug = user.grid as Record<string, unknown>;
+        merged.grid = { ...(builtGrid || {}), ...ug } as uPlot.Axis['grid'];
+        const mg = merged.grid as Record<string, unknown>;
+        if ((mg.stroke === undefined || mg.stroke === '') && builtGrid?.stroke !== undefined) {
+            mg.stroke = builtGrid.stroke;
+        }
+    } else if (merged.grid === undefined && built.grid !== undefined) {
+        merged.grid = built.grid as uPlot.Axis['grid'];
+    }
+    return merged;
+}
+
+function mergeAxesWithDefaults(built: uPlot.Axis[], user?: uPlot.Axis[] | null): uPlot.Axis[] {
+    if (!user || !Array.isArray(user) || user.length === 0) {
+        return built;
+    }
+    return built.map((b, i) => mergeAxisOntoDefault(b, user[i] ?? null));
+}
+
+/**
+ * Merges saved `opts.scales` onto computed defaults. The plot settings webview seeds
+ * `scales` with e.g. `{ x: {}, y: {} }`; replacing the whole object (old behavior) dropped
+ * `numeric` and per-enum scales so Y axes no longer matched series scales and ruler labels
+ * from `opts.axes` appeared to have no effect.
+ */
+function mergeScalesWithDefaults(built: ScalesConfig, user?: ScalesConfig | null): ScalesConfig {
+    if (!user || typeof user !== 'object') {
+        return built;
+    }
+    const merged: ScalesConfig = { ...built };
+    for (const [key, uScale] of Object.entries(user)) {
+        const bScale = built[key];
+        if (
+            uScale !== undefined &&
+            uScale !== null &&
+            typeof uScale === 'object' &&
+            !Array.isArray(uScale)
+        ) {
+            const baseObj =
+                bScale !== undefined &&
+                bScale !== null &&
+                typeof bScale === 'object' &&
+                !Array.isArray(bScale)
+                    ? (bScale as object)
+                    : {};
+            merged[key] = { ...baseObj, ...uScale } as uPlot.Scale;
+        } else {
+            merged[key] = uScale as uPlot.Scale;
+        }
+    }
+    return merged;
+}
+
+/** Picks only listed scale keys from saved opts (e.g. subplot panels must not inherit `numeric`). */
+function scalesSubset(user: ScalesConfig | undefined, keys: readonly string[]): ScalesConfig | undefined {
+    if (!user || typeof user !== 'object') {
+        return undefined;
+    }
+    const out: ScalesConfig = {} as ScalesConfig;
+    for (const k of keys) {
+        if (Object.prototype.hasOwnProperty.call(user, k) && user[k] !== undefined) {
+            out[k] = user[k];
+        }
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function applySideFromPick(ax: uPlot.Axis, pick: uPlot.Axis): uPlot.Axis {
+    if (pick.side === undefined || pick.side === null) {
+        return ax;
+    }
+    const raw = pick.side as number | string;
+    const sn = typeof raw === 'string' ? parseInt(raw, 10) : Number(raw);
+    if (!Number.isFinite(sn)) {
+        return ax;
+    }
+    return { ...ax, side: sn } as uPlot.Axis;
+}
+
+/**
+ * For **grouped** subplots only: applies saved `opts.axes` onto recomputed axes (match by `scale`, else by index).
+ * - **X (index 0):** `side` always; non-empty `label` when set (Axes tab / JSON). Skips a known stale pattern:
+ *   saved label {@link ROW_NUM_NAME} while the real X column is not row mode, so old full-chart ruler text
+ *   does not override the X series label / column title from `toPlotOptions`.
+ * **Y axes (index ≥ 1):** `side` and non-empty `label` are applied so the Axes tab can customize ruler titles.
+ */
+function mergeSavedGroupedSubplotAxesOntoComputed(
+    computed: uPlot.Axis[],
+    saved?: uPlot.Axis[] | null,
+    xColumn?: string
+): uPlot.Axis[] {
+    if (!saved || !Array.isArray(saved) || saved.length === 0) {
+        return computed;
+    }
+    return computed.map((ax, i) => {
+        if (i === 0) {
+            const pick0 = saved[0];
+            if (!pick0) {
+                return ax;
+            }
+            let out = applySideFromPick({ ...ax }, pick0);
+            if (typeof pick0.label === 'string' && pick0.label.trim().length > 0) {
+                const trimmed = pick0.label.trim();
+                const ignoreStaleRowRuler =
+                    xColumn !== undefined &&
+                    trimmed === ROW_NUM_NAME &&
+                    xColumn !== ROW_NUM_NAME;
+                if (!ignoreStaleRowRuler) {
+                    out = { ...out, label: trimmed } as uPlot.Axis;
+                }
+            }
+            return out;
+        }
+        const byScale =
+            typeof ax.scale === 'string' && ax.scale.length > 0
+                ? saved.find(s => s.scale === ax.scale)
+                : undefined;
+        const pick = byScale ?? saved[i];
+        if (!pick) {
+            return ax;
+        }
+        let out = applySideFromPick({ ...ax }, pick);
+        if (typeof pick.label === 'string' && pick.label.trim().length > 0) {
+            out = { ...out, label: pick.label.trim() } as uPlot.Axis;
+        }
+        return out;
+    });
+}
+
+/**
+ * Axis from the full-chart {@link uPlot.Options} that corresponds to {@link PlotSettings.y}[yIndex],
+ * matched via {@link uPlot.Series.scale} on series[yIndex + 1].
+ */
+function fullChartAxisForYColumn(
+    options: uPlot.Options,
+    settings: PlotSettings,
+    yIndex: number,
+    enumLabels?: EnumMap
+): uPlot.Axis | null {
+    const axes = options.axes;
+    if (!axes?.length) {
+        return null;
+    }
+    const ser = options.series?.[yIndex + 1];
+    let scaleKey: string | undefined;
+    if (ser && typeof ser === 'object' && !Array.isArray(ser)) {
+        const sc = (ser as { scale?: string }).scale;
+        if (sc !== undefined && sc !== null && String(sc).length > 0) {
+            scaleKey = String(sc);
+        }
+    }
+    if (scaleKey === undefined) {
+        const col = settings.y[yIndex];
+        scaleKey = col && enumLabels?.[col] ? col : 'numeric';
+    }
+    const found = axes.find(a => a.scale === scaleKey);
+    if (found) {
+        return found;
+    }
+    return axes[yIndex + 1] ?? null;
+}
+
+/**
  * Generates default plot options for uPlot.
  * @param settings - The plot settings containing x/y axis labels and options
  * @param enumLabels - Optional map of enumerated labels for y-axes
@@ -1811,8 +2419,15 @@ export function toPlotOptions(
 
     // Get display labels from settings.opts.series if provided, otherwise use field names
     const xLabel = (settings.opts?.series?.[0] as any)?.label || settings.x;
-    const seriesLabels = settings.opts?.series?.slice(1).map((s: any) => s.label) || settings.y;
-    
+    // Match PlotSettings.title: index series[i+1] per Y column (opts.series may be shorter than 1 + y.length)
+    const seriesLabels = settings.y.map((col, i) => {
+        const ser = settings.opts?.series?.[i + 1] as { label?: string } | undefined;
+        if (ser && typeof ser === 'object' && !Array.isArray(ser) && ser.label !== undefined && ser.label !== null && String(ser.label).length > 0) {
+            return String(ser.label);
+        }
+        return col;
+    });
+
     // Create a map from field name to display label
     const labelMap = new Map<string, string>();
     settings.y.forEach((fieldName, index) => {
@@ -1908,8 +2523,11 @@ export function toPlotOptions(
     if (opts?.series) {
         finalSeries = series.map((s, index) => {
             const optSeries = opts.series?.[index];
-            if (optSeries && typeof optSeries === 'object') {
-                return { ...s, ...optSeries };
+            if (optSeries && typeof optSeries === 'object' && !Array.isArray(optSeries)) {
+                const cleaned = Object.fromEntries(
+                    Object.entries(optSeries as object).filter(([, v]) => v !== undefined)
+                );
+                return { ...s, ...cleaned };
             }
             return s;
         });
@@ -1920,9 +2538,9 @@ export function toPlotOptions(
         id: opts?.id || 'chart',
         width: width as number,
         height: height as number,
-        scales: opts?.scales || scales,
+        scales: mergeScalesWithDefaults(scales, opts?.scales as ScalesConfig | undefined),
         series: finalSeries,
-        axes: opts?.axes || axes as uPlot.Axis[],
+        axes: mergeAxesWithDefaults(axes as uPlot.Axis[], opts?.axes),
         legend: { show: true }
     };
 }
@@ -2986,25 +3604,36 @@ export function generateSubplotConfigs(
             const colorIndex = index % userSettings.seriesColors.length;
             const yLabel = (options.series?.[index + 1] as any)?.label || yAxis;
             
+            const defaultYAxis: uPlot.Axis = {
+                label: yLabel,
+                stroke: '#fff',
+                ticks: { stroke: '#fff', font: userSettings.tickFont } as any,
+                grid: { stroke: userSettings.gridStroke },
+                side: uPlot.Axis.Side.Left,
+                scale: 'y'
+            } as uPlot.Axis;
+            const fullYAxis = fullChartAxisForYColumn(options, settings, index, enumLabels);
+            const mergedYAxis = mergeAxisOntoDefault(defaultYAxis, fullYAxis);
+            mergedYAxis.scale = 'y';
+
+            const baseSubScales: ScalesConfig = {
+                x: (options.scales?.x || { time: false }) as uPlot.Scale,
+                y: {} as uPlot.Scale
+            };
             const subOpts: uPlot.Options = {
                 ...options,
                 id: `subplot-${index}`,
                 title: undefined,
-                scales: {
-                    x: options.scales?.x || { time: false },
-                    y: {}
-                } as any,
+                scales: mergeScalesWithDefaults(
+                    baseSubScales,
+                    scalesSubset(settings.opts?.scales as ScalesConfig | undefined, ['x', 'y'])
+                ) as any,
                 axes: [
                     options.axes?.[0] || { 
                         label: xLabel, stroke: '#fff',
                         ticks: { stroke: '#fff' }, side: uPlot.Axis.Side.Bottom
                     },
-                    {
-                        label: yLabel, stroke: '#fff',
-                        ticks: { stroke: '#fff', font: userSettings.tickFont } as any,
-                        grid: { stroke: userSettings.gridStroke },
-                        side: uPlot.Axis.Side.Left, scale: 'y'
-                    } as uPlot.Axis
+                    mergedYAxis
                 ],
                 series: [
                     options.series?.[0] || { label: xLabel },
@@ -3018,15 +3647,22 @@ export function generateSubplotConfigs(
             };
 
             const subplotData: uPlot.AlignedData = [plotData[0], plotData[index + 1]];
-            const enumAxisConfig = enumLabels?.[yAxis] 
+            const enumCfg = enumLabels?.[yAxis]
                 ? {
-                    axisName: yAxis, labels: enumLabels[yAxis],
+                    axisName: yAxis,
+                    labels: enumLabels[yAxis],
                     size: Math.max(...enumLabels[yAxis].map(v => v.length * 10)),
                     range: [0, Math.max(1, enumLabels[yAxis].length - 1)] as [number, number]
                   }
                 : undefined;
 
-            subplotConfigs.push({ data: subplotData, opts: subOpts, yAxisName: yAxis, enumAxisConfig });
+            subplotConfigs.push({
+                data: subplotData,
+                opts: subOpts,
+                yAxisName: yAxis,
+                enumAxisConfig: enumCfg,
+                enumAxisConfigs: enumCfg ? [enumCfg] : undefined
+            });
         });
         return subplotConfigs;
     }
@@ -3082,6 +3718,21 @@ export function generateSubplotConfigs(
         groupOpts.id = `subplot-${groupIndex}`;
         groupOpts.title = undefined;
 
+        if (settings.opts?.scales && typeof settings.opts.scales === 'object') {
+            groupOpts.scales = mergeScalesWithDefaults(
+                groupOpts.scales as ScalesConfig,
+                settings.opts.scales as ScalesConfig
+            );
+        }
+
+        if (settings.opts?.axes && settings.opts.axes.length > 0) {
+            groupOpts.axes = mergeSavedGroupedSubplotAxesOntoComputed(
+                groupOpts.axes as uPlot.Axis[],
+                settings.opts.axes,
+                settings.x
+            );
+        }
+
         // Build aligned data for this group: X + each Y column in the group
         const groupData: uPlot.AlignedData = [
             plotData[0],
@@ -3109,13 +3760,120 @@ export function generateSubplotConfigs(
             data: groupData,
             opts: groupOpts,
             yAxisName: group.join(', '),
-            enumAxisConfig: groupEnumAxisConfigs.length === 1 ? groupEnumAxisConfigs[0] : undefined
+            enumAxisConfig: groupEnumAxisConfigs.length === 1 ? groupEnumAxisConfigs[0] : undefined,
+            enumAxisConfigs: groupEnumAxisConfigs.length > 0 ? groupEnumAxisConfigs : undefined
         });
 
         globalColorOffset += group.length;
     });
 
     return subplotConfigs;
+}
+
+/**
+ * Builds merged {@link PlotInfo} for a multi-file overlay from saved {@link PlotSettings} (with `overlayFiles`).
+ * Does not register the plot in the tree or auto-config.
+ */
+export async function createOverlayPlotInfo(
+    settings: PlotSettings,
+    parseOptions?: ParseOptions
+): Promise<PlotInfo> {
+    if (!PlotSettings.isOverlay(settings) || !settings.overlayFiles) {
+        throw new Error('createOverlayPlotInfo requires PlotSettings with overlayFiles (length >= 2)');
+    }
+    const userSettings = new UserSettings();
+    const overlayFiles = settings.overlayFiles;
+    const xColumn = settings.x;
+    const yColumns = settings.y;
+    const displayNames = disambiguateFilePaths(overlayFiles);
+    const allSeriesData: { name: string; x: (number | null)[]; y: Map<string, (number | null)[]> }[] = [];
+
+    for (let fileIdx = 0; fileIdx < overlayFiles.length; fileIdx++) {
+        const filePath = overlayFiles[fileIdx];
+        const fileData = await parseFile(filePath, parseOptions);
+        const basename = displayNames[fileIdx];
+        const perFileSettings = new PlotSettings(xColumn, yColumns);
+        const enumData = processFileData(fileData, perFileSettings, userSettings.enumerateStrings);
+        const xData = enumData.data[xColumn] as (number | null)[];
+        const yMap = new Map<string, (number | null)[]>();
+        for (const yCol of yColumns) {
+            yMap.set(yCol, enumData.data[yCol] as (number | null)[]);
+        }
+        allSeriesData.push({ name: basename, x: xData, y: yMap });
+    }
+
+    const mergedX = allSeriesData[0].x;
+    const mergedYSeries: { data: (number | null)[]; label: string }[] = [];
+
+    for (const fileEntry of allSeriesData) {
+        for (const yCol of yColumns) {
+            const yData = fileEntry.y.get(yCol);
+            if (yData) {
+                const label = allSeriesData.length > 1
+                    ? `${fileEntry.name}: ${yCol}`
+                    : yCol;
+                mergedYSeries.push({ data: yData, label });
+            }
+        }
+    }
+
+    const series: uPlot.Series[] = [{ label: xColumn }];
+    mergedYSeries.forEach((s, index) => {
+        const colorIndex = index % userSettings.seriesColors.length;
+        series.push({
+            label: s.label,
+            stroke: userSettings.seriesColors[colorIndex][0],
+            fill: userSettings.seriesColors[colorIndex][1],
+            width: userSettings.seriesWidth,
+            scale: 'y'
+        });
+    });
+
+    const plotData: uPlot.AlignedData = [
+        mergedX as number[],
+        ...mergedYSeries.map(s => s.data as number[])
+    ];
+
+    const width = settings.opts?.width ?? userSettings.plotWidth;
+    const height = settings.opts?.height ?? userSettings.plotHeight;
+    const plotTitle = settings.opts?.title ?? `Overlay: ${yColumns.join(', ')} vs ${xColumn}`;
+
+    const baseAxes: uPlot.Axis[] = [
+        { label: xColumn, stroke: '#fff', ticks: { stroke: '#fff' }, side: 2 },
+        { label: yColumns.join(', '), stroke: '#fff', ticks: { stroke: '#fff', font: userSettings.tickFont } as any, grid: { stroke: userSettings.gridStroke }, side: 3 }
+    ] as uPlot.Axis[];
+
+    const baseScales: ScalesConfig = {
+        x: { time: false },
+        y: { auto: true } as uPlot.Scale
+    };
+    const opts: uPlot.Options = {
+        id: 'chart',
+        width: width as number,
+        height: height as number,
+        scales: mergeScalesWithDefaults(baseScales, settings.opts?.scales as ScalesConfig | undefined),
+        series: series,
+        axes: mergeAxesWithDefaults(baseAxes, settings.opts?.axes),
+        legend: { show: true },
+        title: plotTitle
+    };
+
+    const resultSettings = new PlotSettings(
+        xColumn,
+        yColumns,
+        { ...opts, title: plotTitle } as uPlot.Options,
+        undefined,
+        undefined,
+        overlayFiles
+    );
+
+    return {
+        data: plotData,
+        opts,
+        settings: resultSettings,
+        filenames: [...overlayFiles],
+        rowCount: mergedX.length
+    };
 }
 
 /**
@@ -3140,7 +3898,12 @@ export async function createPlotInfo(
     generateEnumLabels: boolean = true,
     existingData?: PlotFileData,
     parseOptions?: ParseOptions,
+    /** When true, skip {@link plotTreeDataProvider.addItem} (e.g. in-place webview refresh after save). */
+    skipTreeAdd?: boolean
 ): Promise<PlotInfo> {
+    if (PlotSettings.isOverlay(settings)) {
+        throw new Error('createPlotInfo does not support overlay PlotSettings; use createOverlayPlotInfo');
+    }
     // Determine columns needed for the plot
     const columns = [settings.x, ...settings.y];
     
@@ -3201,8 +3964,9 @@ export async function createPlotInfo(
         subplotLayout: subplotLayout !== 'none' ? subplotLayout : undefined
     };
 
-    // Add the new plot to the tree
-    plotTreeDataProvider.addItem(filename, settings);
+    if (!skipTreeAdd) {
+        plotTreeDataProvider.addItem(filename, settings);
+    }
 
     // Log an error if the data is invalid, but still return the info structure
     validateData(filename, plotData);
