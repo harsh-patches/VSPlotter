@@ -65,6 +65,534 @@ export type SubplotLayout = 'horizontal' | 'vertical' | 'grid' | 'none';
 /** Reserved top-level key in `.vscode/vsplotter.json` for multi-file overlay plot entries. */
 export const VS_OVERLAYS_CONFIG_KEY = '__overlays__';
 
+/** Built-in post-process for a materialized X or Y series (after computeds). */
+export type PlotSeriesTransform =
+    | 'none'
+    | 'delta'
+    | 'diff'
+    | 'log'
+    | 'log10'
+    | 'log1p'
+    | 'sqrt'
+    | 'abs'
+    | 'exp'
+    | 'sin'
+    | 'cos'
+    | 'tan'
+    | 'min'
+    | 'max'
+    | 'mean'
+    | 'std';
+
+/** All valid `transform` string values (excluding omission / undefined, which means none). */
+export const PLOT_SERIES_TRANSFORM_IDS: readonly PlotSeriesTransform[] = [
+    'none',
+    'delta',
+    'diff',
+    'log',
+    'log10',
+    'log1p',
+    'sqrt',
+    'abs',
+    'exp',
+    'sin',
+    'cos',
+    'tan',
+    'min',
+    'max',
+    'mean',
+    'std'
+];
+
+const PLOT_SERIES_TRANSFORM_SET = new Set<string>(PLOT_SERIES_TRANSFORM_IDS);
+
+/**
+ * Plot synthetic column: either a row `expr` (like grid formulas) or a `source` column/id copy
+ * with optional built-in `transform` (e.g. delta). Provide `expr` **or** non-empty `source`, not neither.
+ */
+export type PlotComputedColumnDef = {
+    expr?: string;
+    /** Raw CSV headers and/or other computed column ids required before evaluating this column. */
+    dependsOn?: string[];
+    /** When set without `expr`, copies values from this raw or computed column id. */
+    source?: string;
+    /** Applied to the materialized series (after expr eval or source copy). */
+    transform?: PlotSeriesTransform;
+};
+
+/** Default synthetic id prefix when none is set in plot JSON or VS Code settings. */
+export const PLOT_COMPUTED_ID_PREFIX = '__vp:';
+
+const PLOT_COMPUTED_SUFFIX_RE = /^[A-Za-z0-9_-]+$/;
+
+/** Resolve prefix: explicit plot field wins, then workspace fallback, then {@link PLOT_COMPUTED_ID_PREFIX}. */
+export function resolvePlotComputedColumnPrefix(
+    explicit: string | undefined | null,
+    workspaceFallback?: string | undefined | null
+): string {
+    const t = typeof explicit === 'string' ? explicit.trim() : '';
+    if (t.length > 0) {
+        return t;
+    }
+    const w = typeof workspaceFallback === 'string' ? workspaceFallback.trim() : '';
+    if (w.length > 0) {
+        return w;
+    }
+    return PLOT_COMPUTED_ID_PREFIX;
+}
+
+function getDefaultPlotComputedPrefixFromWorkspace(): string {
+    try {
+        const vscodeMod = require('vscode') as typeof vscode;
+        const v = vscodeMod.workspace.getConfiguration('vsplotter').get<string>('plotComputedColumnPrefix');
+        return resolvePlotComputedColumnPrefix(v, null);
+    } catch {
+        return PLOT_COMPUTED_ID_PREFIX;
+    }
+}
+
+export function isPlotComputedColumnId(id: string, prefix: string = PLOT_COMPUTED_ID_PREFIX): boolean {
+    const p = prefix ?? PLOT_COMPUTED_ID_PREFIX;
+    if (!p || id.length <= p.length || !id.startsWith(p)) {
+        return false;
+    }
+    const rest = id.slice(p.length);
+    return rest.length > 0 && PLOT_COMPUTED_SUFFIX_RE.test(rest);
+}
+
+/**
+ * Human-facing label for a plot column id: strips the plot synthetic prefix when the id is a computed column id.
+ * Does not affect keys used for data lookup.
+ */
+export function plotComputedColumnDisplayLabel(id: string, prefix: string = PLOT_COMPUTED_ID_PREFIX): string {
+    const p = prefix ?? PLOT_COMPUTED_ID_PREFIX;
+    return isPlotComputedColumnId(id, p) ? id.slice(p.length) : id;
+}
+
+/** True for `delta` and alias `diff` (same series shape and X-axis row trim). */
+export function isPlotSeriesDiffLike(t: string | undefined | null): boolean {
+    return t === 'delta' || t === 'diff';
+}
+
+/** @returns `'delta'` if diff-like, else `'none'` (legacy helper for callers that only branch on delta). */
+export function normalizePlotSeriesTransform(t: PlotSeriesTransform | string | undefined | null): 'none' | 'delta' {
+    return isPlotSeriesDiffLike(t) ? 'delta' : 'none';
+}
+
+export function isAllowedPlotSeriesTransform(t: string | undefined | null): t is PlotSeriesTransform {
+    return typeof t === 'string' && PLOT_SERIES_TRANSFORM_SET.has(t);
+}
+
+/**
+ * Raw CSV column keys required to parse and evaluate the plot (excludes synthetic ids for the given prefix).
+ */
+export function collectRawColumnKeysForPlot(settings: {
+    x: string;
+    y: string[];
+    plotComputedColumns?: Readonly<Record<string, PlotComputedColumnDef>>;
+    plotComputedColumnPrefix?: string;
+}): string[] {
+    const prefix = resolvePlotComputedColumnPrefix(settings.plotComputedColumnPrefix, null);
+    const comp = settings.plotComputedColumns ?? {};
+    const compIds = new Set(Object.keys(comp));
+    const raw = new Set<string>();
+    const consider = (col: string | undefined) => {
+        if (!col || col === '') {
+            return;
+        }
+        if (compIds.has(col)) {
+            return;
+        }
+        if (isPlotComputedColumnId(col, prefix)) {
+            return;
+        }
+        raw.add(col);
+    };
+    consider(settings.x);
+    for (const yc of settings.y) {
+        consider(yc);
+    }
+    for (const def of Object.values(comp)) {
+        for (const d of def.dependsOn ?? []) {
+            consider(d);
+        }
+        const s = def.source?.trim();
+        if (s) {
+            consider(s);
+        }
+    }
+    return Array.from(raw);
+}
+
+/**
+ * Topological order of computed column ids (dependencies run first). Throws if a cycle exists.
+ */
+export function topologicalSortPlotComputedKeys(
+    plotComputedColumns: Readonly<Record<string, PlotComputedColumnDef>>
+): string[] {
+    const ids = Object.keys(plotComputedColumns);
+    const idSet = new Set(ids);
+    const indegree = new Map<string, number>();
+    const outgoing = new Map<string, string[]>();
+    for (const id of ids) {
+        indegree.set(id, 0);
+        outgoing.set(id, []);
+    }
+    for (const id of ids) {
+        const def = plotComputedColumns[id];
+        const deps = def.dependsOn ?? [];
+        for (const d of deps) {
+            if (idSet.has(d)) {
+                outgoing.get(d)!.push(id);
+                indegree.set(id, (indegree.get(id) ?? 0) + 1);
+            }
+        }
+        const src = def.source?.trim();
+        if (src && idSet.has(src)) {
+            outgoing.get(src)!.push(id);
+            indegree.set(id, (indegree.get(id) ?? 0) + 1);
+        }
+    }
+    const queue = ids.filter(id => (indegree.get(id) ?? 0) === 0);
+    const order: string[] = [];
+    while (queue.length > 0) {
+        const u = queue.shift()!;
+        order.push(u);
+        for (const v of outgoing.get(u) ?? []) {
+            const next = (indegree.get(v) ?? 0) - 1;
+            indegree.set(v, next);
+            if (next === 0) {
+                queue.push(v);
+            }
+        }
+    }
+    if (order.length !== ids.length) {
+        throw new Error(
+            'Plot computed columns contain a cyclic dependency. Fix dependsOn / source between computed ids.'
+        );
+    }
+    return order;
+}
+
+function numericDiffPlotPoint(a: number | null | undefined, b: number | null | undefined): number | null {
+    if (a === null || a === undefined || b === null || b === undefined) {
+        return null;
+    }
+    if (typeof a !== 'number' || typeof b !== 'number' || isNaN(a) || isNaN(b)) {
+        return null;
+    }
+    return b - a;
+}
+
+/**
+ * Applies built-in post-transform to a materialized series. Preserves length.
+ * `diff` behaves like {@link applyPlotSeriesDelta}. `min` / `max` / `mean` / `std` broadcast a scalar over finite values (all null if none).
+ */
+export function applyPlotComputedSeriesTransform(
+    arr: PlotSeries,
+    transform: PlotSeriesTransform | string | undefined | null
+): (number | null)[] {
+    const t = transform === undefined || transform === null || transform === '' ? 'none' : transform;
+    if (t === 'none') {
+        return arr.slice() as (number | null)[];
+    }
+    if (t === 'delta' || t === 'diff') {
+        return applyPlotSeriesDelta(arr);
+    }
+    if (t === 'log') {
+        return mapPlotSeriesFinite(arr, v => (v > 0 ? Math.log(v) : NaN));
+    }
+    if (t === 'log10') {
+        return mapPlotSeriesFinite(arr, v => (v > 0 ? Math.log10(v) : NaN));
+    }
+    if (t === 'log1p') {
+        return mapPlotSeriesFinite(arr, v => (v > -1 ? Math.log1p(v) : NaN));
+    }
+    if (t === 'sqrt') {
+        return mapPlotSeriesFinite(arr, v => (v >= 0 ? Math.sqrt(v) : NaN));
+    }
+    if (t === 'abs') {
+        return mapPlotSeriesFinite(arr, v => Math.abs(v));
+    }
+    if (t === 'exp') {
+        return mapPlotSeriesFinite(arr, v => Math.exp(v));
+    }
+    if (t === 'sin') {
+        return mapPlotSeriesFinite(arr, v => Math.sin(v));
+    }
+    if (t === 'cos') {
+        return mapPlotSeriesFinite(arr, v => Math.cos(v));
+    }
+    if (t === 'tan') {
+        return mapPlotSeriesFinite(arr, v => Math.tan(v));
+    }
+    if (t === 'min') {
+        return applyPlotSeriesGlobalConstant(arr, 'min');
+    }
+    if (t === 'max') {
+        return applyPlotSeriesGlobalConstant(arr, 'max');
+    }
+    if (t === 'mean') {
+        return applyPlotSeriesGlobalMean(arr);
+    }
+    if (t === 'std') {
+        return applyPlotSeriesGlobalStd(arr);
+    }
+    return arr.slice() as (number | null)[];
+}
+
+function mapPlotSeriesFinite(arr: PlotSeries, fn: (x: number) => number): (number | null)[] {
+    const n = arr.length;
+    const out: (number | null)[] = new Array(n);
+    for (let i = 0; i < n; i++) {
+        const v = arr[i];
+        if (v === null || v === undefined || typeof v !== 'number' || isNaN(v) || !isFinite(v)) {
+            out[i] = null;
+            continue;
+        }
+        const y = fn(v);
+        out[i] = typeof y === 'number' && !isNaN(y) && isFinite(y) ? y : null;
+    }
+    return out;
+}
+
+/** Every cell gets the same global min or max over finite values; no finite values → all null. */
+function applyPlotSeriesGlobalConstant(arr: PlotSeries, which: 'min' | 'max'): (number | null)[] {
+    let minV = Infinity;
+    let maxV = -Infinity;
+    for (let i = 0; i < arr.length; i++) {
+        const v = arr[i];
+        if (v !== null && v !== undefined && typeof v === 'number' && !isNaN(v) && isFinite(v)) {
+            if (v < minV) {
+                minV = v;
+            }
+            if (v > maxV) {
+                maxV = v;
+            }
+        }
+    }
+    const n = arr.length;
+    const out: (number | null)[] = new Array(n);
+    if (!isFinite(minV)) {
+        out.fill(null);
+        return out;
+    }
+    const c = which === 'min' ? minV : maxV;
+    for (let i = 0; i < n; i++) {
+        out[i] = c;
+    }
+    return out;
+}
+
+/** Arithmetic mean over finite values at every index; no finite values → all null. */
+function applyPlotSeriesGlobalMean(arr: PlotSeries): (number | null)[] {
+    let sum = 0;
+    let count = 0;
+    for (let i = 0; i < arr.length; i++) {
+        const v = arr[i];
+        if (v !== null && v !== undefined && typeof v === 'number' && !isNaN(v) && isFinite(v)) {
+            sum += v;
+            count += 1;
+        }
+    }
+    const n = arr.length;
+    const out: (number | null)[] = new Array(n);
+    if (count === 0) {
+        out.fill(null);
+        return out;
+    }
+    const mu = sum / count;
+    for (let i = 0; i < n; i++) {
+        out[i] = mu;
+    }
+    return out;
+}
+
+/**
+ * Population standard deviation over finite values at every index (same as `numpy.std` with default ddof=0).
+ * No finite values → all null; a single finite value → 0 at every index.
+ */
+function applyPlotSeriesGlobalStd(arr: PlotSeries): (number | null)[] {
+    const values: number[] = [];
+    for (let i = 0; i < arr.length; i++) {
+        const v = arr[i];
+        if (v !== null && v !== undefined && typeof v === 'number' && !isNaN(v) && isFinite(v)) {
+            values.push(v);
+        }
+    }
+    const nOut = arr.length;
+    const out: (number | null)[] = new Array(nOut);
+    const k = values.length;
+    if (k === 0) {
+        out.fill(null);
+        return out;
+    }
+    let sum = 0;
+    for (const v of values) {
+        sum += v;
+    }
+    const mu = sum / k;
+    let sumsq = 0;
+    for (const v of values) {
+        const d = v - mu;
+        sumsq += d * d;
+    }
+    const sigma = Math.sqrt(sumsq / k);
+    for (let i = 0; i < nOut; i++) {
+        out[i] = sigma;
+    }
+    return out;
+}
+
+/** Delta in array form: first point null, then consecutive differences (not NumPy diff length). Chart pipeline drops row 0 when this is applied to X ({@link trimLeadingRowWhenXAxisIsDelta}). */
+export function applyPlotSeriesDelta(arr: PlotSeries): (number | null)[] {
+    const n = arr.length;
+    const out: (number | null)[] = new Array(n);
+    if (n === 0) {
+        return out;
+    }
+    out[0] = null;
+    for (let i = 1; i < n; i++) {
+        out[i] = numericDiffPlotPoint(arr[i - 1] as number | null, arr[i] as number | null);
+    }
+    return out;
+}
+
+/**
+ * uPlot requires X values to be numbers (not null). {@link applyPlotSeriesDelta} uses a leading
+ * `null` on X because there is no previous row. When X uses delta, drop that row from every series
+ * so the chart has length n−1 and valid numeric X (paired with Y row j+1 after the slice).
+ */
+function trimLeadingRowWhenXAxisIsDelta(aligned: uPlot.AlignedData, xUsesDelta: boolean): uPlot.AlignedData {
+    if (!xUsesDelta) {
+        return aligned;
+    }
+    if (!Array.isArray(aligned) || aligned.length === 0) {
+        return aligned;
+    }
+    return aligned.map(s => (Array.isArray(s) ? s.slice(1) : s)) as uPlot.AlignedData;
+}
+
+/** True when the X series uses built-in delta/diff (first chart row is trimmed for uPlot). */
+export function chartXUsesDeltaTrim(settings: {
+    x: string;
+    plotComputedColumns?: Readonly<Record<string, PlotComputedColumnDef>>;
+}): boolean {
+    const def = settings.plotComputedColumns?.[settings.x];
+    return isPlotSeriesDiffLike(def?.transform);
+}
+
+const _plotComputedFnCache = new Map<string, (params: unknown) => unknown>();
+
+function getCompiledPlotComputed(expr: string): (params: unknown) => unknown {
+    let fn = _plotComputedFnCache.get(expr);
+    if (!fn) {
+        fn = new Function('params', 'return (' + expr + ')') as (params: unknown) => unknown;
+        _plotComputedFnCache.set(expr, fn);
+    }
+    return fn;
+}
+
+function coercePlotComputedScalar(v: unknown): number | null {
+    if (v === null || v === undefined) {
+        return null;
+    }
+    if (typeof v === 'number') {
+        return isNaN(v) ? null : v;
+    }
+    const n = Number(v);
+    return isNaN(n) ? null : n;
+}
+
+/**
+ * Fills {@link EnumeratedData.data} with one array per plot computed column (mutates enumData).
+ */
+export function evaluateAndMergePlotComputedColumns(
+    enumData: EnumeratedData,
+    fileData: PlotFileData,
+    settings: PlotSettings
+): void {
+    const comp = settings.plotComputedColumns;
+    if (!comp || Object.keys(comp).length === 0) {
+        return;
+    }
+    const order = topologicalSortPlotComputedKeys(comp);
+    const rawKeys = collectRawColumnKeysForPlot(settings);
+    const rowCount = fileData.rowData.length;
+    const buffers: Record<string, (number | null)[]> = {};
+    for (const id of order) {
+        buffers[id] = new Array(rowCount).fill(null);
+    }
+    const fns = new Map<string, (params: unknown) => unknown>();
+    for (const id of order) {
+        const def = comp[id];
+        const ex = def.expr?.trim();
+        if (ex) {
+            try {
+                fns.set(id, getCompiledPlotComputed(ex));
+            } catch (e) {
+                const msg = e instanceof Error ? e.message : String(e);
+                throw new Error(`Invalid plot computed column "${id}": ${msg}`);
+            }
+        } else if (!def.source?.trim()) {
+            throw new Error(`Plot computed column "${id}" requires expr or source`);
+        }
+    }
+    for (let i = 0; i < rowCount; i++) {
+        const rowObj: Record<string, number | null | undefined> = {};
+        for (const k of rawKeys) {
+            const col = enumData.data[k];
+            rowObj[k] = col ? (col[i] as number | null) : null;
+        }
+        const prevRaw: Record<string, number | null | undefined> = {};
+        if (i > 0) {
+            for (const k of rawKeys) {
+                const col = enumData.data[k];
+                prevRaw[k] = col ? (col[i - 1] as number | null) : null;
+            }
+        }
+        const getValue = (name: string): number | null | undefined => {
+            if (Object.prototype.hasOwnProperty.call(rowObj, name)) {
+                return rowObj[name] as number | null | undefined;
+            }
+            const col = enumData.data[name];
+            return col ? (col[i] as number | null) : undefined;
+        };
+        for (const id of order) {
+            const def = comp[id];
+            const ex = def.expr?.trim();
+            let slot: number | null;
+            if (ex) {
+                const fn = fns.get(id)!;
+                let v: unknown;
+                try {
+                    v = fn({
+                        data: rowObj,
+                        rowIndex: i,
+                        getValue,
+                        prev: prevRaw
+                    });
+                } catch (e) {
+                    console.warn(`Plot computed "${id}" row ${i}:`, e);
+                    v = null;
+                }
+                slot = coercePlotComputedScalar(v);
+            } else {
+                const src = def.source!.trim();
+                const gv = getValue(src);
+                slot = coercePlotComputedScalar(gv);
+            }
+            rowObj[id] = slot;
+            buffers[id][i] = slot;
+        }
+    }
+    for (const id of order) {
+        const def = comp[id];
+        buffers[id] = applyPlotComputedSeriesTransform(buffers[id], def.transform);
+        enumData.data[id] = buffers[id];
+    }
+}
+
 /**
  * Represents the settings for creating a plot.
  */
@@ -81,18 +609,27 @@ export class PlotSettings {
         public readonly subplots?: SubplotLayout,
         public readonly subplotGroups?: string[][],
         /** When set with 2+ absolute file paths, these settings describe a multi-file overlay (not a single-file plot). */
-        public readonly overlayFiles?: string[]
+        public readonly overlayFiles?: string[],
+        public readonly plotComputedColumns?: Readonly<Record<string, PlotComputedColumnDef>>,
+        /**
+         * Prefix for synthetic series ids in x/y and plotComputedColumns keys.
+         * Default {@link PLOT_COMPUTED_ID_PREFIX}; override per plot or via `vsplotter.plotComputedColumnPrefix`.
+         */
+        public readonly plotComputedColumnPrefix: string = PLOT_COMPUTED_ID_PREFIX
     ) {
         this.x = x;
         this.y = Array.isArray(y) ? y : [y];
         this.opts = opts;
         this.subplots = subplots;
         this.subplotGroups = subplotGroups;
-        
+        this.plotComputedColumnPrefix = resolvePlotComputedColumnPrefix(plotComputedColumnPrefix, null);
+        const pfx = this.plotComputedColumnPrefix;
+
         // Extract labels from opts.series if provided (for custom display names).
         // Index each Y column with series[i+1]; do not use slice(1).map alone — after adding a Y column,
         // opts.series is often shorter than y.length and the array is still truthy, which broke titles.
-        const xLabel = (opts?.series?.[0] as any)?.label || this.x;
+        const xLabel =
+            (opts?.series?.[0] as any)?.label || plotComputedColumnDisplayLabel(this.x, pfx);
         const yLabels = this.y.map((col, i) => {
             const ser = opts?.series?.[i + 1] as { label?: string } | undefined;
             if (ser && typeof ser === 'object' && !Array.isArray(ser)) {
@@ -102,7 +639,7 @@ export class PlotSettings {
                     return String(lab);
                 }
             }
-            return col;
+            return plotComputedColumnDisplayLabel(col, pfx);
         });
         
         if (this.x === ROW_NUM_NAME) {
@@ -135,8 +672,30 @@ export class PlotSettings {
         if (PlotSettings.isOverlay(this)) {
             return false;
         }
-        const keys = data.headers;
-        return keys.includes(this.x) && this.y.every(col => keys.includes(col));
+        const headers = data.headers;
+        const rawNeeded = collectRawColumnKeysForPlot(this);
+        for (const col of rawNeeded) {
+            if (col === ROW_NUM_NAME) {
+                continue;
+            }
+            if (!headers.includes(col)) {
+                return false;
+            }
+        }
+        const pc = this.plotComputedColumns;
+        const pfx = this.plotComputedColumnPrefix;
+        if (pc) {
+            const pkeys = new Set(Object.keys(pc));
+            if (isPlotComputedColumnId(this.x, pfx) && !pkeys.has(this.x)) {
+                return false;
+            }
+            for (const yc of this.y) {
+                if (isPlotComputedColumnId(yc, pfx) && !pkeys.has(yc)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
     
     /**
@@ -156,6 +715,58 @@ export class PlotSettings {
                 return false;
             }
         }
+        const rawPfx = settings.plotComputedColumnPrefix;
+        if (rawPfx !== undefined) {
+            if (typeof rawPfx !== 'string' || rawPfx.trim().length === 0) {
+                return false;
+            }
+        }
+        const pfx = resolvePlotComputedColumnPrefix(rawPfx, getDefaultPlotComputedPrefixFromWorkspace());
+        if (typeof pfx !== 'string' || pfx.trim().length === 0) {
+            return false;
+        }
+        const pc = settings.plotComputedColumns;
+        if (pc !== undefined) {
+            if (typeof pc !== 'object' || pc === null || Array.isArray(pc)) {
+                return false;
+            }
+            for (const [k, v] of Object.entries(pc)) {
+                if (!isPlotComputedColumnId(k, pfx)) {
+                    return false;
+                }
+                if (!v || typeof v !== 'object' || Array.isArray(v)) {
+                    return false;
+                }
+                const def = v as PlotComputedColumnDef;
+                const hasExpr = typeof def.expr === 'string' && def.expr.trim().length > 0;
+                const hasSource = typeof def.source === 'string' && def.source.trim().length > 0;
+                if (!hasExpr && !hasSource) {
+                    return false;
+                }
+                if (hasExpr && hasSource) {
+                    return false;
+                }
+                if (
+                    def.dependsOn !== undefined &&
+                    (!Array.isArray(def.dependsOn) || !def.dependsOn.every(d => typeof d === 'string'))
+                ) {
+                    return false;
+                }
+                const tr = def.transform;
+                if (tr !== undefined && !isAllowedPlotSeriesTransform(tr)) {
+                    return false;
+                }
+            }
+            const pkeys = new Set(Object.keys(pc));
+            if (isPlotComputedColumnId(settings.x, pfx) && !pkeys.has(settings.x)) {
+                return false;
+            }
+            for (const yc of settings.y) {
+                if (isPlotComputedColumnId(yc, pfx) && !pkeys.has(yc)) {
+                    return false;
+                }
+            }
+        }
         return true;
     }
 
@@ -171,6 +782,8 @@ export class PlotSettings {
         subplots?: SubplotLayout;
         subplotGroups?: string[][];
         overlayFiles?: string[];
+        plotComputedColumns?: Record<string, PlotComputedColumnDef>;
+        plotComputedColumnPrefix?: string;
     } {
         const result: {
             x: string;
@@ -179,6 +792,8 @@ export class PlotSettings {
             subplots?: SubplotLayout;
             subplotGroups?: string[][];
             overlayFiles?: string[];
+            plotComputedColumns?: Record<string, PlotComputedColumnDef>;
+            plotComputedColumnPrefix?: string;
         } = {
             x: this.x,
             y: this.y
@@ -195,6 +810,12 @@ export class PlotSettings {
         if (this.overlayFiles && this.overlayFiles.length > 0) {
             result.overlayFiles = this.overlayFiles;
         }
+        if (this.plotComputedColumns && Object.keys(this.plotComputedColumns).length > 0) {
+            result.plotComputedColumns = { ...this.plotComputedColumns };
+        }
+        if (this.plotComputedColumnPrefix !== PLOT_COMPUTED_ID_PREFIX) {
+            result.plotComputedColumnPrefix = this.plotComputedColumnPrefix;
+        }
         return result;
     }
 
@@ -209,8 +830,21 @@ export class PlotSettings {
         subplots?: SubplotLayout;
         subplotGroups?: string[][];
         overlayFiles?: string[];
+        plotComputedColumns?: Record<string, PlotComputedColumnDef>;
+        plotComputedColumnPrefix?: string;
     }): PlotSettings {
-        return new PlotSettings(obj.x, obj.y, obj.opts, obj.subplots, obj.subplotGroups, obj.overlayFiles);
+        const wf = getDefaultPlotComputedPrefixFromWorkspace();
+        const prefix = resolvePlotComputedColumnPrefix(obj.plotComputedColumnPrefix, wf);
+        return new PlotSettings(
+            obj.x,
+            obj.y,
+            obj.opts,
+            obj.subplots,
+            obj.subplotGroups,
+            obj.overlayFiles,
+            obj.plotComputedColumns,
+            prefix
+        );
     }
 };
 
@@ -229,12 +863,17 @@ export function isEffectivelyEmptyPlotOpts(opts: uPlot.Options | undefined | nul
  * Default chart title for multi-file overlay plots (see {@link createOverlayPlotInfo}).
  * When `xColumn` is {@link ROW_NUM_NAME}, omits the `vs …` suffix like {@link PlotSettings} auto-titles.
  */
-export function overlayAutoTitle(xColumn: string, yColumns: string[]): string {
-    const yPart = yColumns.join(', ');
+export function overlayAutoTitle(
+    xColumn: string,
+    yColumns: string[],
+    plotComputedPrefix: string = PLOT_COMPUTED_ID_PREFIX
+): string {
+    const p = plotComputedPrefix ?? PLOT_COMPUTED_ID_PREFIX;
+    const yPart = yColumns.map(c => plotComputedColumnDisplayLabel(c, p)).join(', ');
     if (xColumn === ROW_NUM_NAME || xColumn === undefined || xColumn === null || xColumn === '') {
         return `Overlay: ${yPart}`;
     }
-    return `Overlay: ${yPart} vs ${xColumn}`;
+    return `Overlay: ${yPart} vs ${plotComputedColumnDisplayLabel(xColumn, p)}`;
 }
 
 /**
@@ -249,19 +888,20 @@ function refreshOverlayTitleIfDefaultForColumnChange(
     if (!PlotSettings.isOverlay(next)) {
         return;
     }
-    const prevAuto = overlayAutoTitle(previous.x, previous.y);
+    const pfx = next.plotComputedColumnPrefix;
+    const prevAuto = overlayAutoTitle(previous.x, previous.y, pfx);
     const t = opts.title;
     if (t === undefined || t === null) {
-        opts.title = overlayAutoTitle(next.x, next.y);
+        opts.title = overlayAutoTitle(next.x, next.y, pfx);
         return;
     }
     if (typeof t === 'string') {
         if (t.trim() === '') {
-            opts.title = overlayAutoTitle(next.x, next.y);
+            opts.title = overlayAutoTitle(next.x, next.y, pfx);
             return;
         }
         if (t === prevAuto) {
-            opts.title = overlayAutoTitle(next.x, next.y);
+            opts.title = overlayAutoTitle(next.x, next.y, pfx);
         }
     }
 }
@@ -314,7 +954,16 @@ export function realignPlotSettingsAfterColumnChange(previous: PlotSettings, nex
                 optsOut = undefined;
             }
         }
-        return new PlotSettings(next.x, next.y, optsOut, next.subplots, subplotGroups, next.overlayFiles);
+        return new PlotSettings(
+            next.x,
+            next.y,
+            optsOut,
+            next.subplots,
+            subplotGroups,
+            next.overlayFiles,
+            next.plotComputedColumns,
+            next.plotComputedColumnPrefix
+        );
     }
 
     const opts = next.opts ? ({ ...next.opts } as uPlot.Options) : undefined;
@@ -341,7 +990,12 @@ export function realignPlotSettingsAfterColumnChange(previous: PlotSettings, nex
                 : prev0 && typeof prev0 === 'object' && !Array.isArray(prev0)
                   ? prev0
                   : null;
-        newSeries.push(s0src ? ({ ...s0src } as uPlot.Series) : ({} as uPlot.Series));
+        const xSeriesEntry = s0src ? ({ ...s0src } as uPlot.Series) : ({} as uPlot.Series);
+        // Stale X display label (e.g. grid header) must not override the new X column in toPlotOptions / tab title.
+        if (previous.x !== next.x) {
+            delete (xSeriesEntry as { label?: string }).label;
+        }
+        newSeries.push(xSeriesEntry);
         for (const col of next.y) {
             const oldEntry = prevStyleByCol.get(col);
             if (oldEntry && typeof oldEntry === 'object' && !Array.isArray(oldEntry)) {
@@ -360,7 +1014,16 @@ export function realignPlotSettingsAfterColumnChange(previous: PlotSettings, nex
         refreshOverlayTitleIfDefaultForColumnChange(previous, next, opts);
     }
 
-    return new PlotSettings(next.x, next.y, opts, next.subplots, subplotGroups, next.overlayFiles);
+    return new PlotSettings(
+        next.x,
+        next.y,
+        opts,
+        next.subplots,
+        subplotGroups,
+        next.overlayFiles,
+        next.plotComputedColumns,
+        next.plotComputedColumnPrefix
+    );
 }
 
 /**
@@ -2173,6 +2836,8 @@ export class UserSettings {
     public readonly autoOpenAfterEdit: boolean;
     public readonly csvDelimiter: string;
     public readonly computeColumnStatistics: boolean;
+    /** Default synthetic plot column id prefix when a plot JSON omits `plotComputedColumnPrefix`. Must be non-empty. */
+    public readonly plotComputedColumnPrefix: string;
 
     /**
      * Constructs a UserSettings instance, retrieving configuration values from the VS Code workspace settings.
@@ -2233,6 +2898,11 @@ export class UserSettings {
         this.autoOpenAfterEdit = this.getConfigurationValue(vscode, 'autoOpenAfterEdit', true);
         this.csvDelimiter = this.getConfigurationValue(vscode, 'csvDelimiter', 'auto');
         this.computeColumnStatistics = this.getConfigurationValue(vscode, 'computeColumnStatistics', true);
+        const pfxRaw = this.getConfigurationValue(vscode, 'plotComputedColumnPrefix', PLOT_COMPUTED_ID_PREFIX);
+        this.plotComputedColumnPrefix = resolvePlotComputedColumnPrefix(
+            typeof pfxRaw === 'string' ? pfxRaw : PLOT_COMPUTED_ID_PREFIX,
+            null
+        );
     }
 
     /**
@@ -2462,6 +3132,7 @@ export function toPlotOptions(
 ): uPlot.Options {
 
     const userSettings : UserSettings = new UserSettings();
+    const pfx = settings.plotComputedColumnPrefix;
 
     // Identify which y-axes are enumerated and which are numeric
     const enumeratedAxes = new Set(enumLabels ? Object.keys(enumLabels) : []);
@@ -2469,14 +3140,15 @@ export function toPlotOptions(
     const enumeratedAxisList = settings.y.filter(name => enumeratedAxes.has(name));
 
     // Get display labels from settings.opts.series if provided, otherwise use field names
-    const xLabel = (settings.opts?.series?.[0] as any)?.label || settings.x;
+    const xLabel =
+        (settings.opts?.series?.[0] as any)?.label || plotComputedColumnDisplayLabel(settings.x, pfx);
     // Match PlotSettings.title: index series[i+1] per Y column (opts.series may be shorter than 1 + y.length)
     const seriesLabels = settings.y.map((col, i) => {
         const ser = settings.opts?.series?.[i + 1] as { label?: string } | undefined;
         if (ser && typeof ser === 'object' && !Array.isArray(ser) && ser.label !== undefined && ser.label !== null && String(ser.label).length > 0) {
             return String(ser.label);
         }
-        return col;
+        return plotComputedColumnDisplayLabel(col, pfx);
     });
 
     // Create a map from field name to display label
@@ -3565,7 +4237,7 @@ export function parseGridSettingsFile(filename: string): Promise<GridSettingsFil
 export function processFileData(fileData: PlotFileData, settings: PlotSettings,
     generateEnumLabels: boolean = true): EnumeratedData {
     const result: EnumeratedData = { data: {}, labels: {} };
-    const keys = [settings.x, ...settings.y];
+    const keys = collectRawColumnKeysForPlot(settings);
 
     keys.forEach((key, _) => {
         const values = fileData.rowData.map(row => row[key]);
@@ -3616,13 +4288,16 @@ export function processFileData(fileData: PlotFileData, settings: PlotSettings,
 function rebuildSeriesForSubplotGroup(
     fullSeries: uPlot.Series[],
     fullY: string[],
-    group: string[]
+    group: string[],
+    plotComputedPrefix: string
 ): uPlot.Series[] {
     const xSeries = fullSeries[0] ?? { label: '' };
     const rebuilt: uPlot.Series[] = [xSeries];
     for (const col of group) {
         const yi = fullY.indexOf(col);
-        rebuilt.push(fullSeries[yi + 1] ?? { label: col });
+        rebuilt.push(
+            fullSeries[yi + 1] ?? { label: plotComputedColumnDisplayLabel(col, plotComputedPrefix) }
+        );
     }
     return rebuilt;
 }
@@ -3643,7 +4318,9 @@ export function generateSubplotConfigs(
     enumLabels?: EnumMap
 ): SubplotConfig[] {
     const userSettings = new UserSettings();
-    const xLabel = (options.series?.[0] as any)?.label || settings.x;
+    const pfx = settings.plotComputedColumnPrefix;
+    const xLabel =
+        (options.series?.[0] as any)?.label || plotComputedColumnDisplayLabel(settings.x, pfx);
 
     // Determine groups: use subplotGroups if defined, otherwise one series per subplot
     const hasGroups = settings.subplotGroups && settings.subplotGroups.length > 0;
@@ -3653,7 +4330,9 @@ export function generateSubplotConfigs(
         const subplotConfigs: SubplotConfig[] = [];
         settings.y.forEach((yAxis, index) => {
             const colorIndex = index % userSettings.seriesColors.length;
-            const yLabel = (options.series?.[index + 1] as any)?.label || yAxis;
+            const yLabel =
+                (options.series?.[index + 1] as any)?.label ||
+                plotComputedColumnDisplayLabel(yAxis, pfx);
             
             const defaultYAxis: uPlot.Axis = {
                 label: yLabel,
@@ -3747,12 +4426,21 @@ export function generateSubplotConfigs(
             const { axes: _omitAxes, scales: _omitScales, series, ...rest } = settings.opts;
             const merged = { ...rest } as uPlot.Options;
             if (series && series.length > 0) {
-                merged.series = rebuildSeriesForSubplotGroup(series, settings.y, group);
+                merged.series = rebuildSeriesForSubplotGroup(series, settings.y, group, pfx);
             }
             groupOptsInput = merged;
         }
 
-        const groupSettings = new PlotSettings(settings.x, group, groupOptsInput);
+        const groupSettings = new PlotSettings(
+            settings.x,
+            group,
+            groupOptsInput,
+            undefined,
+            undefined,
+            undefined,
+            settings.plotComputedColumns,
+            settings.plotComputedColumnPrefix
+        );
         const groupOpts = toPlotOptions(groupSettings, groupEnumOrUndefined);
 
         // Override series colors with global continuous indexing
@@ -3836,6 +4524,7 @@ export async function createOverlayPlotInfo(
     const overlayFiles = settings.overlayFiles;
     const xColumn = settings.x;
     const yColumns = settings.y;
+    const pfx = settings.plotComputedColumnPrefix;
     const displayNames = disambiguateFilePaths(overlayFiles);
     const allSeriesData: { name: string; x: (number | null)[]; y: Map<string, (number | null)[]> }[] = [];
 
@@ -3843,12 +4532,23 @@ export async function createOverlayPlotInfo(
         const filePath = overlayFiles[fileIdx];
         const fileData = await parseFile(filePath, parseOptions);
         const basename = displayNames[fileIdx];
-        const perFileSettings = new PlotSettings(xColumn, yColumns);
+        const perFileSettings = new PlotSettings(
+            xColumn,
+            yColumns,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            settings.plotComputedColumns,
+            settings.plotComputedColumnPrefix
+        );
         const enumData = processFileData(fileData, perFileSettings, userSettings.enumerateStrings);
-        const xData = enumData.data[xColumn] as (number | null)[];
+        evaluateAndMergePlotComputedColumns(enumData, fileData, perFileSettings);
+        const xData = (enumData.data[xColumn] ?? []) as (number | null)[];
         const yMap = new Map<string, (number | null)[]>();
-        for (const yCol of yColumns) {
-            yMap.set(yCol, enumData.data[yCol] as (number | null)[]);
+        for (let yi = 0; yi < yColumns.length; yi++) {
+            const yCol = yColumns[yi];
+            yMap.set(yCol, (enumData.data[yCol] ?? []) as (number | null)[]);
         }
         allSeriesData.push({ name: basename, x: xData, y: yMap });
     }
@@ -3860,15 +4560,15 @@ export async function createOverlayPlotInfo(
         for (const yCol of yColumns) {
             const yData = fileEntry.y.get(yCol);
             if (yData) {
-                const label = allSeriesData.length > 1
-                    ? `${fileEntry.name}: ${yCol}`
-                    : yCol;
+                const yDisp = plotComputedColumnDisplayLabel(yCol, pfx);
+                const label =
+                    allSeriesData.length > 1 ? `${fileEntry.name}: ${yDisp}` : yDisp;
                 mergedYSeries.push({ data: yData, label });
             }
         }
     }
 
-    const series: uPlot.Series[] = [{ label: xColumn }];
+    const series: uPlot.Series[] = [{ label: plotComputedColumnDisplayLabel(xColumn, pfx) }];
     mergedYSeries.forEach((s, index) => {
         const colorIndex = index % userSettings.seriesColors.length;
         series.push({
@@ -3880,18 +4580,25 @@ export async function createOverlayPlotInfo(
         });
     });
 
-    const plotData: uPlot.AlignedData = [
+    let plotData: uPlot.AlignedData = [
         mergedX as number[],
         ...mergedYSeries.map(s => s.data as number[])
     ];
+    plotData = trimLeadingRowWhenXAxisIsDelta(plotData, chartXUsesDeltaTrim(settings));
 
     const width = settings.opts?.width ?? userSettings.plotWidth;
     const height = settings.opts?.height ?? userSettings.plotHeight;
-    const plotTitle = settings.opts?.title ?? overlayAutoTitle(xColumn, yColumns);
+    const plotTitle = settings.opts?.title ?? overlayAutoTitle(xColumn, yColumns, pfx);
 
     const baseAxes: uPlot.Axis[] = [
-        { label: xColumn, stroke: '#fff', ticks: { stroke: '#fff' }, side: 2 },
-        { label: yColumns.join(', '), stroke: '#fff', ticks: { stroke: '#fff', font: userSettings.tickFont } as any, grid: { stroke: userSettings.gridStroke }, side: 3 }
+        { label: plotComputedColumnDisplayLabel(xColumn, pfx), stroke: '#fff', ticks: { stroke: '#fff' }, side: 2 },
+        {
+            label: yColumns.map(c => plotComputedColumnDisplayLabel(c, pfx)).join(', '),
+            stroke: '#fff',
+            ticks: { stroke: '#fff', font: userSettings.tickFont } as any,
+            grid: { stroke: userSettings.gridStroke },
+            side: 3
+        }
     ] as uPlot.Axis[];
 
     const baseScales: ScalesConfig = {
@@ -3915,7 +4622,9 @@ export async function createOverlayPlotInfo(
         { ...opts, title: plotTitle } as uPlot.Options,
         undefined,
         undefined,
-        overlayFiles
+        overlayFiles,
+        settings.plotComputedColumns,
+        settings.plotComputedColumnPrefix
     );
 
     return {
@@ -3923,7 +4632,7 @@ export async function createOverlayPlotInfo(
         opts,
         settings: resultSettings,
         filenames: [...overlayFiles],
-        rowCount: mergedX.length
+        rowCount: plotData[0]?.length ?? 0
     };
 }
 
@@ -3955,29 +4664,33 @@ export async function createPlotInfo(
     if (PlotSettings.isOverlay(settings)) {
         throw new Error('createPlotInfo does not support overlay PlotSettings; use createOverlayPlotInfo');
     }
-    // Determine columns needed for the plot
-    const columns = [settings.x, ...settings.y];
-    
+    const rawParseKeys = collectRawColumnKeysForPlot(settings);
+    const columnsToInclude = rawParseKeys.filter(c => c !== ROW_NUM_NAME);
+
     // Parse file with optimizations: only needed columns, convert numbers during parse
     const fileData: PlotFileData = existingData ? existingData : await parseFile(filename, {
         ...parseOptions,
         convertNumericColumns: true,  // Enable conversion during parsing
-        columnsToInclude: columns      // Only parse needed columns
+        columnsToInclude: columnsToInclude
     });
-    
+
     const enumData: EnumeratedData = processFileData(fileData, settings, generateEnumLabels);
-    const enumLabels : EnumMap = Object.fromEntries(
-        Object.entries(enumData.labels).filter(([key]) => columns.includes(key)));
+    evaluateAndMergePlotComputedColumns(enumData, fileData, settings);
+
+    const plotKeys = [settings.x, ...settings.y];
+    const enumLabels: EnumMap = Object.fromEntries(
+        Object.entries(enumData.labels).filter(([key]) => plotKeys.includes(key)));
 
     // Generate plot options with enum information
     const enumLabelsOrUndefined = (Object.keys(enumLabels).length > 0) ? enumLabels : undefined;
     const options: uPlot.Options = toPlotOptions(settings, enumLabelsOrUndefined);
 
-    // Convert the data to uPlot format
-    const plotData: uPlot.AlignedData = [
-        enumData.data[settings.x] as number[],
-        ...settings.y.map(col => enumData.data[col] as number[])
+    const xArr = (enumData.data[settings.x] ?? []) as PlotSeries;
+    let plotData: uPlot.AlignedData = [
+        xArr as number[],
+        ...settings.y.map(col => (enumData.data[col] ?? []) as number[])
     ];
+    plotData = trimLeadingRowWhenXAxisIsDelta(plotData, chartXUsesDeltaTrim(settings));
 
     // Pre-calculate enum axis configurations
     const enumAxisConfigs: EnumAxisConfig[] = [];
@@ -4052,10 +4765,11 @@ export function validateData(filename : string, data : any) {
         return false;
     }
 
-    if (xValues.some(v => v === null))
-    {
-        console.error("X values must not be null");
-        return false;  
+    for (let xi = 0; xi < xValues.length; xi++) {
+        if (xValues[xi] === null || xValues[xi] === undefined) {
+            console.error('X values must not be null or undefined (uPlot requires numeric X)');
+            return false;
+        }
     }
   
     for (let i = 1; i < data.length; i++) {
@@ -4294,3 +5008,11 @@ export async function createAllSavedPlotsForFile(
 
     return plotInfos;
 }
+
+export {
+    analyzePlotComputedExprForBridge,
+    buildDependsOnFromExpr,
+    compileGridValueGetterExpr,
+    compilePlotComputedExpr,
+    extractPlotComputedExprReferences
+} from './plotComputedExpr';

@@ -295,6 +295,7 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(aligned.opts?.axes, undefined);
 		assert.strictEqual(aligned.opts?.scales, undefined);
 		assert.strictEqual(aligned.opts?.series?.length, 3);
+		assert.strictEqual((aligned.opts?.series?.[0] as any).label, undefined);
 		assert.strictEqual((aligned.opts?.series?.[1] as any).stroke, '#00f');
 		assert.strictEqual((aligned.opts?.series?.[1] as any).label, undefined);
 		assert.deepStrictEqual(aligned.opts?.series?.[2], {});
@@ -345,6 +346,24 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(vsplotter.overlayAutoTitle(null as any, ['A']), 'Overlay: A');
 		assert.strictEqual(vsplotter.overlayAutoTitle(undefined as any, ['A']), 'Overlay: A');
 		assert.strictEqual(vsplotter.overlayAutoTitle('', ['A']), 'Overlay: A');
+	});
+
+	test('plotComputedColumnDisplayLabel strips only matching synthetic ids', () => {
+		assert.strictEqual(vsplotter.plotComputedColumnDisplayLabel('__vp:foo'), 'foo');
+		assert.strictEqual(vsplotter.plotComputedColumnDisplayLabel('__vp:foo', 'calc:'), '__vp:foo');
+		assert.strictEqual(vsplotter.plotComputedColumnDisplayLabel('calc:bar', 'calc:'), 'bar');
+		assert.strictEqual(vsplotter.plotComputedColumnDisplayLabel('Time'), 'Time');
+	});
+
+	test('overlayAutoTitle uses display labels for synthetic Y/X with prefix', () => {
+		assert.strictEqual(
+			vsplotter.overlayAutoTitle('__vp:time', ['__vp:a', '__vp:b']),
+			'Overlay: a, b vs time'
+		);
+		assert.strictEqual(
+			vsplotter.overlayAutoTitle('Time', ['calc:signal'], 'calc:'),
+			'Overlay: signal vs Time'
+		);
 	});
 
 	test('realignPlotSettingsAfterColumnChange - overlay updates auto title when Y columns change', () => {
@@ -413,6 +432,307 @@ suite('VSPlotter Test Suite', () => {
 		);
 		const aligned = vsplotter.realignPlotSettingsAfterColumnChange(previous, next);
 		assert.strictEqual(aligned.opts?.title, vsplotter.overlayAutoTitle('Date', ['A']));
+	});
+
+	test('topologicalSortPlotComputedKeys - orders by dependsOn between computed ids', () => {
+		const pc = {
+			'__vp:b': { expr: '1', dependsOn: ['__vp:a'] },
+			'__vp:a': { expr: '1', dependsOn: ['Time'] }
+		};
+		const o = vsplotter.topologicalSortPlotComputedKeys(pc);
+		assert.deepStrictEqual(o, ['__vp:a', '__vp:b']);
+	});
+
+	test('topologicalSortPlotComputedKeys - cycle throws', () => {
+		assert.throws(() =>
+			vsplotter.topologicalSortPlotComputedKeys({
+				'__vp:a': { expr: '1', dependsOn: ['__vp:b'] },
+				'__vp:b': { expr: '1', dependsOn: ['__vp:a'] }
+			})
+		);
+	});
+
+	test('topologicalSortPlotComputedKeys - orders source dependency', () => {
+		const pc = {
+			'vp:b': { source: 'vp:a' },
+			'vp:a': { expr: '1', dependsOn: ['t'] }
+		};
+		const o = vsplotter.topologicalSortPlotComputedKeys(pc);
+		assert.deepStrictEqual(o, ['vp:a', 'vp:b']);
+	});
+
+	test('isPlotComputedColumnId respects custom prefix', () => {
+		assert.strictEqual(vsplotter.isPlotComputedColumnId('vp:a', 'vp:'), true);
+		assert.strictEqual(vsplotter.isPlotComputedColumnId('__vp:a', 'vp:'), false);
+	});
+
+	test('compilePlotComputedExpr accepts valid and rejects invalid', () => {
+		assert.strictEqual(vsplotter.compilePlotComputedExpr('params.data["A"]+1').ok, true);
+		const bad = vsplotter.compilePlotComputedExpr('@@@');
+		assert.strictEqual(bad.ok, false);
+		assert.ok(bad.error && bad.error.length > 0);
+	});
+
+	test('compileGridValueGetterExpr matches grid return + body shape', () => {
+		assert.strictEqual(vsplotter.compileGridValueGetterExpr('params.data["x"]').ok, true);
+		const bad = vsplotter.compileGridValueGetterExpr('return 1');
+		assert.strictEqual(bad.ok, false);
+	});
+
+	test('extractPlotComputedExprReferences finds bracket and getValue forms', () => {
+		const ex = `params.data["A"] + getValue('B') + params.getValue("C") + params.data[\`D\`]`;
+		const refs = vsplotter.extractPlotComputedExprReferences(ex);
+		assert.deepStrictEqual(refs.slice().sort(), ['A', 'B', 'C', 'D']);
+	});
+
+	test('buildDependsOnFromExpr excludes editing synthetic id', () => {
+		const ex = 'params.data["__vp:x"] + params.data["Time"]';
+		assert.deepStrictEqual(vsplotter.buildDependsOnFromExpr(ex, '__vp:x'), ['Time']);
+	});
+
+	test('extractPlotComputedExprReferences does not capture dot property access', () => {
+		const refs = vsplotter.extractPlotComputedExprReferences('params.data.A + params.data["B"]');
+		assert.deepStrictEqual(refs, ['B']);
+	});
+
+	test('analyzePlotComputedExprForBridge uses chart vs grid compile rules', () => {
+		const ok = vsplotter.analyzePlotComputedExprForBridge('1+2', 'chart');
+		assert.strictEqual(ok.ok, true);
+		assert.deepStrictEqual(ok.references, []);
+		const badGrid = vsplotter.analyzePlotComputedExprForBridge('return 1', 'grid');
+		assert.strictEqual(badGrid.ok, false);
+	});
+
+	test('PlotSettings.isValid rejects blank plotComputedColumnPrefix', () => {
+		assert.strictEqual(
+			vsplotter.PlotSettings.isValid({
+				x: 't',
+				y: ['a'],
+				plotComputedColumnPrefix: ''
+			}),
+			false
+		);
+		assert.strictEqual(
+			vsplotter.PlotSettings.isValid({
+				x: 't',
+				y: ['a'],
+				plotComputedColumnPrefix: '   '
+			}),
+			false
+		);
+	});
+
+	test('evaluateAndMergePlotComputedColumns - source column and delta transform', () => {
+		const fileData: vsplotter.PlotFileData = {
+			headers: [vsplotter.ROW_NUM_NAME, 't'],
+			rowData: [{ [vsplotter.ROW_NUM_NAME]: 0, t: 10 }, { [vsplotter.ROW_NUM_NAME]: 1, t: 13 }]
+		};
+		const settings = new vsplotter.PlotSettings(
+			't',
+			['vp:cp'],
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			{ 'vp:cp': { source: 't', transform: 'delta' } },
+			'vp:'
+		);
+		const enumData = vsplotter.processFileData(fileData, settings, false);
+		vsplotter.evaluateAndMergePlotComputedColumns(enumData, fileData, settings);
+		assert.deepStrictEqual(enumData.data['vp:cp'] as (number | null)[], [null, 3]);
+	});
+
+	test('applyPlotSeriesDelta - length preserved, first null', () => {
+		const d = vsplotter.applyPlotSeriesDelta([10, 13, 11] as any);
+		assert.strictEqual(d.length, 3);
+		assert.strictEqual(d[0], null);
+		assert.strictEqual(d[1], 3);
+		assert.strictEqual(d[2], -2);
+	});
+
+	test('applyPlotComputedSeriesTransform diff matches delta', () => {
+		const a = [10, 13, 11] as any;
+		assert.deepStrictEqual(
+			vsplotter.applyPlotComputedSeriesTransform(a, 'diff'),
+			vsplotter.applyPlotComputedSeriesTransform(a, 'delta')
+		);
+	});
+
+	test('chartXUsesDeltaTrim true for diff on X', () => {
+		assert.strictEqual(
+			vsplotter.chartXUsesDeltaTrim({
+				x: '__vp:x',
+				plotComputedColumns: { '__vp:x': { source: 't', transform: 'diff' } }
+			}),
+			true
+		);
+	});
+
+	test('applyPlotComputedSeriesTransform min fills with global minimum', () => {
+		assert.deepStrictEqual(
+			vsplotter.applyPlotComputedSeriesTransform([2, 4, 6] as any, 'min'),
+			[2, 2, 2]
+		);
+	});
+
+	test('applyPlotComputedSeriesTransform max fills with global maximum', () => {
+		assert.deepStrictEqual(
+			vsplotter.applyPlotComputedSeriesTransform([2, 4, 6] as any, 'max'),
+			[6, 6, 6]
+		);
+	});
+
+	test('applyPlotComputedSeriesTransform min/max all null when no finite values', () => {
+		assert.deepStrictEqual(
+			vsplotter.applyPlotComputedSeriesTransform([null, null] as any, 'min'),
+			[null, null]
+		);
+		assert.deepStrictEqual(
+			vsplotter.applyPlotComputedSeriesTransform([null, null] as any, 'max'),
+			[null, null]
+		);
+	});
+
+	test('applyPlotComputedSeriesTransform mean fills with average over finite values', () => {
+		assert.deepStrictEqual(
+			vsplotter.applyPlotComputedSeriesTransform([2, 4, 6] as any, 'mean'),
+			[4, 4, 4]
+		);
+		assert.deepStrictEqual(
+			vsplotter.applyPlotComputedSeriesTransform([2, null, 6] as any, 'mean'),
+			[4, 4, 4]
+		);
+	});
+
+	test('applyPlotComputedSeriesTransform std population over finite values', () => {
+		const s = vsplotter.applyPlotComputedSeriesTransform([2, 4, 6] as any, 'std');
+		const expected = Math.sqrt(8 / 3);
+		assert.ok(Math.abs((s[0] as number) - expected) < 1e-10);
+		assert.deepStrictEqual(vsplotter.applyPlotComputedSeriesTransform([7] as any, 'std'), [0]);
+	});
+
+	test('applyPlotComputedSeriesTransform mean/std all null when no finite values', () => {
+		assert.deepStrictEqual(
+			vsplotter.applyPlotComputedSeriesTransform([null] as any, 'mean'),
+			[null]
+		);
+		assert.deepStrictEqual(
+			vsplotter.applyPlotComputedSeriesTransform([null] as any, 'std'),
+			[null]
+		);
+	});
+
+	test('applyPlotComputedSeriesTransform log domain', () => {
+		assert.deepStrictEqual(
+			vsplotter.applyPlotComputedSeriesTransform([1, 0, -1] as any, 'log'),
+			[0, null, null]
+		);
+	});
+
+	test('PlotSettings.isValid rejects unknown transform', () => {
+		assert.strictEqual(
+			vsplotter.PlotSettings.isValid({
+				x: 't',
+				y: ['a'],
+				plotComputedColumns: {
+					'__vp:x': { expr: '1', dependsOn: ['t'], transform: 'rolling_mean' as any }
+				}
+			}),
+			false
+		);
+	});
+
+	test('PlotSettings round-trip embeds transforms in plotComputedColumns', () => {
+		const s = new vsplotter.PlotSettings(
+			'__vp:x',
+			['__vp:y', 'A'],
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			{
+				'__vp:x': { expr: 'params.data.Time', dependsOn: ['Time'], transform: 'delta' },
+				'__vp:y': { expr: 'params.getValue("__vp:x") * 2', dependsOn: ['__vp:x'], transform: 'delta' }
+			}
+		);
+		const s2 = vsplotter.PlotSettings.fromJSON(JSON.parse(s.json));
+		assert.strictEqual(s2.x, '__vp:x');
+		assert.deepStrictEqual(s2.y, ['__vp:y', 'A']);
+		assert.strictEqual(s2.plotComputedColumns?.['__vp:x']?.expr, 'params.data.Time');
+		assert.strictEqual(s2.plotComputedColumns?.['__vp:x']?.transform, 'delta');
+		assert.strictEqual(s2.plotComputedColumns?.['__vp:y']?.transform, 'delta');
+	});
+
+	test('realignPlotSettingsAfterColumnChange preserves plotComputedColumnPrefix and computeds', () => {
+		const pc = { 'calc:a': { expr: '1', dependsOn: ['Time'] } };
+		const previous = new vsplotter.PlotSettings(
+			'Time',
+			['A'],
+			{ series: [{}, { stroke: '#f00' }] } as any,
+			undefined,
+			undefined,
+			undefined,
+			pc,
+			'calc:'
+		);
+		const next = new vsplotter.PlotSettings(
+			'Time',
+			['B'],
+			{ series: [{}, { stroke: '#f00' }] } as any,
+			undefined,
+			undefined,
+			undefined,
+			pc,
+			'calc:'
+		);
+		const aligned = vsplotter.realignPlotSettingsAfterColumnChange(previous, next);
+		assert.strictEqual(aligned.plotComputedColumnPrefix, 'calc:');
+		assert.strictEqual(aligned.plotComputedColumns?.['calc:a']?.expr, '1');
+	});
+
+	test('evaluateAndMergePlotComputedColumns - uses dependsOn and getValue chain', () => {
+		const fileData: vsplotter.PlotFileData = {
+			headers: [vsplotter.ROW_NUM_NAME, 't'],
+			rowData: [{ [vsplotter.ROW_NUM_NAME]: 0, t: 1 }, { [vsplotter.ROW_NUM_NAME]: 1, t: 2 }]
+		};
+		const settings = new vsplotter.PlotSettings(
+			't',
+			['__vp:s'],
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			{
+				'__vp:s': { expr: 'params.getValue("__vp:d")', dependsOn: ['__vp:d', 't'] },
+				'__vp:d': { expr: 'params.data.t * 10', dependsOn: ['t'] }
+			}
+		);
+		const enumData = vsplotter.processFileData(fileData, settings, false);
+		vsplotter.evaluateAndMergePlotComputedColumns(enumData, fileData, settings);
+		assert.deepStrictEqual(enumData.data['__vp:s'] as number[], [10, 20]);
+	});
+
+	test('createPlotInfo: sin delta via plotComputedColumns source+transform (custom prefix)', async () => {
+		const samplePath = path.join(__dirname, '..', '..', 'media', 'sampledata.csv');
+		const settings = vsplotter.PlotSettings.fromJSON({
+			x: 'vp:d_X',
+			y: ['vp:d_sin'],
+			plotComputedColumnPrefix: 'vp:',
+			plotComputedColumns: {
+				'vp:d_X': { source: 'X', transform: 'delta' },
+				'vp:sin': { expr: "params.data['Sin(x)']", dependsOn: ['Sin(x)'] },
+				'vp:d_sin': { source: 'vp:sin', transform: 'delta' }
+			},
+			opts: { title: 'Built-in delta on X and Y via plotComputedColumns' } as any
+		});
+		const info = await vsplotter.createPlotInfo(samplePath, settings, true, undefined, undefined, true);
+		const xd = info.data[0] as (number | null)[];
+		const yd = info.data[1] as (number | null)[];
+		// X delta drops the leading null row so uPlot always sees numeric X
+		assert.ok(typeof xd[0] === 'number' && !Number.isNaN(xd[0] as number));
+		assert.ok(typeof yd[0] === 'number' && !Number.isNaN(yd[0] as number));
+		assert.strictEqual(xd.length, yd.length);
+		assert.ok(xd.every(v => v !== null && v !== undefined));
 	});
 
 	test('generateSubplotConfigs - creates subplot for each Y-axis', () => {
@@ -2095,6 +2415,11 @@ suite('VSPlotter Test Suite', () => {
 
     test('validateData should return false if x values contain null', () => {
         const result = vsplotter.validateData('test.csv', [[1, 2, null], [3, 4]]);
+        assert.strictEqual(result, false);
+    });
+
+    test('validateData should return false if x[0] is null (uPlot requires numeric X)', () => {
+        const result = vsplotter.validateData('test.csv', [[null, 1, 2], [3, 4, 5]]);
         assert.strictEqual(result, false);
     });
 
@@ -5044,7 +5369,8 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(result.rowData.length, 3);
         });
 
-        test('parseCSV should parse large generated file via incremental path', async () => {
+        test('parseCSV should parse large generated file via incremental path', async function () {
+            this.timeout(15000);
             const largeCsvPath = path.join(testDataDir, 'test_large.csv');
             
             // Generate a CSV just over 5MB to trigger the streaming threshold

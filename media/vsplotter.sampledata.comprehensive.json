@@ -26,6 +26,22 @@
       }
     },
     {
+      "x": "X",
+      "y": ["__vp:sin_cos_prod"],
+      "plotComputedColumns": {
+        "__vp:sin_cos_prod": {
+          "expr": "params.data['Sin(x)'] * params.data['Cos(x)']",
+          "dependsOn": ["Sin(x)", "Cos(x)"],
+          "transform": "delta"
+        }
+      },
+      "opts": {
+        "title": "Global: computed sin(x)·cos(x) with built-in delta transform",
+        "width": 640,
+        "height": 360
+      }
+    },
+    {
       "title": "Global grid preset",
       "userOptions": {
         "enableColumnQuickFilter": true,
@@ -100,6 +116,97 @@
       "subplots": "vertical",
       "subplotGroups": [["Sin(x)", "Cos(x)"], ["X * 2 + 7"]],
       "opts": { "title": "Grouped subplots + catch-all EnumTest panel" }
+    },
+    {
+      "x": "X",
+      "y": ["__vp:sin_plus_cos"],
+      "plotComputedColumns": {
+        "__vp:sin_plus_cos": {
+          "expr": "params.data['Sin(x)'] + params.data['Cos(x)']",
+          "dependsOn": ["Sin(x)", "Cos(x)"]
+        }
+      },
+      "opts": { "title": "Computed Y: sin(x)+cos(x) (dependsOn + default prefix __vp:)" }
+    },
+    {
+      "plotComputedColumnPrefix": "calc:",
+      "x": "X",
+      "y": ["calc:sine"],
+      "plotComputedColumns": {
+        "calc:sine": {
+          "expr": "params.data['Sin(x)']",
+          "dependsOn": ["Sin(x)"]
+        }
+      },
+      "opts": { "title": "Custom plotComputedColumnPrefix calc: (synthetic ids use calc:…)" }
+    },
+    {
+      "x": "__vp:dX_diff",
+      "y": ["Sin(x)"],
+      "plotComputedColumns": {
+        "__vp:dX_diff": { "source": "X", "transform": "diff" }
+      },
+      "opts": { "title": "transform: diff alias (= delta on X; first chart row trimmed)" }
+    },
+    {
+      "x": "X",
+      "y": ["__vp:min_X", "__vp:max_cos", "__vp:mean_X", "__vp:std_sin", "__vp:log_x"],
+      "plotComputedColumns": {
+        "__vp:min_X": { "source": "X", "transform": "min" },
+        "__vp:max_cos": { "source": "Cos(x)", "transform": "max" },
+        "__vp:mean_X": { "source": "X", "transform": "mean" },
+        "__vp:std_sin": { "source": "Sin(x)", "transform": "std" },
+        "__vp:log_x": { "source": "X", "transform": "log" }
+      },
+      "opts": { "title": "min/max/mean/std constant series + log(X)" }
+    },
+    {
+      "x": "X",
+      "y": ["__vp:scaled", "Sin(x)"],
+      "plotComputedColumns": {
+        "__vp:base": {
+          "expr": "params.data['X'] * 2",
+          "dependsOn": ["X"]
+        },
+        "__vp:scaled": {
+          "expr": "params.getValue('__vp:base') + params.data['Cos(x)'] * 0.1",
+          "dependsOn": ["__vp:base", "X", "Cos(x)"]
+        }
+      },
+      "opts": { "title": "Chained computeds: __vp:base → __vp:scaled (getValue + dependsOn)" }
+    },
+    {
+      "x": "X",
+      "y": ["__vp:d_sin"],
+      "plotComputedColumns": {
+        "__vp:d_sin": { "source": "Sin(x)", "transform": "delta" }
+      },
+      "opts": { "title": "Built-in delta: source Sin(x) (first Y point null, then Δ vs previous row)" }
+    },
+    {
+      "x": "__vp:d_X",
+      "y": ["__vp:d_sin_y"],
+      "plotComputedColumns": {
+        "__vp:sin_copy": {
+          "expr": "params.data['Sin(x)']",
+          "dependsOn": ["Sin(x)"]
+        },
+        "__vp:d_X": { "source": "X", "transform": "delta" },
+        "__vp:d_sin_y": { "source": "__vp:sin_copy", "transform": "delta" }
+      },
+      "opts": { "title": "Delta on X and on computed sin (first chart row omitted for numeric ΔX)" }
+    },
+    {
+      "x": "X",
+      "y": ["Cos(x)", "__vp:sum_trig_d"],
+      "plotComputedColumns": {
+        "__vp:sum_trig": {
+          "expr": "params.data['Sin(x)'] + params.data['Cos(x)']",
+          "dependsOn": ["Sin(x)", "Cos(x)"]
+        },
+        "__vp:sum_trig_d": { "source": "__vp:sum_trig", "transform": "delta" }
+      },
+      "opts": { "title": "Cos raw + delta on computed sin+cos (via source → __vp:sum_trig)" }
     },
     {
       "x": "X",
@@ -354,6 +461,237 @@
             "dateTo": "2024-12-31"
           }
         }
+      }
+    },
+    {
+      "title": "AG Grid: built-in formula presets (δ display order; unary; min/max/mean/std over filtered rows)",
+      "gridOptions": {
+        "defaultColDef": {
+          "sortable": true,
+          "filter": true,
+          "resizable": true,
+          "width": 118
+        },
+        "columnDefs": [
+          {
+            "field": "Grid_delta_Sin",
+            "headerName": "Δ Sin(x) (delta)",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true,
+            "valueGetter": "(() => { const i = params.node.rowIndex; if (i == null || i < 1) return null; const prevRow = params.api.getDisplayedRowAtIndex(i - 1); if (!prevRow || !prevRow.data) return null; const f = \"Sin(x)\"; const a = prevRow.data[f], b = params.data[f]; if (a == null || b == null) return null; const na = Number(a), nb = Number(b); return (isNaN(na) || isNaN(nb)) ? null : nb - na; })()"
+          },
+          {
+            "field": "Grid_log_Sin",
+            "headerName": "log Sin(x)",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true,
+            "valueGetter": "(() => { const v = params.data[\"Sin(x)\"]; if (v == null) return null; const n = Number(v); if (isNaN(n) || !isFinite(n)) return null; return n > 0 ? Math.log(n) : null; })()"
+          },
+          {
+            "field": "Grid_log10_Sin",
+            "headerName": "log10 Sin(x)",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true,
+            "valueGetter": "(() => { const v = params.data[\"Sin(x)\"]; if (v == null) return null; const n = Number(v); if (isNaN(n) || !isFinite(n)) return null; return n > 0 ? Math.log10(n) : null; })()"
+          },
+          {
+            "field": "Grid_log1p_Sin",
+            "headerName": "log1p Sin(x)",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true,
+            "valueGetter": "(() => { const v = params.data[\"Sin(x)\"]; if (v == null) return null; const n = Number(v); if (isNaN(n) || !isFinite(n)) return null; return n > -1 ? Math.log1p(n) : null; })()"
+          },
+          {
+            "field": "Grid_sqrt_X",
+            "headerName": "sqrt X",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true,
+            "valueGetter": "(() => { const v = params.data[\"X\"]; if (v == null) return null; const n = Number(v); if (isNaN(n) || !isFinite(n)) return null; return n >= 0 ? Math.sqrt(n) : null; })()"
+          },
+          {
+            "field": "Grid_abs_Sin",
+            "headerName": "abs Sin(x)",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true,
+            "valueGetter": "(() => { const v = params.data[\"Sin(x)\"]; if (v == null) return null; const n = Number(v); if (isNaN(n) || !isFinite(n)) return null; return Math.abs(n); })()"
+          },
+          {
+            "field": "Grid_exp_Sin",
+            "headerName": "exp Sin(x)",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true,
+            "valueGetter": "(() => { const v = params.data[\"Sin(x)\"]; if (v == null) return null; const n = Number(v); if (isNaN(n) || !isFinite(n)) return null; return Math.exp(n); })()"
+          },
+          {
+            "field": "Grid_sin_X",
+            "headerName": "sin X (rad)",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true,
+            "valueGetter": "(() => { const v = params.data[\"X\"]; if (v == null) return null; const n = Number(v); if (isNaN(n) || !isFinite(n)) return null; return Math.sin(n); })()"
+          },
+          {
+            "field": "Grid_cos_X",
+            "headerName": "cos X (rad)",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true,
+            "valueGetter": "(() => { const v = params.data[\"X\"]; if (v == null) return null; const n = Number(v); if (isNaN(n) || !isFinite(n)) return null; return Math.cos(n); })()"
+          },
+          {
+            "field": "Grid_tan_X",
+            "headerName": "tan X (rad)",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true,
+            "valueGetter": "(() => { const v = params.data[\"X\"]; if (v == null) return null; const n = Number(v); if (isNaN(n) || !isFinite(n)) return null; return Math.tan(n); })()"
+          },
+          {
+            "field": "Grid_min_Cos",
+            "headerName": "min Cos(x) [filtered]",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true,
+            "valueGetter": "(() => { const api = params.api; if (!api) return null; const field = \"Cos(x)\"; const vals = []; api.forEachNodeAfterFilter(function(node) { if (!node || node.data == null) return; const v = node.data[field]; if (v == null) return; const n = Number(v); if (!isNaN(n) && isFinite(n)) vals.push(n); }); const k = vals.length; if (k === 0) return null; return Math.min.apply(null, vals); })()"
+          },
+          {
+            "field": "Grid_max_Cos",
+            "headerName": "max Cos(x) [filtered]",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true,
+            "valueGetter": "(() => { const api = params.api; if (!api) return null; const field = \"Cos(x)\"; const vals = []; api.forEachNodeAfterFilter(function(node) { if (!node || node.data == null) return; const v = node.data[field]; if (v == null) return; const n = Number(v); if (!isNaN(n) && isFinite(n)) vals.push(n); }); const k = vals.length; if (k === 0) return null; return Math.max.apply(null, vals); })()"
+          },
+          {
+            "field": "Grid_mean_X",
+            "headerName": "mean X [filtered]",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true,
+            "valueGetter": "(() => { const api = params.api; if (!api) return null; const field = \"X\"; const vals = []; api.forEachNodeAfterFilter(function(node) { if (!node || node.data == null) return; const v = node.data[field]; if (v == null) return; const n = Number(v); if (!isNaN(n) && isFinite(n)) vals.push(n); }); const k = vals.length; if (k === 0) return null; let s = 0; for (let i = 0; i < k; i++) s += vals[i]; return s / k; })()"
+          },
+          {
+            "field": "Grid_std_Sin",
+            "headerName": "std Sin(x) pop. [filtered]",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true,
+            "valueGetter": "(() => { const api = params.api; if (!api) return null; const field = \"Sin(x)\"; const vals = []; api.forEachNodeAfterFilter(function(node) { if (!node || node.data == null) return; const v = node.data[field]; if (v == null) return; const n = Number(v); if (!isNaN(n) && isFinite(n)) vals.push(n); }); const k = vals.length; if (k === 0) return null; let s = 0; for (let i = 0; i < k; i++) s += vals[i]; const mu = s / k; let q = 0; for (let j = 0; j < k; j++) { const d = vals[j] - mu; q += d * d; } return Math.sqrt(q / k); })()"
+          }
+        ]
+      },
+      "userOptions": {
+        "enableColumnQuickFilter": true,
+        "enableAutofitOnLoad": true,
+        "visibleColumns": [
+          "X",
+          "Sin(x)",
+          "Cos(x)",
+          "Grid_delta_Sin",
+          "Grid_log_Sin",
+          "Grid_log10_Sin",
+          "Grid_log1p_Sin",
+          "Grid_sqrt_X",
+          "Grid_abs_Sin",
+          "Grid_exp_Sin",
+          "Grid_sin_X",
+          "Grid_cos_X",
+          "Grid_tan_X",
+          "Grid_min_Cos",
+          "Grid_max_Cos",
+          "Grid_mean_X",
+          "Grid_std_Sin"
+        ],
+        "includeHiddenColumns": false
+      }
+    },
+    {
+      "title": "AG Grid: several computed columns (simple valueGetter expressions; plot-from-grid)",
+      "gridOptions": {
+        "defaultColDef": {
+          "sortable": false,
+          "filter": true,
+          "resizable": true,
+          "width": 120
+        },
+        "columnDefs": [
+          {
+            "field": "X",
+            "headerName": "X",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true
+          },
+          {
+            "field": "Sin(x)",
+            "headerName": "Sin(x)",
+            "cellDataType": "number",
+            "filter": true
+          },
+          {
+            "field": "Cos(x)",
+            "headerName": "Cos(x)",
+            "cellDataType": "number",
+            "filter": true
+          },
+          {
+            "field": "Cmp_sin_plus_cos",
+            "headerName": "sin + cos",
+            "cellDataType": "number",
+            "filter": true,
+            "valueGetter": "params.data[\"Sin(x)\"] + params.data[\"Cos(x)\"]"
+          },
+          {
+            "field": "Cmp_sin_times_cos",
+            "headerName": "sin · cos",
+            "cellDataType": "number",
+            "filter": true,
+            "valueGetter": "params.data[\"Sin(x)\"] * params.data[\"Cos(x)\"]"
+          },
+          {
+            "field": "Cmp_sin_squared",
+            "headerName": "sin²(x)",
+            "cellDataType": "number",
+            "filter": true,
+            "valueGetter": "params.data[\"Sin(x)\"] * params.data[\"Sin(x)\"]"
+          },
+          {
+            "field": "Cmp_abs_sin_minus_cos",
+            "headerName": "|sin − cos|",
+            "cellDataType": "number",
+            "filter": true,
+            "valueGetter": "Math.abs(params.data[\"Sin(x)\"] - params.data[\"Cos(x)\"])"
+          },
+          {
+            "field": "Cmp_X_plus_half_cos",
+            "headerName": "X + 0.5·cos",
+            "cellDataType": "number",
+            "filter": true,
+            "valueGetter": "params.data[\"X\"] + 0.5 * params.data[\"Cos(x)\"]"
+          }
+        ]
+      },
+      "userOptions": {
+        "enableColumnQuickFilter": true,
+        "enableAutofitOnLoad": true,
+        "visibleColumns": [
+          "X",
+          "Sin(x)",
+          "Cos(x)",
+          "Cmp_sin_plus_cos",
+          "Cmp_sin_times_cos",
+          "Cmp_sin_squared",
+          "Cmp_abs_sin_minus_cos",
+          "Cmp_X_plus_half_cos"
+        ],
+        "includeHiddenColumns": false
       }
     },
     {

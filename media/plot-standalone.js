@@ -26,6 +26,243 @@ let _rulesPreviewTimer = null;
 const FILTER_DEBOUNCE_MS = 200;
 const RULES_PREVIEW_DEBOUNCE_MS = 300;
 
+/**
+ * Value-getter expression (for use as `return <expr>`) for delta vs previous displayed row.
+ * Plot “delta” uses file order; grid uses AG Grid display order after sort/filter.
+ */
+function makeDisplayedRowDeltaValueGetterExpression(columnId) {
+    return (
+        '(() => { const i = params.node.rowIndex; if (i == null || i < 1) return null; ' +
+        'const prevRow = params.api.getDisplayedRowAtIndex(i - 1); if (!prevRow || !prevRow.data) return null; ' +
+        'const f = ' +
+        JSON.stringify(columnId) +
+        '; const a = prevRow.data[f], b = params.data[f]; if (a == null || b == null) return null; ' +
+        'const na = Number(a), nb = Number(b); return (isNaN(na) || isNaN(nb)) ? null : nb - na; })()'
+    );
+}
+
+/** Per-row unary on `params.data[columnId]` (same semantics as plot post-transforms; trig = radians). */
+function makeUnaryColumnValueGetterExpression(columnId, op) {
+    const f = JSON.stringify(columnId);
+    const bodies = {
+        log: 'return n > 0 ? Math.log(n) : null;',
+        log10: 'return n > 0 ? Math.log10(n) : null;',
+        log1p: 'return n > -1 ? Math.log1p(n) : null;',
+        sqrt: 'return n >= 0 ? Math.sqrt(n) : null;',
+        abs: 'return Math.abs(n);',
+        exp: 'return Math.exp(n);',
+        sin: 'return Math.sin(n);',
+        cos: 'return Math.cos(n);',
+        tan: 'return Math.tan(n);'
+    };
+    const body = bodies[op];
+    if (!body) {
+        return '';
+    }
+    return (
+        '(() => { const v = params.data[' +
+        f +
+        ']; if (v == null) return null; const n = Number(v); ' +
+        'if (isNaN(n) || !isFinite(n)) return null; ' +
+        body +
+        ' })()'
+    );
+}
+
+/**
+ * Constant column from aggregate over filtered rows (matches sort/filter visibility via forEachNodeAfterFilter).
+ */
+function makeAggregateColumnValueGetterExpression(columnId, agg) {
+    const f = JSON.stringify(columnId);
+    const collect =
+        'const api = params.api; if (!api) return null; const field = ' +
+        f +
+        '; const vals = []; ' +
+        'api.forEachNodeAfterFilter(function(node) { ' +
+        'if (!node || node.data == null) return; const v = node.data[field]; ' +
+        'if (v == null) return; const n = Number(v); if (!isNaN(n) && isFinite(n)) vals.push(n); }); ' +
+        'const k = vals.length; if (k === 0) return null; ';
+    if (agg === 'min') {
+        return '(() => { ' + collect + 'return Math.min.apply(null, vals); })()';
+    }
+    if (agg === 'max') {
+        return '(() => { ' + collect + 'return Math.max.apply(null, vals); })()';
+    }
+    if (agg === 'mean') {
+        return (
+            '(() => { ' +
+            collect +
+            'let s = 0; for (let i = 0; i < k; i++) s += vals[i]; return s / k; })()'
+        );
+    }
+    if (agg === 'std') {
+        return (
+            '(() => { ' +
+            collect +
+            'let s = 0; for (let i = 0; i < k; i++) s += vals[i]; const mu = s / k; let q = 0; ' +
+            'for (let j = 0; j < k; j++) { const d = vals[j] - mu; q += d * d; } return Math.sqrt(q / k); })()'
+        );
+    }
+    return '';
+}
+
+/** Preset ids (excluding none/custom) for column editor + context menu — from VsplotterComputedPresets when loaded. */
+const GRID_FORMULA_PRESET_ORDER =
+    typeof VsplotterComputedPresets !== 'undefined' &&
+    Array.isArray(VsplotterComputedPresets.BUILTIN_TRANSFORM_ORDER)
+        ? VsplotterComputedPresets.BUILTIN_TRANSFORM_ORDER.slice()
+        : [
+              'delta',
+              'diff',
+              'log',
+              'log10',
+              'log1p',
+              'sqrt',
+              'abs',
+              'exp',
+              'sin',
+              'cos',
+              'tan',
+              'min',
+              'max',
+              'mean',
+              'std'
+          ];
+
+function getGridFormulaPresetExpression(presetId, columnId) {
+    if (presetId === 'delta' || presetId === 'diff') {
+        return makeDisplayedRowDeltaValueGetterExpression(columnId);
+    }
+    if (
+        presetId === 'log' ||
+        presetId === 'log10' ||
+        presetId === 'log1p' ||
+        presetId === 'sqrt' ||
+        presetId === 'abs' ||
+        presetId === 'exp' ||
+        presetId === 'sin' ||
+        presetId === 'cos' ||
+        presetId === 'tan'
+    ) {
+        return makeUnaryColumnValueGetterExpression(columnId, presetId);
+    }
+    if (presetId === 'min' || presetId === 'max' || presetId === 'mean' || presetId === 'std') {
+        return makeAggregateColumnValueGetterExpression(columnId, presetId);
+    }
+    return '';
+}
+
+function normalizeGetterExpr(s) {
+    return (s || '').replace(/\s+/g, ' ').trim();
+}
+
+function detectGridFormulaPreset(columnId, currentExpr) {
+    const norm = normalizeGetterExpr(currentExpr);
+    if (!norm) {
+        return 'none';
+    }
+    for (let i = 0; i < GRID_FORMULA_PRESET_ORDER.length; i++) {
+        const id = GRID_FORMULA_PRESET_ORDER[i];
+        const ex = normalizeGetterExpr(getGridFormulaPresetExpression(id, columnId));
+        if (norm === ex) {
+            return id;
+        }
+    }
+    return 'custom';
+}
+
+function onColumnFormulaPresetChange() {
+    const preset = document.getElementById('col-formula-preset');
+    const ta = document.getElementById('col-value-getter');
+    if (!preset || !ta || !contextMenuColumn || !gridOptions || !gridOptions.columnDefs) {
+        return;
+    }
+    const colDef = gridOptions.columnDefs.find(c => (c.colId || c.field) === contextMenuColumn);
+    const colId = colDef ? (colDef.colId || colDef.field) : contextMenuColumn;
+    if (preset.value === 'none') {
+        ta.value = '';
+    } else if (preset.value === 'custom') {
+        return;
+    } else {
+        const expr = getGridFormulaPresetExpression(preset.value, colId);
+        if (expr) {
+            ta.value = expr;
+        }
+    }
+}
+
+/**
+ * Insert a new column immediately after the context column: `nameBase_presetId`
+ * (e.g. `Temp_log`). Formulas read `params.data` using the source column's `field`
+ * when present so copies with a synthetic `colId` still reference row data correctly.
+ */
+function applyGridTransformPresetAsNewColumn(presetId) {
+    if (!contextMenuColumn || !gridOptions?.columnDefs || !gridInstance) {
+        return;
+    }
+    const colDef = gridOptions.columnDefs.find(c => (c.colId || c.field) === contextMenuColumn);
+    if (!colDef) {
+        return;
+    }
+    const sourceDataKey =
+        colDef.field !== null && String(colDef.field).length > 0
+            ? colDef.field
+            : (colDef.colId || contextMenuColumn);
+    const nameBase =
+        colDef.field !== null && String(colDef.field).length > 0
+            ? String(colDef.field)
+            : String(colDef.colId || contextMenuColumn);
+    const expr = getGridFormulaPresetExpression(presetId, sourceDataKey);
+    if (!expr) {
+        return;
+    }
+    let newField = `${nameBase}_${presetId}`;
+    let n = 2;
+    const idTaken = (id) =>
+        gridOptions.columnDefs.some((c) => c.field === id || (c.colId || c.field) === id);
+    while (idTaken(newField)) {
+        newField = `${nameBase}_${presetId}_${n}`;
+        n++;
+    }
+    let valueGetter;
+    try {
+        valueGetter = new Function('params', `return ${expr}`);
+    } catch (e) {
+        console.error('Formula preset compile failed:', presetId, e);
+        return;
+    }
+    const defaults = gridOptions.defaultColDef || {};
+    const newColDef = {
+        field: newField,
+        colId: newField,
+        headerName: newField,
+        sortable: defaults.sortable !== undefined ? defaults.sortable : false,
+        editable: defaults.editable !== undefined ? defaults.editable : false,
+        resizable: defaults.resizable !== undefined ? defaults.resizable : true,
+        _valueGetterString: expr,
+        valueGetter
+    };
+    if (colDef.cellDataType !== null) {
+        newColDef.cellDataType = colDef.cellDataType;
+    }
+    const originalIndex = gridOptions.columnDefs.findIndex(
+        (c) => (c.colId || c.field) === contextMenuColumn
+    );
+    if (originalIndex < 0) {
+        return;
+    }
+    gridOptions.columnDefs.splice(originalIndex + 1, 0, newColDef);
+    gridInstance.setGridOption('columnDefs', gridOptions.columnDefs);
+    createSidebarControls(gridOptions.columnDefs);
+    selectedColumns.add(newField);
+    updateColumnSelectionUI();
+    togglePlotButton();
+}
+
+function applyDeltaToContextColumn() {
+    applyGridTransformPresetAsNewColumn('delta');
+}
+
 // =========================================
 // Statistics Panel
 // =========================================
@@ -245,6 +482,154 @@ function getColumnValue(columnId, node) {
     // For regular data columns, use the field name
     const field = colDef ? colDef.field : columnId;
     return node.data[field];
+}
+
+/** Resolve PlotSettings field/col id to AG Grid colId||field for valueGetter lookup. */
+function resolveGridColumnPickerId(fieldOrId) {
+    const flat = flattenGridColumnDefs(gridOptions?.columnDefs);
+    const colDef = flat.find(
+        c => c.field === fieldOrId || (c.colId || c.field) === fieldOrId
+    );
+    return colDef ? (colDef.colId || colDef.field) : fieldOrId;
+}
+
+function getFieldNameFromIdentifier(identifier) {
+    const flat = flattenGridColumnDefs(gridOptions?.columnDefs);
+    const colDef = flat.find(c => (c.colId || c.field) === identifier);
+    return colDef ? colDef.field : identifier;
+}
+
+function getDisplayNameFromIdentifier(identifier) {
+    const flat = flattenGridColumnDefs(gridOptions?.columnDefs);
+    const colDef = flat.find(c => (c.colId || c.field) === identifier);
+    return colDef ? headerNameOrFieldFromColDef(colDef, colDef.field != null ? String(colDef.field) : identifier) : identifier;
+}
+
+/**
+ * Flatten columnDefs including nested column groups (AG Grid `children`).
+ * @param {object[]|undefined} defs
+ * @returns {object[]}
+ */
+function flattenGridColumnDefs(defs) {
+    const out = [];
+    if (!defs || !Array.isArray(defs)) {
+        return out;
+    }
+    for (let i = 0; i < defs.length; i++) {
+        const d = defs[i];
+        if (!d) {
+            continue;
+        }
+        out.push(d);
+        if (d.children && Array.isArray(d.children)) {
+            out.push.apply(out, flattenGridColumnDefs(d.children));
+        }
+    }
+    return out;
+}
+
+/**
+ * Prefer saved `headerName` from original grid columnDefs (getColDef() may omit it after merges).
+ */
+function findGridSourceColDef(colId, apiColDef) {
+    const flat = flattenGridColumnDefs(gridOptions?.columnDefs);
+    const byId = flat.find(c => (c.colId || c.field) === colId);
+    if (byId) {
+        return byId;
+    }
+    if (apiColDef && apiColDef.field != null && String(apiColDef.field).length > 0) {
+        return flat.find(c => c.field === apiColDef.field) || null;
+    }
+    return null;
+}
+
+function headerNameOrFieldFromColDef(c, fallbackField) {
+    if (!c) {
+        return fallbackField;
+    }
+    const hn = c.headerName;
+    if (hn !== undefined && hn !== null && typeof hn !== 'function') {
+        const s = String(hn);
+        if (s.trim().length > 0) {
+            return s;
+        }
+    }
+    const f =
+        c.field !== undefined && c.field !== null && String(c.field).length > 0
+            ? String(c.field)
+            : fallbackField;
+    return f;
+}
+
+/**
+ * Displayed columns for chart Settings (field = row key in extracted plot data).
+ * @returns {{ id: string, field: string, label: string }[]}
+ */
+function getGridChartContextColumns() {
+    if (!gridInstance || !gridOptions?.columnDefs) {
+        return [];
+    }
+    const displayed = gridInstance.getAllDisplayedColumns();
+    const out = [];
+    for (let i = 0; i < displayed.length; i++) {
+        const col = displayed[i];
+        const colId = col.getColId();
+        const def = col.getColDef();
+        const source = findGridSourceColDef(colId, def) || def;
+        const field =
+            source.field !== undefined && source.field !== null && String(source.field).length > 0
+                ? String(source.field)
+                : colId;
+        const label = headerNameOrFieldFromColDef(source, field);
+        out.push({ id: colId, field, label });
+    }
+    return out;
+}
+
+/**
+ * Snapshot x + y columns after grid filters (same shape as plotFromGrid filteredData).
+ * @param {string} xKey - PlotSettings x
+ * @param {string[]} yKeys - PlotSettings y
+ * @returns {{ filteredData?: object, error?: string }}
+ */
+function buildFilteredPlotFileDataForFields(xKey, yKeys) {
+    if (!gridInstance || !gridOptions?.columnDefs) {
+        return { error: 'Grid not ready' };
+    }
+    if (!xKey || !Array.isArray(yKeys)) {
+        return { error: 'Invalid x or y columns' };
+    }
+    const xAxisColumn = resolveGridColumnPickerId(xKey);
+    const selectedColumnIds = yKeys.map(k => resolveGridColumnPickerId(k));
+    const xAxisField = getFieldNameFromIdentifier(xAxisColumn);
+    const yAxisFields = selectedColumnIds.map(id => getFieldNameFromIdentifier(id));
+    const columnsToExtract = [xAxisField, ...yAxisFields];
+    const filteredData = [];
+    gridInstance.forEachNodeAfterFilter((node) => {
+        if (node.data) {
+            const rowData = {};
+            rowData[xAxisField] = getColumnValue(xAxisColumn, node);
+            selectedColumnIds.forEach((colId, index) => {
+                rowData[yAxisFields[index]] = getColumnValue(colId, node);
+            });
+            filteredData.push(rowData);
+        }
+    });
+    const columnTypes = {};
+    if (gridData && gridData.columnTypes) {
+        for (const col of columnsToExtract) {
+            if (gridData.columnTypes[col]) {
+                columnTypes[col] = gridData.columnTypes[col];
+            }
+        }
+    }
+    return {
+        filteredData: {
+            headers: columnsToExtract,
+            rowData: filteredData,
+            columnTypes: Object.keys(columnTypes).length > 0 ? columnTypes : undefined
+        }
+    };
 }
 
 function showElement(elementId) {
@@ -1127,11 +1512,100 @@ function saveSettingsToFile() {
     }
 }
 
+/** Resolve AG Grid column id from a context-menu event target (header or body cell). */
+function getGridContextMenuColumnId(startTarget, gridContainer) {
+    let target = startTarget;
+    while (target && target !== gridContainer) {
+        if (target.classList?.contains('ag-header-cell')) {
+            return target.getAttribute('col-id');
+        }
+        if (target.classList?.contains('ag-cell')) {
+            return target.getAttribute('col-id');
+        }
+        target = target.parentElement;
+    }
+    return null;
+}
+
+const GRID_FORMULA_SUBMENU_FLIP_CLASS = 'context-menu-submenu-root--flip-left';
+
+function resetGridFormulaSubmenuLayout() {
+    const root = document.getElementById('context-grid-formula-submenu');
+    const panel = root?.querySelector('.context-menu-submenu-panel');
+    if (root) {
+        root.classList.remove(GRID_FORMULA_SUBMENU_FLIP_CLASS);
+    }
+    if (panel) {
+        panel.style.removeProperty('transform');
+    }
+}
+
+/** After the derived-column submenu is shown, flip it left and/or nudge horizontally so it stays in the viewport. */
+function adjustGridFormulaSubmenuPosition() {
+    const root = document.getElementById('context-grid-formula-submenu');
+    if (!root || root.classList.contains('disabled')) {
+        return;
+    }
+    const panel = root.querySelector('.context-menu-submenu-panel');
+    if (!panel) {
+        return;
+    }
+
+    requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+            panel.style.removeProperty('transform');
+            root.classList.remove(GRID_FORMULA_SUBMENU_FLIP_CLASS);
+
+            if (getComputedStyle(panel).display === 'none') {
+                return;
+            }
+
+            const margin = 8;
+            let rect = panel.getBoundingClientRect();
+            if (rect.right > window.innerWidth - margin) {
+                root.classList.add(GRID_FORMULA_SUBMENU_FLIP_CLASS);
+            }
+            rect = panel.getBoundingClientRect();
+            let dx = 0;
+            if (rect.left < margin) {
+                dx = margin - rect.left;
+            } else if (rect.right > window.innerWidth - margin) {
+                dx = window.innerWidth - margin - rect.right;
+            }
+            if (dx !== 0) {
+                panel.style.transform = `translateX(${dx}px)`;
+            }
+        });
+    });
+}
+
+function toggleGridFormulaSubmenu(ev) {
+    if (ev) {
+        ev.stopPropagation();
+    }
+    const root = document.getElementById('context-grid-formula-submenu');
+    if (!root || root.classList.contains('disabled')) {
+        return;
+    }
+    root.classList.toggle('context-menu-submenu-open');
+    if (root.classList.contains('context-menu-submenu-open')) {
+        adjustGridFormulaSubmenuPosition();
+    } else {
+        resetGridFormulaSubmenuLayout();
+    }
+}
+
 function showContextMenu(x, y, columnId = null) {
     const menu = document.getElementById('grid-context-menu');
     if (!menu) {
         return;
     }
+
+    const formulaRoot = document.getElementById('context-grid-formula-submenu');
+    if (formulaRoot) {
+        formulaRoot.classList.remove('context-menu-submenu-open');
+    }
+    resetGridFormulaSubmenuLayout();
 
     // Store which column was clicked
     contextMenuColumn = columnId;
@@ -1153,6 +1627,14 @@ function showContextMenu(x, y, columnId = null) {
             editColumnItem.classList.remove('disabled');
         } else {
             editColumnItem.classList.add('disabled');
+        }
+    }
+    const formulaSubmenu = document.getElementById('context-grid-formula-submenu');
+    if (formulaSubmenu) {
+        if (columnId) {
+            formulaSubmenu.classList.remove('disabled');
+        } else {
+            formulaSubmenu.classList.add('disabled');
         }
     }
     
@@ -1185,6 +1667,11 @@ function hideContextMenu() {
     if (menu) {
         menu.style.display = 'none';
     }
+    const formulaRoot = document.getElementById('context-grid-formula-submenu');
+    if (formulaRoot) {
+        formulaRoot.classList.remove('context-menu-submenu-open');
+    }
+    resetGridFormulaSubmenuLayout();
 }
 
 function selectAllVisibleColumns() {
@@ -1334,6 +1821,11 @@ function openColumnSettingsEditor() {
         valueGetterTextarea.value = colDef.valueGetter;
     } else {
         valueGetterTextarea.value = '';
+    }
+    const presetSel = document.getElementById('col-formula-preset');
+    if (presetSel) {
+        const colId = colDef.colId || colDef.field;
+        presetSel.value = detectGridFormulaPreset(colId, valueGetterTextarea.value);
     }
     
     // Populate Class Rules tab
@@ -1876,55 +2368,130 @@ function insertCustomColumn() {
     if (!gridInstance) {
         return;
     }
-    
-    // Find a unique field name
+    if (typeof VsplotterComputedColumnEditor === 'undefined' || typeof VsplotterComputedPresets === 'undefined') {
+        insertCustomColumnLegacy();
+        return;
+    }
+
+    const headers =
+        gridData && Array.isArray(gridData.headers)
+            ? gridData.headers.slice()
+            : gridData && gridData.data && gridData.data.length > 0
+              ? Object.keys(gridData.data[0])
+              : [];
+
+    VsplotterComputedColumnEditor.open({
+        host: 'grid',
+        title: 'New computed column',
+        showIdSuffix: false,
+        showDependsOn: false,
+        prefix: '',
+        columnChoices: headers,
+        computedIdChoices: [],
+        initial: {
+            idSuffix: '',
+            expr: '',
+            source: '',
+            dependsOn: [],
+            transform: 'none'
+        },
+        editingFullId: null,
+        onSave: function (norm) {
+            let exprStr = '';
+            if (norm.mode === 'source' && norm.source) {
+                if (norm.transform && norm.transform !== 'none') {
+                    exprStr = getGridFormulaPresetExpression(norm.transform, norm.source);
+                } else {
+                    exprStr = 'params.data[' + JSON.stringify(norm.source) + ']';
+                }
+            } else if (norm.mode === 'expr' && norm.expr) {
+                exprStr = norm.expr;
+            }
+            if (!exprStr || !String(exprStr).trim()) {
+                return;
+            }
+            let columnNumber = 1;
+            let newField = 'CustomColumn';
+            while (gridOptions.columnDefs?.some(c => c.field === newField)) {
+                columnNumber++;
+                newField = `CustomColumn${columnNumber}`;
+            }
+            const defaults = gridOptions.defaultColDef || {};
+            const defaultSortable = defaults.sortable !== undefined ? defaults.sortable : false;
+            const defaultEditable = defaults.editable !== undefined ? defaults.editable : false;
+            const defaultResizable = defaults.resizable !== undefined ? defaults.resizable : true;
+            let valueGetter;
+            try {
+                valueGetter = new Function('params', 'return ' + exprStr);
+            } catch (e) {
+                console.error('Computed column compile failed:', e);
+                return;
+            }
+            const newColDef = {
+                field: newField,
+                headerName: newField,
+                sortable: defaultSortable,
+                editable: defaultEditable,
+                resizable: defaultResizable,
+                _valueGetterString: exprStr,
+                valueGetter
+            };
+            if (contextMenuColumn) {
+                const originalIndex = gridOptions.columnDefs.findIndex(
+                    c => (c.colId || c.field) === contextMenuColumn
+                );
+                gridOptions.columnDefs.splice(originalIndex + 1, 0, newColDef);
+            } else {
+                gridOptions.columnDefs.push(newColDef);
+            }
+            gridInstance.setGridOption('columnDefs', gridOptions.columnDefs);
+            createSidebarControls(gridOptions.columnDefs);
+            selectedColumns.add(newField);
+            updateColumnSelectionUI();
+            togglePlotButton();
+            console.log('Inserted custom column:', newField);
+        },
+        onCancel: function () {}
+    });
+}
+
+/** Fallback when shared editor scripts are not loaded. */
+function insertCustomColumnLegacy() {
+    if (!gridInstance) {
+        return;
+    }
     let columnNumber = 1;
     let newField = 'CustomColumn';
     while (gridOptions.columnDefs?.some(c => c.field === newField)) {
         columnNumber++;
         newField = `CustomColumn${columnNumber}`;
     }
-    
-    // Get defaults from grid options
     const defaults = gridOptions.defaultColDef || {};
     const defaultSortable = defaults.sortable !== undefined ? defaults.sortable : false;
     const defaultEditable = defaults.editable !== undefined ? defaults.editable : false;
     const defaultResizable = defaults.resizable !== undefined ? defaults.resizable : true;
-    
-    // Create new custom column definition with grid defaults
     const newColDef = {
         field: newField,
         headerName: newField,
         sortable: defaultSortable,
         editable: defaultEditable,
         resizable: defaultResizable,
-        _valueGetterString: '0',  // Default formula
+        _valueGetterString: '0',
         valueGetter: new Function('params', 'return 0')
     };
-    
-    // Insert at the end or after context menu column
     if (contextMenuColumn) {
         const originalIndex = gridOptions.columnDefs.findIndex(c => (c.colId || c.field) === contextMenuColumn);
         gridOptions.columnDefs.splice(originalIndex + 1, 0, newColDef);
     } else {
         gridOptions.columnDefs.push(newColDef);
     }
-    
-    // Update the grid
     gridInstance.setGridOption('columnDefs', gridOptions.columnDefs);
-    
-    // Recreate sidebar to include new column
     createSidebarControls(gridOptions.columnDefs);
-    
-    // Select the new column
     selectedColumns.add(newField);
     updateColumnSelectionUI();
     togglePlotButton();
-    
-    // Open settings editor for the new column
     contextMenuColumn = newField;
     openColumnSettingsEditor();
-    
     console.log('Inserted custom column:', newField);
 }
 
@@ -2278,11 +2845,79 @@ function handleVSCodeMessage(message) {
             case 'triggerPlotSelectedColumns':
                 plotSelectedColumns();
                 break;
+            case 'vsplotterGridChartContext': {
+                try {
+                    if (!gridInstance) {
+                        vscode.postMessage({
+                            command: 'vsplotterGridChartContextResult',
+                            requestId: message.requestId,
+                            error: 'Grid not ready'
+                        });
+                        break;
+                    }
+                    vscode.postMessage({
+                        command: 'vsplotterGridChartContextResult',
+                        requestId: message.requestId,
+                        columns: getGridChartContextColumns()
+                    });
+                } catch (e) {
+                    vscode.postMessage({
+                        command: 'vsplotterGridChartContextResult',
+                        requestId: message.requestId,
+                        error: e && e.message ? e.message : String(e)
+                    });
+                }
+                break;
+            }
+            case 'vsplotterGridExtractPlotData': {
+                const rid = message.requestId;
+                try {
+                    const x = message.x;
+                    const y = message.y;
+                    if (!x || !Array.isArray(y)) {
+                        vscode.postMessage({
+                            command: 'vsplotterGridExtractPlotDataResult',
+                            requestId: rid,
+                            error: 'Invalid x or y'
+                        });
+                        break;
+                    }
+                    const built = buildFilteredPlotFileDataForFields(x, y);
+                    if (built.error || !built.filteredData) {
+                        vscode.postMessage({
+                            command: 'vsplotterGridExtractPlotDataResult',
+                            requestId: rid,
+                            error: built.error || 'Extraction failed'
+                        });
+                        break;
+                    }
+                    vscode.postMessage({
+                        command: 'vsplotterGridExtractPlotDataResult',
+                        requestId: rid,
+                        filteredData: built.filteredData
+                    });
+                } catch (e) {
+                    vscode.postMessage({
+                        command: 'vsplotterGridExtractPlotDataResult',
+                        requestId: rid,
+                        error: e && e.message ? e.message : String(e)
+                    });
+                }
+                break;
+            }
             case 'updateData':
                 document.getElementById('data').innerText = message.data;
                 break;
             case 'createPlot':
                 createPlot(message.data.data, message.data.settings);
+                break;
+            case 'plotExprAnalyzed':
+                if (
+                    typeof VsplotterComputedColumnEditor !== 'undefined' &&
+                    VsplotterComputedColumnEditor.handlePlotExprAnalyzed
+                ) {
+                    VsplotterComputedColumnEditor.handlePlotExprAnalyzed(message);
+                }
                 break;
         }
     } else {
@@ -2329,42 +2964,15 @@ function plotColumns(xAxisColumn, selectedColumns) {
             });
             
             if (hasActiveFilters || hasComputedColumns) {
-                // Extract only the necessary columns (x + y columns) in a single pass
-                const columnsToExtract = [xAxisField, ...yAxisFields];
-                const filteredData = [];
-                
-                gridInstance.forEachNodeAfterFilter((node) => {
-                    if (node.data) {
-                        // Create object with only the columns needed for plotting
-                        const rowData = {};
-                        
-                        // Get values (works for both data and computed columns)
-                        rowData[xAxisField] = getColumnValue(xAxisColumn, node);
-                        selectedColumns.forEach((colId, index) => {
-                            rowData[yAxisFields[index]] = getColumnValue(colId, node);
-                        });
-                        
-                        filteredData.push(rowData);
-                    }
-                });
-                
-                // Extract column types for the selected columns (if available)
-                const columnTypes = {};
-                if (gridData.columnTypes) {
-                    for (const col of columnsToExtract) {
-                        if (gridData.columnTypes[col]) {
-                            columnTypes[col] = gridData.columnTypes[col];
-                        }
-                    }
+                const built = buildFilteredPlotFileDataForFields(xAxisColumn, Array.from(selectedColumns));
+                if (built.filteredData) {
+                    dataToPlot = built.filteredData;
+                    console.log(
+                        `Plotting ${built.filteredData.rowData.length} filtered rows with ${built.filteredData.headers.length} columns (out of ${gridData.rowData.length} total rows)`
+                    );
+                } else {
+                    console.warn('Plot extraction failed:', built.error);
                 }
-                
-                dataToPlot = {
-                    headers: columnsToExtract,
-                    rowData: filteredData,
-                    columnTypes: Object.keys(columnTypes).length > 0 ? columnTypes : undefined
-                };
-                
-                console.log(`Plotting ${filteredData.length} filtered rows with ${columnsToExtract.length} columns (out of ${gridData.rowData.length} total rows)`);
             } else {
                 console.log(`Using original file data (no filters or computed columns)`);
             }
@@ -2391,29 +2999,8 @@ function plotColumns(xAxisColumn, selectedColumns) {
         
         let dataToPlot = null;
         if (hasComputedColumns && gridInstance) {
-            // Extract data from grid (includes computed values)
-            const columnsToExtract = [xAxisField, ...yAxisFields];
-            const extractedData = [];
-            
-            gridInstance.forEachNodeAfterFilter((node) => {
-                if (node.data) {
-                    const rowData = {};
-                    
-                    // Get values (works for both data and computed columns)
-                    rowData[xAxisField] = getColumnValue(xAxisColumn, node);
-                    selectedColumns.forEach((colId, index) => {
-                        rowData[yAxisFields[index]] = getColumnValue(colId, node);
-                    });
-                    
-                    extractedData.push(rowData);
-                }
-            });
-            
-            dataToPlot = {
-                headers: columnsToExtract,
-                rowData: extractedData,
-                columnTypes: {} // Type inference not needed for computed columns
-            };
+            const built = buildFilteredPlotFileDataForFields(xAxisColumn, Array.from(selectedColumns));
+            dataToPlot = built.filteredData || null;
         }
         
         openPlotInNewTab(xAxisField, yAxisFields, xAxisLabel, yAxisLabels, dataToPlot);
@@ -2965,25 +3552,25 @@ if (gridContextMenu) {
         }
     });
 
+    const formulaSubmenuRoot = document.getElementById('context-grid-formula-submenu');
+    if (formulaSubmenuRoot) {
+        formulaSubmenuRoot.addEventListener('mouseenter', adjustGridFormulaSubmenuPosition);
+        formulaSubmenuRoot.addEventListener('focusin', adjustGridFormulaSubmenuPosition);
+    }
+    window.addEventListener('resize', function () {
+        if (gridContextMenu.style.display === 'block') {
+            adjustGridFormulaSubmenuPosition();
+        }
+    });
+
     // Show on right-click on grid container
     const gridContainer = document.getElementById('grid-container');
     if (gridContainer) {
         gridContainer.addEventListener('contextmenu', function (e) {
             e.preventDefault();
-            
-            // Try to detect if a column header was clicked
-            let columnId = null;
-            let target = e.target;
-            
-            // Walk up the DOM tree to find the header cell
-            while (target && target !== gridContainer) {
-                if (target.classList && target.classList.contains('ag-header-cell')) {
-                    columnId = target.getAttribute('col-id');
-                    break;
-                }
-                target = target.parentElement;
-            }
-            
+
+            const columnId = getGridContextMenuColumnId(e.target, gridContainer);
+
             showContextMenu(e.clientX, e.clientY, columnId);
         });
     }
@@ -3008,6 +3595,9 @@ let vscode = null;
 if (isVsCodeEnvironment()) {
     console.log("Running in VSCode extension");
     vscode = acquireVsCodeApi();
+    window.__vsplotterPostMessage = function (o) {
+        vscode.postMessage(o);
+    };
     vscode.postMessage({ command: 'initComplete' });
 }
 else {

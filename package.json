@@ -312,6 +312,12 @@
           "default": null,
           "description": "Height of the plot window. Set to 0 or null for automatic height that fills the panel."
         },
+        "vsplotter.plotComputedColumnPrefix": {
+          "type": "string",
+          "default": "__vp:",
+          "minLength": 1,
+          "description": "Non-empty prefix for synthetic plot column ids (x/y and plotComputedColumns keys). Per-plot JSON may set plotComputedColumnPrefix to override for that plot only."
+        },
         "vsplotter.seriesWidth": {
           "type": "number",
           "default": 2,

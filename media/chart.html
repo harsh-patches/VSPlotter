@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="{{MEDIA_URI}}/lib/uPlot.min.css">
     <link rel="stylesheet" href="{{MEDIA_URI}}/darktheme.css">
     <link rel="stylesheet" href="{{MEDIA_URI}}/lib/codicon.css">
+    <link rel="stylesheet" href="{{MEDIA_URI}}/computed-column-editor.css">
     <style>
         html {
             height: 100%;
@@ -185,6 +186,14 @@
             color: var(--vscode-foreground, #ccc);
         }
         .ps-inline-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+        select.input.ps-cc-deps[multiple] {
+            width: auto;
+            min-width: 150px;
+            max-width: 220px;
+            padding: 4px 6px;
+            font-size: 11px;
+            line-height: 1.4;
+        }
         .modal-body .toolbar-btn {
             padding: 3px 10px;
             background: transparent;
@@ -307,17 +316,27 @@
                     <div class="form-group">
                         <label for="ps-x">X-axis column</label>
                         <select id="ps-x" class="input"></select>
-                        <div class="hint">Uses the first overlay file’s headers when multiple files are overlaid.</div>
+                        <div class="hint">Uses the first overlay file’s headers when multiple files are overlaid. Valid computed column ids are added here automatically (or use <strong>Refresh lists</strong> next to Y columns).</div>
                     </div>
                     <div class="form-group">
                         <div class="ps-col-heading">
                             <span class="ps-col-heading-label">Y-axis columns</span>
                             <div class="ps-inline-actions" id="ps-y-col-actions">
+                                <button type="button" class="toolbar-btn" id="ps-refresh-col-lists" onclick="plotSettingsRefreshDataColumnLists()" title="Update X/Y pickers from file headers and computed column rows"><span class="codicon codicon-refresh"></span> Refresh lists</button>
                                 <button type="button" class="toolbar-btn" id="ps-y-select-all" onclick="plotSettingsYSelectAll()">Select all</button>
                                 <button type="button" class="toolbar-btn" id="ps-y-unselect-all" onclick="plotSettingsYUnselectAll()">Unselect all</button>
                             </div>
                         </div>
                         <div id="ps-y-list" class="y-col-list"></div>
+                    </div>
+                    <div class="form-group" id="ps-computed-columns-section">
+                        <div class="ps-col-heading">
+                            <span class="ps-col-heading-label">Computed columns</span>
+                        </div>
+                        <p id="ps-cc-prefix-hint" class="hint" style="margin-top:0;"></p>
+                        <p class="hint">Use <strong>Add computed column</strong> to open the editor (expression <em>or</em> source column, optional <strong>dependsOn</strong>, post-transform).</p>
+                        <div id="ps-computed-list"></div>
+                        <button type="button" class="toolbar-btn" onclick="plotSettingsAddComputedColumnClick()" style="margin-top:6px;"><span class="codicon codicon-add"></span> Add computed column</button>
                     </div>
                 </div>
                 <div id="tab-ps-layout" class="tab-content">
@@ -408,18 +427,41 @@
         </div>
     </div>
 
+    <script src="{{MEDIA_URI}}/computed-column-presets.js"></script>
+    <script src="{{MEDIA_URI}}/computed-column-editor.js"></script>
     <script src="{{MEDIA_URI}}/lib/uPlot.iife.min.js"></script>
     <script>
         let chart = null;
         let charts = []; // For subplots
         let currentSubplotLayout = 'vertical'; // Track the current layout for resize
         const vscode = acquireVsCodeApi();
+        window.__vsplotterPostMessage = function (obj) {
+            vscode.postMessage(obj);
+        };
 
         let chartEditorMeta = null;
         let lastChartPayload = null;
         let plotSettingsDraft = null;
         let columnHeadersForSettings = [];
+        /** Display labels for Data tab X/Y when plot is grid-linked (field key → header text). */
+        let columnLabelsForSettings = {};
+
+        /** Human-facing column name in Settings (grid headerName when known; else field key). */
+        function plotSettingsDataColumnLabel(fieldKey) {
+            if (fieldKey === undefined || fieldKey === null) {
+                return '';
+            }
+            const k = String(fieldKey);
+            const mapped = columnLabelsForSettings[k];
+            if (mapped !== undefined && mapped !== null && String(mapped).trim().length > 0) {
+                return String(mapped);
+            }
+            return k;
+        }
+        /** Resolved workspace default from extension (vsplotter.plotComputedColumnPrefix). */
+        let defaultPlotComputedPrefixFromHost = '__vp:';
         let plotSettingsActiveTab = 'ps-data';
+        let _psComputedSrcRefreshTimer = null;
 
         function stripEditorMeta(raw) {
             if (!raw || typeof raw !== 'object') {
@@ -427,6 +469,7 @@
             }
             const copy = { ...raw };
             delete copy.editorMeta;
+            delete copy.plotComputedColumnPrefixDefault;
             return copy;
         }
 
@@ -452,6 +495,17 @@
             return !!(d && Array.isArray(d.overlayFiles) && d.overlayFiles.length >= 2);
         }
 
+        function isChartDataSourceGrid() {
+            return !!(chartEditorMeta && chartEditorMeta.dataSource === 'grid');
+        }
+
+        function updatePlotSettingsComputedSectionVisibility() {
+            const el = document.getElementById('ps-computed-columns-section');
+            if (el) {
+                el.style.display = isChartDataSourceGrid() ? 'none' : '';
+            }
+        }
+
         function buildDraftFromSettings(s) {
             if (!s) {
                 return null;
@@ -467,9 +521,463 @@
                 opts: hasSavedOpts ? deepCloneJson(s.opts) : undefined,
                 subplots: s.subplots,
                 subplotGroups: s.subplotGroups ? deepCloneJson(s.subplotGroups) : undefined,
-                overlayFiles: s.overlayFiles ? [...s.overlayFiles] : undefined
+                overlayFiles: s.overlayFiles ? [...s.overlayFiles] : undefined,
+                plotComputedColumns: s.plotComputedColumns && typeof s.plotComputedColumns === 'object'
+                    ? deepCloneJson(s.plotComputedColumns)
+                    : undefined,
+                plotComputedColumnPrefix:
+                    typeof s.plotComputedColumnPrefix === 'string' && s.plotComputedColumnPrefix.trim().length > 0
+                        ? s.plotComputedColumnPrefix.trim()
+                        : undefined
             };
+            if (isChartDataSourceGrid()) {
+                delete d.plotComputedColumns;
+                delete d.plotComputedColumnPrefix;
+            }
             return d;
+        }
+
+        function draftPlotComputedPrefix() {
+            if (!plotSettingsDraft) {
+                return defaultPlotComputedPrefixFromHost;
+            }
+            const p = plotSettingsDraft.plotComputedColumnPrefix;
+            return typeof p === 'string' && p.trim().length > 0 ? p.trim() : defaultPlotComputedPrefixFromHost;
+        }
+
+        /** Suffix only (after prefix); letters, digits, underscore, hyphen. */
+        const PS_COMPUTED_SUFFIX_RE = /^[A-Za-z0-9_-]+$/;
+
+        function computedIdSuffixFromFull(fullId, prefix) {
+            if (typeof fullId !== 'string' || !fullId) {
+                return '';
+            }
+            if (prefix && fullId.startsWith(prefix)) {
+                return fullId.slice(prefix.length);
+            }
+            return fullId;
+        }
+
+        function scheduleRefreshComputedSourceSelects() {
+            if (_psComputedSrcRefreshTimer) {
+                clearTimeout(_psComputedSrcRefreshTimer);
+            }
+            _psComputedSrcRefreshTimer = setTimeout(() => {
+                refreshPlotSettingsXYColumnPickers();
+                _psComputedSrcRefreshTimer = null;
+            }, 120);
+        }
+
+        function updatePsComputedPrefixHint() {
+            const hintEl = document.getElementById('ps-cc-prefix-hint');
+            if (!hintEl || !plotSettingsDraft) {
+                return;
+            }
+            const eff = escapeHtml(draftPlotComputedPrefix());
+            const fromPlot =
+                plotSettingsDraft.plotComputedColumnPrefix &&
+                String(plotSettingsDraft.plotComputedColumnPrefix).trim();
+            const host = escapeHtml(defaultPlotComputedPrefixFromHost);
+            let tail =
+                ' Prefix comes from VS Code <strong>vsplotter.plotComputedColumnPrefix</strong> (currently <code>' +
+                host +
+                '</code> in this session).';
+            if (fromPlot && fromPlot.trim() !== defaultPlotComputedPrefixFromHost) {
+                tail +=
+                    ' This plot uses a different prefix in saved JSON (<code>' +
+                    escapeHtml(fromPlot.trim()) +
+                    '</code>).';
+            }
+            hintEl.innerHTML =
+                'Synthetic columns use a prefix <code>' + eff + '</code> + name (you type the name only).' + tail;
+        }
+
+        function escapeRegExp(s) {
+            return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        }
+
+        function draftComputedIdTestRe() {
+            return new RegExp('^' + escapeRegExp(draftPlotComputedPrefix()) + '[A-Za-z0-9_-]+$');
+        }
+
+        function mergeComputedIdsForColumnPickers() {
+            if (isChartDataSourceGrid()) {
+                return [];
+            }
+            return Object.keys(plotSettingsDraft.plotComputedColumns || {});
+        }
+
+        function refreshPlotSettingsXYColumnPickers() {
+            if (!plotSettingsDraft) {
+                return;
+            }
+            const xSel = document.getElementById('ps-x');
+            const yList = document.getElementById('ps-y-list');
+            if (!xSel || !yList) {
+                return;
+            }
+            const prevX = xSel.value;
+            const selectedY = new Set(plotSettingsDraft.y);
+            document.querySelectorAll('#ps-y-list input[type=checkbox]:checked').forEach((cb) => {
+                selectedY.add(cb.getAttribute('data-col'));
+            });
+
+            const computedIds = mergeComputedIdsForColumnPickers();
+            const headers = columnHeadersForSettings.slice();
+            const headerSet = new Set(headers);
+            computedIds.forEach((id) => {
+                if (!headerSet.has(id)) {
+                    headers.push(id);
+                    headerSet.add(id);
+                }
+            });
+            if (plotSettingsDraft.x && headers.indexOf(plotSettingsDraft.x) === -1) {
+                headers.unshift(plotSettingsDraft.x);
+            }
+            if (prevX && prevX.length > 0 && headers.indexOf(prevX) === -1) {
+                headers.unshift(prevX);
+            }
+            plotSettingsDraft.y.forEach((yc) => {
+                if (yc && headers.indexOf(yc) === -1) {
+                    headers.push(yc);
+                }
+            });
+
+            xSel.innerHTML = headers
+                .map((h) => {
+                    const lab = columnLabelsForSettings[h] || h;
+                    return '<option value="' + escapeHtml(h) + '">' + escapeHtml(lab) + '</option>';
+                })
+                .join('');
+            if (prevX && headers.includes(prevX)) {
+                xSel.value = prevX;
+            } else if (plotSettingsDraft.x && headers.includes(plotSettingsDraft.x)) {
+                xSel.value = plotSettingsDraft.x;
+            } else if (headers.length > 0) {
+                xSel.value = headers[0];
+            }
+
+            yList.innerHTML = '';
+            if (headers.length === 0) {
+                yList.innerHTML =
+                    '<span class="hint">No column headers loaded — edit Y columns in Advanced JSON.</span>';
+                const yAct0 = document.getElementById('ps-y-col-actions');
+                const ySel0 = document.getElementById('ps-y-select-all');
+                const yUn0 = document.getElementById('ps-y-unselect-all');
+                const yRef0 = document.getElementById('ps-refresh-col-lists');
+                if (yAct0 && ySel0 && yUn0) {
+                    yAct0.style.display = 'none';
+                    ySel0.disabled = true;
+                    yUn0.disabled = true;
+                }
+                if (yRef0) {
+                    yRef0.disabled = true;
+                }
+                return;
+            }
+            headers.forEach((h) => {
+                const row = document.createElement('div');
+                row.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:4px;';
+                const id = 'ps-y-' + h.replace(/[^a-zA-Z0-9]/g, '_');
+                const cb = document.createElement('input');
+                cb.type = 'checkbox';
+                cb.id = id;
+                cb.setAttribute('data-col', h);
+                cb.checked = selectedY.has(h);
+                const lab = document.createElement('label');
+                lab.setAttribute('for', id);
+                lab.textContent = columnLabelsForSettings[h] || h;
+                lab.style.flex = '1 1 200px';
+                row.appendChild(cb);
+                row.appendChild(lab);
+                yList.appendChild(row);
+            });
+            const yAct = document.getElementById('ps-y-col-actions');
+            const ySel = document.getElementById('ps-y-select-all');
+            const yUn = document.getElementById('ps-y-unselect-all');
+            const yRef = document.getElementById('ps-refresh-col-lists');
+            if (yAct && ySel && yUn) {
+                const has = headers.length > 0;
+                yAct.style.display = has ? '' : 'none';
+                ySel.disabled = !has;
+                yUn.disabled = !has;
+            }
+            if (yRef) {
+                yRef.disabled = false;
+            }
+            plotSettingsDraft.x = xSel.value;
+            syncPlotSettingsYFromDataCheckboxes();
+        }
+
+        function plotSettingsRefreshDataColumnLists() {
+            refreshPlotSettingsXYColumnPickers();
+            showPlotSettingsError('');
+        }
+
+        const PS_BUILTIN_TRANSFORM_SET =
+            typeof VsplotterComputedPresets !== 'undefined' && VsplotterComputedPresets.CHART_TRANSFORM_SET
+                ? VsplotterComputedPresets.CHART_TRANSFORM_SET
+                : new Set([
+                      'none',
+                      'delta',
+                      'diff',
+                      'log',
+                      'log10',
+                      'log1p',
+                      'sqrt',
+                      'abs',
+                      'exp',
+                      'sin',
+                      'cos',
+                      'tan',
+                      'min',
+                      'max',
+                      'mean',
+                      'std'
+                  ]);
+
+        function normalizeDraftTransform(t) {
+            return typeof VsplotterComputedPresets !== 'undefined'
+                ? VsplotterComputedPresets.normalizeChartTransform(t)
+                : t && PS_BUILTIN_TRANSFORM_SET.has(t)
+                  ? t
+                  : 'none';
+        }
+
+        function escapeAttr(s) {
+            return String(s || '')
+                .replace(/&/g, '&amp;')
+                .replace(/"/g, '&quot;')
+                .replace(/</g, '&lt;');
+        }
+
+        function summarizePlotComputedDef(def) {
+            const d = def || {};
+            const parts = [];
+            if (d.expr && String(d.expr).trim()) {
+                parts.push('expr');
+            } else if (d.source && String(d.source).trim()) {
+                parts.push('source: ' + String(d.source));
+            }
+            const t = normalizeDraftTransform(d.transform);
+            const tfLab =
+                typeof VsplotterComputedPresets !== 'undefined' &&
+                VsplotterComputedPresets.CHART_TRANSFORM_LABELS &&
+                VsplotterComputedPresets.CHART_TRANSFORM_LABELS[t]
+                    ? VsplotterComputedPresets.CHART_TRANSFORM_LABELS[t]
+                    : t;
+            parts.push(tfLab);
+            if (d.dependsOn && d.dependsOn.length) {
+                parts.push('deps: ' + d.dependsOn.length);
+            }
+            return parts.join(' · ');
+        }
+
+        function buildPlotComputedEntryFromNormalized(norm) {
+            const entry = norm.mode === 'expr' ? { expr: norm.expr } : { source: norm.source };
+            if (norm.dependsOn && norm.dependsOn.length > 0) {
+                entry.dependsOn = norm.dependsOn.slice();
+            }
+            if (norm.transform && norm.transform !== 'none') {
+                entry.transform = norm.transform;
+            }
+            return entry;
+        }
+
+        function validatePlotComputedDraft() {
+            if (isChartDataSourceGrid()) {
+                return null;
+            }
+            const pc = plotSettingsDraft.plotComputedColumns;
+            if (!pc || typeof pc !== 'object') {
+                return null;
+            }
+            const idRe = draftComputedIdTestRe();
+            const keys = Object.keys(pc);
+            for (let i = 0; i < keys.length; i++) {
+                const id = keys[i];
+                if (!idRe.test(id)) {
+                    return 'Invalid computed column id: ' + id;
+                }
+                const def = pc[id] || {};
+                const hasE = def.expr && String(def.expr).trim();
+                const hasS = def.source && String(def.source).trim();
+                if (!hasE && !hasS) {
+                    return 'Computed column "' + id + '" needs an expression or a source.';
+                }
+                if (hasE && hasS) {
+                    return 'Computed column "' + id + '" cannot have both expr and source.';
+                }
+                const tr = def.transform;
+                if (
+                    tr !== undefined &&
+                    tr !== null &&
+                    String(tr) !== '' &&
+                    tr !== 'none' &&
+                    !PS_BUILTIN_TRANSFORM_SET.has(tr)
+                ) {
+                    return 'Computed column "' + id + '" has an invalid transform.';
+                }
+            }
+            return null;
+        }
+
+        function renderPlotSettingsComputedList() {
+            const host = document.getElementById('ps-computed-list');
+            if (!host || !plotSettingsDraft) {
+                return;
+            }
+            host.innerHTML = '';
+            const pc = plotSettingsDraft.plotComputedColumns || {};
+            const keys = Object.keys(pc);
+            keys.forEach((k) => {
+                const def = pc[k] || {};
+                const row = document.createElement('div');
+                row.className = 'ps-computed-list-row';
+                row.style.cssText =
+                    'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 8px;margin-bottom:6px;border:1px solid var(--vscode-input-border,#454545);border-radius:4px;';
+                const left = document.createElement('div');
+                left.style.cssText = 'flex:1;min-width:200px;font-size:12px;';
+                left.innerHTML =
+                    '<strong>' + escapeHtml(k) + '</strong> <span style="opacity:0.85">' +
+                    escapeHtml(summarizePlotComputedDef(def)) +
+                    '</span>';
+                const actions = document.createElement('div');
+                actions.style.cssText = 'display:flex;gap:6px;';
+                const editBtn = document.createElement('button');
+                editBtn.type = 'button';
+                editBtn.className = 'toolbar-btn';
+                editBtn.innerHTML = '<span class="codicon codicon-edit"></span> Edit';
+                editBtn.addEventListener('click', function () {
+                    plotSettingsEditComputedColumn(k);
+                });
+                const rmBtn = document.createElement('button');
+                rmBtn.type = 'button';
+                rmBtn.className = 'toolbar-btn';
+                rmBtn.innerHTML = '<span class="codicon codicon-trash"></span> Remove';
+                rmBtn.addEventListener('click', function () {
+                    plotSettingsRemoveComputedColumn(k);
+                });
+                actions.appendChild(editBtn);
+                actions.appendChild(rmBtn);
+                row.appendChild(left);
+                row.appendChild(actions);
+                host.appendChild(row);
+            });
+            updatePsComputedPrefixHint();
+        }
+
+        function plotSettingsRemoveComputedColumn(fullId) {
+            if (!plotSettingsDraft || !plotSettingsDraft.plotComputedColumns) {
+                return;
+            }
+            delete plotSettingsDraft.plotComputedColumns[fullId];
+            if (Object.keys(plotSettingsDraft.plotComputedColumns).length === 0) {
+                delete plotSettingsDraft.plotComputedColumns;
+            }
+            renderPlotSettingsComputedList();
+            scheduleRefreshComputedSourceSelects();
+        }
+
+        function plotSettingsEditComputedColumn(fullId) {
+            if (!plotSettingsDraft || typeof VsplotterComputedColumnEditor === 'undefined') {
+                return;
+            }
+            const def = (plotSettingsDraft.plotComputedColumns || {})[fullId];
+            if (!def) {
+                return;
+            }
+            const prefix = draftPlotComputedPrefix();
+            const suffix = computedIdSuffixFromFull(fullId, prefix);
+            const otherIds = Object.keys(plotSettingsDraft.plotComputedColumns || {}).filter(function (x) {
+                return x !== fullId;
+            });
+            VsplotterComputedColumnEditor.open({
+                host: 'chart',
+                title: 'Edit computed column',
+                prefix: prefix,
+                showIdSuffix: true,
+                showDependsOn: true,
+                columnChoices: columnHeadersForSettings.slice(),
+                computedIdChoices: otherIds,
+                initial: {
+                    idSuffix: suffix,
+                    expr: def.expr || '',
+                    source: def.source || '',
+                    dependsOn: def.dependsOn || [],
+                    transform: normalizeDraftTransform(def.transform)
+                },
+                editingFullId: fullId,
+                onSave: function (norm) {
+                    const newFull = prefix + norm.idSuffix;
+                    const idRe = draftComputedIdTestRe();
+                    if (!idRe.test(newFull)) {
+                        showPlotSettingsError('Invalid computed column id.');
+                        return;
+                    }
+                    const prev = plotSettingsDraft.plotComputedColumns || {};
+                    if (newFull !== fullId && prev[newFull]) {
+                        showPlotSettingsError('Another computed column already uses that id.');
+                        return;
+                    }
+                    const draft = { ...prev };
+                    delete draft[fullId];
+                    draft[newFull] = buildPlotComputedEntryFromNormalized(norm);
+                    plotSettingsDraft.plotComputedColumns = draft;
+                    renderPlotSettingsComputedList();
+                    scheduleRefreshComputedSourceSelects();
+                    showPlotSettingsError('');
+                },
+                onCancel: function () {}
+            });
+        }
+
+        function plotSettingsAddComputedColumnClick() {
+            if (!plotSettingsDraft || typeof VsplotterComputedColumnEditor === 'undefined') {
+                showPlotSettingsError('Computed column editor failed to load.');
+                return;
+            }
+            const prefix = draftPlotComputedPrefix();
+            const existing = Object.keys(plotSettingsDraft.plotComputedColumns || {});
+            VsplotterComputedColumnEditor.open({
+                host: 'chart',
+                title: 'Add computed column',
+                prefix: prefix,
+                showIdSuffix: true,
+                showDependsOn: true,
+                columnChoices: columnHeadersForSettings.slice(),
+                computedIdChoices: existing.slice(),
+                initial: {
+                    idSuffix: '',
+                    expr: '',
+                    source: '',
+                    dependsOn: [],
+                    transform: 'none'
+                },
+                editingFullId: null,
+                onSave: function (norm) {
+                    const full = prefix + norm.idSuffix;
+                    const idRe = draftComputedIdTestRe();
+                    if (!idRe.test(full)) {
+                        showPlotSettingsError('Invalid computed column id.');
+                        return;
+                    }
+                    plotSettingsDraft.plotComputedColumns = plotSettingsDraft.plotComputedColumns || {};
+                    if (plotSettingsDraft.plotComputedColumns[full]) {
+                        showPlotSettingsError('That id already exists. Remove or edit the existing column.');
+                        return;
+                    }
+                    plotSettingsDraft.plotComputedColumns[full] = buildPlotComputedEntryFromNormalized(norm);
+                    renderPlotSettingsComputedList();
+                    scheduleRefreshComputedSourceSelects();
+                    showPlotSettingsError('');
+                },
+                onCancel: function () {}
+            });
+        }
+
+        function renderPlotSettingsComputedRows() {
+            renderPlotSettingsComputedList();
         }
 
         function mergeOptsFromAdvancedTextarea() {
@@ -576,6 +1084,7 @@
             renderPlotSettingsScalesTab();
             populatePlotSettingsLegendTab();
             syncAdvancedTextareaFromDraft();
+            updatePlotSettingsComputedSectionVisibility();
             document.getElementById('plot-settings-modal').classList.add('show');
             document.getElementById('plot-settings-modal').setAttribute('aria-hidden', 'false');
         }
@@ -591,46 +1100,9 @@
             if (!plotSettingsDraft) {
                 return;
             }
-            const xSel = document.getElementById('ps-x');
-            const headers = columnHeadersForSettings.slice();
-            if (plotSettingsDraft.x && headers.indexOf(plotSettingsDraft.x) === -1) {
-                headers.unshift(plotSettingsDraft.x);
-            }
-            xSel.innerHTML = headers.map(h => '<option value="' + escapeHtml(h) + '">' + escapeHtml(h) + '</option>').join('');
-            if (plotSettingsDraft.x) {
-                xSel.value = plotSettingsDraft.x;
-            }
-            const yList = document.getElementById('ps-y-list');
-            yList.innerHTML = '';
-            if (headers.length === 0) {
-                yList.innerHTML = '<span class="hint">No column headers loaded — edit Y columns in Advanced JSON.</span>';
-                const yAct0 = document.getElementById('ps-y-col-actions');
-                const ySel0 = document.getElementById('ps-y-select-all');
-                const yUn0 = document.getElementById('ps-y-unselect-all');
-                if (yAct0 && ySel0 && yUn0) {
-                    yAct0.style.display = 'none';
-                    ySel0.disabled = true;
-                    yUn0.disabled = true;
-                }
-                return;
-            }
-            headers.forEach(h => {
-                const id = 'ps-y-' + h.replace(/[^a-zA-Z0-9]/g, '_');
-                const lab = document.createElement('label');
-                lab.innerHTML = '<input type="checkbox" id="' + id + '" data-col="' + escapeHtml(h) + '"> ' + escapeHtml(h);
-                const cb = lab.querySelector('input');
-                cb.checked = plotSettingsDraft.y.indexOf(h) !== -1;
-                yList.appendChild(lab);
-            });
-            const yAct = document.getElementById('ps-y-col-actions');
-            const ySel = document.getElementById('ps-y-select-all');
-            const yUn = document.getElementById('ps-y-unselect-all');
-            if (yAct && ySel && yUn) {
-                const has = headers.length > 0;
-                yAct.style.display = has ? '' : 'none';
-                ySel.disabled = !has;
-                yUn.disabled = !has;
-            }
+            updatePlotSettingsComputedSectionVisibility();
+            renderPlotSettingsComputedRows();
+            refreshPlotSettingsXYColumnPickers();
         }
 
         function syncPlotSettingsYFromDataCheckboxes() {
@@ -805,7 +1277,15 @@
                     const cid = 'ps-sg-' + gi + '-' + col.replace(/[^a-zA-Z0-9]/g, '_');
                     const lab = document.createElement('label');
                     lab.style.fontSize = '11px';
-                    lab.innerHTML = '<input type="checkbox" id="' + cid + '" data-gi="' + gi + '" data-col="' + escapeHtml(col) + '"> ' + escapeHtml(col);
+                    lab.innerHTML =
+                        '<input type="checkbox" id="' +
+                        cid +
+                        '" data-gi="' +
+                        gi +
+                        '" data-col="' +
+                        escapeHtml(col) +
+                        '"> ' +
+                        escapeHtml(plotSettingsDataColumnLabel(col));
                     const cb = lab.querySelector('input');
                     cb.checked = grp.indexOf(col) !== -1;
                     inner.appendChild(lab);
@@ -875,12 +1355,22 @@
             plotSettingsDraft.y.forEach((col, i) => {
                 const si = i + 1;
                 const s = plotSettingsDraft.opts.series[si] || {};
+                const colTitle = plotSettingsDataColumnLabel(col);
+                let defaultSerLabel =
+                    s.label != null && String(s.label).trim() !== '' ? String(s.label) : colTitle;
+                if (
+                    isChartDataSourceGrid() &&
+                    defaultSerLabel === col &&
+                    colTitle !== col
+                ) {
+                    defaultSerLabel = colTitle;
+                }
                 const card = document.createElement('div');
                 card.className = 'dyn-card';
                 card.innerHTML =
-                    '<h4>Y: ' + escapeHtml(col) + '</h4>' +
+                    '<h4>Y: ' + escapeHtml(colTitle) + '</h4>' +
                     '<div class="form-row">' +
-                    '<div class="form-group"><label>Label</label><input type="text" class="input ps-ser-inp" data-si="' + si + '" data-f="label" value="' + escapeHtml(s.label != null ? s.label : col) + '"></div>' +
+                    '<div class="form-group"><label>Label</label><input type="text" class="input ps-ser-inp" data-si="' + si + '" data-f="label" value="' + escapeHtml(defaultSerLabel) + '"></div>' +
                     '<div class="form-group"><label>Stroke</label><input type="text" class="input ps-ser-inp" data-si="' + si + '" data-f="stroke" value="' + escapeHtml(s.stroke || '') + '" placeholder="#fff or rgba()"></div>' +
                     '</div><div class="form-row">' +
                     '<div class="form-group"><label>Fill</label><input type="text" class="input ps-ser-inp" data-si="' + si + '" data-f="fill" value="' + escapeHtml(s.fill || '') + '" placeholder="rgba(0,128,255,0.15) or empty" title="Area under the line; use semi-transparent rgba, or leave empty for no fill"><div class="hint" style="margin-top:2px;">Shades the area under the series; leave empty for a line only.</div></div>' +
@@ -1230,6 +1720,11 @@
             }
             showPlotSettingsError('');
             collectPlotSettingsFromDom();
+            const pcErr = validatePlotComputedDraft();
+            if (pcErr) {
+                showPlotSettingsError(pcErr);
+                return;
+            }
             if (plotSettingsActiveTab === 'ps-advanced') {
                 if (!mergeOptsFromAdvancedTextarea()) {
                     return;
@@ -1263,6 +1758,15 @@
             }
             if (plotSettingsDraft.overlayFiles && plotSettingsDraft.overlayFiles.length > 0) {
                 draftOut.overlayFiles = plotSettingsDraft.overlayFiles;
+            }
+            if (!isChartDataSourceGrid()) {
+                if (plotSettingsDraft.plotComputedColumns && Object.keys(plotSettingsDraft.plotComputedColumns).length > 0) {
+                    draftOut.plotComputedColumns = plotSettingsDraft.plotComputedColumns;
+                }
+                const effPfx = draftPlotComputedPrefix();
+                if (effPfx !== defaultPlotComputedPrefixFromHost) {
+                    draftOut.plotComputedColumnPrefix = effPfx;
+                }
             }
             vscode.postMessage({
                 command: 'savePlotSettings',
@@ -1750,6 +2254,13 @@ ${htmlContent}
             switch (message.command) {
                 case 'createPlot': {
                     const raw = message.data;
+                    if (
+                        raw &&
+                        typeof raw.plotComputedColumnPrefixDefault === 'string' &&
+                        raw.plotComputedColumnPrefixDefault.trim().length > 0
+                    ) {
+                        defaultPlotComputedPrefixFromHost = raw.plotComputedColumnPrefixDefault.trim();
+                    }
                     chartEditorMeta = raw && raw.editorMeta ? raw.editorMeta : null;
                     lastChartPayload = stripEditorMeta(raw);
                     createPlot(lastChartPayload);
@@ -1757,6 +2268,21 @@ ${htmlContent}
                 }
                 case 'columnHeaders':
                     columnHeadersForSettings = message.headers || [];
+                    columnLabelsForSettings =
+                        message.columnLabels &&
+                        typeof message.columnLabels === 'object' &&
+                        !Array.isArray(message.columnLabels)
+                            ? message.columnLabels
+                            : {};
+                    if (
+                        typeof message.plotComputedColumnPrefixDefault === 'string' &&
+                        message.plotComputedColumnPrefixDefault.trim().length > 0
+                    ) {
+                        defaultPlotComputedPrefixFromHost = message.plotComputedColumnPrefixDefault.trim();
+                    }
+                    if (message.gridLinkLost && message.error) {
+                        showPlotSettingsError(String(message.error));
+                    }
                     populatePlotSettingsDataTab();
                     break;
                 case 'plotSettingsSaveResult':
@@ -1764,6 +2290,14 @@ ${htmlContent}
                         closePlotSettingsModal();
                     } else {
                         showPlotSettingsError(message.error || 'Save failed');
+                    }
+                    break;
+                case 'plotExprAnalyzed':
+                    if (
+                        typeof VsplotterComputedColumnEditor !== 'undefined' &&
+                        VsplotterComputedColumnEditor.handlePlotExprAnalyzed
+                    ) {
+                        VsplotterComputedColumnEditor.handlePlotExprAnalyzed(message);
                     }
                     break;
             }

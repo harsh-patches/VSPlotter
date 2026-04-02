@@ -5,7 +5,15 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, cre
          PlotFileData, UserSettings, parseFile, parseCSVHeadersOnly, ParseProgress,
          AutoPlotConfig, createAllSavedPlotsForFile, getWorkspaceFilenames, SubplotLayout, GridSettings,
          detectDelimiter, computeColumnStatistics, buildGridStatisticsPresentation,
-         getActiveFile, realignPlotSettingsAfterColumnChange, overlayAutoTitle} from './vsplotter';
+         getActiveFile, realignPlotSettingsAfterColumnChange, overlayAutoTitle,
+         collectRawColumnKeysForPlot, ROW_NUM_NAME, isPlotComputedColumnId, PLOT_COMPUTED_ID_PREFIX,
+         resolvePlotComputedColumnPrefix,
+         PLOT_SERIES_TRANSFORM_IDS,
+         analyzePlotComputedExprForBridge,
+         buildDependsOnFromExpr,
+         compilePlotComputedExpr,
+         type PlotComputedColumnDef,
+         type PlotSeriesTransform } from './vsplotter';
 import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
 
@@ -34,9 +42,87 @@ export type ChartEditorMeta = {
     filename: string;
     headerFile: string;
     isOverlay: boolean;
+    /** When `'grid'`, Settings uses live grid columns/extraction; chart-side computed columns are hidden. */
+    dataSource?: 'file' | 'grid';
 };
 
-function buildChartEditorMeta(plotInfo: PlotInfo, filePath: string | undefined): ChartEditorMeta {
+const GRID_RPC_TIMEOUT_MS = 15000;
+let nextGridRpcRequestId = 1;
+const gridRpcPending = new Map<
+    number,
+    {
+        resolve: (v: unknown) => void;
+        reject: (e: Error) => void;
+        timeout: ReturnType<typeof setTimeout>;
+    }
+>();
+
+/** Returns true if `message` was a grid RPC result and consumed. */
+function completeGridRpcRequest(message: {
+    command?: string;
+    requestId?: number;
+    error?: string;
+    [key: string]: unknown;
+}): boolean {
+    if (
+        message.command !== 'vsplotterGridChartContextResult' &&
+        message.command !== 'vsplotterGridExtractPlotDataResult'
+    ) {
+        return false;
+    }
+    const id = message.requestId;
+    if (typeof id !== 'number') {
+        return true;
+    }
+    const pending = gridRpcPending.get(id);
+    if (!pending) {
+        return true;
+    }
+    clearTimeout(pending.timeout);
+    gridRpcPending.delete(id);
+    if (message.error) {
+        pending.reject(new Error(String(message.error)));
+    } else {
+        pending.resolve(message);
+    }
+    return true;
+}
+
+function postGridRpc(
+    gridPanel: vscode.WebviewPanel,
+    command: string,
+    payload: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+    return new Promise((resolve, reject) => {
+        const requestId = nextGridRpcRequestId++;
+        const timeout = setTimeout(() => {
+            if (gridRpcPending.has(requestId)) {
+                gridRpcPending.delete(requestId);
+                reject(new Error('Grid request timed out'));
+            }
+        }, GRID_RPC_TIMEOUT_MS);
+        gridRpcPending.set(requestId, {
+            resolve: v => resolve(v as Record<string, unknown>),
+            reject,
+            timeout
+        });
+        gridPanel.webview.postMessage({ command, requestId, ...payload });
+    });
+}
+
+/** Remove chart-side computed column definitions (grid-linked plots use AG Grid valueGetters only). */
+function plotSettingsStripPlotComputed(settings: PlotSettings): PlotSettings {
+    const o = settings.toJSON();
+    delete o.plotComputedColumns;
+    delete o.plotComputedColumnPrefix;
+    return PlotSettings.fromJSON(o);
+}
+
+function buildChartEditorMeta(
+    plotInfo: PlotInfo,
+    filePath: string | undefined,
+    dataSource: 'file' | 'grid' = 'file'
+): ChartEditorMeta {
     const settings = plotInfo.settings;
     const isOverlay = PlotSettings.isOverlay(settings);
     const overlayFiles = settings.overlayFiles;
@@ -48,12 +134,35 @@ function buildChartEditorMeta(plotInfo: PlotInfo, filePath: string | undefined):
         previousSettingsJson: settings.json,
         filename: filePath && filePath.length > 0 ? filePath : '',
         headerFile: headerFile || '',
-        isOverlay
+        isOverlay,
+        dataSource
     };
 }
 
-function attachEditorMeta(plotInfo: PlotInfo, filePath: string | undefined): PlotInfo & { editorMeta: ChartEditorMeta } {
-    return { ...plotInfo, editorMeta: buildChartEditorMeta(plotInfo, filePath) };
+function attachEditorMeta(
+    plotInfo: PlotInfo,
+    filePath: string | undefined,
+    dataSource: 'file' | 'grid' = 'file'
+): PlotInfo & { editorMeta: ChartEditorMeta } {
+    return { ...plotInfo, editorMeta: buildChartEditorMeta(plotInfo, filePath, dataSource) };
+}
+
+function effectivePlotComputedPrefix(cs: { plotComputedColumnPrefix?: string }): string {
+    return resolvePlotComputedColumnPrefix(cs.plotComputedColumnPrefix, new UserSettings().plotComputedColumnPrefix);
+}
+
+/** Comma-separated dependsOn prefilled from static refs plus any existing manual deps. */
+function mergeDependsOnPrefillExpr(expr: string, columnId: string, existing: string[] | undefined): string {
+    const auto = buildDependsOnFromExpr(expr, columnId);
+    const seen = new Set(auto);
+    const out = [...auto];
+    for (const d of existing ?? []) {
+        if (d && !seen.has(d)) {
+            seen.add(d);
+            out.push(d);
+        }
+    }
+    return out.join(', ');
 }
 
 /**
@@ -135,7 +244,11 @@ export async function activate(context: vscode.ExtensionContext) {
 
             const sampleUserSettings = new UserSettings();
             const sampleFile = path.join(context.extensionPath, 'media', 'sampledata.csv');
-            const sampleState: { plotInfo?: PlotInfo; filePath: string | undefined } = { filePath: sampleFile };
+            const sampleState: {
+                plotInfo?: PlotInfo;
+                filePath: string | undefined;
+                dataSource: 'file' | 'grid';
+            } = { filePath: sampleFile, dataSource: 'file' };
             registerChartWebviewPanel(panel, sampleState, sampleUserSettings, {
                 loadOnInit: async () => {
                     const settings = new PlotSettings(
@@ -145,11 +258,7 @@ export async function activate(context: vscode.ExtensionContext) {
                         'vertical',
                         [['Sin(x)', 'Cos(x)'], ['Sin(x)', 'EnumTest']]
                     );
-                    const info = await createPlotInfo(sampleFile, settings, sampleUserSettings.enumerateStrings);
-                    if (info.rowCount) {
-                        info.rowCount = info.rowCount - 1;
-                    }
-                    return info;
+                    return createPlotInfo(sampleFile, settings, sampleUserSettings.enumerateStrings);
                 }
             });
 
@@ -187,9 +296,16 @@ export async function activate(context: vscode.ExtensionContext) {
         return `.*${escapedBasename}.*\\${ext}$`;
     }
 
+    type ChartPanelState = {
+        plotInfo?: PlotInfo;
+        filePath: string | undefined;
+        linkedGridPanel?: vscode.WebviewPanel;
+        dataSource: 'file' | 'grid';
+    };
+
     function registerChartWebviewPanel(
         panel: vscode.WebviewPanel,
-        state: { plotInfo?: PlotInfo; filePath: string | undefined },
+        state: ChartPanelState,
         userSettings: UserSettings,
         options?: { loadOnInit?: () => Promise<PlotInfo> }
     ): void {
@@ -208,7 +324,10 @@ export async function activate(context: vscode.ExtensionContext) {
                         }
                         panel.webview.postMessage({
                             command: 'createPlot',
-                            data: attachEditorMeta(info, state.filePath)
+                            data: {
+                                ...attachEditorMeta(info, state.filePath, state.dataSource),
+                                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix
+                            }
                         });
                     } catch (error) {
                         const errorMessage = error instanceof Error ? error.message : String(error);
@@ -216,17 +335,92 @@ export async function activate(context: vscode.ExtensionContext) {
                     }
                     break;
                 case 'requestColumnHeaders': {
+                    if (state.dataSource === 'grid') {
+                        if (!state.linkedGridPanel) {
+                            panel.webview.postMessage({
+                                command: 'columnHeaders',
+                                headers: [],
+                                columnLabels: {},
+                                gridLinkLost: true,
+                                error: 'Source grid was closed. Reopen the grid and plot again.',
+                                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix
+                            });
+                            break;
+                        }
+                        try {
+                            const res = (await postGridRpc(
+                                state.linkedGridPanel,
+                                'vsplotterGridChartContext',
+                                {}
+                            )) as {
+                                columns?: { field: string; label: string }[];
+                                error?: string;
+                            };
+                            if (res.error) {
+                                throw new Error(String(res.error));
+                            }
+                            const cols = res.columns ?? [];
+                            const headers = cols.map(c => c.field);
+                            const columnLabels: Record<string, string> = {};
+                            for (const c of cols) {
+                                if (c.field) {
+                                    columnLabels[c.field] = c.label || c.field;
+                                }
+                            }
+                            panel.webview.postMessage({
+                                command: 'columnHeaders',
+                                headers,
+                                columnLabels,
+                                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix
+                            });
+                        } catch (error) {
+                            const errorMessage = error instanceof Error ? error.message : String(error);
+                            panel.webview.postMessage({
+                                command: 'columnHeaders',
+                                headers: [],
+                                columnLabels: {},
+                                error: errorMessage,
+                                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix
+                            });
+                        }
+                        break;
+                    }
                     const headerPath =
                         (typeof message.headerFile === 'string' && message.headerFile.length > 0
                             ? message.headerFile
                             : undefined) ?? state.filePath;
                     try {
                         const headers = headerPath ? await parseCSVHeadersOnly(headerPath) : [];
-                        panel.webview.postMessage({ command: 'columnHeaders', headers });
+                        panel.webview.postMessage({
+                            command: 'columnHeaders',
+                            headers,
+                            columnLabels: {},
+                            plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix
+                        });
                     } catch (error) {
                         const errorMessage = error instanceof Error ? error.message : String(error);
-                        panel.webview.postMessage({ command: 'columnHeaders', headers: [], error: errorMessage });
+                        panel.webview.postMessage({
+                            command: 'columnHeaders',
+                            headers: [],
+                            columnLabels: {},
+                            error: errorMessage,
+                            plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix
+                        });
                     }
+                    break;
+                }
+                case 'analyzePlotComputedExpr': {
+                    const expr = typeof message.expr === 'string' ? message.expr : '';
+                    const host = message.host === 'grid' ? 'grid' : 'chart';
+                    const requestId = message.requestId;
+                    const r = analyzePlotComputedExprForBridge(expr, host);
+                    panel.webview.postMessage({
+                        command: 'plotExprAnalyzed',
+                        requestId,
+                        ok: r.ok,
+                        error: r.error,
+                        references: r.references
+                    });
                     break;
                 }
                 case 'savePlotSettings': {
@@ -268,17 +462,23 @@ export async function activate(context: vscode.ExtensionContext) {
                             });
                             return;
                         }
-                        const meta = buildChartEditorMeta(state.plotInfo, state.filePath);
+                        const toPersist =
+                            state.dataSource === 'grid' ? plotSettingsStripPlotComputed(toApply) : toApply;
+                        const meta = buildChartEditorMeta(state.plotInfo, state.filePath, state.dataSource);
                         const headerPath = meta.headerFile || meta.filename;
-                        if (headerPath && !PlotSettings.isOverlay(toApply)) {
+                        if (
+                            headerPath &&
+                            !PlotSettings.isOverlay(toPersist) &&
+                            state.dataSource !== 'grid'
+                        ) {
                             try {
                                 const headers = await parseCSVHeadersOnly(headerPath);
                                 const headerData: PlotFileData = { headers, rowData: [] };
-                                if (!toApply.appliesTo(headerData)) {
+                                if (!toPersist.appliesTo(headerData)) {
                                     panel.webview.postMessage({
                                         command: 'plotSettingsSaveResult',
                                         ok: false,
-                                        error: `Selected columns are not all present in the data file (need X=${toApply.x}, Y=${toApply.y.join(', ')})`
+                                        error: `Selected columns are not all present in the data file (need X=${toPersist.x}, Y=${toPersist.y.join(', ')})`
                                     });
                                     return;
                                 }
@@ -292,17 +492,49 @@ export async function activate(context: vscode.ExtensionContext) {
                                 return;
                             }
                         }
+                        if (state.dataSource === 'grid' && !state.linkedGridPanel) {
+                            panel.webview.postMessage({
+                                command: 'plotSettingsSaveResult',
+                                ok: false,
+                                error: 'Source grid was closed. Reopen the grid and plot again to refresh this chart.'
+                            });
+                            return;
+                        }
+                        let gridExtracted: PlotFileData | undefined;
+                        if (state.dataSource === 'grid' && state.linkedGridPanel) {
+                            try {
+                                const ex = (await postGridRpc(state.linkedGridPanel, 'vsplotterGridExtractPlotData', {
+                                    x: toPersist.x,
+                                    y: toPersist.y
+                                })) as { filteredData?: PlotFileData; error?: string };
+                                if (ex.error) {
+                                    throw new Error(String(ex.error));
+                                }
+                                if (!ex.filteredData || !Array.isArray(ex.filteredData.rowData)) {
+                                    throw new Error('Grid did not return plot data');
+                                }
+                                gridExtracted = ex.filteredData;
+                            } catch (err) {
+                                const msg = err instanceof Error ? err.message : String(err);
+                                panel.webview.postMessage({
+                                    command: 'plotSettingsSaveResult',
+                                    ok: false,
+                                    error: msg
+                                });
+                                return;
+                            }
+                        }
                         applySavedPlotSettingsUpdate(
                             prevJson,
-                            toApply,
+                            toPersist,
                             oldSettings,
                             state.filePath && state.filePath.length > 0 ? state.filePath : undefined
                         );
                         vscode.window.setStatusBarMessage('Plot settings updated successfully', 3000);
 
                         let newInfo: PlotInfo;
-                        if (PlotSettings.isOverlay(toApply) && toApply.overlayFiles) {
-                            newInfo = await createOverlayPlotInfo(toApply, {
+                        if (PlotSettings.isOverlay(toPersist) && toPersist.overlayFiles) {
+                            newInfo = await createOverlayPlotInfo(toPersist, {
                                 onProgress: (p: ParseProgress) => {
                                     vscode.window.setStatusBarMessage(
                                         `Parsing overlay: ${p.percentage.toFixed(1)}%`,
@@ -310,13 +542,13 @@ export async function activate(context: vscode.ExtensionContext) {
                                     );
                                 }
                             });
-                            state.filePath = toApply.overlayFiles[0];
+                            state.filePath = toPersist.overlayFiles[0];
                         } else if (state.filePath && state.filePath.length > 0) {
                             newInfo = await createPlotInfo(
                                 state.filePath,
-                                toApply,
+                                toPersist,
                                 userSettings.enumerateStrings,
-                                undefined,
+                                gridExtracted,
                                 {
                                     onProgress: (p: ParseProgress) => {
                                         vscode.window.setStatusBarMessage(
@@ -339,7 +571,10 @@ export async function activate(context: vscode.ExtensionContext) {
                         panel.title = newInfo.settings.title;
                         panel.webview.postMessage({
                             command: 'createPlot',
-                            data: attachEditorMeta(newInfo, state.filePath)
+                            data: {
+                                ...attachEditorMeta(newInfo, state.filePath, state.dataSource),
+                                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix
+                            }
                         });
                         panel.webview.postMessage({ command: 'plotSettingsSaveResult', ok: true });
                     } catch (error) {
@@ -381,9 +616,12 @@ export async function activate(context: vscode.ExtensionContext) {
     }
     
     // Create a chart with different possible arguments
-    async function createChart(arg: vscode.Uri | string | PlotTreeItem | undefined = undefined, 
-                               settings: PlotSettings | undefined = undefined,
-                               existingData: PlotFileData | undefined = undefined) {
+    async function createChart(
+        arg: vscode.Uri | string | PlotTreeItem | undefined = undefined,
+        settings: PlotSettings | undefined = undefined,
+        existingData: PlotFileData | undefined = undefined,
+        options?: { linkedGridPanel?: vscode.WebviewPanel }
+    ) {
             try {
                 let filePath = getFilePath(arg);
                 if (filePath.length < 1 && !existingData) {
@@ -436,11 +674,22 @@ export async function activate(context: vscode.ExtensionContext) {
                         const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
                             path.join(context.extensionPath, 'media'))).toString();
 
-                        const chartState: { plotInfo?: PlotInfo; filePath: string | undefined } = {
+                        const chartState: ChartPanelState = {
                             plotInfo: plotInfo!,
-                            filePath: filePath.length > 0 ? filePath : undefined
+                            filePath: filePath.length > 0 ? filePath : undefined,
+                            linkedGridPanel: options?.linkedGridPanel,
+                            dataSource: options?.linkedGridPanel ? 'grid' : 'file'
                         };
                         registerChartWebviewPanel(panel, chartState, userSettings);
+                        if (options?.linkedGridPanel) {
+                            const gp = options.linkedGridPanel;
+                            const sub = gp.onDidDispose(() => {
+                                if (chartState.linkedGridPanel === gp) {
+                                    chartState.linkedGridPanel = undefined;
+                                }
+                            });
+                            panel.onDidDispose(() => sub.dispose());
+                        }
 
                         const htmlFilePath = path.join(context.extensionPath, 'media', 'chart.html');
                         panel.webview.html = getWebviewContentFromFile(mediaUri, htmlFilePath);
@@ -797,6 +1046,9 @@ export async function activate(context: vscode.ExtensionContext) {
             };
 
             panel.webview.onDidReceiveMessage(async message => {
+                if (completeGridRpcRequest(message)) {
+                    return;
+                }
                 switch (message.command) {
                     case 'initComplete':
                         try {
@@ -846,7 +1098,7 @@ export async function activate(context: vscode.ExtensionContext) {
                                 );
                             }
                             
-                            createChart(filePath, settings, dataToPlot);
+                            createChart(filePath, settings, dataToPlot, { linkedGridPanel: panel });
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
                             vscode.window.showErrorMessage(`Error create Plot from Grid: ${errorMessage}`);
@@ -938,6 +1190,20 @@ export async function activate(context: vscode.ExtensionContext) {
                             vscode.window.showErrorMessage(`Error copying to clipboard: ${errorMessage}`);
                         }
                         break;
+                    case 'analyzePlotComputedExpr': {
+                        const expr = typeof message.expr === 'string' ? message.expr : '';
+                        const host = message.host === 'grid' ? 'grid' : 'chart';
+                        const requestId = message.requestId;
+                        const r = analyzePlotComputedExprForBridge(expr, host);
+                        panel.webview.postMessage({
+                            command: 'plotExprAnalyzed',
+                            requestId,
+                            ok: r.ok,
+                            error: r.error,
+                            references: r.references
+                        });
+                        break;
+                    }
                 }
             });
 
@@ -1159,9 +1425,10 @@ export async function activate(context: vscode.ExtensionContext) {
         const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
             path.join(context.extensionPath, 'media'))).toString();
 
-        const chartState: { plotInfo?: PlotInfo; filePath: string | undefined } = {
+        const chartState: ChartPanelState = {
             plotInfo,
-            filePath: filePath.length > 0 ? filePath : undefined
+            filePath: filePath.length > 0 ? filePath : undefined,
+            dataSource: 'file'
         };
         registerChartWebviewPanel(panel, chartState, userSettings);
 
@@ -1384,6 +1651,8 @@ export async function activate(context: vscode.ExtensionContext) {
                 subplots?: SubplotLayout;
                 subplotGroups?: string[][];
                 overlayFiles?: string[];
+                plotComputedColumns?: Record<string, PlotComputedColumnDef>;
+                plotComputedColumnPrefix?: string;
             };
             let hasChanges = false;
 
@@ -1395,6 +1664,8 @@ export async function activate(context: vscode.ExtensionContext) {
                 currentSettings.subplots = j.subplots;
                 currentSettings.subplotGroups = j.subplotGroups;
                 currentSettings.overlayFiles = j.overlayFiles;
+                currentSettings.plotComputedColumns = j.plotComputedColumns;
+                currentSettings.plotComputedColumnPrefix = j.plotComputedColumnPrefix;
             };
 
             try {
@@ -1417,6 +1688,23 @@ export async function activate(context: vscode.ExtensionContext) {
                             description: `Current: ${currentSettings.y.join(', ')}`,
                             detail: 'Change the columns used for the Y-axis'
                         },
+                        ...(!isOverlay
+                            ? [
+                                  {
+                                      label: '$(symbol-misc) Computed columns & transforms',
+                                      value: 'plotComputeds',
+                                      description: `Current: ${Object.keys(currentSettings.plotComputedColumns ?? {}).length} defined`,
+                                      detail:
+                                          'Expression (validated, auto dependsOn from bracket refs) or Source column + optional transform; Edit Plot Settings mirrors the chart modal'
+                                  },
+                                  {
+                                      label: '$(symbol-parameter) Synthetic id prefix',
+                                      value: 'plotComputedPrefix',
+                                      description: `Current: ${effectivePlotComputedPrefix(currentSettings)}`,
+                                      detail: 'Prefix for synthetic series ids (default __vp: from settings); must be non-empty'
+                                  }
+                              ]
+                            : []),
                         ...(isOverlay
                             ? [{
                                 label: '$(layers) Overlay files',
@@ -1528,7 +1816,9 @@ export async function activate(context: vscode.ExtensionContext) {
                             if (headerPath) {
                                 try {
                                     const headers = await parseCSVHeadersOnly(headerPath);
-                                const xColumn = await vscode.window.showQuickPick(headers, {
+                                    const computedIds = Object.keys(currentSettings.plotComputedColumns ?? {});
+                                    const xPool = [...new Set([...headers, ...computedIds])];
+                                const xColumn = await vscode.window.showQuickPick(xPool, {
                                     placeHolder: '$(settings-editor-label-icon) Select new X-axis column',
                                     matchOnDescription: true
                                 });
@@ -1558,7 +1848,9 @@ export async function activate(context: vscode.ExtensionContext) {
                             if (headerPathY) {
                                 try {
                                     const headers = await parseCSVHeadersOnly(headerPathY);
-                                    const yPickItems = headers.map(h => ({
+                                    const computedIds = Object.keys(currentSettings.plotComputedColumns ?? {});
+                                    const yPool = [...new Set([...headers, ...computedIds])];
+                                    const yPickItems = yPool.map(h => ({
                                         label: h,
                                         picked: currentSettings.y.includes(h)
                                     }));
@@ -1587,6 +1879,294 @@ export async function activate(context: vscode.ExtensionContext) {
                             break;
                         }
 
+                        case 'plotComputeds': {
+                            const ccPrefix = effectivePlotComputedPrefix(currentSettings);
+                            const pcIn = { ...(currentSettings.plotComputedColumns ?? {}) };
+                            const pickDefinitionKind = async (
+                                placeHolder: string,
+                                initial: 'expr' | 'source' | undefined
+                            ): Promise<'expr' | 'source' | undefined> => {
+                                const items = [
+                                    {
+                                        label: 'Expression',
+                                        value: 'expr' as const,
+                                        description:
+                                            'JavaScript (body of return (…)); validated; dependsOn from params.data["col"] / getValue refs',
+                                        picked: initial === 'expr'
+                                    },
+                                    {
+                                        label: 'Source column',
+                                        value: 'source' as const,
+                                        description: 'Copy a raw column or computed id; ordering follows source',
+                                        picked: initial === 'source'
+                                    }
+                                ];
+                                const p = await vscode.window.showQuickPick(items, { placeHolder });
+                                return p?.value;
+                            };
+                            const parseDependsOn = (depStr: string | undefined): string[] | undefined => {
+                                if (depStr === undefined) {
+                                    return undefined;
+                                }
+                                const arr = depStr.trim()
+                                    ? depStr.split(',').map(s => s.trim()).filter(Boolean)
+                                    : [];
+                                return arr.length > 0 ? arr : undefined;
+                            };
+                            const action = await vscode.window.showQuickPick(
+                                [
+                                    {
+                                        label: 'Add computed column',
+                                        value: 'addUnified',
+                                        description: `Choose Expression or Source; id must start with ${ccPrefix}`
+                                    },
+                                    { label: 'Edit computed column', value: 'edit' },
+                                    { label: 'Remove…', value: 'remove' },
+                                    { label: 'Clear all computed columns', value: 'clear' }
+                                ],
+                                { placeHolder: 'Computed columns & built-in transforms' }
+                            );
+                            if (!action) {
+                                continue;
+                            }
+                            if (action.value === 'clear') {
+                                delete currentSettings.plotComputedColumns;
+                                hasChanges = true;
+                                continue;
+                            }
+                            if (action.value === 'remove') {
+                                const ids = Object.keys(pcIn);
+                                if (ids.length === 0) {
+                                    vscode.window.showInformationMessage('No computed columns to remove.');
+                                    continue;
+                                }
+                                const pick = await vscode.window.showQuickPick(ids, {
+                                    canPickMany: true,
+                                    placeHolder: 'Select computed column id(s) to remove'
+                                });
+                                if (!pick || pick.length === 0) {
+                                    continue;
+                                }
+                                const next = { ...pcIn };
+                                for (const id of pick) {
+                                    delete next[id];
+                                }
+                                currentSettings.plotComputedColumns =
+                                    Object.keys(next).length > 0 ? next : undefined;
+                                hasChanges = true;
+                                continue;
+                            }
+                            const pickTransform = async (): Promise<PlotSeriesTransform | undefined> => {
+                                const items: { label: string; value: PlotSeriesTransform }[] = [
+                                    { label: 'Post-transform: none', value: 'none' }
+                                ];
+                                for (const id of PLOT_SERIES_TRANSFORM_IDS) {
+                                    if (id === 'none') {
+                                        continue;
+                                    }
+                                    items.push({ label: `Post-transform: ${id}`, value: id });
+                                }
+                                const p = await vscode.window.showQuickPick(items, {
+                                    placeHolder: 'Built-in transform on this series'
+                                });
+                                if (!p) {
+                                    return undefined;
+                                }
+                                return p.value;
+                            };
+                            const promptSynthId = async (placeHolder: string): Promise<string | undefined> => {
+                                const id = await vscode.window.showInputBox({
+                                    prompt: `Synthetic id (must start with ${ccPrefix})`,
+                                    placeHolder,
+                                    validateInput: v => {
+                                        const t = v.trim();
+                                        if (!isPlotComputedColumnId(t, ccPrefix)) {
+                                            return `Id must match prefix "${ccPrefix}" + letters/digits/_/-`;
+                                        }
+                                        return null;
+                                    }
+                                });
+                                return id?.trim();
+                            };
+                            if (action.value === 'edit') {
+                                const ids = Object.keys(pcIn);
+                                if (ids.length === 0) {
+                                    vscode.window.showInformationMessage('No computed columns to edit.');
+                                    continue;
+                                }
+                                const id = await vscode.window.showQuickPick(ids, {
+                                    placeHolder: 'Pick computed column id'
+                                });
+                                if (!id) {
+                                    continue;
+                                }
+                                const def = pcIn[id];
+                                const initialKind: 'expr' | 'source' | undefined =
+                                    def.expr?.trim() ? 'expr' : def.source?.trim() ? 'source' : undefined;
+                                const kind = await pickDefinitionKind(
+                                    'Definition: Expression or Source column?',
+                                    initialKind
+                                );
+                                if (!kind) {
+                                    continue;
+                                }
+                                if (kind === 'expr') {
+                                    const expr = await vscode.window.showInputBox({
+                                        prompt: 'Expression body (JavaScript, inside return (…))',
+                                        value: def.expr ?? '',
+                                        validateInput: v => {
+                                            const t = (v ?? '').trim();
+                                            if (!t) {
+                                                return 'Expression is required';
+                                            }
+                                            const r = compilePlotComputedExpr(t);
+                                            return r.ok ? null : (r.error ?? 'Invalid expression');
+                                        }
+                                    });
+                                    if (expr === undefined) {
+                                        continue;
+                                    }
+                                    const ex = expr.trim();
+                                    const depStr = await vscode.window.showInputBox({
+                                        prompt:
+                                            'dependsOn: comma-separated (auto-filled from refs — add extras for dynamic keys)',
+                                        value: mergeDependsOnPrefillExpr(ex, id, def.dependsOn)
+                                    });
+                                    if (depStr === undefined) {
+                                        continue;
+                                    }
+                                    const tr = await pickTransform();
+                                    if (tr === undefined) {
+                                        continue;
+                                    }
+                                    const dependsOn = parseDependsOn(depStr);
+                                    const entry: PlotComputedColumnDef = {
+                                        expr: ex,
+                                        dependsOn,
+                                        ...(tr !== 'none' ? { transform: tr } : {})
+                                    };
+                                    currentSettings.plotComputedColumns = { ...pcIn, [id]: entry };
+                                    hasChanges = true;
+                                    continue;
+                                }
+                                const source = await vscode.window.showInputBox({
+                                    prompt: 'Source column or computed id to copy',
+                                    value: def.source ?? '',
+                                    validateInput: v => (v.trim() ? null : 'Required')
+                                });
+                                if (!source) {
+                                    continue;
+                                }
+                                const tr = await pickTransform();
+                                if (tr === undefined) {
+                                    continue;
+                                }
+                                const entry: PlotComputedColumnDef = {
+                                    source: source.trim(),
+                                    ...(tr !== 'none' ? { transform: tr } : {})
+                                };
+                                currentSettings.plotComputedColumns = { ...pcIn, [id]: entry };
+                                hasChanges = true;
+                                continue;
+                            }
+                            if (action.value === 'addUnified') {
+                                const kind = await pickDefinitionKind(
+                                    'Definition: Expression or Source column?',
+                                    undefined
+                                );
+                                if (!kind) {
+                                    continue;
+                                }
+                                const tid = await promptSynthId(
+                                    kind === 'expr' ? `${ccPrefix}total` : `${ccPrefix}sin_delta`
+                                );
+                                if (!tid) {
+                                    continue;
+                                }
+                                if (kind === 'expr') {
+                                    const expr = await vscode.window.showInputBox({
+                                        prompt: 'Expression body (e.g. params.data["A"] + params.data["B"])',
+                                        value: '',
+                                        validateInput: v => {
+                                            const t = (v ?? '').trim();
+                                            if (!t) {
+                                                return 'Expression is required';
+                                            }
+                                            const r = compilePlotComputedExpr(t);
+                                            return r.ok ? null : (r.error ?? 'Invalid expression');
+                                        }
+                                    });
+                                    if (expr === undefined) {
+                                        continue;
+                                    }
+                                    const ex = expr.trim();
+                                    const depStr = await vscode.window.showInputBox({
+                                        prompt:
+                                            'dependsOn: comma-separated (auto-filled from refs — add extras for dynamic keys)',
+                                        value: mergeDependsOnPrefillExpr(ex, tid, undefined)
+                                    });
+                                    if (depStr === undefined) {
+                                        continue;
+                                    }
+                                    const tr = await pickTransform();
+                                    if (tr === undefined) {
+                                        continue;
+                                    }
+                                    const dependsOn = parseDependsOn(depStr);
+                                    currentSettings.plotComputedColumns = {
+                                        ...pcIn,
+                                        [tid]: {
+                                            expr: ex,
+                                            dependsOn,
+                                            ...(tr !== 'none' ? { transform: tr } : {})
+                                        }
+                                    };
+                                    hasChanges = true;
+                                    continue;
+                                }
+                                const source = await vscode.window.showInputBox({
+                                    prompt: 'Source column or computed id to copy',
+                                    validateInput: v => (v.trim() ? null : 'Required')
+                                });
+                                if (!source) {
+                                    continue;
+                                }
+                                const tr = await pickTransform();
+                                if (tr === undefined) {
+                                    continue;
+                                }
+                                currentSettings.plotComputedColumns = {
+                                    ...pcIn,
+                                    [tid]: {
+                                        source: source.trim(),
+                                        ...(tr !== 'none' ? { transform: tr } : {})
+                                    }
+                                };
+                                hasChanges = true;
+                                continue;
+                            }
+                            continue;
+                        }
+
+                        case 'plotComputedPrefix': {
+                            const v = await vscode.window.showInputBox({
+                                prompt: 'Synthetic series id prefix (non-empty; default from VS Code setting)',
+                                value: effectivePlotComputedPrefix(currentSettings),
+                                validateInput: s => (s.trim().length > 0 ? null : 'Prefix cannot be blank')
+                            });
+                            if (v === undefined) {
+                                continue;
+                            }
+                            const t = v.trim();
+                            if (t === new UserSettings().plotComputedColumnPrefix) {
+                                delete currentSettings.plotComputedColumnPrefix;
+                            } else {
+                                currentSettings.plotComputedColumnPrefix = t;
+                            }
+                            hasChanges = true;
+                            continue;
+                        }
+
                         case 'overlayFiles': {
                             const filenames = await getWorkspaceFilenames(vscode);
                             if (filenames.length === 0) {
@@ -1613,15 +2193,19 @@ export async function activate(context: vscode.ExtensionContext) {
                                 continue;
                             }
                             const paths = selectedFiles.map(f => f.filename);
-                            const { x, y } = currentSettings;
+                            const probe = PlotSettings.fromJSON(
+                                currentSettings as Parameters<typeof PlotSettings.fromJSON>[0]
+                            );
+                            const rawNeeded = collectRawColumnKeysForPlot(probe).filter(c => c !== ROW_NUM_NAME);
                             let columnsOk = true;
                             for (const fp of paths) {
                                 try {
                                     const headers = await parseCSVHeadersOnly(fp);
-                                    if (!headers.includes(x) || !y.every(col => headers.includes(col))) {
+                                    const missing = rawNeeded.filter(col => !headers.includes(col));
+                                    if (missing.length > 0) {
                                         columnsOk = false;
                                         vscode.window.showErrorMessage(
-                                            `File "${path.basename(fp)}" must include X column "${x}" and all Y columns: ${y.join(', ')}`
+                                            `File "${path.basename(fp)}" is missing column(s): ${missing.join(', ')}`
                                         );
                                         break;
                                     }
@@ -1991,7 +2575,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 );
                 if (!yColumns || yColumns.length === 0) { return; }
 
-                const plotTitle = overlayAutoTitle(xColumn, yColumns);
+                const plotTitle = overlayAutoTitle(xColumn, yColumns, new UserSettings().plotComputedColumnPrefix);
                 const overlayPaths = selectedFiles.map(f => f.filename);
                 const overlaySettings = new PlotSettings(
                     xColumn,
