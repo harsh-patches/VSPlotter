@@ -599,13 +599,13 @@
                 </div>
             </div>
         </div>
-        <div class="context-menu-item" id="context-copy-column" onclick="copyColumn(); hideContextMenu();">
+        <div class="context-menu-item" id="context-copy-column" onclick="if (!this.classList.contains('disabled')) { copySelectedColumns(); hideContextMenu(); }">
             <span class="codicon codicon-files"></span>
-            <span>Copy Column</span>
+            <span>Copy Selected Columns</span>
         </div>
         <div class="context-menu-item" id="context-hide-column" onclick="if (!this.classList.contains('disabled')) { hideContextColumn(); }">
             <span class="codicon codicon-eye-closed"></span>
-            <span>Hide Column</span>
+            <span>Hide Selected Columns</span>
         </div>
         <div class="context-menu-item" onclick="insertCustomColumn(); hideContextMenu();">
             <span class="codicon codicon-add"></span>
@@ -613,7 +613,7 @@
         </div>
         <div class="context-menu-item" id="context-delete-column" onclick="if (!this.classList.contains('disabled')) { deleteColumn(); hideContextMenu(); }">
             <span class="codicon codicon-trash"></span>
-            <span>Delete Column</span>
+            <span>Delete Selected Columns</span>
         </div>
         <div class="context-menu-separator"></div>
         <div class="context-menu-item" onclick="copySettingsToClipboard(); hideContextMenu();">

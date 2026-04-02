@@ -95,7 +95,7 @@ For Data Grid visualizations, [AG Grid](https://www.ag-grid.com/charts) is used 
 1. Open a `.csv` file or left-click the file from the Explorer window.
 2. Select the `VSPlotter: Create Grid Table from file` from the command pallete.
 3. Select your desired X-Axis in the dropdown menu (default is the row number).
-4. Select 1 or more columns for the Y-Axis by clicking on the column header(s).
+4. Select one or more Y-axis columns by clicking column headers (click again to deselect). **Shift+click** a second header to add every **visible** column between that header and the previous non-Shift click to the selection.
 5. Click the `Plot Selected` button to generate the plot.
 
 ![Create Plot from grid table](media/gifs/create-grid.gif)
