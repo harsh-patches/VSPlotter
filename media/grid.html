@@ -603,6 +603,10 @@
             <span class="codicon codicon-files"></span>
             <span>Copy Column</span>
         </div>
+        <div class="context-menu-item" id="context-hide-column" onclick="if (!this.classList.contains('disabled')) { hideContextColumn(); }">
+            <span class="codicon codicon-eye-closed"></span>
+            <span>Hide Column</span>
+        </div>
         <div class="context-menu-item" onclick="insertCustomColumn(); hideContextMenu();">
             <span class="codicon codicon-add"></span>
             <span>Insert Custom Column...</span>
@@ -623,6 +627,26 @@
         <div class="context-menu-item" onclick="saveSettingsToFile(); hideContextMenu();">
             <span class="codicon codicon-save"></span>
             <span>Save Settings to File</span>
+        </div>
+    </div>
+    
+    <!-- Delete column (sandboxed webview blocks window.confirm / alert) -->
+    <div id="delete-column-modal" class="modal" style="display: none; z-index: 2100;">
+        <div class="modal-content" style="max-width: 420px;">
+            <div class="modal-header">
+                <h3 id="delete-column-modal-title">Delete column?</h3>
+                <span class="codicon codicon-close" onclick="closeDeleteColumnModal()" style="cursor: pointer; font-size: 16px;" title="Close"></span>
+            </div>
+            <div class="modal-body" style="padding: 16px; flex: none;">
+                <p id="delete-column-modal-message" style="margin: 0; font-size: 13px; color: var(--vscode-foreground, #ccc);"></p>
+            </div>
+            <div id="delete-column-modal-footer-confirm" class="modal-footer">
+                <button type="button" class="button" onclick="closeDeleteColumnModal()">Cancel</button>
+                <button type="button" class="button" onclick="executePendingDeleteColumn()" style="background: rgba(241, 76, 76, 0.35); color: #f48771;">Delete</button>
+            </div>
+            <div id="delete-column-modal-footer-alert" class="modal-footer" style="display: none;">
+                <button type="button" class="button" onclick="closeDeleteColumnModal()">OK</button>
+            </div>
         </div>
     </div>
     
@@ -686,6 +710,7 @@
                         <textarea id="col-value-getter" class="input" rows="3" placeholder="e.g., params.data.A * params.data.B&#10;Leave blank for data column"></textarea>
                         <div style="font-size: 11px; color: #999; margin-top: 3px;">
                             Available: <code>params.data.ColumnName</code>, <code>params.getValue('ColumnName')</code>, <code>Math.*</code>, etc.
+                            The built-in row index column must use brackets: <code>params.data["&lt;Row&gt;"]</code> or <code>params.getValue('&lt;Row&gt;')</code> (not <code>params.data.&lt;Row&gt;</code>).
                         </div>
                     </div>
                     <div class="form-group" style="display: flex; gap: 15px; align-items: center;">

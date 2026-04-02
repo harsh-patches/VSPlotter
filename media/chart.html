@@ -385,7 +385,7 @@
                     <div class="form-row" style="margin-top:8px; gap:8px; align-items:flex-end; flex-wrap:wrap;">
                         <div class="form-group" style="flex:1; min-width:140px;">
                             <label for="ps-new-scale-key">New scale key</label>
-                            <input type="text" id="ps-new-scale-key" class="input" placeholder="e.g. y2" autocomplete="off" spellcheck="false">
+                            <input type="text" id="ps-new-scale-key" class="input" placeholder="e.g. y2, numeric, or column name" autocomplete="off" spellcheck="false">
                         </div>
                         <button type="button" class="toolbar-btn" onclick="plotSettingsAddScale()"><span class="codicon codicon-add"></span> Add scale</button>
                     </div>
@@ -493,6 +493,130 @@
 
         function isOverlayPlotDraft(d) {
             return !!(d && Array.isArray(d.overlayFiles) && d.overlayFiles.length >= 2);
+        }
+
+        /**
+         * Multiple uPlot panels (vertical / horizontal / grid), including host default
+         * when settings.subplots is unset but openInSubPlots produced subplots.
+         */
+        function plotSettingsChartHasSubplotPanels(draft, chartPayload) {
+            if (!draft || isOverlayPlotDraft(draft)) {
+                return false;
+            }
+            const yl = Array.isArray(draft.y) ? draft.y.length : 0;
+            if (yl <= 1) {
+                return false;
+            }
+            const sp = draft.subplots;
+            const explicit = sp !== undefined && sp !== null && sp !== '' && sp !== 'none';
+            if (explicit) {
+                return true;
+            }
+            const panels = chartPayload && Array.isArray(chartPayload.subplots) ? chartPayload.subplots.length : 0;
+            return panels > 0;
+        }
+
+        /**
+         * uPlot uses scale "y" for overlay and ungrouped subplots; single combined charts
+         * and grouped subplots use "numeric" (plus column-name scales for enums).
+         */
+        function plotSettingsUsesYScaleForNumericY(draft, chartPayload) {
+            if (!draft) {
+                return false;
+            }
+            if (isOverlayPlotDraft(draft)) {
+                return true;
+            }
+            if (draft.subplotGroups && draft.subplotGroups.length > 0) {
+                return false;
+            }
+            return plotSettingsChartHasSubplotPanels(draft, chartPayload);
+        }
+
+        function normalizePlotSettingsScalesYvsNumeric(draft, chartPayload) {
+            if (!draft || !draft.opts) {
+                return;
+            }
+            const sc = draft.opts.scales;
+            if (!sc || typeof sc !== 'object' || Array.isArray(sc)) {
+                return;
+            }
+            const useY = plotSettingsUsesYScaleForNumericY(draft, chartPayload);
+            const primary = useY ? 'y' : 'numeric';
+            const other = useY ? 'numeric' : 'y';
+            const oth = sc[other];
+            const pri = sc[primary];
+            if (oth !== undefined && oth !== null && typeof oth === 'object' && !Array.isArray(oth)) {
+                const base =
+                    pri !== undefined && pri !== null && typeof pri === 'object' && !Array.isArray(pri) ? { ...pri } : {};
+                sc[primary] = { ...base, ...oth };
+                delete sc[other];
+            }
+            if (!sc[primary] || typeof sc[primary] !== 'object' || Array.isArray(sc[primary])) {
+                sc[primary] = {};
+            }
+            if (!sc.x || typeof sc.x !== 'object' || Array.isArray(sc.x)) {
+                sc.x = {};
+            }
+        }
+
+        function ensureEnumScalePlaceholdersForEditor(draft, chartPayload) {
+            if (!draft || !draft.opts || isOverlayPlotDraft(draft)) {
+                return;
+            }
+            if (plotSettingsUsesYScaleForNumericY(draft, chartPayload)) {
+                return;
+            }
+            if (plotSettingsChartHasSubplotPanels(draft, chartPayload)) {
+                return;
+            }
+            const el = chartPayload && chartPayload.enumLabels;
+            if (!el || typeof el !== 'object' || Array.isArray(el)) {
+                return;
+            }
+            const sc = draft.opts.scales;
+            const yset = new Set(Array.isArray(draft.y) ? draft.y : []);
+            Object.keys(el).forEach(function (col) {
+                if (!yset.has(col)) {
+                    return;
+                }
+                const cur = sc[col];
+                if (cur === undefined || cur === null || typeof cur !== 'object' || Array.isArray(cur)) {
+                    sc[col] = {};
+                }
+            });
+        }
+
+        function preparePlotSettingsScalesForEditor(draft, chartPayload) {
+            if (!draft) {
+                return;
+            }
+            draft.opts = draft.opts || {};
+            if (!draft.opts.scales || typeof draft.opts.scales !== 'object' || Array.isArray(draft.opts.scales)) {
+                draft.opts.scales = {};
+            }
+            normalizePlotSettingsScalesYvsNumeric(draft, chartPayload);
+            ensureEnumScalePlaceholdersForEditor(draft, chartPayload);
+        }
+
+        function orderedPlotSettingsScaleKeys(draft, chartPayload) {
+            const keys = Object.keys((draft && draft.opts && draft.opts.scales) || {});
+            const useY = plotSettingsUsesYScaleForNumericY(draft, chartPayload);
+            const primary = useY ? 'y' : 'numeric';
+            const rest = keys.filter(function (k) {
+                return k !== 'x' && k !== primary;
+            }).sort();
+            const ordered = [];
+            if (keys.indexOf('x') >= 0) {
+                ordered.push('x');
+            }
+            if (keys.indexOf(primary) >= 0) {
+                ordered.push(primary);
+            }
+            rest.forEach(function (k) {
+                ordered.push(k);
+            });
+            return ordered;
         }
 
         function isChartDataSourceGrid() {
@@ -1476,11 +1600,8 @@
             if (!plotSettingsDraft) {
                 return;
             }
-            plotSettingsDraft.opts = plotSettingsDraft.opts || {};
-            if (!plotSettingsDraft.opts.scales || typeof plotSettingsDraft.opts.scales !== 'object') {
-                plotSettingsDraft.opts.scales = { x: {}, y: {} };
-            }
-            const keys = Object.keys(plotSettingsDraft.opts.scales);
+            preparePlotSettingsScalesForEditor(plotSettingsDraft, lastChartPayload);
+            const keys = orderedPlotSettingsScaleKeys(plotSettingsDraft, lastChartPayload);
             keys.forEach(key => {
                 const sc = plotSettingsDraft.opts.scales[key] || {};
                 const rng = Array.isArray(sc.range) ? sc.range : [null, null];
@@ -1573,6 +1694,44 @@
                 }
             }
             plotSettingsDraft.opts = plotSettingsDraft.opts || {};
+            if (!plotSettingsDraft.opts.scales || typeof plotSettingsDraft.opts.scales !== 'object' || Array.isArray(plotSettingsDraft.opts.scales)) {
+                plotSettingsDraft.opts.scales = {};
+            }
+            document.querySelectorAll('.ps-sc-chk').forEach(cb => {
+                const k = cb.getAttribute('data-k');
+                const f = cb.getAttribute('data-f');
+                if (!plotSettingsDraft.opts.scales[k]) {
+                    plotSettingsDraft.opts.scales[k] = {};
+                }
+                if (f === 'time') {
+                    plotSettingsDraft.opts.scales[k].time = cb.checked;
+                } else if (f === 'auto') {
+                    plotSettingsDraft.opts.scales[k].auto = cb.checked;
+                }
+            });
+            document.querySelectorAll('.ps-sc-inp').forEach(inp => {
+                const k = inp.getAttribute('data-k');
+                const f = inp.getAttribute('data-f');
+                if (!plotSettingsDraft.opts.scales[k]) {
+                    plotSettingsDraft.opts.scales[k] = {};
+                }
+                const v = inp.value.trim();
+                if (f === 'dir') {
+                    plotSettingsDraft.opts.scales[k].dir = v === '' ? undefined : parseInt(v, 10);
+                } else if (f === 'r0' || f === 'r1') {
+                    const r = Array.isArray(plotSettingsDraft.opts.scales[k].range)
+                        ? [...plotSettingsDraft.opts.scales[k].range]
+                        : [null, null];
+                    const idx = f === 'r0' ? 0 : 1;
+                    r[idx] = v === '' ? null : parseFloat(v);
+                    if (r[0] == null && r[1] == null) {
+                        delete plotSettingsDraft.opts.scales[k].range;
+                    } else {
+                        plotSettingsDraft.opts.scales[k].range = r;
+                    }
+                }
+            });
+            normalizePlotSettingsScalesYvsNumeric(plotSettingsDraft, lastChartPayload);
             const title = document.getElementById('ps-title').value.trim();
             if (title) {
                 plotSettingsDraft.opts.title = title;
@@ -1665,40 +1824,6 @@
                         plotSettingsDraft.opts.axes[ai].grid = {};
                     }
                     plotSettingsDraft.opts.axes[ai].grid.show = cb.checked;
-                }
-            });
-            document.querySelectorAll('.ps-sc-chk').forEach(cb => {
-                const k = cb.getAttribute('data-k');
-                const f = cb.getAttribute('data-f');
-                if (!plotSettingsDraft.opts.scales[k]) {
-                    plotSettingsDraft.opts.scales[k] = {};
-                }
-                if (f === 'time') {
-                    plotSettingsDraft.opts.scales[k].time = cb.checked;
-                } else if (f === 'auto') {
-                    plotSettingsDraft.opts.scales[k].auto = cb.checked;
-                }
-            });
-            document.querySelectorAll('.ps-sc-inp').forEach(inp => {
-                const k = inp.getAttribute('data-k');
-                const f = inp.getAttribute('data-f');
-                if (!plotSettingsDraft.opts.scales[k]) {
-                    plotSettingsDraft.opts.scales[k] = {};
-                }
-                const v = inp.value.trim();
-                if (f === 'dir') {
-                    plotSettingsDraft.opts.scales[k].dir = v === '' ? undefined : parseInt(v, 10);
-                } else if (f === 'r0' || f === 'r1') {
-                    const r = Array.isArray(plotSettingsDraft.opts.scales[k].range)
-                        ? [...plotSettingsDraft.opts.scales[k].range]
-                        : [null, null];
-                    const idx = f === 'r0' ? 0 : 1;
-                    r[idx] = v === '' ? null : parseFloat(v);
-                    if (r[0] == null && r[1] == null) {
-                        delete plotSettingsDraft.opts.scales[k].range;
-                    } else {
-                        plotSettingsDraft.opts.scales[k].range = r;
-                    }
                 }
             });
             plotSettingsDraft.opts.legend = plotSettingsDraft.opts.legend || {};

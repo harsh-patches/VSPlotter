@@ -252,7 +252,7 @@ function applyGridTransformPresetAsNewColumn(presetId) {
         return;
     }
     gridOptions.columnDefs.splice(originalIndex + 1, 0, newColDef);
-    gridInstance.setGridOption('columnDefs', gridOptions.columnDefs);
+    gridInstance.setGridOption('columnDefs', gridOptions.columnDefs.slice());
     createSidebarControls(gridOptions.columnDefs);
     selectedColumns.add(newField);
     updateColumnSelectionUI();
@@ -526,6 +526,44 @@ function flattenGridColumnDefs(defs) {
         }
     }
     return out;
+}
+
+/**
+ * Find a leaf column def by AG Grid col-id (header/cell `col-id` or sidebar id).
+ * @param {string|null|undefined} columnId
+ * @returns {object|null}
+ */
+function findGridColDefByMenuId(columnId) {
+    if (!columnId || !gridOptions?.columnDefs) {
+        return null;
+    }
+    const flat = flattenGridColumnDefs(gridOptions.columnDefs);
+    return flat.find((c) => (c.colId || c.field) === columnId) || null;
+}
+
+/**
+ * Remove a leaf column from a columnDefs tree (supports nested `children` groups).
+ * @param {object[]} defs
+ * @param {string} key
+ * @returns {boolean}
+ */
+function removeGridColDefLeafByKey(defs, key) {
+    if (!defs || !Array.isArray(defs)) {
+        return false;
+    }
+    for (let i = 0; i < defs.length; i++) {
+        const c = defs[i];
+        const hasChildren = c.children && Array.isArray(c.children) && c.children.length > 0;
+        if (hasChildren) {
+            if (removeGridColDefLeafByKey(c.children, key)) {
+                return true;
+            }
+        } else if ((c.colId || c.field) === key) {
+            defs.splice(i, 1);
+            return true;
+        }
+    }
+    return false;
 }
 
 /**
@@ -1637,13 +1675,22 @@ function showContextMenu(x, y, columnId = null) {
             formulaSubmenu.classList.add('disabled');
         }
     }
+
+    const hideColumnItem = document.getElementById('context-hide-column');
+    if (hideColumnItem) {
+        if (columnId) {
+            hideColumnItem.classList.remove('disabled');
+        } else {
+            hideColumnItem.classList.add('disabled');
+        }
+    }
     
     // Update "Delete Column" menu item state
     const deleteColumnItem = document.getElementById('context-delete-column');
     if (deleteColumnItem) {
         if (columnId) {
             // Check if it's a deletable column (has colId or valueGetter)
-            const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === columnId);
+            const colDef = findGridColDefByMenuId(columnId);
             const isDeletable = colDef && (colDef.colId || colDef._valueGetterString);
             
             if (isDeletable) {
@@ -2352,7 +2399,7 @@ function copyColumn() {
     gridOptions.columnDefs.splice(originalIndex + 1, 0, newColDef);
     
     // Update the grid
-    gridInstance.setGridOption('columnDefs', gridOptions.columnDefs);
+    gridInstance.setGridOption('columnDefs', gridOptions.columnDefs.slice());
     
     // Recreate sidebar to include new column
     createSidebarControls(gridOptions.columnDefs);
@@ -2444,7 +2491,7 @@ function insertCustomColumn() {
             } else {
                 gridOptions.columnDefs.push(newColDef);
             }
-            gridInstance.setGridOption('columnDefs', gridOptions.columnDefs);
+            gridInstance.setGridOption('columnDefs', gridOptions.columnDefs.slice());
             createSidebarControls(gridOptions.columnDefs);
             selectedColumns.add(newField);
             updateColumnSelectionUI();
@@ -2485,7 +2532,7 @@ function insertCustomColumnLegacy() {
     } else {
         gridOptions.columnDefs.push(newColDef);
     }
-    gridInstance.setGridOption('columnDefs', gridOptions.columnDefs);
+    gridInstance.setGridOption('columnDefs', gridOptions.columnDefs.slice());
     createSidebarControls(gridOptions.columnDefs);
     selectedColumns.add(newField);
     updateColumnSelectionUI();
@@ -2495,56 +2542,139 @@ function insertCustomColumnLegacy() {
     console.log('Inserted custom column:', newField);
 }
 
+/** Set when the delete-column modal is open (webview sandbox disallows window.confirm). */
+let pendingDeleteColumnKey = null;
+
+function closeDeleteColumnModal() {
+    const el = document.getElementById('delete-column-modal');
+    if (el) {
+        el.style.display = 'none';
+    }
+    pendingDeleteColumnKey = null;
+}
+
+function showDeleteColumnAlertModal(title, message) {
+    const root = document.getElementById('delete-column-modal');
+    const titleEl = document.getElementById('delete-column-modal-title');
+    const msgEl = document.getElementById('delete-column-modal-message');
+    const footConfirm = document.getElementById('delete-column-modal-footer-confirm');
+    const footAlert = document.getElementById('delete-column-modal-footer-alert');
+    if (!root || !titleEl || !msgEl || !footConfirm || !footAlert) {
+        console.error(title, message);
+        return;
+    }
+    titleEl.textContent = title;
+    msgEl.textContent = message;
+    footConfirm.style.display = 'none';
+    footAlert.style.display = 'flex';
+    root.style.display = 'flex';
+}
+
+function openDeleteColumnConfirmModal(displayName, columnKey) {
+    const root = document.getElementById('delete-column-modal');
+    const titleEl = document.getElementById('delete-column-modal-title');
+    const msgEl = document.getElementById('delete-column-modal-message');
+    const footConfirm = document.getElementById('delete-column-modal-footer-confirm');
+    const footAlert = document.getElementById('delete-column-modal-footer-alert');
+    if (!root || !titleEl || !msgEl || !footConfirm || !footAlert) {
+        return;
+    }
+    pendingDeleteColumnKey = columnKey;
+    titleEl.textContent = 'Delete column?';
+    msgEl.textContent = `Delete column "${displayName}"? This cannot be undone.`;
+    footConfirm.style.display = 'flex';
+    footAlert.style.display = 'none';
+    root.style.display = 'flex';
+}
+
+function executePendingDeleteColumn() {
+    const key = pendingDeleteColumnKey;
+    closeDeleteColumnModal();
+    if (!key || !gridInstance || !gridOptions?.columnDefs) {
+        return;
+    }
+    const removed = removeGridColDefLeafByKey(gridOptions.columnDefs, key);
+    if (!removed) {
+        showDeleteColumnAlertModal(
+            'Cannot delete column',
+            'Could not remove that column from the layout.'
+        );
+        return;
+    }
+    gridInstance.setGridOption('columnDefs', gridOptions.columnDefs.slice());
+    selectedColumns.delete(key);
+    if (xAxisColumn === key) {
+        if (gridOptions.columnDefs.length > 0) {
+            const first = gridOptions.columnDefs[0];
+            xAxisColumn =
+                first.field !== undefined && first.field !== null && String(first.field).length > 0
+                    ? first.field
+                    : first.colId;
+        }
+    }
+    createSidebarControls(gridOptions.columnDefs);
+    updateColumnSelectionUI();
+    togglePlotButton();
+    console.log('Deleted column:', key);
+}
+
+function hideContextColumn() {
+    if (!contextMenuColumn || !gridInstance) {
+        return;
+    }
+    if (typeof gridInstance.getColumnState === 'function') {
+        const state = gridInstance.getColumnState();
+        gridInstance.applyColumnState({
+            state: state.map((s) => ({
+                ...s,
+                hide: s.colId === contextMenuColumn ? true : s.hide
+            })),
+            applyOrder: true
+        });
+    } else {
+        const columnStates = gridInstance.getColumnDefs().map((col) => {
+            const colIdentifier = col.colId || col.field;
+            return {
+                ...col,
+                hide: colIdentifier === contextMenuColumn ? true : col.hide
+            };
+        });
+        gridInstance.applyColumnState({ state: columnStates, applyOrder: false });
+    }
+    const checkbox = document.getElementById(`col-${contextMenuColumn}`);
+    if (checkbox) {
+        checkbox.checked = false;
+    }
+    selectedColumns.delete(contextMenuColumn);
+    updateColumnSelectionUI();
+    togglePlotButton();
+    hideContextMenu();
+}
+
 function deleteColumn() {
     if (!contextMenuColumn || !gridInstance) {
         return;
     }
-    
-    // Find the column definition (contextMenuColumn could be a field or colId)
-    const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === contextMenuColumn);
+    const key = contextMenuColumn;
+    const colDef = findGridColDefByMenuId(key);
     if (!colDef) {
-        console.error("Column definition not found:", contextMenuColumn);
+        console.error('Column definition not found:', key);
+        showDeleteColumnAlertModal(
+            'Cannot delete column',
+            'Could not find that column to delete.'
+        );
         return;
     }
-    
-    // Check if it's a data column (has no colId and no valueGetter)
     if (!colDef.colId && !colDef._valueGetterString) {
-        alert('Cannot delete data columns. Only computed or copied columns can be deleted.');
+        showDeleteColumnAlertModal(
+            'Cannot delete column',
+            'Cannot delete data columns. Only computed or copied columns can be deleted.'
+        );
         return;
     }
-    
-    const columnName = colDef.headerName || colDef.field;
-    if (!confirm(`Delete column "${columnName}"?`)) {
-        return;
-    }
-    
-    // Remove from column definitions
-    const colIndex = gridOptions.columnDefs.findIndex(c => (c.colId || c.field) === contextMenuColumn);
-    if (colIndex !== -1) {
-        gridOptions.columnDefs.splice(colIndex, 1);
-    }
-    
-    // Update the grid
-    gridInstance.setGridOption('columnDefs', gridOptions.columnDefs);
-    
-    // Remove from selected columns if selected
-    selectedColumns.delete(contextMenuColumn);
-    
-    // If this was the X-axis column, reset to first column
-    if (xAxisColumn === contextMenuColumn) {
-        if (gridOptions.columnDefs.length > 0) {
-            xAxisColumn = gridOptions.columnDefs[0].field;
-        }
-    }
-    
-    // Recreate sidebar to remove deleted column
-    createSidebarControls(gridOptions.columnDefs);
-    
-    // Update selection UI
-    updateColumnSelectionUI();
-    togglePlotButton();
-    
-    console.log('Deleted column:', contextMenuColumn);
+    const columnName = String(colDef.headerName || colDef.field || key);
+    hideContextMenu();
+    openDeleteColumnConfirmModal(columnName, key);
 }
 
 function filterColumnList(searchText) {
@@ -3579,6 +3709,11 @@ if (gridContextMenu) {
 // Handle modal close on Escape key
 document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' || e.key === 'Esc') {
+        const delModal = document.getElementById('delete-column-modal');
+        if (delModal && delModal.style.display === 'flex') {
+            closeDeleteColumnModal();
+            return;
+        }
         const modal = document.getElementById('column-settings-modal');
         if (modal && modal.style.display === 'flex') {
             closeColumnSettingsEditor();
