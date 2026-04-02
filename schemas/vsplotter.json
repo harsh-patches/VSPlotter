@@ -61,7 +61,7 @@
             "mean",
             "std"
           ],
-          "description": "Built-in post-process after expr or source. diff matches delta (first Y point null; X diff/delta drops first chart row). Unary ops skip nulls; trig uses radians. min/max/mean/std fill every index with the series min, max, arithmetic mean, or population standard deviation over finite values (all null if none; std is 0 when one finite value)."
+          "description": "Built-in post-process after expr or source. diff matches delta (first point is 0 for chart/uPlot stability; X diff/delta still drops the first chart row so the first plotted X is the first real step). Unary ops skip nulls; trig uses radians. min/max/mean/std fill every index with the series min, max, arithmetic mean, or population standard deviation over finite values (all null if none; std is 0 when one finite value)."
         }
       },
       "anyOf": [

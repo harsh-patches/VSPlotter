@@ -444,14 +444,18 @@ function applyPlotSeriesGlobalStd(arr: PlotSeries): (number | null)[] {
     return out;
 }
 
-/** Delta in array form: first point null, then consecutive differences (not NumPy diff length). Chart pipeline drops row 0 when this is applied to X ({@link trimLeadingRowWhenXAxisIsDelta}). */
+/**
+ * Delta in array form: first point is 0 (synthetic anchor so uPlot Y auto-scale/ticks behave when X is not delta),
+ * then consecutive differences (not NumPy diff length). When this is applied to X, {@link trimLeadingRowWhenXAxisIsDelta}
+ * drops row 0 so pairing stays correct.
+ */
 export function applyPlotSeriesDelta(arr: PlotSeries): (number | null)[] {
     const n = arr.length;
     const out: (number | null)[] = new Array(n);
     if (n === 0) {
         return out;
     }
-    out[0] = null;
+    out[0] = 0;
     for (let i = 1; i < n; i++) {
         out[i] = numericDiffPlotPoint(arr[i - 1] as number | null, arr[i] as number | null);
     }
@@ -459,9 +463,9 @@ export function applyPlotSeriesDelta(arr: PlotSeries): (number | null)[] {
 }
 
 /**
- * uPlot requires X values to be numbers (not null). {@link applyPlotSeriesDelta} uses a leading
- * `null` on X because there is no previous row. When X uses delta, drop that row from every series
- * so the chart has length n−1 and valid numeric X (paired with Y row j+1 after the slice).
+ * When X uses built-in delta/diff, drop the first chart row from every series: the first delta has no prior sample
+ * (stored as 0 for numeric stability), and points must align so the first plotted X is the first real step delta.
+ * uPlot also requires numeric X; after trim, length is n−1.
  */
 function trimLeadingRowWhenXAxisIsDelta(aligned: uPlot.AlignedData, xUsesDelta: boolean): uPlot.AlignedData {
     if (!xUsesDelta) {

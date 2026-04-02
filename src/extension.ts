@@ -1688,23 +1688,6 @@ export async function activate(context: vscode.ExtensionContext) {
                             description: `Current: ${currentSettings.y.join(', ')}`,
                             detail: 'Change the columns used for the Y-axis'
                         },
-                        ...(!isOverlay
-                            ? [
-                                  {
-                                      label: '$(symbol-misc) Computed columns & transforms',
-                                      value: 'plotComputeds',
-                                      description: `Current: ${Object.keys(currentSettings.plotComputedColumns ?? {}).length} defined`,
-                                      detail:
-                                          'Expression (validated, auto dependsOn from bracket refs) or Source column + optional transform; Edit Plot Settings mirrors the chart modal'
-                                  },
-                                  {
-                                      label: '$(symbol-parameter) Synthetic id prefix',
-                                      value: 'plotComputedPrefix',
-                                      description: `Current: ${effectivePlotComputedPrefix(currentSettings)}`,
-                                      detail: 'Prefix for synthetic series ids (default __vp: from settings); must be non-empty'
-                                  }
-                              ]
-                            : []),
                         ...(isOverlay
                             ? [{
                                 label: '$(layers) Overlay files',
@@ -1753,6 +1736,23 @@ export async function activate(context: vscode.ExtensionContext) {
                             description: 'Advanced plot configuration',
                             detail: 'Edit advanced uPlot options (JSON)'
                         },
+                        ...(!isOverlay
+                            ? [
+                                  {
+                                      label: '$(symbol-misc) Computed columns & transforms',
+                                      value: 'plotComputeds',
+                                      description: `Current: ${Object.keys(currentSettings.plotComputedColumns ?? {}).length} defined`,
+                                      detail:
+                                          'Expression (validated, auto dependsOn from bracket refs) or Source column + optional transform; Edit Plot Settings mirrors the chart modal'
+                                  },
+                                  {
+                                      label: '$(symbol-parameter) Synthetic id prefix',
+                                      value: 'plotComputedPrefix',
+                                      description: `Current: ${effectivePlotComputedPrefix(currentSettings)}`,
+                                      detail: 'Prefix for synthetic series ids (default __vp: from settings); must be non-empty'
+                                  }
+                              ]
+                            : []),
                         { 
                             label: hasChanges ? '$(check) Save Changes' : '$(save) Save Changes', 
                             value: 'save', 

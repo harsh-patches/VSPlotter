@@ -539,13 +539,13 @@ suite('VSPlotter Test Suite', () => {
 		);
 		const enumData = vsplotter.processFileData(fileData, settings, false);
 		vsplotter.evaluateAndMergePlotComputedColumns(enumData, fileData, settings);
-		assert.deepStrictEqual(enumData.data['vp:cp'] as (number | null)[], [null, 3]);
+		assert.deepStrictEqual(enumData.data['vp:cp'] as (number | null)[], [0, 3]);
 	});
 
-	test('applyPlotSeriesDelta - length preserved, first null', () => {
+	test('applyPlotSeriesDelta - length preserved, first zero anchor', () => {
 		const d = vsplotter.applyPlotSeriesDelta([10, 13, 11] as any);
 		assert.strictEqual(d.length, 3);
-		assert.strictEqual(d[0], null);
+		assert.strictEqual(d[0], 0);
 		assert.strictEqual(d[1], 3);
 		assert.strictEqual(d[2], -2);
 	});
@@ -728,7 +728,7 @@ suite('VSPlotter Test Suite', () => {
 		const info = await vsplotter.createPlotInfo(samplePath, settings, true, undefined, undefined, true);
 		const xd = info.data[0] as (number | null)[];
 		const yd = info.data[1] as (number | null)[];
-		// X delta drops the leading null row so uPlot always sees numeric X
+		// X delta drops the first chart row so uPlot always sees numeric X
 		assert.ok(typeof xd[0] === 'number' && !Number.isNaN(xd[0] as number));
 		assert.ok(typeof yd[0] === 'number' && !Number.isNaN(yd[0] as number));
 		assert.strictEqual(xd.length, yd.length);

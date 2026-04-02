@@ -762,6 +762,9 @@ function toggleColumnVisibility(event) {
     });
 
     gridInstance.applyColumnState({ state: columnStates, applyOrder: false });
+    prunePlotSelectionToVisibleColumns();
+    updateColumnSelectionUI();
+    togglePlotButton();
 }
 
 // Create Checkboxes for Sidebar
@@ -795,8 +798,9 @@ function createSidebarControls(columnDefs) {
         // Apply new column visibility state only to visible columns
         if (gridInstance) {
             const columnStates = gridInstance.getColumnDefs().map(col => {
+                const colIdentifier = col.colId || col.field;
                 // Only update hide state for columns that are currently visible in the filter
-                if (visibleColumns.includes(col.field)) {
+                if (visibleColumns.includes(colIdentifier)) {
                     return {
                         ...col,
                         hide: !allChecked
@@ -806,6 +810,9 @@ function createSidebarControls(columnDefs) {
                 return col;
             });
             gridInstance.applyColumnState({ state: columnStates, applyOrder: false });
+            prunePlotSelectionToVisibleColumns();
+            updateColumnSelectionUI();
+            togglePlotButton();
         }
 
         // Apply column filter if applicable
@@ -851,10 +858,9 @@ function createSidebarControls(columnDefs) {
         const labelText = col.headerName || col.field;
         label.textContent = labelText;
         label.title = labelText;
-        label.onclick = () => {
-            // Toggle column selection
-            toggleColumnSelection(colIdentifier);
-        };
+        label.addEventListener('click', (e) => {
+            handleSidebarColumnLabelClick(e, colIdentifier);
+        });
 
         div.appendChild(checkbox);
         div.appendChild(label);
@@ -1292,6 +1298,9 @@ function filterGridColumns(filterText) {
 
     if (enableColumnQuickFilter) {
         gridInstance.applyColumnState({ state: columnStates, applyOrder: false });
+        prunePlotSelectionToVisibleColumns();
+        updateColumnSelectionUI();
+        togglePlotButton();
     }
 }
 
@@ -1751,6 +1760,15 @@ function showContextMenu(x, y, columnId = null) {
         }
     }
 
+    const hideOtherColumnsItem = document.getElementById('context-hide-other-columns');
+    if (hideOtherColumnsItem) {
+        if (selectedColumns.size > 0) {
+            hideOtherColumnsItem.classList.remove('disabled');
+        } else {
+            hideOtherColumnsItem.classList.add('disabled');
+        }
+    }
+
     // Update "Delete Column" menu item state (computed / copied columns in current selection)
     const deleteColumnItem = document.getElementById('context-delete-column');
     if (deleteColumnItem) {
@@ -1820,6 +1838,24 @@ function clearSelectedColumns() {
     // Update UI to remove all highlights
     updateColumnSelectionUI();
     togglePlotButton();
+}
+
+/** Remove plot Y-selection (and Shift+click anchor) for columns not currently shown in the grid. */
+function prunePlotSelectionToVisibleColumns() {
+    if (!gridInstance || typeof gridInstance.getAllDisplayedColumns !== 'function') {
+        return;
+    }
+    const visibleIds = new Set(
+        gridInstance.getAllDisplayedColumns().map((c) => c.getColId())
+    );
+    for (const id of Array.from(selectedColumns)) {
+        if (!visibleIds.has(id)) {
+            selectedColumns.delete(id);
+        }
+    }
+    if (columnSelectionAnchorColId != null && !visibleIds.has(columnSelectionAnchorColId)) {
+        columnSelectionAnchorColId = null;
+    }
 }
 
 function updateColumnSelectionUI() {
@@ -2760,6 +2796,62 @@ function hideContextColumn() {
     hideContextMenu();
 }
 
+/** Hide every leaf column not in the current plot selection; show and keep all selected columns visible. */
+function hideOtherColumnsThanSelection() {
+    if (selectedColumns.size === 0 || !gridInstance || !gridOptions?.columnDefs) {
+        hideContextMenu();
+        return;
+    }
+    const keepVisible = new Set(selectedColumns);
+    const leafIds = new Set(
+        flattenGridColumnDefs(gridOptions.columnDefs).map((c) => c.colId || c.field)
+    );
+
+    if (typeof gridInstance.getColumnState === 'function') {
+        const state = gridInstance.getColumnState();
+        gridInstance.applyColumnState({
+            state: state.map((s) => {
+                if (!leafIds.has(s.colId)) {
+                    return s;
+                }
+                return {
+                    ...s,
+                    hide: !keepVisible.has(s.colId),
+                };
+            }),
+            applyOrder: true,
+        });
+    } else {
+        const columnStates = gridInstance.getColumnDefs().map((col) => {
+            const colIdentifier = col.colId || col.field;
+            if (!leafIds.has(colIdentifier)) {
+                return col;
+            }
+            return {
+                ...col,
+                hide: !keepVisible.has(colIdentifier),
+            };
+        });
+        gridInstance.applyColumnState({ state: columnStates, applyOrder: false });
+    }
+
+    document.querySelectorAll('#column-controls .column-toggle').forEach((div) => {
+        const id = div.dataset.column;
+        if (!id) {
+            return;
+        }
+        const cb = div.querySelector("input[type='checkbox']");
+        if (cb) {
+            cb.checked = keepVisible.has(id);
+        }
+    });
+
+    prunePlotSelectionToVisibleColumns();
+    updateColumnSelectionUI();
+    togglePlotButton();
+    hideContextMenu();
+}
+
 function deleteColumn() {
     if (!gridInstance) {
         return;
@@ -2944,6 +3036,23 @@ function extendColumnSelectionFromAnchorTo(anchorId, endId) {
     togglePlotButton();
 }
 
+/**
+ * Plot-column selection on sidebar name labels (visibility uses the checkbox).
+ * Mirrors header behavior: Shift+click extends from columnSelectionAnchorColId along displayed grid order;
+ * a normal click toggles membership and sets the anchor.
+ */
+function handleSidebarColumnLabelClick(event, colIdentifier) {
+    if (!colIdentifier) {
+        return;
+    }
+    if (event.shiftKey && columnSelectionAnchorColId != null && gridInstance) {
+        extendColumnSelectionFromAnchorTo(columnSelectionAnchorColId, colIdentifier);
+    } else {
+        toggleColumnSelection(colIdentifier);
+        columnSelectionAnchorColId = colIdentifier;
+    }
+}
+
 function handleColumnHeaderClicked(params) {
     const shiftKey =
         lastAgGridHeaderClickShiftKey ||
@@ -3014,23 +3123,8 @@ function toggleColumnSelection(eventOrField) {
     if (gridInstance) {
         gridInstance.ensureColumnVisible(colId);
     }
-    
-    // Cache header cells once (could also cache permanently if headers don't change)
-    const headerCells = document.querySelectorAll(".ag-header-cell");
 
-    headerCells.forEach(cell => {
-        const colId = cell.getAttribute("col-id");
-        const isSelected = selectedColumns.has(colId);
-        cell.classList.toggle("selected-header", isSelected);
-    });
-
-    // Optimize label highlight
-    const checkbox = document.querySelector(`#column-controls input[data-column="${colId}"]`);
-    if (checkbox?.nextElementSibling?.tagName === "LABEL") {
-        checkbox.nextElementSibling.classList.toggle("selected-label", selectedColumns.has(colId));
-    }
-
-    // Enable or disable the plot button based on column selection
+    updateColumnSelectionUI();
     togglePlotButton();
 }
 

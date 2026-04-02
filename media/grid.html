@@ -607,6 +607,10 @@
             <span class="codicon codicon-eye-closed"></span>
             <span>Hide Selected Columns</span>
         </div>
+        <div class="context-menu-item" id="context-hide-other-columns" onclick="if (!this.classList.contains('disabled')) { hideOtherColumnsThanSelection(); }">
+            <span class="codicon codicon-eye"></span>
+            <span>Hide Other Columns</span>
+        </div>
         <div class="context-menu-item" onclick="insertCustomColumn(); hideContextMenu();">
             <span class="codicon codicon-add"></span>
             <span>Insert Custom Column...</span>
