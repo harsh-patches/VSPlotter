@@ -134,6 +134,10 @@
           "enum": ["index", "interpolate"],
           "description": "Multi-file overlay only: \"interpolate\" builds a sorted union of numeric X and linearly interpolates each series; \"index\" uses the first file’s X and row-aligned Y (legacy). When this property is omitted, VSPlotter uses the workspace setting vsplotter.defaultOverlayAlignMode (default interpolate)."
         },
+        "overlayTemplate": {
+          "type": "boolean",
+          "description": "When true, these settings are a reusable multi-file overlay for Saved Plot Settings (no absolute paths). Do not set overlayFiles on the same object. Concrete saved overlays use overlayFiles (2+ paths) under Saved Plots → Overlays or __overlays__."
+        },
         "opts": {
           "type": "object",
           "description": "Optional uPlot options. See uPlot documentation for all available options: https://github.com/leeoniya/uPlot/tree/master/docs",

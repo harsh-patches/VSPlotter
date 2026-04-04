@@ -645,7 +645,12 @@ export class PlotSettings {
          */
         public readonly plotComputedColumnPrefix: string = PLOT_COMPUTED_ID_PREFIX,
         /** Multi-file overlay only: {@link OVERLAY_ALIGN_INDEX} vs {@link OVERLAY_ALIGN_INTERPOLATE} (default when omitted). */
-        public readonly overlayAlignMode?: OverlayAlignMode
+        public readonly overlayAlignMode?: OverlayAlignMode,
+        /**
+         * When true, these settings describe a reusable multi-file overlay (Saved Plot Settings) without absolute paths.
+         * Concrete overlays use {@link overlayFiles} with 2+ paths instead.
+         */
+        public readonly overlayTemplate = false
     ) {
         this.x = x;
         this.y = Array.isArray(y) ? y : [y];
@@ -678,7 +683,8 @@ export class PlotSettings {
             this.title = opts?.title || `${yLabels.join(', ')} vs ${xLabel}`;
         }
         let workspaceOverlayDefault: OverlayAlignMode = OVERLAY_ALIGN_INTERPOLATE;
-        if (PlotSettings.isOverlay(this)) {
+        const overlayWorkflow = PlotSettings.isOverlay(this) || this.overlayTemplate;
+        if (overlayWorkflow) {
             try {
                 const vsc = require('vscode');
                 const raw = vsc.workspace.getConfiguration('vsplotter').get('defaultOverlayAlignMode');
@@ -689,21 +695,24 @@ export class PlotSettings {
                 /* non-VS Code test host */
             }
         }
-        const resolvedOverlayAlign = PlotSettings.isOverlay(this)
+        const resolvedOverlayAlign = overlayWorkflow
             ? resolveOverlayAlignMode({ overlayAlignMode: this.overlayAlignMode }, workspaceOverlayDefault)
             : OVERLAY_ALIGN_INTERPOLATE;
         const alignHint =
-            PlotSettings.isOverlay(this) && resolvedOverlayAlign === OVERLAY_ALIGN_INDEX
+            overlayWorkflow && resolvedOverlayAlign === OVERLAY_ALIGN_INDEX
                 ? `**Overlay align:** row index (first file’s X)  
 `
-                : PlotSettings.isOverlay(this)
+                : overlayWorkflow
                   ? `**Overlay align:** interpolate to common numeric X  
 `
                   : '';
         const overlayHint = PlotSettings.isOverlay(this)
             ? `**Files:** ${this.overlayFiles!.length} overlaid  
 ${alignHint}`
-            : '';
+            : this.overlayTemplate
+              ? `**Multi-file overlay template** (choose files when opening)  
+${alignHint}`
+              : '';
         this.tooltip = new vscode.MarkdownString(`${overlayHint}**X-Axis:** ${xLabel}  
                                                   **Y-Axis:** ${yLabels.join(', ')}`);
         this.json = JSON.stringify(this.toJSON());
@@ -714,6 +723,31 @@ ${alignHint}`
      */
     static isOverlay(settings: { overlayFiles?: string[] } | undefined): boolean {
         return Array.isArray(settings?.overlayFiles) && settings!.overlayFiles!.length >= 2;
+    }
+
+    /** True for Saved Plot Settings entries: overlay layout without concrete {@link overlayFiles}. */
+    static isOverlayTemplate(settings: { overlayTemplate?: boolean } | undefined): boolean {
+        return settings?.overlayTemplate === true;
+    }
+
+    /** Multi-file overlay in any form (concrete paths or reusable template). */
+    static isOverlayWorkflow(
+        settings: { overlayFiles?: string[]; overlayTemplate?: boolean } | undefined
+    ): boolean {
+        return PlotSettings.isOverlay(settings) || PlotSettings.isOverlayTemplate(settings);
+    }
+
+    /**
+     * Strip absolute paths and mark as {@link overlayTemplate} for the Saved Plot Settings tree / shared JSON.
+     */
+    static asOverlayTemplate(settings: PlotSettings): PlotSettings {
+        if (settings.overlayTemplate && !PlotSettings.isOverlay(settings)) {
+            return settings;
+        }
+        const j = settings.toJSON();
+        delete j.overlayFiles;
+        j.overlayTemplate = true;
+        return PlotSettings.fromJSON(j);
     }
 
     /**
@@ -759,6 +793,18 @@ ${alignHint}`
     static isValid(settings: PlotSettings | undefined | any): boolean {
         if (!settings || typeof settings.x !== 'string' || !Array.isArray(settings.y)) {
             return false;
+        }
+        if (settings.overlayTemplate === true) {
+            if (PlotSettings.isOverlay(settings)) {
+                return false;
+            }
+            if (
+                settings.overlayFiles !== undefined &&
+                Array.isArray(settings.overlayFiles) &&
+                settings.overlayFiles.length > 0
+            ) {
+                return false;
+            }
         }
         if (settings.overlayFiles !== undefined) {
             if (!Array.isArray(settings.overlayFiles) || settings.overlayFiles.length < 2) {
@@ -845,6 +891,7 @@ ${alignHint}`
         plotComputedColumns?: Record<string, PlotComputedColumnDef>;
         plotComputedColumnPrefix?: string;
         overlayAlignMode?: OverlayAlignMode;
+        overlayTemplate?: boolean;
     } {
         const result: {
             x: string;
@@ -856,6 +903,7 @@ ${alignHint}`
             plotComputedColumns?: Record<string, PlotComputedColumnDef>;
             plotComputedColumnPrefix?: string;
             overlayAlignMode?: OverlayAlignMode;
+            overlayTemplate?: boolean;
         } = {
             x: this.x,
             y: this.y
@@ -878,8 +926,14 @@ ${alignHint}`
         if (this.plotComputedColumnPrefix !== PLOT_COMPUTED_ID_PREFIX) {
             result.plotComputedColumnPrefix = this.plotComputedColumnPrefix;
         }
-        if (PlotSettings.isOverlay(this) && this.overlayAlignMode !== undefined) {
+        if (
+            (PlotSettings.isOverlay(this) || this.overlayTemplate) &&
+            this.overlayAlignMode !== undefined
+        ) {
             result.overlayAlignMode = this.overlayAlignMode;
+        }
+        if (this.overlayTemplate) {
+            result.overlayTemplate = true;
         }
         return result;
     }
@@ -898,6 +952,7 @@ ${alignHint}`
         plotComputedColumns?: Record<string, PlotComputedColumnDef>;
         plotComputedColumnPrefix?: string;
         overlayAlignMode?: OverlayAlignMode;
+        overlayTemplate?: boolean;
     }): PlotSettings {
         const wf = getDefaultPlotComputedPrefixFromWorkspace();
         const prefix = resolvePlotComputedColumnPrefix(obj.plotComputedColumnPrefix, wf);
@@ -914,7 +969,8 @@ ${alignHint}`
             obj.overlayFiles,
             obj.plotComputedColumns,
             prefix,
-            align
+            align,
+            obj.overlayTemplate === true
         );
     }
 };
@@ -956,7 +1012,7 @@ function refreshOverlayTitleIfDefaultForColumnChange(
     next: PlotSettings,
     opts: uPlot.Options
 ): void {
-    if (!PlotSettings.isOverlay(next)) {
+    if (!PlotSettings.isOverlay(next) && !next.overlayTemplate) {
         return;
     }
     const pfx = next.plotComputedColumnPrefix;
@@ -1019,7 +1075,7 @@ export function realignPlotSettingsAfterColumnChange(previous: PlotSettings, nex
             next.opts && !isEffectivelyEmptyPlotOpts(next.opts)
                 ? stripSeriesAxesScalesFromOpts({ ...next.opts } as uPlot.Options)
                 : undefined;
-        if (optsOut && PlotSettings.isOverlay(next)) {
+        if (optsOut && (PlotSettings.isOverlay(next) || next.overlayTemplate)) {
             refreshOverlayTitleIfDefaultForColumnChange(previous, next, optsOut);
             if (isEffectivelyEmptyPlotOpts(optsOut)) {
                 optsOut = undefined;
@@ -1034,7 +1090,8 @@ export function realignPlotSettingsAfterColumnChange(previous: PlotSettings, nex
             next.overlayFiles,
             next.plotComputedColumns,
             next.plotComputedColumnPrefix,
-            next.overlayAlignMode
+            next.overlayAlignMode,
+            next.overlayTemplate
         );
     }
 
@@ -1082,7 +1139,7 @@ export function realignPlotSettingsAfterColumnChange(previous: PlotSettings, nex
         opts.series = newSeries;
     }
 
-    if (opts && PlotSettings.isOverlay(next)) {
+    if (opts && (PlotSettings.isOverlay(next) || next.overlayTemplate)) {
         refreshOverlayTitleIfDefaultForColumnChange(previous, next, opts);
     }
 
@@ -1095,7 +1152,8 @@ export function realignPlotSettingsAfterColumnChange(previous: PlotSettings, nex
         next.overlayFiles,
         next.plotComputedColumns,
         next.plotComputedColumnPrefix,
-        next.overlayAlignMode
+        next.overlayAlignMode,
+        next.overlayTemplate
     );
 }
 
@@ -1175,6 +1233,15 @@ export class PlotTreeItem extends vscode.TreeItem {
                 this.command = {
                     command: 'vsplotter.openOverlayPlot',
                     title: 'Open overlay plot',
+                    arguments: [plotSettings]
+                };
+            } else if (PlotSettings.isOverlayTemplate(plotSettings)) {
+                this.iconPath = new vscode.ThemeIcon('layers');
+                this.contextValue = 'overlayPlot';
+                this.tooltip = plotSettings.tooltip;
+                this.command = {
+                    command: 'vsplotter.createNewChart',
+                    title: 'Create overlay from saved settings',
                     arguments: [plotSettings]
                 };
             } else {
@@ -2310,10 +2377,15 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         if (!PlotSettings.isOverlay(settings)) {
             return;
         }
-        let settingsNode = this.settingsRoot.children.find(item => settings && item.settings?.json === settings.json);
+        const template = PlotSettings.asOverlayTemplate(settings);
+        let settingsNode = this.settingsRoot.children.find(
+            item =>
+                item.settings &&
+                PlotSettings.asOverlayTemplate(item.settings as PlotSettings).json === template.json
+        );
         let changed = false;
-        if (settings && !settingsNode) {
-            settingsNode = new PlotTreeItem(settings.title, undefined, settings);
+        if (!settingsNode) {
+            settingsNode = new PlotTreeItem(template.title, undefined, template);
             this.settingsRoot.addChild(settingsNode);
             changed = true;
         }
@@ -2332,10 +2404,15 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         if (!PlotSettings.isOverlay(settings)) {
             return;
         }
-        let settingsNode = this.settingsRoot.children.find(item => settings && item.settings?.json === settings.json);
+        const template = PlotSettings.asOverlayTemplate(settings);
+        let settingsNode = this.settingsRoot.children.find(
+            item =>
+                item.settings &&
+                PlotSettings.asOverlayTemplate(item.settings as PlotSettings).json === template.json
+        );
         let changed = false;
-        if (settings && !settingsNode) {
-            settingsNode = new PlotTreeItem(settings.title, undefined, settings);
+        if (!settingsNode) {
+            settingsNode = new PlotTreeItem(template.title, undefined, template);
             this.settingsRoot.addChild(settingsNode);
             changed = true;
         }
@@ -2555,7 +2632,14 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             } else if (PlotSettings.isOverlay(plotSettings)) {
                 this.savedPlotsRoot.removeOverlayPlot(plotSettings);
                 this.removeFromOverlaysAutoPlotConfigs(plotSettings);
-                this.settingsRoot.children = this.settingsRoot.children.filter(plot => plot.settings?.json !== item.settings?.json);
+                const templateJson = PlotSettings.asOverlayTemplate(plotSettings).json;
+                this.settingsRoot.children = this.settingsRoot.children.filter(plot => {
+                    const ps = plot.settings as PlotSettings | undefined;
+                    if (!ps || !PlotSettings.isOverlayWorkflow(ps)) {
+                        return true;
+                    }
+                    return PlotSettings.asOverlayTemplate(ps).json !== templateJson;
+                });
             } else {
                 // This is a plot settings item
                 this.settingsRoot.children = this.settingsRoot.children.filter(plot => plot.settings?.json !== item.settings?.json);
@@ -5163,8 +5247,10 @@ export async function createPlotInfo(
     /** When true, skip {@link plotTreeDataProvider.addItem} (e.g. in-place webview refresh after save). */
     skipTreeAdd?: boolean
 ): Promise<PlotInfo> {
-    if (PlotSettings.isOverlay(settings)) {
-        throw new Error('createPlotInfo does not support overlay PlotSettings; use createOverlayPlotInfo');
+    if (PlotSettings.isOverlay(settings) || PlotSettings.isOverlayTemplate(settings)) {
+        throw new Error(
+            'createPlotInfo does not support overlay PlotSettings; use createOverlayPlotInfo (or pick files for an overlay template)'
+        );
     }
     const rawParseKeys = collectRawColumnKeysForPlot(settings);
     const columnsToInclude = rawParseKeys.filter(c => c !== ROW_NUM_NAME);

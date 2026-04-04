@@ -1438,6 +1438,30 @@ suite('VSPlotter Test Suite', () => {
 		assert.ok(vsplotter.PlotSettings.isOverlay(r));
 	});
 
+	test('PlotSettings overlayTemplate strips paths and round-trips', () => {
+		const full = new vsplotter.PlotSettings(
+			'Time',
+			['A'],
+			{ title: 'O' } as any,
+			undefined,
+			undefined,
+			['/f1.csv', '/f2.csv'],
+			undefined,
+			undefined,
+			vsplotter.OVERLAY_ALIGN_INDEX,
+			false
+		);
+		const tpl = vsplotter.PlotSettings.asOverlayTemplate(full);
+		assert.ok(vsplotter.PlotSettings.isOverlayTemplate(tpl));
+		assert.ok(!vsplotter.PlotSettings.isOverlay(tpl));
+		assert.ok(vsplotter.PlotSettings.isValid(tpl));
+		assert.strictEqual(tpl.overlayFiles, undefined);
+		assert.strictEqual(vsplotter.PlotSettings.asOverlayTemplate(tpl), tpl);
+		const back = vsplotter.PlotSettings.fromJSON(JSON.parse(tpl.json));
+		assert.ok(back.overlayTemplate);
+		assert.ok(!vsplotter.PlotSettings.isOverlay(back));
+	});
+
 	test('applyAutoPlotConfigs ignores __overlays__ for per-file application', () => {
 		const provider = new vsplotter.PlotTreeDataProvider();
 		(provider as any)._autoPlotConfigs = [{

@@ -25,6 +25,10 @@ This is a VS Code extension (VSPlotter) — a single-package TypeScript project,
 
 When adding user-facing features, update `README.md` with documentation (commands, settings, keyboard shortcuts, etc.).
 
+### Commit messages
+
+Use **short imperative subjects** that describe the change precisely, and **vary the leading verb** so history is scannable. Do not default every commit to "Enhance …" (or similar filler). Pick a verb that matches the work: *add*, *fix*, *refactor*, *remove*, *tighten*, *wire*, *restore*, *document*, *test*, *rename*, *extract*, *guard*, *defer*, *bump*, etc. Subjects should read like a changelog line for that commit alone.
+
 ### Versioning
 
 Always record what changed in `CHANGELOG.md`. **Bump the extension version only when `CHANGELOG.md` had no local edits before you document this work** (nothing unstaged or staged for that file—check `git status`). That keeps one semver bump per release batch instead of inflating the version on every small follow-up.
