@@ -6,16 +6,12 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, cre
          AutoPlotConfig, createAllSavedPlotsForFile, getWorkspaceFilenames, SubplotLayout, GridSettings,
          detectDelimiter, computeColumnStatistics, buildGridStatisticsPresentation,
          getActiveFile, realignPlotSettingsAfterColumnChange, overlayAutoTitle,
-         collectRawColumnKeysForPlot, ROW_NUM_NAME, isPlotComputedColumnId, PLOT_COMPUTED_ID_PREFIX,
+         collectRawColumnKeysForPlot, ROW_NUM_NAME, PLOT_COMPUTED_ID_PREFIX,
          resolvePlotComputedColumnPrefix,
-         PLOT_SERIES_TRANSFORM_IDS,
          analyzePlotComputedExprForBridge,
-         buildDependsOnFromExpr,
-         compilePlotComputedExpr,
          OVERLAY_ALIGN_INDEX, OVERLAY_ALIGN_INTERPOLATE, resolveOverlayAlignMode,
          type OverlayAlignMode,
-         type PlotComputedColumnDef,
-         type PlotSeriesTransform } from './vsplotter';
+         type PlotComputedColumnDef } from './vsplotter';
 import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
 
@@ -193,20 +189,6 @@ function overlayAlignModeQuickPickItems(
     return resolvedDefault === OVERLAY_ALIGN_INTERPOLATE
         ? [interpolateItem, indexItem]
         : [indexItem, interpolateItem];
-}
-
-/** Comma-separated dependsOn prefilled from static refs plus any existing manual deps. */
-function mergeDependsOnPrefillExpr(expr: string, columnId: string, existing: string[] | undefined): string {
-    const auto = buildDependsOnFromExpr(expr, columnId);
-    const seen = new Set(auto);
-    const out = [...auto];
-    for (const d of existing ?? []) {
-        if (d && !seen.has(d)) {
-            seen.add(d);
-            out.push(d);
-        }
-    }
-    return out.join(', ');
 }
 
 /**
@@ -471,6 +453,59 @@ export async function activate(context: vscode.ExtensionContext) {
                         error: r.error,
                         references: r.references
                     });
+                    break;
+                }
+                case 'pickOverlayFiles': {
+                    const existingPaths = Array.isArray(message.existingPaths)
+                        ? message.existingPaths.filter((p: unknown) => typeof p === 'string')
+                        : [];
+                    const xCol = typeof message.x === 'string' ? message.x : '';
+                    const yCols = Array.isArray(message.y)
+                        ? message.y.filter((c: unknown) => typeof c === 'string')
+                        : [];
+                    try {
+                        const uris = await vscode.window.showOpenDialog({
+                            canSelectMany: true,
+                            openLabel: 'Add overlay files',
+                            filters: {
+                                'CSV / data': ['csv', 'tsv', 'txt'],
+                                'All': ['*']
+                            }
+                        });
+                        if (!uris || uris.length === 0) {
+                            panel.webview.postMessage({ command: 'overlayFilesPickResult', cancelled: true });
+                            break;
+                        }
+                        const picked = uris.map(u => u.fsPath);
+                        const merged = [...new Set([...existingPaths, ...picked])];
+                        if (merged.length < 2) {
+                            panel.webview.postMessage({
+                                command: 'overlayFilesPickResult',
+                                error: 'An overlay needs at least 2 files.'
+                            });
+                            break;
+                        }
+                        let pickErr: string | undefined;
+                        for (const p of merged) {
+                            const headers = await parseCSVHeadersOnly(p);
+                            const missingX = xCol && !headers.includes(xCol);
+                            const missingY = yCols.some((c: string) => !headers.includes(c));
+                            if (missingX || missingY) {
+                                pickErr = `File ${path.basename(
+                                    p
+                                )} is missing the X column or one of the Y columns in this plot.`;
+                                break;
+                            }
+                        }
+                        if (pickErr) {
+                            panel.webview.postMessage({ command: 'overlayFilesPickResult', error: pickErr });
+                        } else {
+                            panel.webview.postMessage({ command: 'overlayFilesPickResult', paths: merged });
+                        }
+                    } catch (err) {
+                        const msg = err instanceof Error ? err.message : String(err);
+                        panel.webview.postMessage({ command: 'overlayFilesPickResult', error: msg });
+                    }
                     break;
                 }
                 case 'savePlotSettings': {
@@ -1781,7 +1816,7 @@ export async function activate(context: vscode.ExtensionContext) {
                             description: `Current: ${currentHeight}`,
                             detail: 'Set plot height (number or empty for automatic resize)'
                         },
-                        ...(!isOverlay
+                        ...(!isOverlay || (isOverlay && currentSettings.y.length > 1)
                             ? [
                                 { 
                                     label: '$(split-vertical) Subplots Layout', 
@@ -1805,13 +1840,6 @@ export async function activate(context: vscode.ExtensionContext) {
                         },
                         ...(!isOverlay
                             ? [
-                                  {
-                                      label: '$(symbol-misc) Computed columns & transforms',
-                                      value: 'plotComputeds',
-                                      description: `Current: ${Object.keys(currentSettings.plotComputedColumns ?? {}).length} defined`,
-                                      detail:
-                                          'Expression (validated, auto dependsOn from bracket refs) or Source column + optional transform; Edit Plot Settings mirrors the chart modal'
-                                  },
                                   {
                                       label: '$(symbol-parameter) Synthetic id prefix',
                                       value: 'plotComputedPrefix',
@@ -1944,275 +1972,6 @@ export async function activate(context: vscode.ExtensionContext) {
                                 }
                             }
                             break;
-                        }
-
-                        case 'plotComputeds': {
-                            const ccPrefix = effectivePlotComputedPrefix(currentSettings);
-                            const pcIn = { ...(currentSettings.plotComputedColumns ?? {}) };
-                            const pickDefinitionKind = async (
-                                placeHolder: string,
-                                initial: 'expr' | 'source' | undefined
-                            ): Promise<'expr' | 'source' | undefined> => {
-                                const items = [
-                                    {
-                                        label: 'Expression',
-                                        value: 'expr' as const,
-                                        description:
-                                            'JavaScript (body of return (…)); validated; dependsOn from params.data["col"] / getValue refs',
-                                        picked: initial === 'expr'
-                                    },
-                                    {
-                                        label: 'Source column',
-                                        value: 'source' as const,
-                                        description: 'Copy a raw column or computed id; ordering follows source',
-                                        picked: initial === 'source'
-                                    }
-                                ];
-                                const p = await vscode.window.showQuickPick(items, { placeHolder });
-                                return p?.value;
-                            };
-                            const parseDependsOn = (depStr: string | undefined): string[] | undefined => {
-                                if (depStr === undefined) {
-                                    return undefined;
-                                }
-                                const arr = depStr.trim()
-                                    ? depStr.split(',').map(s => s.trim()).filter(Boolean)
-                                    : [];
-                                return arr.length > 0 ? arr : undefined;
-                            };
-                            const action = await vscode.window.showQuickPick(
-                                [
-                                    {
-                                        label: 'Add computed column',
-                                        value: 'addUnified',
-                                        description: `Choose Expression or Source; id must start with ${ccPrefix}`
-                                    },
-                                    { label: 'Edit computed column', value: 'edit' },
-                                    { label: 'Remove…', value: 'remove' },
-                                    { label: 'Clear all computed columns', value: 'clear' }
-                                ],
-                                { placeHolder: 'Computed columns & built-in transforms' }
-                            );
-                            if (!action) {
-                                continue;
-                            }
-                            if (action.value === 'clear') {
-                                delete currentSettings.plotComputedColumns;
-                                hasChanges = true;
-                                continue;
-                            }
-                            if (action.value === 'remove') {
-                                const ids = Object.keys(pcIn);
-                                if (ids.length === 0) {
-                                    vscode.window.showInformationMessage('No computed columns to remove.');
-                                    continue;
-                                }
-                                const pick = await vscode.window.showQuickPick(ids, {
-                                    canPickMany: true,
-                                    placeHolder: 'Select computed column id(s) to remove'
-                                });
-                                if (!pick || pick.length === 0) {
-                                    continue;
-                                }
-                                const next = { ...pcIn };
-                                for (const id of pick) {
-                                    delete next[id];
-                                }
-                                currentSettings.plotComputedColumns =
-                                    Object.keys(next).length > 0 ? next : undefined;
-                                hasChanges = true;
-                                continue;
-                            }
-                            const pickTransform = async (): Promise<PlotSeriesTransform | undefined> => {
-                                const items: { label: string; value: PlotSeriesTransform }[] = [
-                                    { label: 'Post-transform: none', value: 'none' }
-                                ];
-                                for (const id of PLOT_SERIES_TRANSFORM_IDS) {
-                                    if (id === 'none') {
-                                        continue;
-                                    }
-                                    items.push({ label: `Post-transform: ${id}`, value: id });
-                                }
-                                const p = await vscode.window.showQuickPick(items, {
-                                    placeHolder: 'Built-in transform on this series'
-                                });
-                                if (!p) {
-                                    return undefined;
-                                }
-                                return p.value;
-                            };
-                            const promptSynthId = async (placeHolder: string): Promise<string | undefined> => {
-                                const id = await vscode.window.showInputBox({
-                                    prompt: `Synthetic id (must start with ${ccPrefix})`,
-                                    placeHolder,
-                                    validateInput: v => {
-                                        const t = v.trim();
-                                        if (!isPlotComputedColumnId(t, ccPrefix)) {
-                                            return `Id must match prefix "${ccPrefix}" + letters/digits/_/-`;
-                                        }
-                                        return null;
-                                    }
-                                });
-                                return id?.trim();
-                            };
-                            if (action.value === 'edit') {
-                                const ids = Object.keys(pcIn);
-                                if (ids.length === 0) {
-                                    vscode.window.showInformationMessage('No computed columns to edit.');
-                                    continue;
-                                }
-                                const id = await vscode.window.showQuickPick(ids, {
-                                    placeHolder: 'Pick computed column id'
-                                });
-                                if (!id) {
-                                    continue;
-                                }
-                                const def = pcIn[id];
-                                const initialKind: 'expr' | 'source' | undefined =
-                                    def.expr?.trim() ? 'expr' : def.source?.trim() ? 'source' : undefined;
-                                const kind = await pickDefinitionKind(
-                                    'Definition: Expression or Source column?',
-                                    initialKind
-                                );
-                                if (!kind) {
-                                    continue;
-                                }
-                                if (kind === 'expr') {
-                                    const expr = await vscode.window.showInputBox({
-                                        prompt: 'Expression body (JavaScript, inside return (…))',
-                                        value: def.expr ?? '',
-                                        validateInput: v => {
-                                            const t = (v ?? '').trim();
-                                            if (!t) {
-                                                return 'Expression is required';
-                                            }
-                                            const r = compilePlotComputedExpr(t);
-                                            return r.ok ? null : (r.error ?? 'Invalid expression');
-                                        }
-                                    });
-                                    if (expr === undefined) {
-                                        continue;
-                                    }
-                                    const ex = expr.trim();
-                                    const depStr = await vscode.window.showInputBox({
-                                        prompt:
-                                            'dependsOn: comma-separated (auto-filled from refs — add extras for dynamic keys)',
-                                        value: mergeDependsOnPrefillExpr(ex, id, def.dependsOn)
-                                    });
-                                    if (depStr === undefined) {
-                                        continue;
-                                    }
-                                    const tr = await pickTransform();
-                                    if (tr === undefined) {
-                                        continue;
-                                    }
-                                    const dependsOn = parseDependsOn(depStr);
-                                    const entry: PlotComputedColumnDef = {
-                                        expr: ex,
-                                        dependsOn,
-                                        ...(tr !== 'none' ? { transform: tr } : {})
-                                    };
-                                    currentSettings.plotComputedColumns = { ...pcIn, [id]: entry };
-                                    hasChanges = true;
-                                    continue;
-                                }
-                                const source = await vscode.window.showInputBox({
-                                    prompt: 'Source column or computed id to copy',
-                                    value: def.source ?? '',
-                                    validateInput: v => (v.trim() ? null : 'Required')
-                                });
-                                if (!source) {
-                                    continue;
-                                }
-                                const tr = await pickTransform();
-                                if (tr === undefined) {
-                                    continue;
-                                }
-                                const entry: PlotComputedColumnDef = {
-                                    source: source.trim(),
-                                    ...(tr !== 'none' ? { transform: tr } : {})
-                                };
-                                currentSettings.plotComputedColumns = { ...pcIn, [id]: entry };
-                                hasChanges = true;
-                                continue;
-                            }
-                            if (action.value === 'addUnified') {
-                                const kind = await pickDefinitionKind(
-                                    'Definition: Expression or Source column?',
-                                    undefined
-                                );
-                                if (!kind) {
-                                    continue;
-                                }
-                                const tid = await promptSynthId(
-                                    kind === 'expr' ? `${ccPrefix}total` : `${ccPrefix}sin_delta`
-                                );
-                                if (!tid) {
-                                    continue;
-                                }
-                                if (kind === 'expr') {
-                                    const expr = await vscode.window.showInputBox({
-                                        prompt: 'Expression body (e.g. params.data["A"] + params.data["B"])',
-                                        value: '',
-                                        validateInput: v => {
-                                            const t = (v ?? '').trim();
-                                            if (!t) {
-                                                return 'Expression is required';
-                                            }
-                                            const r = compilePlotComputedExpr(t);
-                                            return r.ok ? null : (r.error ?? 'Invalid expression');
-                                        }
-                                    });
-                                    if (expr === undefined) {
-                                        continue;
-                                    }
-                                    const ex = expr.trim();
-                                    const depStr = await vscode.window.showInputBox({
-                                        prompt:
-                                            'dependsOn: comma-separated (auto-filled from refs — add extras for dynamic keys)',
-                                        value: mergeDependsOnPrefillExpr(ex, tid, undefined)
-                                    });
-                                    if (depStr === undefined) {
-                                        continue;
-                                    }
-                                    const tr = await pickTransform();
-                                    if (tr === undefined) {
-                                        continue;
-                                    }
-                                    const dependsOn = parseDependsOn(depStr);
-                                    currentSettings.plotComputedColumns = {
-                                        ...pcIn,
-                                        [tid]: {
-                                            expr: ex,
-                                            dependsOn,
-                                            ...(tr !== 'none' ? { transform: tr } : {})
-                                        }
-                                    };
-                                    hasChanges = true;
-                                    continue;
-                                }
-                                const source = await vscode.window.showInputBox({
-                                    prompt: 'Source column or computed id to copy',
-                                    validateInput: v => (v.trim() ? null : 'Required')
-                                });
-                                if (!source) {
-                                    continue;
-                                }
-                                const tr = await pickTransform();
-                                if (tr === undefined) {
-                                    continue;
-                                }
-                                currentSettings.plotComputedColumns = {
-                                    ...pcIn,
-                                    [tid]: {
-                                        source: source.trim(),
-                                        ...(tr !== 'none' ? { transform: tr } : {})
-                                    }
-                                };
-                                hasChanges = true;
-                                continue;
-                            }
-                            continue;
                         }
 
                         case 'plotComputedPrefix': {

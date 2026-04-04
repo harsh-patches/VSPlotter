@@ -106,7 +106,7 @@
         },
         "subplots": {
           "type": "string",
-          "description": "Subplot layout",
+          "description": "Subplot layout. Applies to single-file plots and to multi-file overlays (overlayFiles) when there are two or more Y columns; each panel stacks traces per Y metric across overlay files.",
           "enum": ["none", "vertical", "horizontal", "grid"],
           "default": "none",
           "examples": ["none", "vertical", "horizontal", "grid"]
@@ -117,7 +117,7 @@
             "type": "array",
             "items": { "type": "string" }
           },
-          "description": "Group Y-axis columns into subplot panels. Each inner array of column names shares one subplot. Columns not in any group go into a catch-all panel. Only used when subplots is not 'none'. Use at most as many groups as there are Y columns (meaningful splits rarely need more).",
+          "description": "Group Y-axis columns into subplot panels. Each inner array of column names shares one subplot. Columns not in any group go into a catch-all panel. Only used when subplots is not 'none'. With overlayFiles, groups list base Y column names (each panel repeats every overlay file’s traces for those columns). Use at most as many groups as there are Y columns (meaningful splits rarely need more).",
           "examples": [
             [["Temp", "Pressure"], ["Voltage", "Current"]],
             [["Sensor1", "Sensor2"], ["Status"]]

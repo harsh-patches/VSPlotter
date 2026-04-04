@@ -631,6 +631,55 @@ suite('VSPlotter Test Suite', () => {
 		fs.rmSync(dir, { recursive: true, force: true });
 	});
 
+	test('createOverlayPlotInfo multi-metric vertical subplots: one panel per Y, traces per file', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplot-ovl-sub-'));
+		const f1 = path.join(dir, 'a.csv');
+		const f2 = path.join(dir, 'b.csv');
+		fs.writeFileSync(f1, 't,a,b\n0,1,10\n1,2,20\n');
+		fs.writeFileSync(f2, 't,a,b\n0,100,1000\n1,200,2000\n');
+		const s = new vsplotter.PlotSettings('t', ['a', 'b'], undefined, 'vertical', undefined, [f1, f2]);
+		const info = await vsplotter.createOverlayPlotInfo(s);
+		assert.ok(info.subplots && info.subplots.length === 2);
+		assert.strictEqual(info.subplotLayout, 'vertical');
+		const p0 = info.subplots![0];
+		const p1 = info.subplots![1];
+		assert.strictEqual(p0.data.length, 3);
+		assert.strictEqual(p1.data.length, 3);
+		assert.deepStrictEqual(p0.data[0], info.data[0]);
+		assert.deepStrictEqual(p0.data[1], info.data[1]);
+		assert.deepStrictEqual(p0.data[2], info.data[3]);
+		assert.deepStrictEqual(p1.data[1], info.data[2]);
+		assert.deepStrictEqual(p1.data[2], info.data[4]);
+		assert.strictEqual(info.settings.subplots, 'vertical');
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('createOverlayPlotInfo subplotGroups: one panel combines all metrics and files', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplot-ovl-sg-'));
+		const f1 = path.join(dir, 'a.csv');
+		const f2 = path.join(dir, 'b.csv');
+		fs.writeFileSync(f1, 't,a,b\n0,1,10\n');
+		fs.writeFileSync(f2, 't,a,b\n0,2,20\n');
+		const s = new vsplotter.PlotSettings(
+			't',
+			['a', 'b'],
+			undefined,
+			'vertical',
+			[['a', 'b']],
+			[f1, f2]
+		);
+		const info = await vsplotter.createOverlayPlotInfo(s);
+		assert.ok(info.subplots && info.subplots.length === 1);
+		const p = info.subplots![0];
+		assert.strictEqual(p.data.length, 5);
+		assert.deepStrictEqual(p.data[0], [0]);
+		assert.deepStrictEqual(p.data[1], [1]);
+		assert.deepStrictEqual(p.data[2], [2]);
+		assert.deepStrictEqual(p.data[3], [10]);
+		assert.deepStrictEqual(p.data[4], [20]);
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
 	test('topologicalSortPlotComputedKeys - orders by dependsOn between computed ids', () => {
 		const pc = {
 			'__vp:b': { expr: '1', dependsOn: ['__vp:a'] },

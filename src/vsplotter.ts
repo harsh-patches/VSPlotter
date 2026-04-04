@@ -4724,9 +4724,16 @@ function warnOverlayIndexXDivergence(overlayFiles: string[], xColumn: string): v
     );
 }
 
+/** One merged Y trace after multi-file align (file-major × Y-column order). */
+export type OverlayMergedYSeries = {
+    data: (number | null)[];
+    label: string;
+    yColumn: string;
+};
+
 function validateAndFixOverlayIndexLengths(
     mergedX: (number | null)[],
-    mergedYSeries: { data: (number | null)[]; label: string }[],
+    mergedYSeries: OverlayMergedYSeries[],
     overlayFiles: string[]
 ): void {
     const target = mergedX.length;
@@ -4784,9 +4791,9 @@ function buildOverlayIndexAligned(
     yColumns: string[],
     pfx: string,
     overlayFiles: string[]
-): { plotData: uPlot.AlignedData; mergedYSeries: { data: (number | null)[]; label: string }[] } {
+): { plotData: uPlot.AlignedData; mergedYSeries: OverlayMergedYSeries[] } {
     const mergedX = allSeriesData[0].x;
-    const mergedYSeries: { data: (number | null)[]; label: string }[] = [];
+    const mergedYSeries: OverlayMergedYSeries[] = [];
 
     for (const fileEntry of allSeriesData) {
         for (const yCol of yColumns) {
@@ -4795,7 +4802,7 @@ function buildOverlayIndexAligned(
                 const yDisp = plotComputedColumnDisplayLabel(yCol, pfx);
                 const label =
                     allSeriesData.length > 1 ? `${fileEntry.name}: ${yDisp}` : yDisp;
-                mergedYSeries.push({ data: [...yData], label });
+                mergedYSeries.push({ data: [...yData], label, yColumn: yCol });
             }
         }
     }
@@ -4808,6 +4815,9 @@ function buildOverlayIndexAligned(
         ...mergedYSeries.map(s => s.data as number[])
     ];
     plotData = trimLeadingRowWhenXAxisIsDelta(plotData, chartXUsesDeltaTrim(settings));
+    for (let i = 0; i < mergedYSeries.length; i++) {
+        mergedYSeries[i].data = plotData[i + 1] as (number | null)[];
+    }
     return { plotData, mergedYSeries };
 }
 
@@ -4815,8 +4825,9 @@ function buildOverlayInterpolatedAligned(
     allSeriesData: { name: string; x: (number | null)[]; y: Map<string, (number | null)[]> }[],
     yColumns: string[],
     pfx: string
-): { plotData: uPlot.AlignedData; mergedYSeries: { data: (number | null)[]; label: string }[] } | null {
-    const consolidated: { label: string; xs: number[]; ys: (number | null)[] }[] = [];
+): { plotData: uPlot.AlignedData; mergedYSeries: OverlayMergedYSeries[] } | null {
+    const consolidated: { label: string; xs: number[]; ys: (number | null)[]; yColumn: string }[] =
+        [];
     const xArraysForUnion: number[][] = [];
 
     for (const fileEntry of allSeriesData) {
@@ -4831,7 +4842,7 @@ function buildOverlayInterpolatedAligned(
             }
             const yDisp = plotComputedColumnDisplayLabel(yCol, pfx);
             const label = allSeriesData.length > 1 ? `${fileEntry.name}: ${yDisp}` : yDisp;
-            consolidated.push({ label, xs, ys });
+            consolidated.push({ label, xs, ys, yColumn: yCol });
             xArraysForUnion.push(xs);
         }
     }
@@ -4845,16 +4856,145 @@ function buildOverlayInterpolatedAligned(
         return null;
     }
 
-    const mergedYSeries: { data: (number | null)[]; label: string }[] = consolidated.map(c => {
+    const mergedYSeries: OverlayMergedYSeries[] = consolidated.map(c => {
         const row: (number | null)[] = new Array(gridX.length);
         for (let i = 0; i < gridX.length; i++) {
             row[i] = linearInterpYAtSorted(c.xs, c.ys, gridX[i]);
         }
-        return { data: row, label: c.label };
+        return { data: row, label: c.label, yColumn: c.yColumn };
     });
 
     const plotData: uPlot.AlignedData = [gridX as number[], ...mergedYSeries.map(s => s.data as number[])];
     return { plotData, mergedYSeries };
+}
+
+/**
+ * Column indices in {@link plotData} for one overlay subplot panel (`plotData[0]` is X).
+ * Order: for each Y in `settings.y` that appears in `group`, every file’s trace for that Y (file-major in merged data).
+ */
+function overlayPanelPlotDataIndices(group: string[], settingsY: string[], mergedYSeries: OverlayMergedYSeries[]): number[] {
+    const indices: number[] = [];
+    const groupSet = new Set(group);
+    for (const yCol of settingsY) {
+        if (!groupSet.has(yCol)) {
+            continue;
+        }
+        for (let k = 0; k < mergedYSeries.length; k++) {
+            if (mergedYSeries[k].yColumn === yCol) {
+                indices.push(k + 1);
+            }
+        }
+    }
+    return indices;
+}
+
+/**
+ * Subplot panels for a multi-file overlay: each panel stacks traces by `subplotGroups` / one metric per panel when ungrouped.
+ * Does not assume `plotData[i+1]` ↔ `settings.y[i]` (merged order is file × Y).
+ */
+export function generateOverlaySubplotConfigs(
+    plotData: uPlot.AlignedData,
+    settings: PlotSettings,
+    baseOptions: uPlot.Options,
+    mergedYSeries: OverlayMergedYSeries[]
+): SubplotConfig[] {
+    const userSettings = new UserSettings();
+    const pfx = settings.plotComputedColumnPrefix;
+    const xLabel =
+        (baseOptions.series?.[0] as { label?: string } | undefined)?.label ||
+                                    plotComputedColumnDisplayLabel(settings.x, pfx);
+
+    const hasGroups = settings.subplotGroups && settings.subplotGroups.length > 0;
+    const panelGroups: string[][] = hasGroups
+        ? [...settings.subplotGroups!]
+        : settings.y.map(y => [y]);
+
+    if (hasGroups) {
+        const grouped = new Set(panelGroups.flat());
+        const ungrouped = settings.y.filter(col => !grouped.has(col));
+        if (ungrouped.length > 0) {
+            panelGroups.push(ungrouped);
+        }
+    }
+
+    const subplotConfigs: SubplotConfig[] = [];
+    let globalColorOffset = 0;
+
+    panelGroups.forEach((group, groupIndex) => {
+        const colIdx = overlayPanelPlotDataIndices(group, settings.y, mergedYSeries);
+        if (colIdx.length === 0) {
+            return;
+        }
+        const repY = group[0];
+        const repIdx = settings.y.indexOf(repY);
+        const axisColIdx = repIdx >= 0 ? repIdx : 0;
+
+        const yAxisLabel = group
+            .map(c => plotComputedColumnDisplayLabel(c, pfx))
+            .join(', ');
+
+        const defaultYAxis: uPlot.Axis = {
+            label: yAxisLabel,
+            stroke: '#fff',
+            ticks: { stroke: '#fff', font: userSettings.tickFont } as any,
+            grid: { stroke: userSettings.gridStroke },
+            side: uPlot.Axis.Side.Left,
+            scale: 'y'
+        } as uPlot.Axis;
+        const fullYAxis = fullChartAxisForYColumn(baseOptions, settings, axisColIdx, undefined);
+        const mergedYAxis = mergeAxisOntoDefault(defaultYAxis, fullYAxis);
+        mergedYAxis.scale = 'y';
+
+        const panelData: uPlot.AlignedData = [plotData[0], ...colIdx.map(ci => plotData[ci])];
+
+        const panelSeries: uPlot.Series[] = [
+            baseOptions.series?.[0] ? ({ ...baseOptions.series[0] } as uPlot.Series) : { label: xLabel }
+        ];
+        for (let j = 0; j < colIdx.length; j++) {
+            const meta = mergedYSeries[colIdx[j] - 1];
+            const g = (globalColorOffset + j) % userSettings.seriesColors.length;
+            panelSeries.push({
+                label: meta.label,
+                stroke: userSettings.seriesColors[g][0],
+                fill: userSettings.seriesColors[g][1],
+                width: userSettings.seriesWidth,
+                scale: 'y'
+            });
+        }
+        globalColorOffset += colIdx.length;
+
+        const baseSubScales: ScalesConfig = {
+            x: (baseOptions.scales?.x || { time: false }) as uPlot.Scale,
+            y: {} as uPlot.Scale
+        };
+        const subOpts: uPlot.Options = {
+            ...baseOptions,
+            id: `subplot-${groupIndex}`,
+            title: undefined,
+            scales: mergeScalesWithDefaults(
+                baseSubScales,
+                scalesSubset(settings.opts?.scales as ScalesConfig | undefined, ['x', 'y'])
+            ) as uPlot.Options['scales'],
+            axes: [
+                baseOptions.axes?.[0] || {
+                    label: xLabel,
+                    stroke: '#fff',
+                    ticks: { stroke: '#fff' },
+                    side: uPlot.Axis.Side.Bottom
+                },
+                mergedYAxis
+            ],
+            series: panelSeries
+        };
+
+        subplotConfigs.push({
+            data: panelData,
+            opts: subOpts,
+            yAxisName: group.join(', ')
+        });
+    });
+
+    return subplotConfigs;
 }
 
 /**
@@ -4903,7 +5043,7 @@ export async function createOverlayPlotInfo(
 
     const alignMode = resolveOverlayAlignMode(settings, userSettings.defaultOverlayAlignMode);
     let plotData: uPlot.AlignedData;
-    let mergedYSeries: { data: (number | null)[]; label: string }[];
+    let mergedYSeries: OverlayMergedYSeries[];
 
     if (alignMode === OVERLAY_ALIGN_INTERPOLATE) {
         const interp = buildOverlayInterpolatedAligned(allSeriesData, yColumns, pfx);
@@ -4968,12 +5108,19 @@ export async function createOverlayPlotInfo(
         title: plotTitle
     };
 
+    const subplotLayout =
+        settings.subplots !== undefined ? settings.subplots : userSettings.openInSubPlots;
+    const subplotConfigs =
+        subplotLayout !== 'none' && settings.y.length > 1
+            ? generateOverlaySubplotConfigs(plotData, settings, opts, mergedYSeries)
+            : undefined;
+
     const resultSettings = new PlotSettings(
         xColumn,
         yColumns,
         { ...opts, title: plotTitle } as uPlot.Options,
-        undefined,
-        undefined,
+        settings.subplots,
+        settings.subplotGroups,
         overlayFiles,
         settings.plotComputedColumns,
         settings.plotComputedColumnPrefix,
@@ -4985,7 +5132,9 @@ export async function createOverlayPlotInfo(
         opts,
         settings: resultSettings,
         filenames: [...overlayFiles],
-        rowCount: plotData[0]?.length ?? 0
+        rowCount: plotData[0]?.length ?? 0,
+        subplots: subplotConfigs,
+        subplotLayout: subplotConfigs && subplotLayout !== 'none' ? subplotLayout : undefined
     };
 }
 
