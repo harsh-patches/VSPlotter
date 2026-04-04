@@ -129,6 +129,11 @@
           "items": { "type": "string" },
           "minItems": 2
         },
+        "overlayAlignMode": {
+          "type": "string",
+          "enum": ["index", "interpolate"],
+          "description": "Multi-file overlay only: \"interpolate\" builds a sorted union of numeric X and linearly interpolates each series; \"index\" uses the first file’s X and row-aligned Y (legacy). When this property is omitted, VSPlotter uses the workspace setting vsplotter.defaultOverlayAlignMode (default interpolate)."
+        },
         "opts": {
           "type": "object",
           "description": "Optional uPlot options. See uPlot documentation for all available options: https://github.com/leeoniya/uPlot/tree/master/docs",

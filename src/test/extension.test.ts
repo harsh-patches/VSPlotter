@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as vsplotter from '../vsplotter';
 
 suite('VSPlotter Test Suite', () => {
@@ -434,6 +435,202 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(aligned.opts?.title, vsplotter.overlayAutoTitle('Date', ['A']));
 	});
 
+	test('resolveOverlayAlignMode defaults to interpolate', () => {
+		assert.strictEqual(vsplotter.resolveOverlayAlignMode({}), vsplotter.OVERLAY_ALIGN_INTERPOLATE);
+		assert.strictEqual(
+			vsplotter.resolveOverlayAlignMode({ overlayAlignMode: undefined as any }),
+			vsplotter.OVERLAY_ALIGN_INTERPOLATE
+		);
+		assert.strictEqual(
+			vsplotter.resolveOverlayAlignMode({ overlayAlignMode: 'index' }),
+			vsplotter.OVERLAY_ALIGN_INDEX
+		);
+		assert.strictEqual(
+			vsplotter.resolveOverlayAlignMode({ overlayAlignMode: 'interpolate' }),
+			vsplotter.OVERLAY_ALIGN_INTERPOLATE
+		);
+	});
+
+	test('resolveOverlayAlignMode whenOmitted applies only if align not set in JSON', () => {
+		assert.strictEqual(
+			vsplotter.resolveOverlayAlignMode({}, vsplotter.OVERLAY_ALIGN_INDEX),
+			vsplotter.OVERLAY_ALIGN_INDEX
+		);
+		assert.strictEqual(
+			vsplotter.resolveOverlayAlignMode(
+				{ overlayAlignMode: 'interpolate' },
+				vsplotter.OVERLAY_ALIGN_INDEX
+			),
+			vsplotter.OVERLAY_ALIGN_INTERPOLATE
+		);
+	});
+
+	test('PlotSettings overlayAlignMode toJSON and fromJSON', () => {
+		const ov = ['/x/a.csv', '/x/b.csv'];
+		const s1 = new vsplotter.PlotSettings(
+			't',
+			['v'],
+			undefined,
+			undefined,
+			undefined,
+			ov,
+			undefined,
+			vsplotter.PLOT_COMPUTED_ID_PREFIX,
+			vsplotter.OVERLAY_ALIGN_INDEX
+		);
+		const j = s1.toJSON();
+		assert.strictEqual(j.overlayAlignMode, 'index');
+		const s2 = vsplotter.PlotSettings.fromJSON(j);
+		assert.strictEqual(s2.overlayAlignMode, vsplotter.OVERLAY_ALIGN_INDEX);
+		const s3 = new vsplotter.PlotSettings('t', ['v'], undefined, undefined, undefined, ov);
+		assert.strictEqual(s3.toJSON().overlayAlignMode, undefined);
+	});
+
+	test('createOverlayPlotInfo interpolate merges numeric X grid', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplot-ovl-'));
+		const f1 = path.join(dir, 'a.csv');
+		const f2 = path.join(dir, 'b.csv');
+		fs.writeFileSync(f1, 't,v\n0,10\n1,11\n2,12\n');
+		fs.writeFileSync(f2, 't,v\n0.5,20\n1.5,21\n');
+		const s = new vsplotter.PlotSettings('t', ['v'], undefined, undefined, undefined, [f1, f2]);
+		const info = await vsplotter.createOverlayPlotInfo(s);
+		assert.deepStrictEqual(info.data[0], [0, 0.5, 1, 1.5, 2]);
+		assert.strictEqual(info.data[1].length, 5);
+		assert.strictEqual(info.data[2].length, 5);
+		assert.strictEqual(info.data[2][0], null);
+		assert.ok(Math.abs((info.data[2][2] as number) - 20.5) < 1e-9);
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('createOverlayPlotInfo index mode uses first file X', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplot-ovl-'));
+		const f1 = path.join(dir, 'a.csv');
+		const f2 = path.join(dir, 'b.csv');
+		fs.writeFileSync(f1, 't,v\n0,10\n1,11\n2,12\n');
+		fs.writeFileSync(f2, 't,v\n0,20\n1,21\n2,22\n');
+		const s = new vsplotter.PlotSettings(
+			't',
+			['v'],
+			undefined,
+			undefined,
+			undefined,
+			[f1, f2],
+			undefined,
+			vsplotter.PLOT_COMPUTED_ID_PREFIX,
+			vsplotter.OVERLAY_ALIGN_INDEX
+		);
+		const info = await vsplotter.createOverlayPlotInfo(s);
+		assert.deepStrictEqual(info.data[0], [0, 1, 2]);
+		assert.deepStrictEqual(info.data[1], [10, 11, 12]);
+		assert.deepStrictEqual(info.data[2], [20, 21, 22]);
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('createOverlayPlotInfo interpolate averages duplicate X within one file', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplot-ovl-dupx-'));
+		const f1 = path.join(dir, 'a.csv');
+		const f2 = path.join(dir, 'b.csv');
+		fs.writeFileSync(f1, 't,v\n1,10\n1,14\n2,12\n');
+		fs.writeFileSync(f2, 't,v\n1,100\n2,200\n');
+		const s = new vsplotter.PlotSettings('t', ['v'], undefined, undefined, undefined, [f1, f2]);
+		const info = await vsplotter.createOverlayPlotInfo(s);
+		assert.deepStrictEqual(info.data[0], [1, 2]);
+		assert.deepStrictEqual(info.data[1], [12, 12]);
+		assert.deepStrictEqual(info.data[2], [100, 200]);
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('createOverlayPlotInfo interpolate multi-Y series order and single-point range', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplot-ovl-my-'));
+		const f1 = path.join(dir, 'a.csv');
+		const f2 = path.join(dir, 'b.csv');
+		fs.writeFileSync(f1, 't,a,b\n0,1,2\n2,3,4\n');
+		fs.writeFileSync(f2, 't,a,b\n1,10,20\n');
+		const s = new vsplotter.PlotSettings('t', ['a', 'b'], undefined, undefined, undefined, [f1, f2]);
+		const info = await vsplotter.createOverlayPlotInfo(s);
+		assert.deepStrictEqual(info.data[0], [0, 1, 2]);
+		assert.deepStrictEqual(info.data[1], [1, 2, 3]);
+		assert.deepStrictEqual(info.data[2], [2, 3, 4]);
+		const f2a = info.data[3];
+		const f2b = info.data[4];
+		assert.strictEqual(f2a[0], null);
+		assert.strictEqual(f2a[1], 10);
+		assert.strictEqual(f2a[2], null);
+		assert.strictEqual(f2b[0], null);
+		assert.strictEqual(f2b[1], 20);
+		assert.strictEqual(f2b[2], null);
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('createOverlayPlotInfo interpolate null outside each series X range (no extrapolation)', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplot-ovl-ext-'));
+		const f1 = path.join(dir, 'a.csv');
+		const f2 = path.join(dir, 'b.csv');
+		fs.writeFileSync(f1, 't,v\n0,0\n4,4\n');
+		fs.writeFileSync(f2, 't,v\n1,10\n3,30\n');
+		const s = new vsplotter.PlotSettings('t', ['v'], undefined, undefined, undefined, [f1, f2]);
+		const info = await vsplotter.createOverlayPlotInfo(s);
+		assert.deepStrictEqual(info.data[0], [0, 1, 3, 4]);
+		assert.deepStrictEqual(info.data[1], [0, 1, 3, 4]);
+		assert.strictEqual(info.data[2][0], null);
+		assert.strictEqual(info.data[2][1], 10);
+		assert.strictEqual(info.data[2][2], 30);
+		assert.strictEqual(info.data[2][3], null);
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('createOverlayPlotInfo interpolate interior null when a bracket Y is null', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplot-ovl-nully-'));
+		const f1 = path.join(dir, 'a.csv');
+		const f2 = path.join(dir, 'b.csv');
+		fs.writeFileSync(f1, 't,v\n0,0\n1,\n2,4\n');
+		fs.writeFileSync(f2, 't,v\n0,100\n1,200\n2,300\n');
+		const s = new vsplotter.PlotSettings('t', ['v'], undefined, undefined, undefined, [f1, f2]);
+		const info = await vsplotter.createOverlayPlotInfo(s);
+		assert.deepStrictEqual(info.data[0], [0, 1, 2]);
+		assert.strictEqual(info.data[1][1], null);
+		assert.strictEqual(info.data[2][1], 200);
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('createOverlayPlotInfo explicit OVERLAY_ALIGN_INTERPOLATE matches omitted default', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplot-ovl-exp-'));
+		const f1 = path.join(dir, 'a.csv');
+		const f2 = path.join(dir, 'b.csv');
+		fs.writeFileSync(f1, 't,v\n0,1\n1,2\n');
+		fs.writeFileSync(f2, 't,v\n0,10\n1,20\n');
+		const def = new vsplotter.PlotSettings('t', ['v'], undefined, undefined, undefined, [f1, f2]);
+		const exp = new vsplotter.PlotSettings(
+			't',
+			['v'],
+			undefined,
+			undefined,
+			undefined,
+			[f1, f2],
+			undefined,
+			vsplotter.PLOT_COMPUTED_ID_PREFIX,
+			vsplotter.OVERLAY_ALIGN_INTERPOLATE
+		);
+		const i1 = await vsplotter.createOverlayPlotInfo(def);
+		const i2 = await vsplotter.createOverlayPlotInfo(exp);
+		assert.deepStrictEqual(i1.data, i2.data);
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('createOverlayPlotInfo interpolate exact values at shared grid knots', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplot-ovl-knot-'));
+		const f1 = path.join(dir, 'a.csv');
+		const f2 = path.join(dir, 'b.csv');
+		fs.writeFileSync(f1, 't,v\n10,1\n20,2\n30,3\n');
+		fs.writeFileSync(f2, 't,v\n10,100\n20,200\n30,300\n');
+		const s = new vsplotter.PlotSettings('t', ['v'], undefined, undefined, undefined, [f1, f2]);
+		const info = await vsplotter.createOverlayPlotInfo(s);
+		assert.deepStrictEqual(info.data[0], [10, 20, 30]);
+		assert.deepStrictEqual(info.data[1], [1, 2, 3]);
+		assert.deepStrictEqual(info.data[2], [100, 200, 300]);
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
 	test('topologicalSortPlotComputedKeys - orders by dependsOn between computed ids', () => {
 		const pc = {
 			'__vp:b': { expr: '1', dependsOn: ['__vp:a'] },
@@ -713,7 +910,7 @@ suite('VSPlotter Test Suite', () => {
 	});
 
 	test('createPlotInfo: sin delta via plotComputedColumns source+transform (custom prefix)', async () => {
-		const samplePath = path.join(__dirname, '..', '..', 'media', 'sampledata.csv');
+		const samplePath = path.join(__dirname, '..', '..', 'media', 'data', 'sampledata.csv');
 		const settings = vsplotter.PlotSettings.fromJSON({
 			x: 'vp:d_X',
 			y: ['vp:d_sin'],

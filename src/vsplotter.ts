@@ -65,6 +65,30 @@ export type SubplotLayout = 'horizontal' | 'vertical' | 'grid' | 'none';
 /** Reserved top-level key in `.vscode/vsplotter.json` for multi-file overlay plot entries. */
 export const VS_OVERLAYS_CONFIG_KEY = '__overlays__';
 
+/** Multi-file overlay: align Y series by row index using the first file’s X (legacy). */
+export const OVERLAY_ALIGN_INDEX = 'index' as const;
+/** Multi-file overlay: merge on sorted union of numeric X with linear interpolation per series (default). */
+export const OVERLAY_ALIGN_INTERPOLATE = 'interpolate' as const;
+
+export type OverlayAlignMode = typeof OVERLAY_ALIGN_INDEX | typeof OVERLAY_ALIGN_INTERPOLATE;
+
+/**
+ * Resolved overlay alignment. Explicit `index` / `interpolate` in plot JSON wins; when omitted or unknown,
+ * uses `whenOmitted` (workspace `vsplotter.defaultOverlayAlignMode`, default interpolate).
+ */
+export function resolveOverlayAlignMode(
+    settings: { overlayAlignMode?: string },
+    whenOmitted: OverlayAlignMode = OVERLAY_ALIGN_INTERPOLATE
+): OverlayAlignMode {
+    if (settings.overlayAlignMode === OVERLAY_ALIGN_INDEX) {
+        return OVERLAY_ALIGN_INDEX;
+    }
+    if (settings.overlayAlignMode === OVERLAY_ALIGN_INTERPOLATE) {
+        return OVERLAY_ALIGN_INTERPOLATE;
+    }
+    return whenOmitted;
+}
+
 /** Built-in post-process for a materialized X or Y series (after computeds). */
 export type PlotSeriesTransform =
     | 'none'
@@ -619,7 +643,9 @@ export class PlotSettings {
          * Prefix for synthetic series ids in x/y and plotComputedColumns keys.
          * Default {@link PLOT_COMPUTED_ID_PREFIX}; override per plot or via `vsplotter.plotComputedColumnPrefix`.
          */
-        public readonly plotComputedColumnPrefix: string = PLOT_COMPUTED_ID_PREFIX
+        public readonly plotComputedColumnPrefix: string = PLOT_COMPUTED_ID_PREFIX,
+        /** Multi-file overlay only: {@link OVERLAY_ALIGN_INDEX} vs {@link OVERLAY_ALIGN_INTERPOLATE} (default when omitted). */
+        public readonly overlayAlignMode?: OverlayAlignMode
     ) {
         this.x = x;
         this.y = Array.isArray(y) ? y : [y];
@@ -651,9 +677,32 @@ export class PlotSettings {
         } else {
             this.title = opts?.title || `${yLabels.join(', ')} vs ${xLabel}`;
         }
+        let workspaceOverlayDefault: OverlayAlignMode = OVERLAY_ALIGN_INTERPOLATE;
+        if (PlotSettings.isOverlay(this)) {
+            try {
+                const vsc = require('vscode');
+                const raw = vsc.workspace.getConfiguration('vsplotter').get('defaultOverlayAlignMode');
+                if (raw === OVERLAY_ALIGN_INDEX) {
+                    workspaceOverlayDefault = OVERLAY_ALIGN_INDEX;
+                }
+            } catch {
+                /* non-VS Code test host */
+            }
+        }
+        const resolvedOverlayAlign = PlotSettings.isOverlay(this)
+            ? resolveOverlayAlignMode({ overlayAlignMode: this.overlayAlignMode }, workspaceOverlayDefault)
+            : OVERLAY_ALIGN_INTERPOLATE;
+        const alignHint =
+            PlotSettings.isOverlay(this) && resolvedOverlayAlign === OVERLAY_ALIGN_INDEX
+                ? `**Overlay align:** row index (first file’s X)  
+`
+                : PlotSettings.isOverlay(this)
+                  ? `**Overlay align:** interpolate to common numeric X  
+`
+                  : '';
         const overlayHint = PlotSettings.isOverlay(this)
             ? `**Files:** ${this.overlayFiles!.length} overlaid  
-`
+${alignHint}`
             : '';
         this.tooltip = new vscode.MarkdownString(`${overlayHint}**X-Axis:** ${xLabel}  
                                                   **Y-Axis:** ${yLabels.join(', ')}`);
@@ -718,6 +767,13 @@ export class PlotSettings {
             if (!settings.overlayFiles.every((f: unknown) => typeof f === 'string')) {
                 return false;
             }
+        }
+        if (
+            settings.overlayAlignMode !== undefined &&
+            settings.overlayAlignMode !== OVERLAY_ALIGN_INDEX &&
+            settings.overlayAlignMode !== OVERLAY_ALIGN_INTERPOLATE
+        ) {
+            return false;
         }
         const rawPfx = settings.plotComputedColumnPrefix;
         if (rawPfx !== undefined) {
@@ -788,6 +844,7 @@ export class PlotSettings {
         overlayFiles?: string[];
         plotComputedColumns?: Record<string, PlotComputedColumnDef>;
         plotComputedColumnPrefix?: string;
+        overlayAlignMode?: OverlayAlignMode;
     } {
         const result: {
             x: string;
@@ -798,6 +855,7 @@ export class PlotSettings {
             overlayFiles?: string[];
             plotComputedColumns?: Record<string, PlotComputedColumnDef>;
             plotComputedColumnPrefix?: string;
+            overlayAlignMode?: OverlayAlignMode;
         } = {
             x: this.x,
             y: this.y
@@ -820,6 +878,9 @@ export class PlotSettings {
         if (this.plotComputedColumnPrefix !== PLOT_COMPUTED_ID_PREFIX) {
             result.plotComputedColumnPrefix = this.plotComputedColumnPrefix;
         }
+        if (PlotSettings.isOverlay(this) && this.overlayAlignMode !== undefined) {
+            result.overlayAlignMode = this.overlayAlignMode;
+        }
         return result;
     }
 
@@ -836,9 +897,14 @@ export class PlotSettings {
         overlayFiles?: string[];
         plotComputedColumns?: Record<string, PlotComputedColumnDef>;
         plotComputedColumnPrefix?: string;
+        overlayAlignMode?: OverlayAlignMode;
     }): PlotSettings {
         const wf = getDefaultPlotComputedPrefixFromWorkspace();
         const prefix = resolvePlotComputedColumnPrefix(obj.plotComputedColumnPrefix, wf);
+        const align =
+            obj.overlayAlignMode === OVERLAY_ALIGN_INDEX || obj.overlayAlignMode === OVERLAY_ALIGN_INTERPOLATE
+                ? obj.overlayAlignMode
+                : undefined;
         return new PlotSettings(
             obj.x,
             obj.y,
@@ -847,7 +913,8 @@ export class PlotSettings {
             obj.subplotGroups,
             obj.overlayFiles,
             obj.plotComputedColumns,
-            prefix
+            prefix,
+            align
         );
     }
 };
@@ -966,7 +1033,8 @@ export function realignPlotSettingsAfterColumnChange(previous: PlotSettings, nex
             subplotGroups,
             next.overlayFiles,
             next.plotComputedColumns,
-            next.plotComputedColumnPrefix
+            next.plotComputedColumnPrefix,
+            next.overlayAlignMode
         );
     }
 
@@ -1026,7 +1094,8 @@ export function realignPlotSettingsAfterColumnChange(previous: PlotSettings, nex
         subplotGroups,
         next.overlayFiles,
         next.plotComputedColumns,
-        next.plotComputedColumnPrefix
+        next.plotComputedColumnPrefix,
+        next.overlayAlignMode
     );
 }
 
@@ -2106,6 +2175,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                                     const gridSettings = new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title);
                                     this.addGridItem(filePath, gridSettings);
                                 } else if (PlotSettings.isValid(objAny) && PlotSettings.isOverlay(objAny)) {
+                                    // Overlays are not tied to one path: use "" or __overlays__ instead of file-regex keys.
                                     continue;
                                 } else {
                                     this.addItem(filePath, PlotSettings.fromJSON(objAny));
@@ -2842,6 +2912,10 @@ export class UserSettings {
     public readonly computeColumnStatistics: boolean;
     /** Default synthetic plot column id prefix when a plot JSON omits `plotComputedColumnPrefix`. Must be non-empty. */
     public readonly plotComputedColumnPrefix: string;
+    /**
+     * When overlay plot JSON omits `overlayAlignMode`, use this alignment ({@link OVERLAY_ALIGN_INTERPOLATE} or {@link OVERLAY_ALIGN_INDEX}).
+     */
+    public readonly defaultOverlayAlignMode: OverlayAlignMode;
 
     /**
      * Constructs a UserSettings instance, retrieving configuration values from the VS Code workspace settings.
@@ -2907,6 +2981,9 @@ export class UserSettings {
             typeof pfxRaw === 'string' ? pfxRaw : PLOT_COMPUTED_ID_PREFIX,
             null
         );
+        const oaRaw = this.getConfigurationValue(vscode, 'defaultOverlayAlignMode', OVERLAY_ALIGN_INTERPOLATE);
+        this.defaultOverlayAlignMode =
+            oaRaw === OVERLAY_ALIGN_INDEX ? OVERLAY_ALIGN_INDEX : OVERLAY_ALIGN_INTERPOLATE;
     }
 
     /**
@@ -4513,6 +4590,273 @@ export function generateSubplotConfigs(
     return subplotConfigs;
 }
 
+function plotCoordIsFiniteNumber(v: unknown): v is number {
+    return typeof v === 'number' && Number.isFinite(v);
+}
+
+/**
+ * Pairs rows with finite numeric X; sorts by X; merges duplicate X with averaged finite Y (else null).
+ */
+function consolidateOverlaySeriesPoints(
+    xArr: (number | null)[],
+    yArr: (number | null)[]
+): { xs: number[]; ys: (number | null)[] } {
+    const n = Math.min(xArr.length, yArr.length);
+    type Pair = { x: number; y: number | null };
+    const pairs: Pair[] = [];
+    for (let i = 0; i < n; i++) {
+        const xv = xArr[i];
+        if (plotCoordIsFiniteNumber(xv)) {
+            const yv = yArr[i];
+            pairs.push({
+                x: xv,
+                y:
+                    yv !== null && yv !== undefined && plotCoordIsFiniteNumber(yv as number)
+                        ? (yv as number)
+                        : null
+            });
+        }
+    }
+    pairs.sort((a, b) => a.x - b.x);
+    const xs: number[] = [];
+    const ys: (number | null)[] = [];
+    let i = 0;
+    while (i < pairs.length) {
+        const x = pairs[i].x;
+        let sum = 0;
+        let cnt = 0;
+        while (i < pairs.length && pairs[i].x === x) {
+            const yy = pairs[i].y;
+            if (yy !== null) {
+                sum += yy;
+                cnt++;
+            }
+            i++;
+        }
+        xs.push(x);
+        ys.push(cnt > 0 ? sum / cnt : null);
+    }
+    return { xs, ys };
+}
+
+/** Sorted unique merge of multiple ascending unique numeric arrays. */
+function sortedUnionUniqueSortedArrays(arrays: number[][]): number[] {
+    if (arrays.length === 0) {
+        return [];
+    }
+    const merged: number[] = [];
+    const idx: number[] = arrays.map(() => 0);
+    for (;;) {
+        let minVal = Infinity;
+        let minArr = -1;
+        for (let a = 0; a < arrays.length; a++) {
+            const arr = arrays[a];
+            const j = idx[a];
+            if (j < arr.length && arr[j] < minVal) {
+                minVal = arr[j];
+                minArr = a;
+            }
+        }
+        if (minArr < 0) {
+            break;
+        }
+        if (merged.length === 0 || merged[merged.length - 1] !== minVal) {
+            merged.push(minVal);
+        }
+        idx[minArr]++;
+    }
+    return merged;
+}
+
+function linearInterpYAtSorted(
+    xs: number[],
+    ys: (number | null)[],
+    xq: number
+): number | null {
+    if (xs.length === 0) {
+        return null;
+    }
+    if (xq < xs[0] || xq > xs[xs.length - 1]) {
+        return null;
+    }
+    let lo = 0;
+    let hi = xs.length - 1;
+    if (xq === xs[lo]) {
+        return ys[lo];
+    }
+    if (xq === xs[hi]) {
+        return ys[hi];
+    }
+    while (hi - lo > 1) {
+        const mid = (lo + hi) >>> 1;
+        if (xs[mid] <= xq) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    const x0 = xs[lo];
+    const x1 = xs[hi];
+    const y0 = ys[lo];
+    const y1 = ys[hi];
+    if (y0 === null || y1 === null) {
+        return null;
+    }
+    if (xq === x1) {
+        return y1;
+    }
+    const t = (xq - x0) / (x1 - x0);
+    return y0 + t * (y1 - y0);
+}
+
+function warnOverlayIndexLengthMismatch(overlayFiles: string[], lengths: number[]): void {
+    console.warn(
+        `[VSPlotter] Overlay row lengths differ across files (${overlayFiles.map((f, i) => `${path.basename(f)}:${lengths[i]}`).join(', ')}). ` +
+            'Series were padded/truncated to the first file’s row count; Y values may not match their native X.'
+    );
+}
+
+function warnOverlayIndexXDivergence(overlayFiles: string[], xColumn: string): void {
+    console.warn(
+        `[VSPlotter] Overlay X column "${xColumn}" differs across files at sampled rows; ` +
+            `chart uses the first file’s X only (${overlayFiles.map(f => path.basename(f)).join(', ')}). ` +
+            'Use overlay align mode **Interpolate** for numeric X, or row-synchronized CSVs.'
+    );
+}
+
+function validateAndFixOverlayIndexLengths(
+    mergedX: (number | null)[],
+    mergedYSeries: { data: (number | null)[]; label: string }[],
+    overlayFiles: string[]
+): void {
+    const target = mergedX.length;
+    const lengths = [target, ...mergedYSeries.map(s => s.data.length)];
+    const bad = lengths.some(l => l !== target);
+    if (bad) {
+        warnOverlayIndexLengthMismatch(overlayFiles, lengths);
+        for (const s of mergedYSeries) {
+            if (s.data.length === target) {
+                continue;
+            }
+            if (s.data.length < target) {
+                const pad = target - s.data.length;
+                s.data = s.data.concat(new Array(pad).fill(null));
+            } else {
+                s.data = s.data.slice(0, target);
+            }
+        }
+    }
+}
+
+function maybeWarnOverlayIndexXDivergence(
+    allSeriesData: { name: string; x: (number | null)[]; y: Map<string, (number | null)[]> }[],
+    xColumn: string,
+    overlayFiles: string[]
+): void {
+    if (allSeriesData.length < 2) {
+        return;
+    }
+    const base = allSeriesData[0].x;
+    const n = base.length;
+    if (n === 0) {
+        return;
+    }
+    const sampleIdx = [0, Math.floor(n / 2), n - 1].filter((v, i, a) => a.indexOf(v) === i);
+    for (let f = 1; f < allSeriesData.length; f++) {
+        const xo = allSeriesData[f].x;
+        if (xo.length !== n) {
+            continue;
+        }
+        for (const i of sampleIdx) {
+            const a = base[i];
+            const b = xo[i];
+            if (plotCoordIsFiniteNumber(a) && plotCoordIsFiniteNumber(b) && a !== b) {
+                warnOverlayIndexXDivergence(overlayFiles, xColumn);
+                return;
+            }
+        }
+    }
+}
+
+function buildOverlayIndexAligned(
+    settings: PlotSettings,
+    allSeriesData: { name: string; x: (number | null)[]; y: Map<string, (number | null)[]> }[],
+    yColumns: string[],
+    pfx: string,
+    overlayFiles: string[]
+): { plotData: uPlot.AlignedData; mergedYSeries: { data: (number | null)[]; label: string }[] } {
+    const mergedX = allSeriesData[0].x;
+    const mergedYSeries: { data: (number | null)[]; label: string }[] = [];
+
+    for (const fileEntry of allSeriesData) {
+        for (const yCol of yColumns) {
+            const yData = fileEntry.y.get(yCol);
+            if (yData) {
+                const yDisp = plotComputedColumnDisplayLabel(yCol, pfx);
+                const label =
+                    allSeriesData.length > 1 ? `${fileEntry.name}: ${yDisp}` : yDisp;
+                mergedYSeries.push({ data: [...yData], label });
+            }
+        }
+    }
+
+    maybeWarnOverlayIndexXDivergence(allSeriesData, settings.x, overlayFiles);
+    validateAndFixOverlayIndexLengths(mergedX, mergedYSeries, overlayFiles);
+
+    let plotData: uPlot.AlignedData = [
+        mergedX as number[],
+        ...mergedYSeries.map(s => s.data as number[])
+    ];
+    plotData = trimLeadingRowWhenXAxisIsDelta(plotData, chartXUsesDeltaTrim(settings));
+    return { plotData, mergedYSeries };
+}
+
+function buildOverlayInterpolatedAligned(
+    allSeriesData: { name: string; x: (number | null)[]; y: Map<string, (number | null)[]> }[],
+    yColumns: string[],
+    pfx: string
+): { plotData: uPlot.AlignedData; mergedYSeries: { data: (number | null)[]; label: string }[] } | null {
+    const consolidated: { label: string; xs: number[]; ys: (number | null)[] }[] = [];
+    const xArraysForUnion: number[][] = [];
+
+    for (const fileEntry of allSeriesData) {
+        for (const yCol of yColumns) {
+            const yRaw = fileEntry.y.get(yCol);
+            if (!yRaw) {
+                continue;
+            }
+            const { xs, ys } = consolidateOverlaySeriesPoints(fileEntry.x, yRaw);
+            if (xs.length === 0) {
+                continue;
+            }
+            const yDisp = plotComputedColumnDisplayLabel(yCol, pfx);
+            const label = allSeriesData.length > 1 ? `${fileEntry.name}: ${yDisp}` : yDisp;
+            consolidated.push({ label, xs, ys });
+            xArraysForUnion.push(xs);
+        }
+    }
+
+    if (consolidated.length === 0) {
+        return null;
+    }
+
+    const gridX = sortedUnionUniqueSortedArrays(xArraysForUnion);
+    if (gridX.length === 0) {
+        return null;
+    }
+
+    const mergedYSeries: { data: (number | null)[]; label: string }[] = consolidated.map(c => {
+        const row: (number | null)[] = new Array(gridX.length);
+        for (let i = 0; i < gridX.length; i++) {
+            row[i] = linearInterpYAtSorted(c.xs, c.ys, gridX[i]);
+        }
+        return { data: row, label: c.label };
+    });
+
+    const plotData: uPlot.AlignedData = [gridX as number[], ...mergedYSeries.map(s => s.data as number[])];
+    return { plotData, mergedYSeries };
+}
+
 /**
  * Builds merged {@link PlotInfo} for a multi-file overlay from saved {@link PlotSettings} (with `overlayFiles`).
  * Does not register the plot in the tree or auto-config.
@@ -4557,20 +4901,30 @@ export async function createOverlayPlotInfo(
         allSeriesData.push({ name: basename, x: xData, y: yMap });
     }
 
-    const mergedX = allSeriesData[0].x;
-    const mergedYSeries: { data: (number | null)[]; label: string }[] = [];
+    const alignMode = resolveOverlayAlignMode(settings, userSettings.defaultOverlayAlignMode);
+    let plotData: uPlot.AlignedData;
+    let mergedYSeries: { data: (number | null)[]; label: string }[];
 
-    for (const fileEntry of allSeriesData) {
-        for (const yCol of yColumns) {
-            const yData = fileEntry.y.get(yCol);
-            if (yData) {
-                const yDisp = plotComputedColumnDisplayLabel(yCol, pfx);
-                const label =
-                    allSeriesData.length > 1 ? `${fileEntry.name}: ${yDisp}` : yDisp;
-                mergedYSeries.push({ data: yData, label });
-            }
+    if (alignMode === OVERLAY_ALIGN_INTERPOLATE) {
+        const interp = buildOverlayInterpolatedAligned(allSeriesData, yColumns, pfx);
+        if (interp) {
+            plotData = interp.plotData;
+            mergedYSeries = interp.mergedYSeries;
+        } else {
+            void vscode.window.showWarningMessage(
+                'VSPlotter: Overlay could not use numeric X interpolation (no finite X/Y pairs). Falling back to row-index alignment.'
+            );
+            const idx = buildOverlayIndexAligned(settings, allSeriesData, yColumns, pfx, overlayFiles);
+            plotData = idx.plotData;
+            mergedYSeries = idx.mergedYSeries;
         }
+    } else {
+        const idx = buildOverlayIndexAligned(settings, allSeriesData, yColumns, pfx, overlayFiles);
+        plotData = idx.plotData;
+        mergedYSeries = idx.mergedYSeries;
     }
+
+    validateData(overlayFiles[0] ?? 'overlay', plotData);
 
     const series: uPlot.Series[] = [{ label: plotComputedColumnDisplayLabel(xColumn, pfx) }];
     mergedYSeries.forEach((s, index) => {
@@ -4583,12 +4937,6 @@ export async function createOverlayPlotInfo(
             scale: 'y'
         });
     });
-
-    let plotData: uPlot.AlignedData = [
-        mergedX as number[],
-        ...mergedYSeries.map(s => s.data as number[])
-    ];
-    plotData = trimLeadingRowWhenXAxisIsDelta(plotData, chartXUsesDeltaTrim(settings));
 
     const width = settings.opts?.width ?? userSettings.plotWidth;
     const height = settings.opts?.height ?? userSettings.plotHeight;
@@ -4628,7 +4976,8 @@ export async function createOverlayPlotInfo(
         undefined,
         overlayFiles,
         settings.plotComputedColumns,
-        settings.plotComputedColumnPrefix
+        settings.plotComputedColumnPrefix,
+        settings.overlayAlignMode
     );
 
     return {

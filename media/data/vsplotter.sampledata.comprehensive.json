@@ -704,5 +704,35 @@
         "height": 100
       }
     }
+  ],
+  "__overlays__": [
+    {
+      "overlayFiles": [
+        "/workspaces/vsplotter/media/data/overlay_align_dense.csv",
+        "/workspaces/vsplotter/media/data/overlay_align_sparse.csv"
+      ],
+      "x": "X",
+      "y": ["Signal"],
+      "overlayAlignMode": "interpolate",
+      "opts": {
+        "title": "Overlay: interpolate — union of numeric X, linear interpolation per file (sin on dense grid vs cos on sparse X)",
+        "width": 720,
+        "height": 380
+      }
+    },
+    {
+      "overlayFiles": [
+        "/workspaces/vsplotter/media/data/overlay_align_dense.csv",
+        "/workspaces/vsplotter/media/data/overlay_align_sparse.csv"
+      ],
+      "x": "X",
+      "y": ["Signal"],
+      "overlayAlignMode": "index",
+      "opts": {
+        "title": "Overlay: index — first file’s X, Y aligned by row (same pair of CSVs; second trace is misregistered vs X when grids differ)",
+        "width": 720,
+        "height": 380
+      }
+    }
   ]
 }

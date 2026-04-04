@@ -40,5 +40,6 @@ Always record what changed in `CHANGELOG.md`. **Bump the extension version only 
 - `src/extension.ts` — extension entry point
 - `src/vsplotter.ts` — core library (CSV parsing, plot/grid data models, tree view providers)
 - `src/test/` — Mocha test suites
-- `media/` — webview HTML, CSS, bundled JS libraries (uPlot, AG Grid)
+- `media/` — webview HTML, CSS, bundled JS libraries (uPlot, AG Grid); 
+- `media/data/` - holds shipped sample CSVs and sample auto-plot JSON configuration files
 - `out/` — compiled JS output (git-ignored)

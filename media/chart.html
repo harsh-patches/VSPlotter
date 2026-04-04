@@ -329,6 +329,18 @@
                         </div>
                         <div id="ps-y-list" class="y-col-list"></div>
                     </div>
+                    <div class="form-group" id="ps-overlay-align-wrap" style="display: none;">
+                        <label for="ps-overlay-align">Overlay alignment</label>
+                        <select id="ps-overlay-align" class="input" title="If overlayAlignMode is omitted in saved JSON, VSPlotter uses vsplotter.defaultOverlayAlignMode from Settings.">
+                            <option value="interpolate">Interpolate to common numeric X</option>
+                            <option value="index">Row index (first file’s X)</option>
+                        </select>
+                        <div class="hint">
+                            Omitted <code>overlayAlignMode</code> in saved JSON follows <strong>vsplotter.defaultOverlayAlignMode</strong> in Settings.
+                            <strong>Interpolate</strong> merges all files on a sorted union of numeric X and linearly interpolates each series (no extrapolation; null outside each series’ X range).
+                            <strong>Row index</strong> uses the first file’s X for every series—same as older VSPlotter behavior.
+                        </div>
+                    </div>
                     <div class="form-group" id="ps-computed-columns-section">
                         <div class="ps-col-heading">
                             <span class="ps-col-heading-label">Computed columns</span>
@@ -460,6 +472,8 @@
         }
         /** Resolved workspace default from extension (vsplotter.plotComputedColumnPrefix). */
         let defaultPlotComputedPrefixFromHost = '__vp:';
+        /** Resolved workspace default when plot JSON omits overlayAlignMode (vsplotter.defaultOverlayAlignMode). */
+        let defaultOverlayAlignModeFromHost = 'interpolate';
         let plotSettingsActiveTab = 'ps-data';
         let _psComputedSrcRefreshTimer = null;
 
@@ -470,6 +484,7 @@
             const copy = { ...raw };
             delete copy.editorMeta;
             delete copy.plotComputedColumnPrefixDefault;
+            delete copy.defaultOverlayAlignMode;
             return copy;
         }
 
@@ -493,6 +508,20 @@
 
         function isOverlayPlotDraft(d) {
             return !!(d && Array.isArray(d.overlayFiles) && d.overlayFiles.length >= 2);
+        }
+
+        /** Select value for overlay alignment UI when draft may omit overlayAlignMode (follows host default). */
+        function effectiveOverlayAlignSelectValue(draft) {
+            if (!draft) {
+                return 'interpolate';
+            }
+            if (draft.overlayAlignMode === 'index') {
+                return 'index';
+            }
+            if (draft.overlayAlignMode === 'interpolate') {
+                return 'interpolate';
+            }
+            return defaultOverlayAlignModeFromHost === 'index' ? 'index' : 'interpolate';
         }
 
         /**
@@ -654,6 +683,9 @@
                         ? s.plotComputedColumnPrefix.trim()
                         : undefined
             };
+            if (s.overlayAlignMode === 'index' || s.overlayAlignMode === 'interpolate') {
+                d.overlayAlignMode = s.overlayAlignMode;
+            }
             if (isChartDataSourceGrid()) {
                 delete d.plotComputedColumns;
                 delete d.plotComputedColumnPrefix;
@@ -1209,6 +1241,7 @@
             populatePlotSettingsLegendTab();
             syncAdvancedTextareaFromDraft();
             updatePlotSettingsComputedSectionVisibility();
+            updateOverlayAlignUi();
             document.getElementById('plot-settings-modal').classList.add('show');
             document.getElementById('plot-settings-modal').setAttribute('aria-hidden', 'false');
         }
@@ -1220,6 +1253,19 @@
             showPlotSettingsError('');
         }
 
+        function updateOverlayAlignUi() {
+            const wrap = document.getElementById('ps-overlay-align-wrap');
+            const sel = document.getElementById('ps-overlay-align');
+            if (!wrap || !sel || !plotSettingsDraft) {
+                return;
+            }
+            const show = isOverlayPlotDraft(plotSettingsDraft);
+            wrap.style.display = show ? '' : 'none';
+            if (show) {
+                sel.value = effectiveOverlayAlignSelectValue(plotSettingsDraft);
+            }
+        }
+
         function populatePlotSettingsDataTab() {
             if (!plotSettingsDraft) {
                 return;
@@ -1227,6 +1273,7 @@
             updatePlotSettingsComputedSectionVisibility();
             renderPlotSettingsComputedRows();
             refreshPlotSettingsXYColumnPickers();
+            updateOverlayAlignUi();
         }
 
         function syncPlotSettingsYFromDataCheckboxes() {
@@ -1671,9 +1718,26 @@
                 });
                 plotSettingsDraft.y = yChecked;
             }
+            const oaSel = document.getElementById('ps-overlay-align');
             if (isOverlayPlotDraft(plotSettingsDraft)) {
                 plotSettingsDraft.subplots = undefined;
                 plotSettingsDraft.subplotGroups = undefined;
+                if (oaSel) {
+                    const picked = oaSel.value;
+                    if (picked === 'index') {
+                        if (defaultOverlayAlignModeFromHost === 'index') {
+                            delete plotSettingsDraft.overlayAlignMode;
+                        } else {
+                            plotSettingsDraft.overlayAlignMode = 'index';
+                        }
+                    } else if (picked === 'interpolate') {
+                        if (defaultOverlayAlignModeFromHost === 'interpolate') {
+                            delete plotSettingsDraft.overlayAlignMode;
+                        } else {
+                            plotSettingsDraft.overlayAlignMode = 'interpolate';
+                        }
+                    }
+                }
             } else {
                 const spVal = document.getElementById('ps-subplots').value;
                 plotSettingsDraft.subplots = spVal === '' ? undefined : spVal;
@@ -1883,6 +1947,13 @@
             }
             if (plotSettingsDraft.overlayFiles && plotSettingsDraft.overlayFiles.length > 0) {
                 draftOut.overlayFiles = plotSettingsDraft.overlayFiles;
+            }
+            if (isOverlayPlotDraft(plotSettingsDraft)) {
+                if (plotSettingsDraft.overlayAlignMode === 'index') {
+                    draftOut.overlayAlignMode = 'index';
+                } else if (plotSettingsDraft.overlayAlignMode === 'interpolate') {
+                    draftOut.overlayAlignMode = 'interpolate';
+                }
             }
             if (!isChartDataSourceGrid()) {
                 if (plotSettingsDraft.plotComputedColumns && Object.keys(plotSettingsDraft.plotComputedColumns).length > 0) {
@@ -2386,6 +2457,11 @@ ${htmlContent}
                     ) {
                         defaultPlotComputedPrefixFromHost = raw.plotComputedColumnPrefixDefault.trim();
                     }
+                    if (raw && raw.defaultOverlayAlignMode === 'index') {
+                        defaultOverlayAlignModeFromHost = 'index';
+                    } else if (raw && raw.defaultOverlayAlignMode === 'interpolate') {
+                        defaultOverlayAlignModeFromHost = 'interpolate';
+                    }
                     chartEditorMeta = raw && raw.editorMeta ? raw.editorMeta : null;
                     lastChartPayload = stripEditorMeta(raw);
                     createPlot(lastChartPayload);
@@ -2404,6 +2480,11 @@ ${htmlContent}
                         message.plotComputedColumnPrefixDefault.trim().length > 0
                     ) {
                         defaultPlotComputedPrefixFromHost = message.plotComputedColumnPrefixDefault.trim();
+                    }
+                    if (message.defaultOverlayAlignMode === 'index') {
+                        defaultOverlayAlignModeFromHost = 'index';
+                    } else if (message.defaultOverlayAlignMode === 'interpolate') {
+                        defaultOverlayAlignModeFromHost = 'interpolate';
                     }
                     if (message.gridLinkLost && message.error) {
                         showPlotSettingsError(String(message.error));

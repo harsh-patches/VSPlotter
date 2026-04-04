@@ -33,7 +33,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 ## Commands
 
 - `VSPlotter: Show Sample Grid Table`: Displays a sample grid to show the extension's capabilities
-- `VSPlotter: Show Sample Plot`: Opens `media/sampledata.csv` with **Sin(x)** + **Cos(x)** in one subplot group, **EnumTest** (enumerated strings) in another, **vertical** layout, and saved **opts** so the plot-settings dialog demonstrates subgroups, enums, and the Series / Legend / Cursor tabs
+- `VSPlotter: Show Sample Plot`: Opens `media/data/sampledata.csv` with **Sin(x)** + **Cos(x)** in one subplot group, **EnumTest** (enumerated strings) in another, **vertical** layout, and saved **opts** so the plot-settings dialog demonstrates subgroups, enums, and the Series / Legend / Cursor tabs
 - `VSPlotter: Create Plot from file`: Creates a plot from the selected CSV file
 - `VSPlotter: Create Grid Table from file`: Creates a grid table from the selected CSV file
 - `VSPlotter: Overlay Plot from Multiple Files`: Select multiple files and overlay their data on a single chart for comparison
@@ -181,7 +181,7 @@ This works for both single plots and subplot layouts.
 
 From any chart panel, click **Settings** (gear icon) in the toolbar to open a modal editor (VS Code–style tabs and Codicons, similar to the grid column settings UI).
 
-- **Data** – X column and Y columns (populated from CSV headers; for **overlay** plots, headers come from the first overlay file). Use **Select all** / **Unselect all** next to Y-axis columns when you want every column on or off the plot quickly.
+- **Data** – X column and Y columns (populated from CSV headers; for **overlay** plots, headers come from the first overlay file). For overlays, **Overlay alignment** chooses **interpolate** (default) vs **row index** (first file’s X). Use **Select all** / **Unselect all** next to Y-axis columns when you want every column on or off the plot quickly.
 - **Layout** – Title, width/height (leave empty for automatic sizing). For single-file plots: subplot layout and optional subplot groups (each group row has **Select all** / **Unselect all** for its member checkboxes). **Overlay** plots always use one combined chart; subplot controls are not shown. On overlays, the default title (`Overlay: … vs …`, or `Overlay: …` when X is the built-in `<Row>` column, matching single-file auto-titles) is recomputed when you change X or Y only if the title was still that default for the *previous* columns; a customized title is kept.
 - **Series** – Per–Y-series line options (label, stroke, fill, width, visibility, gaps, points).
 - **Axes** – Labels, axis **side** (dropdown: top/right/bottom/left → uPlot 0–3), scale key, stroke, grid; add extra axes if needed.
@@ -191,7 +191,7 @@ From any chart panel, click **Settings** (gear icon) in the toolbar to open a mo
 
 **Save** applies changes to saved plot settings (same tree update as the command **VSPlotter: Edit Plot Settings**) and reloads the chart **in the same panel** (no second tab). **Cancel** closes without saving. If the **Advanced** tab is active when you save, its JSON replaces the structured `opts` built from the other tabs for that save.
 
-The command **VSPlotter: Edit Plot Settings** adds **Overlay files** to its menu when the item is a multi-file overlay, so you can change which workspace files are combined (each file must still include the current X and Y columns).
+The command **VSPlotter: Edit Plot Settings** adds **Overlay files** and **Overlay alignment** when the item is a multi-file overlay, so you can change which workspace files are combined (each file must still include the current X and Y columns) and how series share the X axis.
 
 ---
 
@@ -202,9 +202,18 @@ Compare data from different files side-by-side on a single chart:
 1. Run the command `VSPlotter: Overlay Plot from Multiple Files` from the Command Palette.
 2. Select 2 or more files from your workspace.
 3. Choose the X-axis column and one or more Y-axis columns.
-4. Each file's data is plotted as a separate series, with the filename prefix in the legend for easy identification.
+4. Choose **overlay X alignment** for this plot: the quick pick reflects **`vsplotter.defaultOverlayAlignMode`** when `overlayAlignMode` would be omitted from saved JSON, explains **interpolate** vs **row index**, and stores a per-plot choice (you can change it later in chart **Settings → Data** or **Edit Plot Settings**).
+5. Each file's data is plotted as a separate series, with the filename prefix in the legend for easy identification.
 
-The overlay is saved automatically under **Saved Plots → Overlays** and in **Saved Plot Settings**, and is included when you use **Save Auto-Plot Configuration** (under the `"__overlays__"` key). Click an overlay entry or run **VSPlotter: Open Saved Overlay Plot** to reopen it. Edit, duplicate, delete, and copy JSON work like other saved plots (subplot layout options are not shown for overlays).
+**Overlay alignment** (chart **Settings → Data**, **Edit Plot Settings**, or JSON `overlayAlignMode`):
+
+- **Workspace default when omitted**: set **`vsplotter.defaultOverlayAlignMode`** in VS Code Settings to `interpolate` or `index`. If a saved overlay omits `overlayAlignMode`, that setting is used. Per-plot `overlayAlignMode` in JSON always overrides.
+- **Interpolate to common numeric X**: sorted union of all files’ numeric X values; each Y series is **linearly interpolated** onto that grid (`null` outside that series’ X range; no extrapolation). Suited to different sample rates or timestamps on a shared numeric axis.
+- **Row index (first file’s X)** (`"overlayAlignMode": "index"`): only the first file’s X; Y values align by **row index** (legacy). Best when rows match across files or X is `<Row>`. Mismatched row lengths are padded/truncated (with a console warning); sampled X mismatch across files logs a hint to try interpolate.
+
+If interpolation is not possible (no finite numeric X/Y pairs), VSPlotter falls back to row-index mode and shows a warning.
+
+The overlay is saved automatically under **Saved Plots → Overlays** and in **Saved Plot Settings**, and is included when you use **Save Auto-Plot Configuration** (under the `"__overlays__"` key). In `.vscode/vsplotter.json`, use the `"__overlays__"` key or the empty pattern `""` for overlay entries; **regex file patterns skip overlay objects** when applying config per file (by design). Click an overlay entry or run **VSPlotter: Open Saved Overlay Plot** to reopen it. Edit, duplicate, delete, and copy JSON work like other saved plots (subplot layout options are not shown for overlays).
 
 ---
 

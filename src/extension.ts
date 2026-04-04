@@ -12,6 +12,8 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, cre
          analyzePlotComputedExprForBridge,
          buildDependsOnFromExpr,
          compilePlotComputedExpr,
+         OVERLAY_ALIGN_INDEX, OVERLAY_ALIGN_INTERPOLATE, resolveOverlayAlignMode,
+         type OverlayAlignMode,
          type PlotComputedColumnDef,
          type PlotSeriesTransform } from './vsplotter';
 import * as fs from 'fs';
@@ -151,6 +153,48 @@ function effectivePlotComputedPrefix(cs: { plotComputedColumnPrefix?: string }):
     return resolvePlotComputedColumnPrefix(cs.plotComputedColumnPrefix, new UserSettings().plotComputedColumnPrefix);
 }
 
+type OverlayAlignQuickPickItem = vscode.QuickPickItem & {
+    value: typeof OVERLAY_ALIGN_INDEX | typeof OVERLAY_ALIGN_INTERPOLATE;
+};
+
+/**
+ * Overlay X-alignment choices for quick pick. `resolvedDefault` is listed first; its `description`
+ * notes that omitting `overlayAlignMode` in plot JSON follows `vsplotter.defaultOverlayAlignMode`.
+ * @param forNewOverlayWizard — when true, the preselected option is described as the workspace default for omitted JSON; when false (Edit Plot Settings), as the plot’s effective alignment.
+ */
+function overlayAlignModeQuickPickItems(
+    resolvedDefault: OverlayAlignMode,
+    forNewOverlayWizard?: boolean
+): OverlayAlignQuickPickItem[] {
+    const interpolateItem: OverlayAlignQuickPickItem = {
+        label: 'Interpolate to common numeric X',
+        description:
+            resolvedDefault === OVERLAY_ALIGN_INTERPOLATE
+                ? forNewOverlayWizard
+                    ? 'Workspace default — omit overlayAlignMode in plot JSON to use this'
+                    : 'Current: interpolate to common numeric X'
+                : 'Sorted union of numeric X; linear interpolation per Y series',
+        detail:
+            'Builds one shared X from all files (sorted unique values). Each Y series is linearly interpolated onto that grid; values are null outside that file’s X range (no extrapolation). If X is not numeric, VSPlotter falls back to row-index mode and warns.',
+        value: OVERLAY_ALIGN_INTERPOLATE
+    };
+    const indexItem: OverlayAlignQuickPickItem = {
+        label: 'Row index (first file’s X)',
+        description:
+            resolvedDefault === OVERLAY_ALIGN_INDEX
+                ? forNewOverlayWizard
+                    ? 'Workspace default — omit overlayAlignMode in plot JSON to use this'
+                    : 'Current: row index (first file’s X)'
+                : 'First file’s X only; Y columns align by row index',
+        detail:
+            'Uses the first overlay file’s X for the whole chart; each file’s Y lines up by row number. Unequal row counts are padded or truncated. If X samples differ across files, the console may suggest trying interpolation.',
+        value: OVERLAY_ALIGN_INDEX
+    };
+    return resolvedDefault === OVERLAY_ALIGN_INTERPOLATE
+        ? [interpolateItem, indexItem]
+        : [indexItem, interpolateItem];
+}
+
 /** Comma-separated dependsOn prefilled from static refs plus any existing manual deps. */
 function mergeDependsOnPrefillExpr(expr: string, columnId: string, existing: string[] | undefined): string {
     const auto = buildDependsOnFromExpr(expr, columnId);
@@ -243,7 +287,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 path.join(context.extensionPath, 'media'))).toString();
 
             const sampleUserSettings = new UserSettings();
-            const sampleFile = path.join(context.extensionPath, 'media', 'sampledata.csv');
+            const sampleFile = path.join(context.extensionPath, 'media', 'data', 'sampledata.csv');
             const sampleState: {
                 plotInfo?: PlotInfo;
                 filePath: string | undefined;
@@ -326,7 +370,8 @@ export async function activate(context: vscode.ExtensionContext) {
                             command: 'createPlot',
                             data: {
                                 ...attachEditorMeta(info, state.filePath, state.dataSource),
-                                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix
+                                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
+                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
                             }
                         });
                     } catch (error) {
@@ -343,7 +388,8 @@ export async function activate(context: vscode.ExtensionContext) {
                                 columnLabels: {},
                                 gridLinkLost: true,
                                 error: 'Source grid was closed. Reopen the grid and plot again.',
-                                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix
+                                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
+                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
                             });
                             break;
                         }
@@ -371,7 +417,8 @@ export async function activate(context: vscode.ExtensionContext) {
                                 command: 'columnHeaders',
                                 headers,
                                 columnLabels,
-                                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix
+                                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
+                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
                             });
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
@@ -380,7 +427,8 @@ export async function activate(context: vscode.ExtensionContext) {
                                 headers: [],
                                 columnLabels: {},
                                 error: errorMessage,
-                                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix
+                                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
+                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
                             });
                         }
                         break;
@@ -395,7 +443,8 @@ export async function activate(context: vscode.ExtensionContext) {
                             command: 'columnHeaders',
                             headers,
                             columnLabels: {},
-                            plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix
+                            plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
+                            defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
                         });
                     } catch (error) {
                         const errorMessage = error instanceof Error ? error.message : String(error);
@@ -404,7 +453,8 @@ export async function activate(context: vscode.ExtensionContext) {
                             headers: [],
                             columnLabels: {},
                             error: errorMessage,
-                            plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix
+                            plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
+                            defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
                         });
                     }
                     break;
@@ -573,7 +623,8 @@ export async function activate(context: vscode.ExtensionContext) {
                             command: 'createPlot',
                             data: {
                                 ...attachEditorMeta(newInfo, state.filePath, state.dataSource),
-                                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix
+                                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
+                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
                             }
                         });
                         panel.webview.postMessage({ command: 'plotSettingsSaveResult', ok: true });
@@ -1270,7 +1321,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.showSampleGrid', async () => {
-            createAGGrid(path.join(context.extensionPath, 'media', 'sampledata.csv'));
+            createAGGrid(path.join(context.extensionPath, 'media', 'data', 'sampledata.csv'));
         }
     ));
 
@@ -1639,6 +1690,7 @@ export async function activate(context: vscode.ExtensionContext) {
             }
 
             const settings = item.settings as PlotSettings;
+            const editUserSettings = new UserSettings();
             const isOverlay = PlotSettings.isOverlay(settings);
             const overlayHeaderFile =
                 isOverlay && settings.overlayFiles
@@ -1651,6 +1703,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 subplots?: SubplotLayout;
                 subplotGroups?: string[][];
                 overlayFiles?: string[];
+                overlayAlignMode?: typeof OVERLAY_ALIGN_INDEX | typeof OVERLAY_ALIGN_INTERPOLATE;
                 plotComputedColumns?: Record<string, PlotComputedColumnDef>;
                 plotComputedColumnPrefix?: string;
             };
@@ -1664,6 +1717,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 currentSettings.subplots = j.subplots;
                 currentSettings.subplotGroups = j.subplotGroups;
                 currentSettings.overlayFiles = j.overlayFiles;
+                currentSettings.overlayAlignMode = j.overlayAlignMode;
                 currentSettings.plotComputedColumns = j.plotComputedColumns;
                 currentSettings.plotComputedColumnPrefix = j.plotComputedColumnPrefix;
             };
@@ -1689,12 +1743,25 @@ export async function activate(context: vscode.ExtensionContext) {
                             detail: 'Change the columns used for the Y-axis'
                         },
                         ...(isOverlay
-                            ? [{
-                                label: '$(layers) Overlay files',
-                                value: 'overlayFiles',
-                                description: `Current: ${currentSettings.overlayFiles?.length ?? 0} file(s)`,
-                                detail: (currentSettings.overlayFiles ?? []).map(f => path.basename(f)).join(', ') || 'Choose 2+ workspace files (same X/Y columns in each)'
-                            }]
+                            ? [
+                                {
+                                    label: '$(layers) Overlay files',
+                                    value: 'overlayFiles',
+                                    description: `Current: ${currentSettings.overlayFiles?.length ?? 0} file(s)`,
+                                    detail: (currentSettings.overlayFiles ?? []).map(f => path.basename(f)).join(', ') || 'Choose 2+ workspace files (same X/Y columns in each)'
+                                },
+                                {
+                                    label: '$(git-merge) Overlay alignment',
+                                    value: 'overlayAlign',
+                                    description:
+                                        resolveOverlayAlignMode(currentSettings, editUserSettings.defaultOverlayAlignMode) ===
+                                        OVERLAY_ALIGN_INDEX
+                                            ? 'Current: Row index (first file’s X)'
+                                            : 'Current: Interpolate to common numeric X',
+                                    detail:
+                                        'Per-plot JSON overlayAlignMode overrides. If omitted, uses vsplotter.defaultOverlayAlignMode.'
+                                }
+                            ]
                             : []),
                         { 
                             label: '$(tag) Plot Title', 
@@ -2223,6 +2290,29 @@ export async function activate(context: vscode.ExtensionContext) {
                             break;
                         }
 
+                        case 'overlayAlign': {
+                            const alignPick = await vscode.window.showQuickPick(
+                                overlayAlignModeQuickPickItems(
+                                    resolveOverlayAlignMode(currentSettings, editUserSettings.defaultOverlayAlignMode)
+                                ),
+                                {
+                                    placeHolder:
+                                        'How should overlay series share the X axis? (Omitted overlayAlignMode uses vsplotter.defaultOverlayAlignMode)',
+                                    matchOnDescription: true
+                                }
+                            );
+                            if (!alignPick) {
+                                continue;
+                            }
+                            if (alignPick.value === OVERLAY_ALIGN_INDEX) {
+                                currentSettings.overlayAlignMode = OVERLAY_ALIGN_INDEX;
+                            } else {
+                                delete currentSettings.overlayAlignMode;
+                            }
+                            hasChanges = true;
+                            continue;
+                        }
+
                         case 'title':
                             const newTitle = await vscode.window.showInputBox({
                                 prompt: '$(settings-edit) Enter new plot title',
@@ -2538,6 +2628,7 @@ export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.overlayPlot', async () => {
             try {
+                const userSettings = new UserSettings();
                 const filenames = await getWorkspaceFilenames(vscode);
                 if (filenames.length === 0) {
                     vscode.window.showWarningMessage('No supported files found in workspace.');
@@ -2575,15 +2666,42 @@ export async function activate(context: vscode.ExtensionContext) {
                 );
                 if (!yColumns || yColumns.length === 0) { return; }
 
-                const plotTitle = overlayAutoTitle(xColumn, yColumns, new UserSettings().plotComputedColumnPrefix);
+                const extensionDefaultAlign = resolveOverlayAlignMode({}, userSettings.defaultOverlayAlignMode);
+                const alignPick = await vscode.window.showQuickPick(
+                    overlayAlignModeQuickPickItems(extensionDefaultAlign, true),
+                    {
+                        placeHolder: `Overlay X alignment (omit overlayAlignMode in JSON → ${extensionDefaultAlign === OVERLAY_ALIGN_INTERPOLATE ? 'interpolate' : 'row index'} via vsplotter.defaultOverlayAlignMode)`,
+                        matchOnDescription: true
+                    }
+                );
+                if (!alignPick) {
+                    return;
+                }
+
+                const plotTitle = overlayAutoTitle(xColumn, yColumns, userSettings.plotComputedColumnPrefix);
                 const overlayPaths = selectedFiles.map(f => f.filename);
+                let overlayAlignMode: OverlayAlignMode | undefined;
+                if (alignPick.value === OVERLAY_ALIGN_INDEX) {
+                    overlayAlignMode =
+                        userSettings.defaultOverlayAlignMode === OVERLAY_ALIGN_INDEX
+                            ? undefined
+                            : OVERLAY_ALIGN_INDEX;
+                } else {
+                    overlayAlignMode =
+                        userSettings.defaultOverlayAlignMode === OVERLAY_ALIGN_INTERPOLATE
+                            ? undefined
+                            : OVERLAY_ALIGN_INTERPOLATE;
+                }
                 const overlaySettings = new PlotSettings(
                     xColumn,
                     yColumns,
                     { title: plotTitle } as uPlot.Options,
                     undefined,
                     undefined,
-                    overlayPaths
+                    overlayPaths,
+                    undefined,
+                    userSettings.plotComputedColumnPrefix,
+                    overlayAlignMode
                 );
 
                 const plotInfo = await createOverlayPlotInfo(overlaySettings, {
@@ -2595,7 +2713,6 @@ export async function activate(context: vscode.ExtensionContext) {
                     }
                 });
 
-                const userSettings = new UserSettings();
                 await createPlotPanel(plotInfo, overlayPaths[0], userSettings);
                 plotTreeDataProvider.addOverlayPlot(plotInfo.settings);
 
