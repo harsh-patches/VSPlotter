@@ -958,6 +958,70 @@ suite('VSPlotter Test Suite', () => {
 		assert.deepStrictEqual(enumData.data['__vp:s'] as number[], [10, 20]);
 	});
 
+	test('evaluateAndMergePlotComputedColumns - expr chains mean/std post-transform for mu + 2 sigma', () => {
+		const fileData: vsplotter.PlotFileData = {
+			headers: [vsplotter.ROW_NUM_NAME, 'v'],
+			rowData: [
+				{ [vsplotter.ROW_NUM_NAME]: 0, v: 2 },
+				{ [vsplotter.ROW_NUM_NAME]: 1, v: 4 },
+				{ [vsplotter.ROW_NUM_NAME]: 2, v: 6 }
+			]
+		};
+		const sigma = Math.sqrt(8 / 3);
+		const upper = 4 + 2 * sigma;
+		const settings = new vsplotter.PlotSettings(
+			'v',
+			['__vp:upper'],
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			{
+				'__vp:mu': { source: 'v', transform: 'mean' },
+				'__vp:sigma': { source: 'v', transform: 'std' },
+				'__vp:upper': {
+					expr: "params.getValue('__vp:mu') + 2 * params.getValue('__vp:sigma')",
+					dependsOn: ['__vp:mu', '__vp:sigma', 'v']
+				}
+			}
+		);
+		const enumData = vsplotter.processFileData(fileData, settings, false);
+		vsplotter.evaluateAndMergePlotComputedColumns(enumData, fileData, settings);
+		assert.ok(Math.abs((enumData.data['__vp:upper']![0] as number) - upper) < 1e-10);
+		assert.deepStrictEqual(enumData.data['__vp:upper'], [upper, upper, upper]);
+	});
+
+	test('evaluateAndMergePlotComputedColumns - chained delta uses post-transform getValue on dependency', () => {
+		const fileData: vsplotter.PlotFileData = {
+			headers: [vsplotter.ROW_NUM_NAME, 'Time'],
+			rowData: [
+				{ [vsplotter.ROW_NUM_NAME]: 0, Time: 10 },
+				{ [vsplotter.ROW_NUM_NAME]: 1, Time: 13 },
+				{ [vsplotter.ROW_NUM_NAME]: 2, Time: 11 }
+			]
+		};
+		const settings = new vsplotter.PlotSettings(
+			'Time',
+			['__vp:y'],
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			{
+				'__vp:x': { expr: 'params.data.Time', dependsOn: ['Time'], transform: 'delta' },
+				'__vp:y': {
+					expr: 'params.getValue("__vp:x") * 2',
+					dependsOn: ['__vp:x', 'Time'],
+					transform: 'delta'
+				}
+			}
+		);
+		const enumData = vsplotter.processFileData(fileData, settings, false);
+		vsplotter.evaluateAndMergePlotComputedColumns(enumData, fileData, settings);
+		assert.deepStrictEqual(enumData.data['__vp:x'] as number[], [0, 3, -2]);
+		assert.deepStrictEqual(enumData.data['__vp:y'] as number[], [0, 6, -10]);
+	});
+
 	test('createPlotInfo: sin delta via plotComputedColumns source+transform (custom prefix)', async () => {
 		const samplePath = path.join(__dirname, '..', '..', 'media', 'data', 'sampledata.csv');
 		const settings = vsplotter.PlotSettings.fromJSON({

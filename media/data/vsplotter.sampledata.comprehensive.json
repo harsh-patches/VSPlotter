@@ -162,6 +162,25 @@
     },
     {
       "x": "X",
+      "y": ["Sin(x)", "__vp:mu", "__vp:upper", "__vp:lower"],
+      "plotComputedColumns": {
+        "__vp:mu": { "source": "Sin(x)", "transform": "mean" },
+        "__vp:sigma": { "source": "Sin(x)", "transform": "std" },
+        "__vp:upper": {
+          "expr": "params.getValue('__vp:mu') + 2 * params.getValue('__vp:sigma')",
+          "dependsOn": ["__vp:mu", "__vp:sigma", "Sin(x)"]
+        },
+        "__vp:lower": {
+          "expr": "params.getValue('__vp:mu') - 2 * params.getValue('__vp:sigma')",
+          "dependsOn": ["__vp:mu", "__vp:sigma", "Sin(x)"]
+        }
+      },
+      "opts": {
+        "title": "Sin(x) with global mean and ±2σ bands (population σ; expr sees post-transform μ/σ)"
+      }
+    },
+    {
+      "x": "X",
       "y": ["__vp:scaled", "Sin(x)"],
       "plotComputedColumns": {
         "__vp:base": {
@@ -464,7 +483,7 @@
       }
     },
     {
-      "title": "AG Grid: built-in formula presets (δ display order; unary; min/max/mean/std over filtered rows)",
+      "title": "AG Grid: built-in formula presets (δ display order; unary; min/max/mean/std; μ±2σ on Sin(x) over filtered rows)",
       "gridOptions": {
         "defaultColDef": {
           "sortable": true,
@@ -578,12 +597,36 @@
             "valueGetter": "(() => { const api = params.api; if (!api) return null; const field = \"X\"; const vals = []; api.forEachNodeAfterFilter(function(node) { if (!node || node.data == null) return; const v = node.data[field]; if (v == null) return; const n = Number(v); if (!isNaN(n) && isFinite(n)) vals.push(n); }); const k = vals.length; if (k === 0) return null; let s = 0; for (let i = 0; i < k; i++) s += vals[i]; return s / k; })()"
           },
           {
+            "field": "Grid_mean_Sin",
+            "headerName": "mean Sin(x) [filtered]",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true,
+            "valueGetter": "(() => { const api = params.api; if (!api) return null; const field = \"Sin(x)\"; const vals = []; api.forEachNodeAfterFilter(function(node) { if (!node || node.data == null) return; const v = node.data[field]; if (v == null) return; const n = Number(v); if (!isNaN(n) && isFinite(n)) vals.push(n); }); const k = vals.length; if (k === 0) return null; let s = 0; for (let i = 0; i < k; i++) s += vals[i]; return s / k; })()"
+          },
+          {
             "field": "Grid_std_Sin",
             "headerName": "std Sin(x) pop. [filtered]",
             "cellDataType": "number",
             "sortable": true,
             "filter": true,
             "valueGetter": "(() => { const api = params.api; if (!api) return null; const field = \"Sin(x)\"; const vals = []; api.forEachNodeAfterFilter(function(node) { if (!node || node.data == null) return; const v = node.data[field]; if (v == null) return; const n = Number(v); if (!isNaN(n) && isFinite(n)) vals.push(n); }); const k = vals.length; if (k === 0) return null; let s = 0; for (let i = 0; i < k; i++) s += vals[i]; const mu = s / k; let q = 0; for (let j = 0; j < k; j++) { const d = vals[j] - mu; q += d * d; } return Math.sqrt(q / k); })()"
+          },
+          {
+            "field": "Grid_upper_2sd_Sin",
+            "headerName": "μ + 2σ Sin(x) [filtered]",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true,
+            "valueGetter": "(() => { const api = params.api; if (!api) return null; const field = \"Sin(x)\"; const vals = []; api.forEachNodeAfterFilter(function(node) { if (!node || node.data == null) return; const v = node.data[field]; if (v == null) return; const n = Number(v); if (!isNaN(n) && isFinite(n)) vals.push(n); }); const k = vals.length; if (k === 0) return null; let s = 0; for (let i = 0; i < k; i++) s += vals[i]; const mu = s / k; let q = 0; for (let j = 0; j < k; j++) { const d = vals[j] - mu; q += d * d; } const sigma = Math.sqrt(q / k); return mu + 2 * sigma; })()"
+          },
+          {
+            "field": "Grid_lower_2sd_Sin",
+            "headerName": "μ − 2σ Sin(x) [filtered]",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true,
+            "valueGetter": "(() => { const api = params.api; if (!api) return null; const field = \"Sin(x)\"; const vals = []; api.forEachNodeAfterFilter(function(node) { if (!node || node.data == null) return; const v = node.data[field]; if (v == null) return; const n = Number(v); if (!isNaN(n) && isFinite(n)) vals.push(n); }); const k = vals.length; if (k === 0) return null; let s = 0; for (let i = 0; i < k; i++) s += vals[i]; const mu = s / k; let q = 0; for (let j = 0; j < k; j++) { const d = vals[j] - mu; q += d * d; } const sigma = Math.sqrt(q / k); return mu - 2 * sigma; })()"
           }
         ]
       },
@@ -607,7 +650,10 @@
           "Grid_min_Cos",
           "Grid_max_Cos",
           "Grid_mean_X",
-          "Grid_std_Sin"
+          "Grid_mean_Sin",
+          "Grid_std_Sin",
+          "Grid_upper_2sd_Sin",
+          "Grid_lower_2sd_Sin"
         ],
         "includeHiddenColumns": false
       }
@@ -690,6 +736,78 @@
           "Cmp_sin_squared",
           "Cmp_abs_sin_minus_cos",
           "Cmp_X_plus_half_cos"
+        ],
+        "includeHiddenColumns": false
+      }
+    },
+    {
+      "title": "AG Grid: Sin(x) μ±2σ bands (population σ over filtered rows; Plot from grid with X + Sin(x) + Grid_mean_Sin + Grid_upper_2sd_Sin + Grid_lower_2sd_Sin)",
+      "gridOptions": {
+        "defaultColDef": {
+          "sortable": true,
+          "filter": true,
+          "resizable": true,
+          "width": 128
+        },
+        "columnDefs": [
+          {
+            "field": "X",
+            "headerName": "X",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true
+          },
+          {
+            "field": "Sin(x)",
+            "headerName": "Sin(x)",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true
+          },
+          {
+            "field": "Grid_mean_Sin",
+            "headerName": "mean Sin(x) [filtered]",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true,
+            "valueGetter": "(() => { const api = params.api; if (!api) return null; const field = \"Sin(x)\"; const vals = []; api.forEachNodeAfterFilter(function(node) { if (!node || node.data == null) return; const v = node.data[field]; if (v == null) return; const n = Number(v); if (!isNaN(n) && isFinite(n)) vals.push(n); }); const k = vals.length; if (k === 0) return null; let s = 0; for (let i = 0; i < k; i++) s += vals[i]; return s / k; })()"
+          },
+          {
+            "field": "Grid_std_Sin",
+            "headerName": "std Sin(x) pop. [filtered]",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true,
+            "valueGetter": "(() => { const api = params.api; if (!api) return null; const field = \"Sin(x)\"; const vals = []; api.forEachNodeAfterFilter(function(node) { if (!node || node.data == null) return; const v = node.data[field]; if (v == null) return; const n = Number(v); if (!isNaN(n) && isFinite(n)) vals.push(n); }); const k = vals.length; if (k === 0) return null; let s = 0; for (let i = 0; i < k; i++) s += vals[i]; const mu = s / k; let q = 0; for (let j = 0; j < k; j++) { const d = vals[j] - mu; q += d * d; } return Math.sqrt(q / k); })()"
+          },
+          {
+            "field": "Grid_upper_2sd_Sin",
+            "headerName": "μ + 2σ Sin(x) [filtered]",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true,
+            "valueGetter": "(() => { const api = params.api; if (!api) return null; const field = \"Sin(x)\"; const vals = []; api.forEachNodeAfterFilter(function(node) { if (!node || node.data == null) return; const v = node.data[field]; if (v == null) return; const n = Number(v); if (!isNaN(n) && isFinite(n)) vals.push(n); }); const k = vals.length; if (k === 0) return null; let s = 0; for (let i = 0; i < k; i++) s += vals[i]; const mu = s / k; let q = 0; for (let j = 0; j < k; j++) { const d = vals[j] - mu; q += d * d; } const sigma = Math.sqrt(q / k); return mu + 2 * sigma; })()"
+          },
+          {
+            "field": "Grid_lower_2sd_Sin",
+            "headerName": "μ − 2σ Sin(x) [filtered]",
+            "cellDataType": "number",
+            "sortable": true,
+            "filter": true,
+            "valueGetter": "(() => { const api = params.api; if (!api) return null; const field = \"Sin(x)\"; const vals = []; api.forEachNodeAfterFilter(function(node) { if (!node || node.data == null) return; const v = node.data[field]; if (v == null) return; const n = Number(v); if (!isNaN(n) && isFinite(n)) vals.push(n); }); const k = vals.length; if (k === 0) return null; let s = 0; for (let i = 0; i < k; i++) s += vals[i]; const mu = s / k; let q = 0; for (let j = 0; j < k; j++) { const d = vals[j] - mu; q += d * d; } const sigma = Math.sqrt(q / k); return mu - 2 * sigma; })()"
+          }
+        ]
+      },
+      "userOptions": {
+        "enableColumnQuickFilter": true,
+        "enableAutofitOnLoad": true,
+        "visibleColumns": [
+          "X",
+          "Sin(x)",
+          "Grid_mean_Sin",
+          "Grid_std_Sin",
+          "Grid_upper_2sd_Sin",
+          "Grid_lower_2sd_Sin"
         ],
         "includeHiddenColumns": false
       }

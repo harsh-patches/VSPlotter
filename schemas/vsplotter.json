@@ -29,7 +29,7 @@
       "properties": {
         "expr": {
           "type": "string",
-          "description": "JavaScript expression body using params.data, params.getValue, params.prev, params.rowIndex"
+          "description": "JavaScript expression body using params.data, params.getValue, params.prev, params.rowIndex. Later synthetics see post-transform values from params.getValue on earlier ids (topological order)."
         },
         "dependsOn": {
           "type": "array",

@@ -534,6 +534,8 @@ function coercePlotComputedScalar(v: unknown): number | null {
 
 /**
  * Fills {@link EnumeratedData.data} with one array per plot computed column (mutates enumData).
+ * Evaluates columns in topological order: each column is fully materialized and post-`transform`ed
+ * before later columns run, so `params.getValue` / `expr` dependencies see final series values.
  */
 export function evaluateAndMergePlotComputedColumns(
     enumData: EnumeratedData,
@@ -566,29 +568,35 @@ export function evaluateAndMergePlotComputedColumns(
             throw new Error(`Plot computed column "${id}" requires expr or source`);
         }
     }
-    for (let i = 0; i < rowCount; i++) {
-        const rowObj: Record<string, number | null | undefined> = {};
-        for (const k of rawKeys) {
-            const col = enumData.data[k];
-            rowObj[k] = col ? (col[i] as number | null) : null;
-        }
-        const prevRaw: Record<string, number | null | undefined> = {};
-        if (i > 0) {
+    for (let colIdx = 0; colIdx < order.length; colIdx++) {
+        const id = order[colIdx];
+        const def = comp[id];
+        const ex = def.expr?.trim();
+        for (let i = 0; i < rowCount; i++) {
+            const rowObj: Record<string, number | null | undefined> = {};
             for (const k of rawKeys) {
                 const col = enumData.data[k];
-                prevRaw[k] = col ? (col[i - 1] as number | null) : null;
+                rowObj[k] = col ? (col[i] as number | null) : null;
             }
-        }
-        const getValue = (name: string): number | null | undefined => {
-            if (Object.prototype.hasOwnProperty.call(rowObj, name)) {
-                return rowObj[name] as number | null | undefined;
+            for (let j = 0; j < colIdx; j++) {
+                const fid = order[j];
+                const col = enumData.data[fid];
+                rowObj[fid] = col ? (col[i] as number | null) : null;
             }
-            const col = enumData.data[name];
-            return col ? (col[i] as number | null) : undefined;
-        };
-        for (const id of order) {
-            const def = comp[id];
-            const ex = def.expr?.trim();
+            const prevRaw: Record<string, number | null | undefined> = {};
+            if (i > 0) {
+                for (const k of rawKeys) {
+                    const col = enumData.data[k];
+                    prevRaw[k] = col ? (col[i - 1] as number | null) : null;
+                }
+            }
+            const getValue = (name: string): number | null | undefined => {
+                if (Object.prototype.hasOwnProperty.call(rowObj, name)) {
+                    return rowObj[name] as number | null | undefined;
+                }
+                const col = enumData.data[name];
+                return col ? (col[i] as number | null) : undefined;
+            };
             let slot: number | null;
             if (ex) {
                 const fn = fns.get(id)!;
@@ -610,12 +618,8 @@ export function evaluateAndMergePlotComputedColumns(
                 const gv = getValue(src);
                 slot = coercePlotComputedScalar(gv);
             }
-            rowObj[id] = slot;
             buffers[id][i] = slot;
         }
-    }
-    for (const id of order) {
-        const def = comp[id];
         buffers[id] = applyPlotComputedSeriesTransform(buffers[id], def.transform);
         enumData.data[id] = buffers[id];
     }
