@@ -219,7 +219,7 @@ export function applySavedPlotSettingsUpdate(
             }
         }
 
-        const settingsPlotItem = plotTreeDataProvider.settingsRoot.children.find(child => child.settings?.json === itemJson);
+        const settingsPlotItem = plotTreeDataProvider.settingsRoot.findPlotItemBySettingsJson(itemJson);
         if (settingsPlotItem) {
             plotTreeDataProvider.settingsRoot.updatePlotItem(settingsPlotItem, updated);
         }
@@ -229,23 +229,19 @@ export function applySavedPlotSettingsUpdate(
         const overlayItem = plotTreeDataProvider.savedPlotsRoot.findOverlayPlotItemBySettingsJson(itemJson);
         if (overlayItem) {
             plotTreeDataProvider.savedPlotsRoot.updateOverlayPlotItem(overlayItem, updated);
+        } else {
+            // Chart was opened from a template (or never listed under Saved Plots → Overlays): register concrete overlay.
+            plotTreeDataProvider.addOverlayPlot(updated);
         }
         plotTreeDataProvider.replaceOverlayInAutoConfig(oldSettings, updated);
         const templateUpdated = PlotSettings.asOverlayTemplate(updated);
-        const settingsPlotItem = plotTreeDataProvider.settingsRoot.children.find(child => {
-            const cs = child.settings as PlotSettings | undefined;
-            return (
-                cs &&
-                PlotSettings.isOverlayWorkflow(cs) &&
-                PlotSettings.asOverlayTemplate(oldSettings).json === PlotSettings.asOverlayTemplate(cs).json
-            );
-        });
+        const settingsPlotItem = plotTreeDataProvider.settingsRoot.findOverlayTemplateItem(oldSettings);
         if (settingsPlotItem) {
             plotTreeDataProvider.settingsRoot.updatePlotItem(settingsPlotItem, templateUpdated);
         }
         plotTreeDataProvider.refresh();
     } else {
-        const settingsPlotItem = plotTreeDataProvider.settingsRoot.children.find(child => child.settings?.json === itemJson);
+        const settingsPlotItem = plotTreeDataProvider.settingsRoot.findPlotItemBySettingsJson(itemJson);
         if (settingsPlotItem) {
             plotTreeDataProvider.settingsRoot.updatePlotItem(settingsPlotItem, updated);
             plotTreeDataProvider.refresh();
@@ -1610,6 +1606,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 }
             });
             await createPlotPanel(plotInfo, settings.overlayFiles[0], userSettings);
+            plotTreeDataProvider.addOverlayPlot(plotInfo.settings);
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : String(error);
             vscode.window.showErrorMessage(`Overlay plot: ${errorMessage}`);
@@ -2441,13 +2438,8 @@ export async function activate(context: vscode.ExtensionContext) {
                 } else if (PlotSettings.isOverlay(settings)) {
                     existingTitles.push(...plotTreeDataProvider.savedPlotsRoot.getOverlayPlotTitles());
                 } else {
-                    // For global settings, check titles in settingsRoot
-                    existingTitles.push(...plotTreeDataProvider.settingsRoot.children
-                        .filter(child => child.settings && 'x' in child.settings)
-                        .map(child => {
-                            const plotSettings = child.settings as PlotSettings;
-                            return plotSettings.opts?.title || plotSettings.title;
-                        }));
+                    // For global settings, check titles in settingsRoot (not overlay templates)
+                    existingTitles.push(...plotTreeDataProvider.settingsRoot.getNonOverlaySavedPlotSettingTitles());
                 }
 
                 // Generate unique title

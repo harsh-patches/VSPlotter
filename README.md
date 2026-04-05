@@ -143,7 +143,7 @@ VSPlotter now supports auto-plot configurations that can be saved and loaded fro
 2. Save configurations to `.vscode/vsplotter.json` for workspace-specific settings
 3. Export configurations to share with team members
 4. Import configurations from other projects
-5. **Multi-file overlays**: use the reserved top-level key `"__overlays__"` with an array of plot objects that include `"overlayFiles"` (two or more absolute paths), plus `"x"`, `"y"`, and optional `"opts"`. On load, entries appear under **Saved Plots → Overlays** and in **Saved Plot Settings**.
+5. **Multi-file overlays**: use the reserved top-level key `"__overlays__"` with an array of plot objects that include `"overlayFiles"` (two or more absolute paths), plus `"x"`, `"y"`, and optional `"opts"`. On load, entries appear under **Saved Plots → Overlays** and **Saved Plot Settings → Overlays** (templates without concrete paths).
 
 
 ## Subplot Groups
@@ -213,7 +213,7 @@ Compare data from different files side-by-side on a single chart:
 
 If interpolation is not possible (no finite numeric X/Y pairs), VSPlotter falls back to row-index mode and shows a warning.
 
-The overlay is saved automatically under **Saved Plots → Overlays** and in **Saved Plot Settings**, and is included when you use **Save Auto-Plot Configuration** (under the `"__overlays__"` key). In `.vscode/vsplotter.json`, use the `"__overlays__"` key or the empty pattern `""` for overlay entries; **regex file patterns skip overlay objects** when applying config per file (by design). Click an overlay entry or run **VSPlotter: Open Saved Overlay Plot** to reopen it. Edit, duplicate, delete, and copy JSON work like other saved plots.
+The overlay is saved automatically under **Saved Plots → Overlays** and **Saved Plot Settings → Overlays**, and is included when you use **Save Auto-Plot Configuration** (under the `"__overlays__"` key). In `.vscode/vsplotter.json`, use the `"__overlays__"` key or the empty pattern `""` for overlay entries; **regex file patterns skip overlay objects** when applying config per file (by design). Click an overlay entry or run **VSPlotter: Open Saved Overlay Plot** to reopen it. Edit, duplicate, delete, and copy JSON work like other saved plots.
 
 ---
 

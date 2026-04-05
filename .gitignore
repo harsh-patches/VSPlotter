@@ -6,4 +6,5 @@ node_modules
 .DS_Store
 src/test/testData
 data
+test
 !media/data

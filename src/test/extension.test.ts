@@ -680,6 +680,29 @@ suite('VSPlotter Test Suite', () => {
 		fs.rmSync(dir, { recursive: true, force: true });
 	});
 
+	test('createOverlayPlotInfo subplotGroups: each panel Y axis label matches its group, not combined opts.axes[1]', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplot-ovl-yax-'));
+		const f1 = path.join(dir, 'a.csv');
+		const f2 = path.join(dir, 'b.csv');
+		fs.writeFileSync(f1, 'x,High,Low\n0,1,10\n');
+		fs.writeFileSync(f2, 'x,High,Low\n0,2,20\n');
+		const opts = {
+			axes: [
+				{ label: 'x', side: 2 },
+				{ label: 'High, Low', side: 3 }
+			]
+		} as any;
+		const s = new vsplotter.PlotSettings('x', ['High', 'Low'], opts, 'vertical', [['High'], ['Low']], [
+			f1,
+			f2
+		]);
+		const info = await vsplotter.createOverlayPlotInfo(s);
+		assert.ok(info.subplots && info.subplots.length === 2);
+		assert.strictEqual(info.subplots![0].opts.axes?.[1]?.label, 'High');
+		assert.strictEqual(info.subplots![1].opts.axes?.[1]?.label, 'Low');
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
 	test('topologicalSortPlotComputedKeys - orders by dependsOn between computed ids', () => {
 		const pc = {
 			'__vp:b': { expr: '1', dependsOn: ['__vp:a'] },

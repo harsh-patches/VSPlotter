@@ -1292,11 +1292,111 @@ export class PlotTreeItem extends vscode.TreeItem {
  * Special tree item for root of the Saved Plot settings
  */
 export class SettingsRootItem extends PlotTreeItem {
+    private _overlaysGroup: PlotTreeItem | undefined;
+
     constructor() {
         super("Saved Plot Settings");
         this.tooltip = "Common plot settings that can be shared between files";
         this.iconPath = new vscode.ThemeIcon('settings');
         this.contextValue = 'settingsRootItem';
+    }
+
+    /**
+     * Clears all saved setting nodes and the Overlays group (used when deleting the settings root).
+     */
+    clearStructure(): void {
+        this.children = [];
+        this._overlaysGroup = undefined;
+    }
+
+    private ensureOverlaysGroup(): PlotTreeItem {
+        if (!this._overlaysGroup) {
+            const group = new PlotTreeItem('Overlays', undefined, undefined);
+            group.tooltip = 'Multi-file overlay templates (pick files when opening)';
+            group.iconPath = new vscode.ThemeIcon('layers');
+            group.contextValue = 'savedOverlaysGroup';
+            group.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
+            this._overlaysGroup = group;
+            this.children.unshift(group);
+        }
+        return this._overlaysGroup;
+    }
+
+    /**
+     * Adds an overlay template item under Saved Plot Settings → Overlays.
+     */
+    addOverlayTemplateItem(plotItem: PlotTreeItem): void {
+        this.ensureOverlaysGroup().addChild(plotItem);
+    }
+
+    /**
+     * Removes the overlay template that matches the given overlay / template plot settings.
+     */
+    removeOverlayTemplate(settings: PlotSettings): void {
+        const templateJson = PlotSettings.asOverlayTemplate(settings).json;
+        if (!this._overlaysGroup) {
+            return;
+        }
+        const idx = this._overlaysGroup.children.findIndex(child => {
+            const ps = child.settings as PlotSettings | undefined;
+            return ps && PlotSettings.asOverlayTemplate(ps).json === templateJson;
+        });
+        if (idx === -1) {
+            return;
+        }
+        this._overlaysGroup.children.splice(idx, 1);
+        if (this._overlaysGroup.children.length === 0) {
+            this.children = this.children.filter(c => c !== this._overlaysGroup);
+            this._overlaysGroup = undefined;
+        }
+    }
+
+    /**
+     * Finds an existing overlay template tree item equivalent to {@link settings} (by template JSON).
+     */
+    findOverlayTemplateItem(settings: PlotSettings): PlotTreeItem | undefined {
+        const templateJson = PlotSettings.asOverlayTemplate(settings).json;
+        if (!this._overlaysGroup) {
+            return undefined;
+        }
+        return this._overlaysGroup.children.find(child => {
+            const ps = child.settings as PlotSettings | undefined;
+            return ps && PlotSettings.asOverlayTemplate(ps).json === templateJson;
+        });
+    }
+
+    /**
+     * Finds a saved plot settings item by {@link PlotSettings.json} (direct children or under Overlays).
+     */
+    findPlotItemBySettingsJson(settingsJson: string): PlotTreeItem | undefined {
+        for (const child of this.children) {
+            if (child === this._overlaysGroup) {
+                const inGroup = child.children.find(c => c.settings?.json === settingsJson);
+                if (inGroup) {
+                    return inGroup;
+                }
+            } else if (child.settings?.json === settingsJson) {
+                return child;
+            }
+        }
+        return undefined;
+    }
+
+    /**
+     * Titles of non-overlay saved plot settings only (excludes overlay templates) for duplicate-name checks.
+     */
+    getNonOverlaySavedPlotSettingTitles(): string[] {
+        const titles: string[] = [];
+        for (const child of this.children) {
+            if (child === this._overlaysGroup) {
+                continue;
+            }
+            if (child.settings && 'x' in child.settings) {
+                const plotSettings = child.settings as PlotSettings;
+                titles.push(plotSettings.opts?.title || plotSettings.title);
+            }
+        }
+        return titles;
     }
 
     /**
@@ -1308,6 +1408,15 @@ export class SettingsRootItem extends PlotTreeItem {
             const newPlotItem = new PlotTreeItem(newSettings.title, undefined, newSettings);
             newPlotItem.contextValue = oldPlotItem.contextValue;
             this.children[plotIndex] = newPlotItem;
+            return;
+        }
+        if (this._overlaysGroup) {
+            const overlayIdx = this._overlaysGroup.children.findIndex(child => child === oldPlotItem);
+            if (overlayIdx !== -1) {
+                const newPlotItem = new PlotTreeItem(newSettings.title, undefined, newSettings);
+                newPlotItem.contextValue = oldPlotItem.contextValue;
+                this._overlaysGroup.children[overlayIdx] = newPlotItem;
+            }
         }
     }
 }
@@ -2348,6 +2457,16 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             return;
         }
 
+        if (settings && PlotSettings.isOverlayTemplate(settings)) {
+            let templateNode = this.settingsRoot.findOverlayTemplateItem(settings);
+            if (!templateNode) {
+                templateNode = new PlotTreeItem(settings.title, undefined, settings);
+                this.settingsRoot.addOverlayTemplateItem(templateNode);
+                this._onDidChangeTreeData.fire();
+            }
+            return;
+        }
+
         let settingsNode = this.settingsRoot.children.find(item => settings && item.settings?.json === settings.json);
         let changed = false;
 
@@ -2382,15 +2501,11 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             return;
         }
         const template = PlotSettings.asOverlayTemplate(settings);
-        let settingsNode = this.settingsRoot.children.find(
-            item =>
-                item.settings &&
-                PlotSettings.asOverlayTemplate(item.settings as PlotSettings).json === template.json
-        );
+        let settingsNode = this.settingsRoot.findOverlayTemplateItem(settings);
         let changed = false;
         if (!settingsNode) {
             settingsNode = new PlotTreeItem(template.title, undefined, template);
-            this.settingsRoot.addChild(settingsNode);
+            this.settingsRoot.addOverlayTemplateItem(settingsNode);
             changed = true;
         }
         this.savedPlotsRoot.addOverlayPlot(settings);
@@ -2409,15 +2524,11 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             return;
         }
         const template = PlotSettings.asOverlayTemplate(settings);
-        let settingsNode = this.settingsRoot.children.find(
-            item =>
-                item.settings &&
-                PlotSettings.asOverlayTemplate(item.settings as PlotSettings).json === template.json
-        );
+        let settingsNode = this.settingsRoot.findOverlayTemplateItem(settings);
         let changed = false;
         if (!settingsNode) {
             settingsNode = new PlotTreeItem(template.title, undefined, template);
-            this.settingsRoot.addChild(settingsNode);
+            this.settingsRoot.addOverlayTemplateItem(settingsNode);
             changed = true;
         }
         this.savedPlotsRoot.addOverlayPlot(settings);
@@ -2615,7 +2726,9 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
     deleteItem(item: PlotTreeItem) {
 
-        if (item === this.settingsRoot || item === this.fileExplorerRoot || item === this.gridSettingsRoot) {
+        if (item === this.settingsRoot) {
+            this.settingsRoot.clearStructure();
+        } else if (item === this.fileExplorerRoot || item === this.gridSettingsRoot) {
             item.children = [];
         }
         if (item === this.savedPlotsRoot) {
@@ -2636,14 +2749,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             } else if (PlotSettings.isOverlay(plotSettings)) {
                 this.savedPlotsRoot.removeOverlayPlot(plotSettings);
                 this.removeFromOverlaysAutoPlotConfigs(plotSettings);
-                const templateJson = PlotSettings.asOverlayTemplate(plotSettings).json;
-                this.settingsRoot.children = this.settingsRoot.children.filter(plot => {
-                    const ps = plot.settings as PlotSettings | undefined;
-                    if (!ps || !PlotSettings.isOverlayWorkflow(ps)) {
-                        return true;
-                    }
-                    return PlotSettings.asOverlayTemplate(ps).json !== templateJson;
-                });
+                this.settingsRoot.removeOverlayTemplate(plotSettings);
             } else {
                 // This is a plot settings item
                 this.settingsRoot.children = this.settingsRoot.children.filter(plot => plot.settings?.json !== item.settings?.json);
@@ -5031,6 +5137,8 @@ export function generateOverlaySubplotConfigs(
         } as uPlot.Axis;
         const fullYAxis = fullChartAxisForYColumn(baseOptions, settings, axisColIdx, undefined);
         const mergedYAxis = mergeAxisOntoDefault(defaultYAxis, fullYAxis);
+        // Parent opts.axes[1] is one combined Y ruler for the full chart; do not use it as this panel's label.
+        mergedYAxis.label = yAxisLabel;
         mergedYAxis.scale = 'y';
 
         const panelData: uPlot.AlignedData = [plotData[0], ...colIdx.map(ci => plotData[ci])];

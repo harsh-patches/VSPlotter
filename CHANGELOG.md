@@ -4,7 +4,7 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
-## [1.8.0] - 2026-03-27
+## [1.8.0] - 2026-04-05
 
 ### Added
 - **Sample overlays** (`media/data/vsplotter.sampledata.comprehensive.json`): Top-level **`__overlays__`** with two saved overlays on **`media/data/overlay_align_dense.csv`** and **`media/data/overlay_align_sparse.csv`** (shipped under **`media/data/`**) — same **`X`** / **`Signal`** columns, different X grids — demonstrating **`overlayAlignMode`: `interpolate`** vs **`index`**. Paths are absolute (devcontainer-style **`/workspaces/vsplotter/...`**); use your VSIX install **`…/extensions/.../media/data/…`** paths when importing elsewhere.
@@ -16,6 +16,8 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **Grid context menu — Hide Other Columns**: With one or more plot-selected columns, hide every **other** leaf column so only the selection stays visible (inverse of **Hide Selected Columns**); sidebar visibility checkboxes and plot selection stay consistent.
 
 ### Changed
+- **Saved Plots → Overlays**: Opening an overlay from **Saved Plot Settings** (template) or **Open** now registers it under **Saved Plots → Overlays** and `__overlays__` like the multi-file overlay command; saving chart settings also adds that entry when it was missing (e.g. template-only workflow).
+- **Saved Plot Settings — Overlays folder**: Overlay templates are grouped under **Saved Plot Settings → Overlays**, matching **Saved Plots → Overlays**.
 - **Saved overlay templates**: Under **Saved Plot Settings**, multi-file overlays are stored as **`overlayTemplate`** settings **without `overlayFiles`** (no absolute paths). Clicking a template runs the same **pick 2+ files** flow as creating a new overlay from settings; **Saved Plots → Overlays** still reopens using concrete paths. **Edit Plot Settings** on a template offers alignment (not file paths); saving a chart opened from a template updates both the template and any matching Saved Plots / `__overlays__` entry by column fingerprint.
 - **Multi-metric overlays**: Multi-file overlays support **`subplots`** and **`subplotGroups`** when there are **two or more Y columns**—each subplot stacks the same metrics across files (plot Settings **Layout**; **Edit Plot Settings** quick pick). Chart **Settings → Data** adds **Overlay files** (**Add files…** / **Remove**, minimum 2 files) with column checks. Saved `PlotSettings` preserve subplot fields on overlay round-trip. Shared‑scale overlay panels (multiple Y metrics in one group) use one Y axis; enum tick parity across overlay files is not in this release.
 - **Bundled sample assets**: `sampledata.csv`, `overlay_align_*.csv`, and `vsplotter.sampledata.comprehensive.json` now live under **`media/data/`** (commands and docs point at the new paths).
