@@ -1387,6 +1387,86 @@ suite('VSPlotter Test Suite', () => {
 	});
 
 	/**
+	 * Grid-only column keys (e.g. Price_delta) are absent from CSV rows when reopening a saved plot.
+	 * All-undefined must be numeric nulls, not mistaken for categorical.
+	 */
+	test('processFileData — missing column (all undefined) yields null numeric series', () => {
+		const plotData: vsplotter.PlotFileData = {
+			headers: ['Time', 'Price'],
+			rowData: [{ Time: 1, Price: 10 }, { Time: 2, Price: 20 }]
+		};
+		const settings = new vsplotter.PlotSettings('Time', ['Price_delta']);
+		const result = vsplotter.processFileData(plotData, settings);
+		assert.deepStrictEqual(result.data.Time, [1, 2]);
+		assert.deepStrictEqual(result.data.Price_delta, [null, null]);
+		assert.strictEqual(result.labels.Price_delta, undefined);
+	});
+
+	test('sanitizeCombinedSingleChartScalesAndSeries — y vs numeric for single combined chart', () => {
+		const settings = new vsplotter.PlotSettings('Time', ['Y1'], {
+			series: [{ label: 'Time' }, { label: 'Y1', stroke: '#fff', scale: 'y' }],
+			scales: { x: { time: false }, y: { min: 0, max: 100 } }
+		} as any);
+		const options = vsplotter.toPlotOptions(settings);
+		vsplotter.sanitizeCombinedSingleChartScalesAndSeries(options, settings, undefined);
+		const y1 = options.series![1] as { scale?: string };
+		assert.strictEqual(y1.scale, 'numeric');
+		const sc = options.scales as Record<string, unknown>;
+		assert.ok(sc.numeric);
+		assert.strictEqual(sc.y, undefined);
+	});
+
+	test('hydrateGridDerivedColumnsIfMissing fills <Row>_delta and Price_abs when absent from file', () => {
+		const R = vsplotter.ROW_NUM_NAME;
+		const rowDelta = `${R}_delta`;
+		const fileData: vsplotter.PlotFileData = {
+			headers: [R, 'A'],
+			rowData: [
+				{ [R]: 1, A: 10 },
+				{ [R]: 2, A: 20 },
+				{ [R]: 3, A: 30 }
+			]
+		};
+		const settings = new vsplotter.PlotSettings(R, [rowDelta]);
+		const enumData = vsplotter.processFileData(fileData, settings, true);
+		assert.deepStrictEqual(enumData.data[rowDelta], [null, null, null]);
+		vsplotter.hydrateGridDerivedColumnsIfMissing(enumData, fileData, settings);
+		assert.deepStrictEqual(enumData.data[R], [1, 2, 3]);
+		assert.deepStrictEqual(enumData.data[rowDelta], [0, 1, 1]);
+
+		const fd2: vsplotter.PlotFileData = {
+			headers: ['Price'],
+			rowData: [{ Price: -1 }, { Price: 2 }, { Price: -3 }]
+		};
+		const s2 = new vsplotter.PlotSettings('Price', ['Price_abs']);
+		const e2 = vsplotter.processFileData(fd2, s2, true);
+		vsplotter.hydrateGridDerivedColumnsIfMissing(e2, fd2, s2);
+		assert.deepStrictEqual(e2.data.Price_abs, [1, 2, 3]);
+	});
+
+	test('appliesTo accepts grid-derived Y when source column exists in headers', () => {
+		const ps = new vsplotter.PlotSettings('Time', ['Time_delta']);
+		assert.strictEqual(
+			ps.appliesTo({ headers: ['Time', 'Temperature'], rowData: [] }),
+			true
+		);
+		const psAbs = new vsplotter.PlotSettings('Time', ['Temperature_abs']);
+		assert.strictEqual(psAbs.appliesTo({ headers: ['Time', 'Temperature'], rowData: [] }), true);
+	});
+
+	test('collectPhysicalCsvColumnKeysForPlot maps derived names to source columns', () => {
+		const s = new vsplotter.PlotSettings('X', ['X_delta', 'Y_abs']);
+		assert.deepStrictEqual(
+			vsplotter.collectPhysicalCsvColumnKeysForPlot(s, ['X', 'Y']).sort(),
+			['X', 'Y'].sort()
+		);
+		assert.deepStrictEqual(
+			vsplotter.collectPhysicalCsvColumnKeysForPlot(s, ['X', 'Y', 'Y_abs']).sort(),
+			['X', 'Y_abs'].sort()
+		);
+	});
+
+	/**
 	 * Tests the createPlotInfo function.
 	 */
 	test('createPlotInfo', async () => {

@@ -4,6 +4,11 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.8.1] - 2026-04-06
+
+### Fixed
+- **Saved plot / create plot from saved settings — grid `nameBase_preset` columns**: Saved settings that reference **grid-only** derived columns (`Price_delta`, `Temp_abs`, **`<Row>_delta`**, etc. from **Add derived column…**) failed **Create new plot from saved settings** because **`appliesTo`** required those synthetic names in the CSV header line. The extension now recognizes **`source_preset`** names (same preset ids as the grid: **delta**, **diff**, unary **log**…**tan**, **min**…**std**), resolves **physical** CSV columns to the **source** field, parses those columns, and **hydrates** the derived series with the same built-in transforms as plot-side **`applyPlotComputedSeriesTransform`**. If a CSV literally contains a column with the same name as a synthetic derived key, that **literal** column is used. All-undefined columns are still treated as **numeric null** before hydration. **`<Row>_delta`** is covered by the generic **`&lt;Row&gt;` + `_delta`** rule. **Single combined charts** still **sanitize** saved `opts.series[].scale` and merge **`opts.scales.y` into `numeric`** when needed. Multi-file **overlay** column checks use the same **physical** key resolution.
+
 ## [1.8.0] - 2026-04-05
 
 ### Added

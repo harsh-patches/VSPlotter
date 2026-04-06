@@ -6,7 +6,7 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, cre
          AutoPlotConfig, createAllSavedPlotsForFile, getWorkspaceFilenames, SubplotLayout, GridSettings,
          detectDelimiter, computeColumnStatistics, buildGridStatisticsPresentation,
          getActiveFile, realignPlotSettingsAfterColumnChange, overlayAutoTitle,
-         collectRawColumnKeysForPlot, ROW_NUM_NAME, PLOT_COMPUTED_ID_PREFIX,
+         collectRawColumnKeysForPlot, collectPhysicalCsvColumnKeysForPlot, ROW_NUM_NAME, PLOT_COMPUTED_ID_PREFIX,
          resolvePlotComputedColumnPrefix,
          analyzePlotComputedExprForBridge,
          OVERLAY_ALIGN_INDEX, OVERLAY_ALIGN_INTERPOLATE, resolveOverlayAlignMode,
@@ -814,11 +814,13 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
             const overlayPaths = selectedFiles.map(f => f.filename);
-            const rawNeeded = collectRawColumnKeysForPlot(settings).filter(c => c !== ROW_NUM_NAME);
             for (const fp of overlayPaths) {
                 try {
                     const headers = await parseCSVHeadersOnly(fp);
-                    const missing = rawNeeded.filter(col => !headers.includes(col));
+                    const physicalNeeded = collectPhysicalCsvColumnKeysForPlot(settings, headers).filter(
+                        c => c !== ROW_NUM_NAME
+                    );
+                    const missing = physicalNeeded.filter(col => !headers.includes(col));
                     if (missing.length > 0) {
                         vscode.window.showErrorMessage(
                             `File "${path.basename(fp)}" is missing column(s): ${missing.join(', ')}`
@@ -2113,12 +2115,14 @@ export async function activate(context: vscode.ExtensionContext) {
                             const probe = PlotSettings.fromJSON(
                                 currentSettings as Parameters<typeof PlotSettings.fromJSON>[0]
                             );
-                            const rawNeeded = collectRawColumnKeysForPlot(probe).filter(c => c !== ROW_NUM_NAME);
                             let columnsOk = true;
                             for (const fp of paths) {
                                 try {
                                     const headers = await parseCSVHeadersOnly(fp);
-                                    const missing = rawNeeded.filter(col => !headers.includes(col));
+                                    const physicalNeeded = collectPhysicalCsvColumnKeysForPlot(probe, headers).filter(
+                                        c => c !== ROW_NUM_NAME
+                                    );
+                                    const missing = physicalNeeded.filter(col => !headers.includes(col));
                                     if (missing.length > 0) {
                                         columnsOk = false;
                                         vscode.window.showErrorMessage(

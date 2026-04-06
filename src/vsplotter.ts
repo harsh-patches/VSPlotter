@@ -249,6 +249,107 @@ export function collectRawColumnKeysForPlot(settings: {
 }
 
 /**
+ * Suffixes for grid **Add derived column…** names (`nameBase_${preset}`), longest first so `_log10` wins over `_log`.
+ * Matches `GRID_FORMULA_PRESET_ORDER` in `media/plot-standalone.js` / `computed-column-presets.js`.
+ */
+export const GRID_DERIVED_FORMULA_SUFFIXES_LONGEST_FIRST: readonly string[] = [
+    'log10',
+    'log1p',
+    'delta',
+    'diff',
+    'sqrt',
+    'mean',
+    'std',
+    'min',
+    'max',
+    'sin',
+    'cos',
+    'tan',
+    'log',
+    'abs',
+    'exp'
+];
+
+/**
+ * If `col` matches `source_${preset}` for a built-in grid transform preset, returns source and preset; else null.
+ * Used so saved plots that reference grid-only columns (e.g. `Price_abs`, `<Row>_delta`) still validate and parse.
+ */
+export function parseGridDerivedColumnName(col: string): { source: string; preset: PlotSeriesTransform } | null {
+    for (const suffix of GRID_DERIVED_FORMULA_SUFFIXES_LONGEST_FIRST) {
+        const tail = '_' + suffix;
+        if (col.length <= tail.length || !col.endsWith(tail)) {
+            continue;
+        }
+        if (!PLOT_SERIES_TRANSFORM_SET.has(suffix)) {
+            continue;
+        }
+        const source = col.slice(0, -tail.length);
+        if (!source) {
+            continue;
+        }
+        return { source, preset: suffix as PlotSeriesTransform };
+    }
+    return null;
+}
+
+/**
+ * CSV column names required to load data for this plot: literal headers, or **source** columns for
+ * `nameBase_preset` grid-derived names when the synthetic column is not in the file.
+ */
+export function collectPhysicalCsvColumnKeysForPlot(
+    settings: {
+        x: string;
+        y: string[];
+        plotComputedColumns?: Readonly<Record<string, PlotComputedColumnDef>>;
+        plotComputedColumnPrefix?: string;
+    },
+    csvHeaders: string[]
+): string[] {
+    const logical = collectRawColumnKeysForPlot(settings);
+    const physical = new Set<string>();
+    for (const col of logical) {
+        if (col === ROW_NUM_NAME) {
+            continue;
+        }
+        if (csvHeaders.includes(col)) {
+            physical.add(col);
+            continue;
+        }
+        const d = parseGridDerivedColumnName(col);
+        if (d) {
+            if (d.source !== ROW_NUM_NAME) {
+                physical.add(d.source);
+            }
+            continue;
+        }
+        physical.add(col);
+    }
+    return Array.from(physical);
+}
+
+/**
+ * Keys to materialize in {@link processFileData}: logical plot keys plus **source** columns when a grid-derived
+ * name is absent from {@link PlotFileData.headers} so hydration can run.
+ */
+export function collectKeysForProcessFileData(
+    settings: Parameters<typeof collectRawColumnKeysForPlot>[0],
+    dataHeaders: string[]
+): string[] {
+    const base = collectRawColumnKeysForPlot(settings);
+    const out = new Set(base);
+    for (const col of base) {
+        if (dataHeaders.includes(col)) {
+            continue;
+        }
+        const d = parseGridDerivedColumnName(col);
+        if (d && d.source !== ROW_NUM_NAME) {
+            out.add(d.source);
+        }
+    }
+    return Array.from(out);
+}
+
+/**
  * Topological order of computed column ids (dependencies run first). Throws if a cycle exists.
  */
 export function topologicalSortPlotComputedKeys(
@@ -484,6 +585,32 @@ export function applyPlotSeriesDelta(arr: PlotSeries): (number | null)[] {
         out[i] = numericDiffPlotPoint(arr[i - 1] as number | null, arr[i] as number | null);
     }
     return out;
+}
+
+/**
+ * Fills grid-only **`nameBase_preset`** columns (see {@link parseGridDerivedColumnName}) when the CSV / snapshot
+ * has no such header but the **source** column was materialized in {@link processFileData}.
+ */
+export function hydrateGridDerivedColumnsIfMissing(
+    enumData: EnumeratedData,
+    fileData: PlotFileData,
+    settings: Parameters<typeof collectRawColumnKeysForPlot>[0]
+): void {
+    const keys = collectRawColumnKeysForPlot(settings);
+    for (const key of keys) {
+        if (fileData.headers.includes(key)) {
+            continue;
+        }
+        const d = parseGridDerivedColumnName(key);
+        if (!d) {
+            continue;
+        }
+        const srcSeries = enumData.data[d.source] as PlotSeries | undefined;
+        if (!srcSeries || srcSeries.length === 0) {
+            continue;
+        }
+        enumData.data[key] = applyPlotComputedSeriesTransform(srcSeries, d.preset);
+    }
 }
 
 /**
@@ -769,9 +896,19 @@ ${alignHint}`
             if (col === ROW_NUM_NAME) {
                 continue;
             }
-            if (!headers.includes(col)) {
-                return false;
+            if (headers.includes(col)) {
+                continue;
             }
+            const derived = parseGridDerivedColumnName(col);
+            if (derived) {
+                if (derived.source === ROW_NUM_NAME) {
+                    continue;
+                }
+                if (headers.includes(derived.source)) {
+                    continue;
+                }
+            }
+            return false;
         }
         const pc = this.plotComputedColumns;
         const pfx = this.plotComputedColumnPrefix;
@@ -3286,6 +3423,48 @@ function mergeScalesWithDefaults(built: ScalesConfig, user?: ScalesConfig | null
     return merged;
 }
 
+/**
+ * One uPlot for all Y series uses scale **numeric** for non-enum series. Saved **opts.series**
+ * may still set `scale: 'y'` (from subplot/overlay workflows or legacy JSON), so data binds to
+ * **y** while the left axis uses **numeric** — the Y ruler and auto-range break. Align series
+ * scales and merge **opts.scales.y** into **numeric** like chart Settings → Scales.
+ */
+export function sanitizeCombinedSingleChartScalesAndSeries(
+    options: uPlot.Options,
+    settings: PlotSettings,
+    enumLabels?: EnumMap
+): void {
+    if (!options.series || options.series.length < 2) {
+        return;
+    }
+    const enumeratedAxes = new Set(enumLabels ? Object.keys(enumLabels) : []);
+    for (let i = 0; i < settings.y.length; i++) {
+        const col = settings.y[i];
+        const si = i + 1;
+        const ser = options.series[si];
+        if (!ser || typeof ser !== 'object' || Array.isArray(ser)) {
+            continue;
+        }
+        const isEnumerated = enumeratedAxes.has(col);
+        const s = ser as uPlot.Series & { scale?: string };
+        s.scale = isEnumerated ? col : 'numeric';
+    }
+    const sc = options.scales as ScalesConfig | undefined;
+    if (!sc || typeof sc !== 'object' || Array.isArray(sc)) {
+        return;
+    }
+    const yScale = sc.y;
+    const numScale = sc.numeric;
+    if (yScale !== undefined && yScale !== null && typeof yScale === 'object' && !Array.isArray(yScale)) {
+        const base =
+            numScale !== undefined && numScale !== null && typeof numScale === 'object' && !Array.isArray(numScale)
+                ? { ...(numScale as object) }
+                : {};
+        sc.numeric = { ...base, ...(yScale as object) } as uPlot.Scale;
+        delete sc.y;
+    }
+}
+
 /** Picks only listed scale keys from saved opts (e.g. subplot panels must not inherit `numeric`). */
 function scalesSubset(user: ScalesConfig | undefined, keys: readonly string[]): ScalesConfig | undefined {
     if (!user || typeof user !== 'object') {
@@ -4512,11 +4691,16 @@ export function parseGridSettingsFile(filename: string): Promise<GridSettingsFil
 export function processFileData(fileData: PlotFileData, settings: PlotSettings,
     generateEnumLabels: boolean = true): EnumeratedData {
     const result: EnumeratedData = { data: {}, labels: {} };
-    const keys = collectRawColumnKeysForPlot(settings);
+    const keys = collectKeysForProcessFileData(settings, fileData.headers);
 
     keys.forEach((key, _) => {
         const values = fileData.rowData.map(row => row[key]);
         if (values && values.length > 0) {
+            // Column absent from every row (e.g. grid-only derived name when reopening from CSV)
+            if (values.every(v => v === undefined)) {
+                result.data[key] = new Array(values.length).fill(null);
+                return;
+            }
             const firstValue = values[0];
             
             // Check if data is already numeric (optimized for pre-converted data)
@@ -5364,17 +5548,24 @@ export async function createPlotInfo(
             'createPlotInfo does not support overlay PlotSettings; use createOverlayPlotInfo (or pick files for an overlay template)'
         );
     }
-    const rawParseKeys = collectRawColumnKeysForPlot(settings);
-    const columnsToInclude = rawParseKeys.filter(c => c !== ROW_NUM_NAME);
+    const csvHeadersProbe =
+        existingData?.headers ??
+        (path.extname(filename).toLowerCase() === '.json'
+            ? (await parseJSON(filename)).headers
+            : await parseCSVHeadersOnly(filename));
+    const physicalColumns = collectPhysicalCsvColumnKeysForPlot(settings, csvHeadersProbe).filter(
+        c => c !== ROW_NUM_NAME
+    );
 
     // Parse file with optimizations: only needed columns, convert numbers during parse
     const fileData: PlotFileData = existingData ? existingData : await parseFile(filename, {
         ...parseOptions,
         convertNumericColumns: true,  // Enable conversion during parsing
-        columnsToInclude: columnsToInclude
+        columnsToInclude: physicalColumns
     });
 
     const enumData: EnumeratedData = processFileData(fileData, settings, generateEnumLabels);
+    hydrateGridDerivedColumnsIfMissing(enumData, fileData, settings);
     evaluateAndMergePlotComputedColumns(enumData, fileData, settings);
 
     const plotKeys = [settings.x, ...settings.y];
@@ -5415,6 +5606,10 @@ export async function createPlotInfo(
     const subplotConfigs = (subplotLayout !== 'none' && settings.y.length > 1)
         ? generateSubplotConfigs(plotData, settings, options, enumLabelsOrUndefined)
         : undefined;
+
+    if (!subplotConfigs || subplotConfigs.length === 0) {
+        sanitizeCombinedSingleChartScalesAndSeries(options, settings, enumLabelsOrUndefined);
+    }
 
     const plotInfo: PlotInfo = { 
         data: plotData,
