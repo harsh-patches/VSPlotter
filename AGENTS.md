@@ -25,17 +25,25 @@ This is a VS Code extension (VSPlotter) — a single-package TypeScript project,
 
 When adding user-facing features, update `README.md` with documentation (commands, settings, keyboard shortcuts, etc.).
 
+### Commit messages
+
+Use **short imperative subjects** that describe the change precisely, and **vary the leading verb** so history is scannable. Do not default every commit to "Enhance …" (or similar filler). Pick a verb that matches the work: *add*, *fix*, *refactor*, *remove*, *tighten*, *wire*, *restore*, *document*, *test*, *rename*, *extract*, *guard*, *defer*, *bump*, etc. Subjects should read like a changelog line for that commit alone.
+
 ### Versioning
 
-When making changes, update **all three** of these in the same commit:
-- `CHANGELOG.md` — add entry under a new version heading
-- `package.json` — bump the `"version"` field
-- `package-lock.json` — bump both `"version"` fields (root and `packages[""]`)
+Always record what changed in `CHANGELOG.md`. **Bump the extension version only when `CHANGELOG.md` had no local edits before you document this work** (nothing unstaged or staged for that file—check `git status`). That keeps one semver bump per release batch instead of inflating the version on every small follow-up.
+
+1. **`CHANGELOG.md` already modified** in the working directory or staging area: **merge** your new bullets into the **existing top** `## [version]` section (same heading as the in-progress release). Do **not** add a second heading for the same version, and **do not** bump `package.json` / `package-lock.json`.
+
+2. **`CHANGELOG.md` was clean** (no unstaged or staged changes to it before your edits): add a new `## [x.y.z]` section (semver bump from the current `package.json` as appropriate), list the changes there, and bump **`package.json`** and **`package-lock.json`** in **both** places (root and `packages[""]`).
+
+3. Never leave duplicate `## [x.y.z]` blocks for one version; consolidate under a single heading.
 
 ### Project structure
 
 - `src/extension.ts` — extension entry point
 - `src/vsplotter.ts` — core library (CSV parsing, plot/grid data models, tree view providers)
 - `src/test/` — Mocha test suites
-- `media/` — webview HTML, CSS, bundled JS libraries (uPlot, AG Grid)
+- `media/` — webview HTML, CSS, bundled JS libraries (uPlot, AG Grid); 
+- `media/data/` - holds shipped sample CSVs and sample auto-plot JSON configuration files
 - `out/` — compiled JS output (git-ignored)

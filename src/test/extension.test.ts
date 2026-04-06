@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as vsplotter from '../vsplotter';
 
 suite('VSPlotter Test Suite', () => {
@@ -206,6 +207,867 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(options.height, 600);
 	});
 
+	test('toPlotOptions - partial opts.axes keeps default light strokes', () => {
+		const settings = new vsplotter.PlotSettings('X', ['Y'], {
+			axes: [
+				{ label: 'Custom X' },
+				{ label: 'Custom Y' }
+			]
+		} as any);
+		const options = vsplotter.toPlotOptions(settings);
+		assert.strictEqual(options.axes?.[0].stroke, '#fff');
+		assert.strictEqual(options.axes?.[0].label, 'Custom X');
+		assert.strictEqual(options.axes?.[1].stroke, '#fff');
+		assert.strictEqual((options.axes?.[1].ticks as { stroke?: string }).stroke, '#fff');
+		assert.strictEqual(options.axes?.[1].label, 'Custom Y');
+	});
+
+	test('toPlotOptions - opts.scales from plot settings modal merges onto defaults (numeric + axis labels)', () => {
+		const settings = new vsplotter.PlotSettings('X', ['Y'], {
+			axes: [{ label: 'Ruler X' }, { label: 'Ruler Y' }],
+			scales: { x: {}, y: {} } as any,
+			series: [{ label: 'LX' }, { label: 'LY' }]
+		} as any);
+		const options = vsplotter.toPlotOptions(settings);
+		assert.strictEqual(options.axes?.[0].label, 'Ruler X');
+		assert.strictEqual(options.axes?.[1].label, 'Ruler Y');
+		assert.ok((options.scales as { numeric?: unknown }).numeric, 'numeric scale must survive partial opts.scales');
+		assert.strictEqual((options.scales as { x: { time?: boolean } }).x.time, false);
+	});
+
+	test('PlotSettings.title lists every Y column when opts.series is shorter than y', () => {
+		const s = new vsplotter.PlotSettings(
+			'Time',
+			['Pressure', 'Temperature'],
+			{
+				series: [{ label: 'Elapsed' }, { label: 'P only' }]
+			} as any
+		);
+		assert.strictEqual(s.title, 'P only, Temperature vs Elapsed');
+	});
+
+	test('PlotSettings.title ignores undefined series.label (falls back to Y column names)', () => {
+		const s = new vsplotter.PlotSettings(
+			'X',
+			['ColA', 'ColB'],
+			{
+				series: [{ label: 'LX' }, { label: undefined }, { stroke: '#f00' }]
+			} as any
+		);
+		assert.strictEqual(s.title, 'ColA, ColB vs LX');
+	});
+
+	test('realignPlotSettingsAfterColumnChange - series styles from previous by column when draft order differs', () => {
+		const previous = new vsplotter.PlotSettings('Time', ['A'], {
+			series: [{ label: 'Time' }, { stroke: '#caf', width: 2 }]
+		} as any);
+		const next = new vsplotter.PlotSettings('Time', ['B', 'A'], {
+			series: [{ label: 'Time' }, { stroke: '#caf', width: 2 }, {}]
+		} as any);
+		const aligned = vsplotter.realignPlotSettingsAfterColumnChange(previous, next);
+		assert.strictEqual(aligned.opts?.series?.length, 3);
+		assert.strictEqual((aligned.opts?.series?.[1] as any).stroke, undefined);
+		assert.strictEqual((aligned.opts?.series?.[2] as any).stroke, '#caf');
+		assert.strictEqual((aligned.opts?.series?.[2] as any).width, 2);
+	});
+
+	test('realignPlotSettingsAfterColumnChange - drops stale axes/scales and remaps series by column', () => {
+		const previous = new vsplotter.PlotSettings(
+			'Time',
+			['A', 'B'],
+			{
+				axes: [{ label: 'bad x' }, { label: 'bad y' }, { label: 'extra' }],
+				scales: { x: {}, A: { range: [0, 1] } as any, stale: { auto: true } as any },
+				series: [
+					{ label: 'Time' },
+					{ label: 'Old A', stroke: '#f00', width: 2 },
+					{ label: 'Old B', stroke: '#00f' }
+				]
+			} as any
+		);
+		const next = new vsplotter.PlotSettings(
+			'Date',
+			['B', 'C'],
+			previous.opts
+		);
+		const aligned = vsplotter.realignPlotSettingsAfterColumnChange(previous, next);
+		assert.strictEqual(aligned.x, 'Date');
+		assert.deepStrictEqual(aligned.y, ['B', 'C']);
+		assert.strictEqual(aligned.opts?.axes, undefined);
+		assert.strictEqual(aligned.opts?.scales, undefined);
+		assert.strictEqual(aligned.opts?.series?.length, 3);
+		assert.strictEqual((aligned.opts?.series?.[0] as any).label, undefined);
+		assert.strictEqual((aligned.opts?.series?.[1] as any).stroke, '#00f');
+		assert.strictEqual((aligned.opts?.series?.[1] as any).label, undefined);
+		assert.deepStrictEqual(aligned.opts?.series?.[2], {});
+	});
+
+	test('realignPlotSettingsAfterColumnChange - no-op when x and y unchanged', () => {
+		const s = new vsplotter.PlotSettings('X', ['Y'], { title: 'T' } as any);
+		const s2 = new vsplotter.PlotSettings('X', ['Y'], { title: 'T2' } as any);
+		const out = vsplotter.realignPlotSettingsAfterColumnChange(s, s2);
+		assert.strictEqual(out, s2);
+	});
+
+	test('isEffectivelyEmptyPlotOpts', () => {
+		assert.strictEqual(vsplotter.isEffectivelyEmptyPlotOpts(undefined), true);
+		assert.strictEqual(vsplotter.isEffectivelyEmptyPlotOpts(null), true);
+		assert.strictEqual(vsplotter.isEffectivelyEmptyPlotOpts({} as any), true);
+		assert.strictEqual(vsplotter.isEffectivelyEmptyPlotOpts({ title: 'x' } as any), false);
+	});
+
+	test('realignPlotSettingsAfterColumnChange - previous without opts strips series/axes/scales from draft', () => {
+		const previous = new vsplotter.PlotSettings('Time', ['A', 'B']);
+		const next = new vsplotter.PlotSettings(
+			'Date',
+			['C'],
+			{
+				title: 'T',
+				series: [{}, { label: 'x' }, { stroke: '#f00' }],
+				axes: [{ label: 'bad' }],
+				scales: { x: {} }
+			} as any
+		);
+		const aligned = vsplotter.realignPlotSettingsAfterColumnChange(previous, next);
+		assert.strictEqual(aligned.opts?.title, 'T');
+		assert.strictEqual(aligned.opts?.series, undefined);
+		assert.strictEqual(aligned.opts?.axes, undefined);
+		assert.strictEqual(aligned.opts?.scales, undefined);
+	});
+
+	test('overlayAutoTitle omits vs when X is row column', () => {
+		assert.strictEqual(
+			vsplotter.overlayAutoTitle(vsplotter.ROW_NUM_NAME, ['A', 'B']),
+			'Overlay: A, B'
+		);
+		assert.strictEqual(vsplotter.overlayAutoTitle('Time', ['A']), 'Overlay: A vs Time');
+	});
+
+	test('overlayAutoTitle omits vs when X is null, undefined, blank, or None', () => {
+		assert.strictEqual(vsplotter.overlayAutoTitle(null as any, ['A']), 'Overlay: A');
+		assert.strictEqual(vsplotter.overlayAutoTitle(undefined as any, ['A']), 'Overlay: A');
+		assert.strictEqual(vsplotter.overlayAutoTitle('', ['A']), 'Overlay: A');
+	});
+
+	test('plotComputedColumnDisplayLabel strips only matching synthetic ids', () => {
+		assert.strictEqual(vsplotter.plotComputedColumnDisplayLabel('__vp:foo'), 'foo');
+		assert.strictEqual(vsplotter.plotComputedColumnDisplayLabel('__vp:foo', 'calc:'), '__vp:foo');
+		assert.strictEqual(vsplotter.plotComputedColumnDisplayLabel('calc:bar', 'calc:'), 'bar');
+		assert.strictEqual(vsplotter.plotComputedColumnDisplayLabel('Time'), 'Time');
+	});
+
+	test('overlayAutoTitle uses display labels for synthetic Y/X with prefix', () => {
+		assert.strictEqual(
+			vsplotter.overlayAutoTitle('__vp:time', ['__vp:a', '__vp:b']),
+			'Overlay: a, b vs time'
+		);
+		assert.strictEqual(
+			vsplotter.overlayAutoTitle('Time', ['calc:signal'], 'calc:'),
+			'Overlay: signal vs Time'
+		);
+	});
+
+	test('realignPlotSettingsAfterColumnChange - overlay updates auto title when Y columns change', () => {
+		const ov = ['/a.csv', '/b.csv'];
+		const prevAuto = vsplotter.overlayAutoTitle('Time', ['A', 'B']);
+		const previous = new vsplotter.PlotSettings(
+			'Time',
+			['A', 'B'],
+			{ title: prevAuto } as any,
+			undefined,
+			undefined,
+			ov
+		);
+		const next = new vsplotter.PlotSettings(
+			'Time',
+			['C'],
+			{ title: prevAuto } as any,
+			undefined,
+			undefined,
+			ov
+		);
+		const aligned = vsplotter.realignPlotSettingsAfterColumnChange(previous, next);
+		assert.strictEqual(aligned.opts?.title, vsplotter.overlayAutoTitle('Time', ['C']));
+	});
+
+	test('realignPlotSettingsAfterColumnChange - overlay keeps custom title when Y columns change', () => {
+		const ov = ['/a.csv', '/b.csv'];
+		const previous = new vsplotter.PlotSettings(
+			'Time',
+			['A', 'B'],
+			{ title: 'My comparison' } as any,
+			undefined,
+			undefined,
+			ov
+		);
+		const next = new vsplotter.PlotSettings(
+			'Time',
+			['C'],
+			{ title: 'My comparison' } as any,
+			undefined,
+			undefined,
+			ov
+		);
+		const aligned = vsplotter.realignPlotSettingsAfterColumnChange(previous, next);
+		assert.strictEqual(aligned.opts?.title, 'My comparison');
+	});
+
+	test('realignPlotSettingsAfterColumnChange - overlay updates auto title when X column changes', () => {
+		const ov = ['/a.csv', '/b.csv'];
+		const prevAuto = vsplotter.overlayAutoTitle('Time', ['A']);
+		const previous = new vsplotter.PlotSettings(
+			'Time',
+			['A'],
+			{ title: prevAuto } as any,
+			undefined,
+			undefined,
+			ov
+		);
+		const next = new vsplotter.PlotSettings(
+			'Date',
+			['A'],
+			{ title: prevAuto } as any,
+			undefined,
+			undefined,
+			ov
+		);
+		const aligned = vsplotter.realignPlotSettingsAfterColumnChange(previous, next);
+		assert.strictEqual(aligned.opts?.title, vsplotter.overlayAutoTitle('Date', ['A']));
+	});
+
+	test('resolveOverlayAlignMode defaults to interpolate', () => {
+		assert.strictEqual(vsplotter.resolveOverlayAlignMode({}), vsplotter.OVERLAY_ALIGN_INTERPOLATE);
+		assert.strictEqual(
+			vsplotter.resolveOverlayAlignMode({ overlayAlignMode: undefined as any }),
+			vsplotter.OVERLAY_ALIGN_INTERPOLATE
+		);
+		assert.strictEqual(
+			vsplotter.resolveOverlayAlignMode({ overlayAlignMode: 'index' }),
+			vsplotter.OVERLAY_ALIGN_INDEX
+		);
+		assert.strictEqual(
+			vsplotter.resolveOverlayAlignMode({ overlayAlignMode: 'interpolate' }),
+			vsplotter.OVERLAY_ALIGN_INTERPOLATE
+		);
+	});
+
+	test('resolveOverlayAlignMode whenOmitted applies only if align not set in JSON', () => {
+		assert.strictEqual(
+			vsplotter.resolveOverlayAlignMode({}, vsplotter.OVERLAY_ALIGN_INDEX),
+			vsplotter.OVERLAY_ALIGN_INDEX
+		);
+		assert.strictEqual(
+			vsplotter.resolveOverlayAlignMode(
+				{ overlayAlignMode: 'interpolate' },
+				vsplotter.OVERLAY_ALIGN_INDEX
+			),
+			vsplotter.OVERLAY_ALIGN_INTERPOLATE
+		);
+	});
+
+	test('PlotSettings overlayAlignMode toJSON and fromJSON', () => {
+		const ov = ['/x/a.csv', '/x/b.csv'];
+		const s1 = new vsplotter.PlotSettings(
+			't',
+			['v'],
+			undefined,
+			undefined,
+			undefined,
+			ov,
+			undefined,
+			vsplotter.PLOT_COMPUTED_ID_PREFIX,
+			vsplotter.OVERLAY_ALIGN_INDEX
+		);
+		const j = s1.toJSON();
+		assert.strictEqual(j.overlayAlignMode, 'index');
+		const s2 = vsplotter.PlotSettings.fromJSON(j);
+		assert.strictEqual(s2.overlayAlignMode, vsplotter.OVERLAY_ALIGN_INDEX);
+		const s3 = new vsplotter.PlotSettings('t', ['v'], undefined, undefined, undefined, ov);
+		assert.strictEqual(s3.toJSON().overlayAlignMode, undefined);
+	});
+
+	test('createOverlayPlotInfo interpolate merges numeric X grid', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplot-ovl-'));
+		const f1 = path.join(dir, 'a.csv');
+		const f2 = path.join(dir, 'b.csv');
+		fs.writeFileSync(f1, 't,v\n0,10\n1,11\n2,12\n');
+		fs.writeFileSync(f2, 't,v\n0.5,20\n1.5,21\n');
+		const s = new vsplotter.PlotSettings('t', ['v'], undefined, undefined, undefined, [f1, f2]);
+		const info = await vsplotter.createOverlayPlotInfo(s);
+		assert.deepStrictEqual(info.data[0], [0, 0.5, 1, 1.5, 2]);
+		assert.strictEqual(info.data[1].length, 5);
+		assert.strictEqual(info.data[2].length, 5);
+		assert.strictEqual(info.data[2][0], null);
+		assert.ok(Math.abs((info.data[2][2] as number) - 20.5) < 1e-9);
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('createOverlayPlotInfo index mode uses first file X', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplot-ovl-'));
+		const f1 = path.join(dir, 'a.csv');
+		const f2 = path.join(dir, 'b.csv');
+		fs.writeFileSync(f1, 't,v\n0,10\n1,11\n2,12\n');
+		fs.writeFileSync(f2, 't,v\n0,20\n1,21\n2,22\n');
+		const s = new vsplotter.PlotSettings(
+			't',
+			['v'],
+			undefined,
+			undefined,
+			undefined,
+			[f1, f2],
+			undefined,
+			vsplotter.PLOT_COMPUTED_ID_PREFIX,
+			vsplotter.OVERLAY_ALIGN_INDEX
+		);
+		const info = await vsplotter.createOverlayPlotInfo(s);
+		assert.deepStrictEqual(info.data[0], [0, 1, 2]);
+		assert.deepStrictEqual(info.data[1], [10, 11, 12]);
+		assert.deepStrictEqual(info.data[2], [20, 21, 22]);
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('createOverlayPlotInfo interpolate averages duplicate X within one file', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplot-ovl-dupx-'));
+		const f1 = path.join(dir, 'a.csv');
+		const f2 = path.join(dir, 'b.csv');
+		fs.writeFileSync(f1, 't,v\n1,10\n1,14\n2,12\n');
+		fs.writeFileSync(f2, 't,v\n1,100\n2,200\n');
+		const s = new vsplotter.PlotSettings('t', ['v'], undefined, undefined, undefined, [f1, f2]);
+		const info = await vsplotter.createOverlayPlotInfo(s);
+		assert.deepStrictEqual(info.data[0], [1, 2]);
+		assert.deepStrictEqual(info.data[1], [12, 12]);
+		assert.deepStrictEqual(info.data[2], [100, 200]);
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('createOverlayPlotInfo interpolate multi-Y series order and single-point range', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplot-ovl-my-'));
+		const f1 = path.join(dir, 'a.csv');
+		const f2 = path.join(dir, 'b.csv');
+		fs.writeFileSync(f1, 't,a,b\n0,1,2\n2,3,4\n');
+		fs.writeFileSync(f2, 't,a,b\n1,10,20\n');
+		const s = new vsplotter.PlotSettings('t', ['a', 'b'], undefined, undefined, undefined, [f1, f2]);
+		const info = await vsplotter.createOverlayPlotInfo(s);
+		assert.deepStrictEqual(info.data[0], [0, 1, 2]);
+		assert.deepStrictEqual(info.data[1], [1, 2, 3]);
+		assert.deepStrictEqual(info.data[2], [2, 3, 4]);
+		const f2a = info.data[3];
+		const f2b = info.data[4];
+		assert.strictEqual(f2a[0], null);
+		assert.strictEqual(f2a[1], 10);
+		assert.strictEqual(f2a[2], null);
+		assert.strictEqual(f2b[0], null);
+		assert.strictEqual(f2b[1], 20);
+		assert.strictEqual(f2b[2], null);
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('createOverlayPlotInfo interpolate null outside each series X range (no extrapolation)', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplot-ovl-ext-'));
+		const f1 = path.join(dir, 'a.csv');
+		const f2 = path.join(dir, 'b.csv');
+		fs.writeFileSync(f1, 't,v\n0,0\n4,4\n');
+		fs.writeFileSync(f2, 't,v\n1,10\n3,30\n');
+		const s = new vsplotter.PlotSettings('t', ['v'], undefined, undefined, undefined, [f1, f2]);
+		const info = await vsplotter.createOverlayPlotInfo(s);
+		assert.deepStrictEqual(info.data[0], [0, 1, 3, 4]);
+		assert.deepStrictEqual(info.data[1], [0, 1, 3, 4]);
+		assert.strictEqual(info.data[2][0], null);
+		assert.strictEqual(info.data[2][1], 10);
+		assert.strictEqual(info.data[2][2], 30);
+		assert.strictEqual(info.data[2][3], null);
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('createOverlayPlotInfo interpolate interior null when a bracket Y is null', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplot-ovl-nully-'));
+		const f1 = path.join(dir, 'a.csv');
+		const f2 = path.join(dir, 'b.csv');
+		fs.writeFileSync(f1, 't,v\n0,0\n1,\n2,4\n');
+		fs.writeFileSync(f2, 't,v\n0,100\n1,200\n2,300\n');
+		const s = new vsplotter.PlotSettings('t', ['v'], undefined, undefined, undefined, [f1, f2]);
+		const info = await vsplotter.createOverlayPlotInfo(s);
+		assert.deepStrictEqual(info.data[0], [0, 1, 2]);
+		assert.strictEqual(info.data[1][1], null);
+		assert.strictEqual(info.data[2][1], 200);
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('createOverlayPlotInfo explicit OVERLAY_ALIGN_INTERPOLATE matches omitted default', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplot-ovl-exp-'));
+		const f1 = path.join(dir, 'a.csv');
+		const f2 = path.join(dir, 'b.csv');
+		fs.writeFileSync(f1, 't,v\n0,1\n1,2\n');
+		fs.writeFileSync(f2, 't,v\n0,10\n1,20\n');
+		const def = new vsplotter.PlotSettings('t', ['v'], undefined, undefined, undefined, [f1, f2]);
+		const exp = new vsplotter.PlotSettings(
+			't',
+			['v'],
+			undefined,
+			undefined,
+			undefined,
+			[f1, f2],
+			undefined,
+			vsplotter.PLOT_COMPUTED_ID_PREFIX,
+			vsplotter.OVERLAY_ALIGN_INTERPOLATE
+		);
+		const i1 = await vsplotter.createOverlayPlotInfo(def);
+		const i2 = await vsplotter.createOverlayPlotInfo(exp);
+		assert.deepStrictEqual(i1.data, i2.data);
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('createOverlayPlotInfo interpolate exact values at shared grid knots', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplot-ovl-knot-'));
+		const f1 = path.join(dir, 'a.csv');
+		const f2 = path.join(dir, 'b.csv');
+		fs.writeFileSync(f1, 't,v\n10,1\n20,2\n30,3\n');
+		fs.writeFileSync(f2, 't,v\n10,100\n20,200\n30,300\n');
+		const s = new vsplotter.PlotSettings('t', ['v'], undefined, undefined, undefined, [f1, f2]);
+		const info = await vsplotter.createOverlayPlotInfo(s);
+		assert.deepStrictEqual(info.data[0], [10, 20, 30]);
+		assert.deepStrictEqual(info.data[1], [1, 2, 3]);
+		assert.deepStrictEqual(info.data[2], [100, 200, 300]);
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('createOverlayPlotInfo multi-metric vertical subplots: one panel per Y, traces per file', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplot-ovl-sub-'));
+		const f1 = path.join(dir, 'a.csv');
+		const f2 = path.join(dir, 'b.csv');
+		fs.writeFileSync(f1, 't,a,b\n0,1,10\n1,2,20\n');
+		fs.writeFileSync(f2, 't,a,b\n0,100,1000\n1,200,2000\n');
+		const s = new vsplotter.PlotSettings('t', ['a', 'b'], undefined, 'vertical', undefined, [f1, f2]);
+		const info = await vsplotter.createOverlayPlotInfo(s);
+		assert.ok(info.subplots && info.subplots.length === 2);
+		assert.strictEqual(info.subplotLayout, 'vertical');
+		const p0 = info.subplots![0];
+		const p1 = info.subplots![1];
+		assert.strictEqual(p0.data.length, 3);
+		assert.strictEqual(p1.data.length, 3);
+		assert.deepStrictEqual(p0.data[0], info.data[0]);
+		assert.deepStrictEqual(p0.data[1], info.data[1]);
+		assert.deepStrictEqual(p0.data[2], info.data[3]);
+		assert.deepStrictEqual(p1.data[1], info.data[2]);
+		assert.deepStrictEqual(p1.data[2], info.data[4]);
+		assert.strictEqual(info.settings.subplots, 'vertical');
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('createOverlayPlotInfo subplotGroups: one panel combines all metrics and files', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplot-ovl-sg-'));
+		const f1 = path.join(dir, 'a.csv');
+		const f2 = path.join(dir, 'b.csv');
+		fs.writeFileSync(f1, 't,a,b\n0,1,10\n');
+		fs.writeFileSync(f2, 't,a,b\n0,2,20\n');
+		const s = new vsplotter.PlotSettings(
+			't',
+			['a', 'b'],
+			undefined,
+			'vertical',
+			[['a', 'b']],
+			[f1, f2]
+		);
+		const info = await vsplotter.createOverlayPlotInfo(s);
+		assert.ok(info.subplots && info.subplots.length === 1);
+		const p = info.subplots![0];
+		assert.strictEqual(p.data.length, 5);
+		assert.deepStrictEqual(p.data[0], [0]);
+		assert.deepStrictEqual(p.data[1], [1]);
+		assert.deepStrictEqual(p.data[2], [2]);
+		assert.deepStrictEqual(p.data[3], [10]);
+		assert.deepStrictEqual(p.data[4], [20]);
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('createOverlayPlotInfo subplotGroups: each panel Y axis label matches its group, not combined opts.axes[1]', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplot-ovl-yax-'));
+		const f1 = path.join(dir, 'a.csv');
+		const f2 = path.join(dir, 'b.csv');
+		fs.writeFileSync(f1, 'x,High,Low\n0,1,10\n');
+		fs.writeFileSync(f2, 'x,High,Low\n0,2,20\n');
+		const opts = {
+			axes: [
+				{ label: 'x', side: 2 },
+				{ label: 'High, Low', side: 3 }
+			]
+		} as any;
+		const s = new vsplotter.PlotSettings('x', ['High', 'Low'], opts, 'vertical', [['High'], ['Low']], [
+			f1,
+			f2
+		]);
+		const info = await vsplotter.createOverlayPlotInfo(s);
+		assert.ok(info.subplots && info.subplots.length === 2);
+		assert.strictEqual(info.subplots![0].opts.axes?.[1]?.label, 'High');
+		assert.strictEqual(info.subplots![1].opts.axes?.[1]?.label, 'Low');
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('topologicalSortPlotComputedKeys - orders by dependsOn between computed ids', () => {
+		const pc = {
+			'__vp:b': { expr: '1', dependsOn: ['__vp:a'] },
+			'__vp:a': { expr: '1', dependsOn: ['Time'] }
+		};
+		const o = vsplotter.topologicalSortPlotComputedKeys(pc);
+		assert.deepStrictEqual(o, ['__vp:a', '__vp:b']);
+	});
+
+	test('topologicalSortPlotComputedKeys - cycle throws', () => {
+		assert.throws(() =>
+			vsplotter.topologicalSortPlotComputedKeys({
+				'__vp:a': { expr: '1', dependsOn: ['__vp:b'] },
+				'__vp:b': { expr: '1', dependsOn: ['__vp:a'] }
+			})
+		);
+	});
+
+	test('topologicalSortPlotComputedKeys - orders source dependency', () => {
+		const pc = {
+			'vp:b': { source: 'vp:a' },
+			'vp:a': { expr: '1', dependsOn: ['t'] }
+		};
+		const o = vsplotter.topologicalSortPlotComputedKeys(pc);
+		assert.deepStrictEqual(o, ['vp:a', 'vp:b']);
+	});
+
+	test('isPlotComputedColumnId respects custom prefix', () => {
+		assert.strictEqual(vsplotter.isPlotComputedColumnId('vp:a', 'vp:'), true);
+		assert.strictEqual(vsplotter.isPlotComputedColumnId('__vp:a', 'vp:'), false);
+	});
+
+	test('compilePlotComputedExpr accepts valid and rejects invalid', () => {
+		assert.strictEqual(vsplotter.compilePlotComputedExpr('params.data["A"]+1').ok, true);
+		const bad = vsplotter.compilePlotComputedExpr('@@@');
+		assert.strictEqual(bad.ok, false);
+		assert.ok(bad.error && bad.error.length > 0);
+	});
+
+	test('compileGridValueGetterExpr matches grid return + body shape', () => {
+		assert.strictEqual(vsplotter.compileGridValueGetterExpr('params.data["x"]').ok, true);
+		const bad = vsplotter.compileGridValueGetterExpr('return 1');
+		assert.strictEqual(bad.ok, false);
+	});
+
+	test('extractPlotComputedExprReferences finds bracket and getValue forms', () => {
+		const ex = `params.data["A"] + getValue('B') + params.getValue("C") + params.data[\`D\`]`;
+		const refs = vsplotter.extractPlotComputedExprReferences(ex);
+		assert.deepStrictEqual(refs.slice().sort(), ['A', 'B', 'C', 'D']);
+	});
+
+	test('buildDependsOnFromExpr excludes editing synthetic id', () => {
+		const ex = 'params.data["__vp:x"] + params.data["Time"]';
+		assert.deepStrictEqual(vsplotter.buildDependsOnFromExpr(ex, '__vp:x'), ['Time']);
+	});
+
+	test('extractPlotComputedExprReferences does not capture dot property access', () => {
+		const refs = vsplotter.extractPlotComputedExprReferences('params.data.A + params.data["B"]');
+		assert.deepStrictEqual(refs, ['B']);
+	});
+
+	test('analyzePlotComputedExprForBridge uses chart vs grid compile rules', () => {
+		const ok = vsplotter.analyzePlotComputedExprForBridge('1+2', 'chart');
+		assert.strictEqual(ok.ok, true);
+		assert.deepStrictEqual(ok.references, []);
+		const badGrid = vsplotter.analyzePlotComputedExprForBridge('return 1', 'grid');
+		assert.strictEqual(badGrid.ok, false);
+	});
+
+	test('PlotSettings.isValid rejects blank plotComputedColumnPrefix', () => {
+		assert.strictEqual(
+			vsplotter.PlotSettings.isValid({
+				x: 't',
+				y: ['a'],
+				plotComputedColumnPrefix: ''
+			}),
+			false
+		);
+		assert.strictEqual(
+			vsplotter.PlotSettings.isValid({
+				x: 't',
+				y: ['a'],
+				plotComputedColumnPrefix: '   '
+			}),
+			false
+		);
+	});
+
+	test('evaluateAndMergePlotComputedColumns - source column and delta transform', () => {
+		const fileData: vsplotter.PlotFileData = {
+			headers: [vsplotter.ROW_NUM_NAME, 't'],
+			rowData: [{ [vsplotter.ROW_NUM_NAME]: 0, t: 10 }, { [vsplotter.ROW_NUM_NAME]: 1, t: 13 }]
+		};
+		const settings = new vsplotter.PlotSettings(
+			't',
+			['vp:cp'],
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			{ 'vp:cp': { source: 't', transform: 'delta' } },
+			'vp:'
+		);
+		const enumData = vsplotter.processFileData(fileData, settings, false);
+		vsplotter.evaluateAndMergePlotComputedColumns(enumData, fileData, settings);
+		assert.deepStrictEqual(enumData.data['vp:cp'] as (number | null)[], [0, 3]);
+	});
+
+	test('applyPlotSeriesDelta - length preserved, first zero anchor', () => {
+		const d = vsplotter.applyPlotSeriesDelta([10, 13, 11] as any);
+		assert.strictEqual(d.length, 3);
+		assert.strictEqual(d[0], 0);
+		assert.strictEqual(d[1], 3);
+		assert.strictEqual(d[2], -2);
+	});
+
+	test('applyPlotComputedSeriesTransform diff matches delta', () => {
+		const a = [10, 13, 11] as any;
+		assert.deepStrictEqual(
+			vsplotter.applyPlotComputedSeriesTransform(a, 'diff'),
+			vsplotter.applyPlotComputedSeriesTransform(a, 'delta')
+		);
+	});
+
+	test('chartXUsesDeltaTrim true for diff on X', () => {
+		assert.strictEqual(
+			vsplotter.chartXUsesDeltaTrim({
+				x: '__vp:x',
+				plotComputedColumns: { '__vp:x': { source: 't', transform: 'diff' } }
+			}),
+			true
+		);
+	});
+
+	test('applyPlotComputedSeriesTransform min fills with global minimum', () => {
+		assert.deepStrictEqual(
+			vsplotter.applyPlotComputedSeriesTransform([2, 4, 6] as any, 'min'),
+			[2, 2, 2]
+		);
+	});
+
+	test('applyPlotComputedSeriesTransform max fills with global maximum', () => {
+		assert.deepStrictEqual(
+			vsplotter.applyPlotComputedSeriesTransform([2, 4, 6] as any, 'max'),
+			[6, 6, 6]
+		);
+	});
+
+	test('applyPlotComputedSeriesTransform min/max all null when no finite values', () => {
+		assert.deepStrictEqual(
+			vsplotter.applyPlotComputedSeriesTransform([null, null] as any, 'min'),
+			[null, null]
+		);
+		assert.deepStrictEqual(
+			vsplotter.applyPlotComputedSeriesTransform([null, null] as any, 'max'),
+			[null, null]
+		);
+	});
+
+	test('applyPlotComputedSeriesTransform mean fills with average over finite values', () => {
+		assert.deepStrictEqual(
+			vsplotter.applyPlotComputedSeriesTransform([2, 4, 6] as any, 'mean'),
+			[4, 4, 4]
+		);
+		assert.deepStrictEqual(
+			vsplotter.applyPlotComputedSeriesTransform([2, null, 6] as any, 'mean'),
+			[4, 4, 4]
+		);
+	});
+
+	test('applyPlotComputedSeriesTransform std population over finite values', () => {
+		const s = vsplotter.applyPlotComputedSeriesTransform([2, 4, 6] as any, 'std');
+		const expected = Math.sqrt(8 / 3);
+		assert.ok(Math.abs((s[0] as number) - expected) < 1e-10);
+		assert.deepStrictEqual(vsplotter.applyPlotComputedSeriesTransform([7] as any, 'std'), [0]);
+	});
+
+	test('applyPlotComputedSeriesTransform mean/std all null when no finite values', () => {
+		assert.deepStrictEqual(
+			vsplotter.applyPlotComputedSeriesTransform([null] as any, 'mean'),
+			[null]
+		);
+		assert.deepStrictEqual(
+			vsplotter.applyPlotComputedSeriesTransform([null] as any, 'std'),
+			[null]
+		);
+	});
+
+	test('applyPlotComputedSeriesTransform log domain', () => {
+		assert.deepStrictEqual(
+			vsplotter.applyPlotComputedSeriesTransform([1, 0, -1] as any, 'log'),
+			[0, null, null]
+		);
+	});
+
+	test('PlotSettings.isValid rejects unknown transform', () => {
+		assert.strictEqual(
+			vsplotter.PlotSettings.isValid({
+				x: 't',
+				y: ['a'],
+				plotComputedColumns: {
+					'__vp:x': { expr: '1', dependsOn: ['t'], transform: 'rolling_mean' as any }
+				}
+			}),
+			false
+		);
+	});
+
+	test('PlotSettings round-trip embeds transforms in plotComputedColumns', () => {
+		const s = new vsplotter.PlotSettings(
+			'__vp:x',
+			['__vp:y', 'A'],
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			{
+				'__vp:x': { expr: 'params.data.Time', dependsOn: ['Time'], transform: 'delta' },
+				'__vp:y': { expr: 'params.getValue("__vp:x") * 2', dependsOn: ['__vp:x'], transform: 'delta' }
+			}
+		);
+		const s2 = vsplotter.PlotSettings.fromJSON(JSON.parse(s.json));
+		assert.strictEqual(s2.x, '__vp:x');
+		assert.deepStrictEqual(s2.y, ['__vp:y', 'A']);
+		assert.strictEqual(s2.plotComputedColumns?.['__vp:x']?.expr, 'params.data.Time');
+		assert.strictEqual(s2.plotComputedColumns?.['__vp:x']?.transform, 'delta');
+		assert.strictEqual(s2.plotComputedColumns?.['__vp:y']?.transform, 'delta');
+	});
+
+	test('realignPlotSettingsAfterColumnChange preserves plotComputedColumnPrefix and computeds', () => {
+		const pc = { 'calc:a': { expr: '1', dependsOn: ['Time'] } };
+		const previous = new vsplotter.PlotSettings(
+			'Time',
+			['A'],
+			{ series: [{}, { stroke: '#f00' }] } as any,
+			undefined,
+			undefined,
+			undefined,
+			pc,
+			'calc:'
+		);
+		const next = new vsplotter.PlotSettings(
+			'Time',
+			['B'],
+			{ series: [{}, { stroke: '#f00' }] } as any,
+			undefined,
+			undefined,
+			undefined,
+			pc,
+			'calc:'
+		);
+		const aligned = vsplotter.realignPlotSettingsAfterColumnChange(previous, next);
+		assert.strictEqual(aligned.plotComputedColumnPrefix, 'calc:');
+		assert.strictEqual(aligned.plotComputedColumns?.['calc:a']?.expr, '1');
+	});
+
+	test('evaluateAndMergePlotComputedColumns - uses dependsOn and getValue chain', () => {
+		const fileData: vsplotter.PlotFileData = {
+			headers: [vsplotter.ROW_NUM_NAME, 't'],
+			rowData: [{ [vsplotter.ROW_NUM_NAME]: 0, t: 1 }, { [vsplotter.ROW_NUM_NAME]: 1, t: 2 }]
+		};
+		const settings = new vsplotter.PlotSettings(
+			't',
+			['__vp:s'],
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			{
+				'__vp:s': { expr: 'params.getValue("__vp:d")', dependsOn: ['__vp:d', 't'] },
+				'__vp:d': { expr: 'params.data.t * 10', dependsOn: ['t'] }
+			}
+		);
+		const enumData = vsplotter.processFileData(fileData, settings, false);
+		vsplotter.evaluateAndMergePlotComputedColumns(enumData, fileData, settings);
+		assert.deepStrictEqual(enumData.data['__vp:s'] as number[], [10, 20]);
+	});
+
+	test('evaluateAndMergePlotComputedColumns - expr chains mean/std post-transform for mu + 2 sigma', () => {
+		const fileData: vsplotter.PlotFileData = {
+			headers: [vsplotter.ROW_NUM_NAME, 'v'],
+			rowData: [
+				{ [vsplotter.ROW_NUM_NAME]: 0, v: 2 },
+				{ [vsplotter.ROW_NUM_NAME]: 1, v: 4 },
+				{ [vsplotter.ROW_NUM_NAME]: 2, v: 6 }
+			]
+		};
+		const sigma = Math.sqrt(8 / 3);
+		const upper = 4 + 2 * sigma;
+		const settings = new vsplotter.PlotSettings(
+			'v',
+			['__vp:upper'],
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			{
+				'__vp:mu': { source: 'v', transform: 'mean' },
+				'__vp:sigma': { source: 'v', transform: 'std' },
+				'__vp:upper': {
+					expr: "params.getValue('__vp:mu') + 2 * params.getValue('__vp:sigma')",
+					dependsOn: ['__vp:mu', '__vp:sigma', 'v']
+				}
+			}
+		);
+		const enumData = vsplotter.processFileData(fileData, settings, false);
+		vsplotter.evaluateAndMergePlotComputedColumns(enumData, fileData, settings);
+		assert.ok(Math.abs((enumData.data['__vp:upper']![0] as number) - upper) < 1e-10);
+		assert.deepStrictEqual(enumData.data['__vp:upper'], [upper, upper, upper]);
+	});
+
+	test('evaluateAndMergePlotComputedColumns - chained delta uses post-transform getValue on dependency', () => {
+		const fileData: vsplotter.PlotFileData = {
+			headers: [vsplotter.ROW_NUM_NAME, 'Time'],
+			rowData: [
+				{ [vsplotter.ROW_NUM_NAME]: 0, Time: 10 },
+				{ [vsplotter.ROW_NUM_NAME]: 1, Time: 13 },
+				{ [vsplotter.ROW_NUM_NAME]: 2, Time: 11 }
+			]
+		};
+		const settings = new vsplotter.PlotSettings(
+			'Time',
+			['__vp:y'],
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			{
+				'__vp:x': { expr: 'params.data.Time', dependsOn: ['Time'], transform: 'delta' },
+				'__vp:y': {
+					expr: 'params.getValue("__vp:x") * 2',
+					dependsOn: ['__vp:x', 'Time'],
+					transform: 'delta'
+				}
+			}
+		);
+		const enumData = vsplotter.processFileData(fileData, settings, false);
+		vsplotter.evaluateAndMergePlotComputedColumns(enumData, fileData, settings);
+		assert.deepStrictEqual(enumData.data['__vp:x'] as number[], [0, 3, -2]);
+		assert.deepStrictEqual(enumData.data['__vp:y'] as number[], [0, 6, -10]);
+	});
+
+	test('createPlotInfo: sin delta via plotComputedColumns source+transform (custom prefix)', async () => {
+		const samplePath = path.join(__dirname, '..', '..', 'media', 'data', 'sampledata.csv');
+		const settings = vsplotter.PlotSettings.fromJSON({
+			x: 'vp:d_X',
+			y: ['vp:d_sin'],
+			plotComputedColumnPrefix: 'vp:',
+			plotComputedColumns: {
+				'vp:d_X': { source: 'X', transform: 'delta' },
+				'vp:sin': { expr: "params.data['Sin(x)']", dependsOn: ['Sin(x)'] },
+				'vp:d_sin': { source: 'vp:sin', transform: 'delta' }
+			},
+			opts: { title: 'Built-in delta on X and Y via plotComputedColumns' } as any
+		});
+		const info = await vsplotter.createPlotInfo(samplePath, settings, true, undefined, undefined, true);
+		const xd = info.data[0] as (number | null)[];
+		const yd = info.data[1] as (number | null)[];
+		// X delta drops the first chart row so uPlot always sees numeric X
+		assert.ok(typeof xd[0] === 'number' && !Number.isNaN(xd[0] as number));
+		assert.ok(typeof yd[0] === 'number' && !Number.isNaN(yd[0] as number));
+		assert.strictEqual(xd.length, yd.length);
+		assert.ok(xd.every(v => v !== null && v !== undefined));
+	});
+
 	test('generateSubplotConfigs - creates subplot for each Y-axis', () => {
 		const settings = new vsplotter.PlotSettings('Time', ['Temp', 'Pressure']);
 		const plotData: uPlot.AlignedData = [
@@ -258,10 +1120,40 @@ suite('VSPlotter Test Suite', () => {
 		assert.deepStrictEqual(subplots[0].enumAxisConfig.labels, ['Idle', 'Running', 'Error']);
 		assert.strictEqual(subplots[0].enumAxisConfig.size, 70); // "Running" is 7 chars * 10
 		assert.deepStrictEqual(subplots[0].enumAxisConfig.range, [0, 2]);
+		assert.ok(subplots[0].enumAxisConfigs);
+		assert.strictEqual(subplots[0].enumAxisConfigs!.length, 1);
+		assert.strictEqual(subplots[0].enumAxisConfigs![0], subplots[0].enumAxisConfig);
 		
 		// Second subplot has no enum config
 		assert.strictEqual(subplots[1].yAxisName, 'Temp');
 		assert.strictEqual(subplots[1].enumAxisConfig, undefined);
+		assert.strictEqual(subplots[1].enumAxisConfigs, undefined);
+	});
+
+	test('generateSubplotConfigs grouped - two enum Y columns each get enum axis config', () => {
+		const groups = [['A', 'B']];
+		const settings = new vsplotter.PlotSettings('Time', ['A', 'B'], undefined, 'vertical', groups);
+		const plotData: uPlot.AlignedData = [
+			[1, 2],
+			[0, 1],
+			[1, 0]
+		];
+		const enumLabels = {
+			A: ['Off', 'On'],
+			B: ['South', 'North']
+		};
+		const options = vsplotter.toPlotOptions(settings, enumLabels);
+		const subplots = vsplotter.generateSubplotConfigs(plotData, settings, options, enumLabels);
+		assert.strictEqual(subplots.length, 1);
+		assert.strictEqual(subplots[0].enumAxisConfig, undefined);
+		assert.ok(subplots[0].enumAxisConfigs);
+		assert.strictEqual(subplots[0].enumAxisConfigs!.length, 2);
+		assert.strictEqual(subplots[0].enumAxisConfigs![0].axisName, 'A');
+		assert.deepStrictEqual(subplots[0].enumAxisConfigs![0].labels, ['Off', 'On']);
+		assert.strictEqual(subplots[0].enumAxisConfigs![1].axisName, 'B');
+		assert.deepStrictEqual(subplots[0].enumAxisConfigs![1].labels, ['South', 'North']);
+		assert.strictEqual((subplots[0].opts.series![1] as { scale?: string }).scale, 'A');
+		assert.strictEqual((subplots[0].opts.series![2] as { scale?: string }).scale, 'B');
 	});
 
 	/**
@@ -605,6 +1497,72 @@ suite('VSPlotter Test Suite', () => {
 			]
 		};
 		assert.ok(!validateMethod(invalidSettings));
+	});
+
+	test('AutoPlotConfig validation accepts __overlays__ with valid overlay PlotSettings', () => {
+		const provider = new vsplotter.PlotTreeDataProvider();
+		const validateMethod = (provider as any).validateAutoPlotConfig.bind(provider);
+		const ok = {
+			[vsplotter.VS_OVERLAYS_CONFIG_KEY]: [
+				{ x: 'Time', y: ['A'], overlayFiles: ['/a.csv', '/b.csv'] }
+			]
+		};
+		assert.ok(validateMethod(ok));
+		const badOneFile = {
+			[vsplotter.VS_OVERLAYS_CONFIG_KEY]: [
+				{ x: 'Time', y: ['A'], overlayFiles: ['/a.csv'] }
+			]
+		};
+		assert.ok(!validateMethod(badOneFile));
+	});
+
+	test('PlotSettings overlayFiles round-trip via fromJSON', () => {
+		const s = new vsplotter.PlotSettings('t', ['y'], { title: 'T' } as any, undefined, undefined, ['/f1.csv', '/f2.csv']);
+		assert.ok(vsplotter.PlotSettings.isOverlay(s));
+		const r = vsplotter.PlotSettings.fromJSON(JSON.parse(s.json));
+		assert.deepStrictEqual(r.overlayFiles, ['/f1.csv', '/f2.csv']);
+		assert.strictEqual(r.x, 't');
+		assert.ok(vsplotter.PlotSettings.isOverlay(r));
+	});
+
+	test('PlotSettings overlayTemplate strips paths and round-trips', () => {
+		const full = new vsplotter.PlotSettings(
+			'Time',
+			['A'],
+			{ title: 'O' } as any,
+			undefined,
+			undefined,
+			['/f1.csv', '/f2.csv'],
+			undefined,
+			undefined,
+			vsplotter.OVERLAY_ALIGN_INDEX,
+			false
+		);
+		const tpl = vsplotter.PlotSettings.asOverlayTemplate(full);
+		assert.ok(vsplotter.PlotSettings.isOverlayTemplate(tpl));
+		assert.ok(!vsplotter.PlotSettings.isOverlay(tpl));
+		assert.ok(vsplotter.PlotSettings.isValid(tpl));
+		assert.strictEqual(tpl.overlayFiles, undefined);
+		assert.strictEqual(vsplotter.PlotSettings.asOverlayTemplate(tpl), tpl);
+		const back = vsplotter.PlotSettings.fromJSON(JSON.parse(tpl.json));
+		assert.ok(back.overlayTemplate);
+		assert.ok(!vsplotter.PlotSettings.isOverlay(back));
+	});
+
+	test('applyAutoPlotConfigs ignores __overlays__ for per-file application', () => {
+		const provider = new vsplotter.PlotTreeDataProvider();
+		(provider as any)._autoPlotConfigs = [{
+			[vsplotter.VS_OVERLAYS_CONFIG_KEY]: [{ x: 'Time', y: ['A'], overlayFiles: ['/a.csv', '/b.csv'] }],
+			'.*\\.csv$': [{ x: 'Time', y: ['Temperature'] }]
+		}];
+		const addItemCalls: Array<{ filePath: string; settings: any }> = [];
+		(provider as any).addItem = (filePath: string, settings: any) => {
+			addItemCalls.push({ filePath, settings });
+		};
+		(provider as any).applyAutoPlotConfigs('/x/data.csv', {});
+		assert.strictEqual(addItemCalls.length, 1);
+		assert.strictEqual(addItemCalls[0].settings.x, 'Time');
+		assert.strictEqual(addItemCalls[0].settings.y[0], 'Temperature');
 	});
 
 	test('AutoPlotConfig should apply settings to matching files', () => {
@@ -1814,6 +2772,11 @@ suite('VSPlotter Test Suite', () => {
 
     test('validateData should return false if x values contain null', () => {
         const result = vsplotter.validateData('test.csv', [[1, 2, null], [3, 4]]);
+        assert.strictEqual(result, false);
+    });
+
+    test('validateData should return false if x[0] is null (uPlot requires numeric X)', () => {
+        const result = vsplotter.validateData('test.csv', [[null, 1, 2], [3, 4, 5]]);
         assert.strictEqual(result, false);
     });
 
@@ -4763,7 +5726,8 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(result.rowData.length, 3);
         });
 
-        test('parseCSV should parse large generated file via incremental path', async () => {
+        test('parseCSV should parse large generated file via incremental path', async function () {
+            this.timeout(15000);
             const largeCsvPath = path.join(testDataDir, 'test_large.csv');
             
             // Generate a CSV just over 5MB to trigger the streaming threshold
@@ -4999,7 +5963,7 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(configs[0].opts.series.length, 3); // X + Y1 + Y2 series
         });
 
-        test('generateSubplotConfigs grouped ignores parent opts.axes for x label and legend', () => {
+        test('generateSubplotConfigs grouped ignores stale <Row> x ruler from parent opts.axes', () => {
             const groups = [['Y1', 'Y2']];
             const opts = {
                 axes: [
@@ -5031,6 +5995,82 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(configs.length, 1);
             assert.strictEqual((configs[0].opts.axes![0] as any).label, 'Elapsed');
             assert.strictEqual((configs[0].opts.series![0] as any).label, 'Elapsed');
+        });
+
+        test('generateSubplotConfigs grouped applies custom bottom-axis label from opts.axes[0]', () => {
+            const groups = [['Y1', 'Y2']];
+            const opts = {
+                axes: [{ label: 'Shared X title', side: 2 }, { label: '', side: 3 }],
+                series: [{ label: 'Elapsed' }, { label: 'L1' }, { label: 'L2' }]
+            } as uPlot.Options;
+            const settings = new vsplotter.PlotSettings('Time', ['Y1', 'Y2'], opts, 'vertical', groups);
+            const data: any = [[1, 2], [10, 20], [30, 40]];
+            const options = vsplotter.toPlotOptions(settings);
+            const configs = vsplotter.generateSubplotConfigs(data, settings, options);
+            assert.strictEqual(configs.length, 1);
+            assert.strictEqual((configs[0].opts.axes![0] as any).label, 'Shared X title');
+        });
+
+        test('generateSubplotConfigs grouped merges parent opts.scales onto each panel', () => {
+            const groups = [['Y1', 'Y2']];
+            const opts = {
+                scales: { x: { time: true } as any, numeric: { auto: false, range: [0, 99] as [number, number] } }
+            } as unknown as uPlot.Options;
+            const settings = new vsplotter.PlotSettings('Time', ['Y1', 'Y2'], opts, 'vertical', groups);
+            const data: any = [[1, 2], [10, 20], [30, 40]];
+            const options = vsplotter.toPlotOptions(settings);
+            const configs = vsplotter.generateSubplotConfigs(data, settings, options);
+            assert.strictEqual(configs.length, 1);
+            const sc = configs[0].opts.scales as Record<string, any>;
+            assert.strictEqual(sc.x.time, true);
+            assert.strictEqual(sc.numeric.auto, false);
+            assert.deepStrictEqual(sc.numeric.range, [0, 99]);
+        });
+
+        test('generateSubplotConfigs ungrouped merges opts.scales x and y onto each panel', () => {
+            const settings = new vsplotter.PlotSettings(
+                'Time',
+                ['A', 'B'],
+                { scales: { x: { time: true } as any, y: { auto: false } as any } } as any,
+                'vertical'
+            );
+            const data: any = [[1, 2], [10, 20], [30, 40]];
+            const options = vsplotter.toPlotOptions(settings);
+            const configs = vsplotter.generateSubplotConfigs(data, settings, options);
+            assert.strictEqual(configs.length, 2);
+            for (const c of configs) {
+                const sc = c.opts.scales as Record<string, any>;
+                assert.strictEqual(sc.x.time, true);
+                assert.strictEqual(sc.y.auto, false);
+            }
+        });
+    });
+
+    suite('Chart webview helpers', () => {
+        test('createPlotInfo skipTreeAdd skips tree registration', async () => {
+            const title = 'skip-tree-' + Date.now();
+            const settings = new vsplotter.PlotSettings('Time', ['Temperature'], { title } as any);
+            await vsplotter.createPlotInfo(testCsvPath, settings, true, undefined, undefined, true);
+            const inSettingsRoot = vsplotter.plotTreeDataProvider.settingsRoot.children.some(
+                c => c.settings && c.settings.json === settings.json
+            );
+            assert.strictEqual(inSettingsRoot, false);
+        });
+
+        test('SavedPlotsRootItem.findOverlayPlotItemBySettingsJson', () => {
+            const root = new vsplotter.SavedPlotsRootItem();
+            const ps = new vsplotter.PlotSettings(
+                'Time',
+                ['Temperature'],
+                { title: 'ovl-' + Date.now() } as any,
+                undefined,
+                undefined,
+                [testCsvPath, testJsonPath]
+            );
+            root.addOverlayPlot(ps);
+            const item = root.findOverlayPlotItemBySettingsJson(ps.json);
+            assert.ok(item);
+            assert.strictEqual(item!.settings?.json, ps.json);
         });
     });
 });

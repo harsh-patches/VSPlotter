@@ -16,6 +16,8 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - ✅ Auto-plot configuration support with JSON file import/export
 - ✅ File Explorer integration with automatic file discovery
 - ✅ **Chart Export**: Copy charts to clipboard or save as PNG
+- ✅ **Plot settings dialog**: Edit X/Y columns (including **Select all** / **Unselect all** for Y and per subplot group), layout, uPlot series/axes/scales, legend/cursor, and raw `opts` JSON from the chart toolbar (**Settings**, gear icon); **Save** updates the plot tree like **Edit Plot Settings** and refreshes the open chart. Charts created with **Plot** from a **grid** stay linked to that grid: the Data tab uses displayed grid columns (not CSV-only names), chart-side **Computed columns** are hidden (use grid columns instead), and **Save** replots from the live grid so row filters and `valueGetter` columns stay in sync.
+- ✅ **Plot computed columns** (synthetic ids): Default prefix is `__vp:` (VS Code setting **`vsplotter.plotComputedColumnPrefix`**, non-empty; per-plot JSON may set **`plotComputedColumnPrefix`**). The chart legend, default axis labels, auto title, and tab title show the id **without** that prefix (full ids stay in JSON, settings UI, and quick picks). In the chart **Settings** dialog, **Add** / **Edit** opens a dedicated modal (shared with the grid’s **Insert Custom Column…** flow) for expression vs source, optional **dependsOn**, and post-transform presets. Expressions are compile-checked (extension host); **`dependsOn`** is filled from detected references in **`params.data["col"]`**, **`getValue("…")`**, and **`params.getValue("…")`** (bracket form — dot access like **`params.data.A`** is not auto-detected). The modal offers **Ctrl+Space** (Windows/Linux), **Cmd+Space** (macOS), and **`@`** filtering for column/snippet insertions. **Edit Plot Settings → Computed columns & transforms** uses the same Expression vs Source split with validation and an editable comma-separated **dependsOn** step prefilled from those references. Each entry is either a row **`expr`** (same idea as grid formulas: `params.data`, `params.getValue`, `params.prev` = previous **file** row raw fields) or a **`source`** column/id copy, plus optional built-in **`transform`**: `delta` / alias **`diff`** (same behavior), unary **`log`**, **`log10`**, **`log1p`**, **`sqrt`**, **`abs`**, **`exp`**, **`sin`**, **`cos`**, **`tan`** (radians), **`min`** / **`max`** / **`mean`** (average) / **`std`** (population standard deviation over finite values, same as NumPy `std` default) — each fills every row with that scalar (all `null` if no finite values). Use **`dependsOn`** for raw headers and other synthetic ids so evaluation order is defined; cycles are rejected. Later columns see **post-transform** values when using **`params.getValue`** on earlier synthetics (e.g. **`mean`** / **`std`** then an **`expr`** for μ±kσ bands). **Delta/diff** on Y: first point is `0` (synthetic anchor for stable uPlot Y scaling), then differences. **X** **delta/diff** drops the first chart row so the first plotted X is the first real step and stays numeric for uPlot. Plot transforms use **file row order**; the grid’s **Formula preset** (column editor) and context-menu transform actions use the same ids, with delta/diff on **AG Grid display order** (sort/filter) and min/max/mean/std as constants over **filtered** visible rows.
 - ✅ **Overlay Plots**: Compare data from multiple files on one chart
 - ✅ **Summary Statistics**: View min/max/mean/median/std dev per column in grids
 - ✅ **Custom Delimiters**: Auto-detect or manually select CSV delimiters (comma, tab, semicolon, pipe)
@@ -31,7 +33,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 ## Commands
 
 - `VSPlotter: Show Sample Grid Table`: Displays a sample grid to show the extension's capabilities
-- `VSPlotter: Show Sample Plot`: Displays a sample chart to show the extension's capabilities
+- `VSPlotter: Show Sample Plot`: Opens `media/data/sampledata.csv` with **Sin(x)** + **Cos(x)** in one subplot group, **EnumTest** (enumerated strings) in another, **vertical** layout, and saved **opts** so the plot-settings dialog demonstrates subgroups, enums, and the Series / Legend / Cursor tabs
 - `VSPlotter: Create Plot from file`: Creates a plot from the selected CSV file
 - `VSPlotter: Create Grid Table from file`: Creates a grid table from the selected CSV file
 - `VSPlotter: Overlay Plot from Multiple Files`: Select multiple files and overlay their data on a single chart for comparison
@@ -57,7 +59,7 @@ All shortcuts use `Ctrl+Alt` (`⌃⌥` on Mac) to avoid conflicts with VS Code d
 
 VSPlotter is built on top of the [uPlot](https://github.com/leeoniya/uPlot) charting library, known for its exceptional performance and small footprint. This ensures that VSPlotter can handle large datasets with ease, providing a smooth and responsive plotting experience even for complex visualizations.
 
-For Data Grid visualizations, [AG Grid](https://www.ag-grid.com/charts) is used for a full-featured, high-performance spreadsheet like viewer for CSV files.
+For data grid visualizations, [AG Grid](https://www.ag-grid.com/) is used for a full-featured, high-performance spreadsheet-like viewer for CSV files.
 
 ### Large File Optimizations
 
@@ -76,7 +78,7 @@ For Data Grid visualizations, [AG Grid](https://www.ag-grid.com/charts) is used 
 > Create a plot from a file
 
 1. Open a `.csv` file or left-click the file from the Explorer window.
-2. Select the `VSPlotter: Create Plot from file` from the command pallete.
+2. Select the `VSPlotter: Create Plot from file` from the command palette.
 3. Select your desired X-Axis (default is the row number).
 4. Select 1 or more columns for the Y-Axis.
 5. Click `OK` to create the plot.
@@ -91,10 +93,11 @@ For Data Grid visualizations, [AG Grid](https://www.ag-grid.com/charts) is used 
 > Create a plot from a grid table
 
 1. Open a `.csv` file or left-click the file from the Explorer window.
-2. Select the `VSPlotter: Create Grid Table from file` from the command pallete.
+2. Select the `VSPlotter: Create Grid Table from file` from the command palette.
 3. Select your desired X-Axis in the dropdown menu (default is the row number).
-4. Select 1 or more columns for the Y-Axis by clicking on the column header(s).
-5. Click the `Plot Selected` button to generate the plot.
+4. Select one or more Y-axis columns by clicking column headers or the **name labels** next to the sidebar visibility checkboxes (click again to deselect). **Shift+click** a second header or label to add every **visible** column between that column and the previous non-Shift click to the selection (order follows the grid’s displayed columns).
+5. Optional: right-click the grid and use the context menu — **Hide Selected Columns** hides the current selection; **Hide Other Columns** hides everything that is *not* selected so only those columns remain visible (restore columns with the sidebar checkboxes or **Show / Hide All**).
+6. Click the `Plot Selected` button to generate the plot.
 
 ![Create Plot from grid table](media/gifs/create-grid.gif)
 
@@ -140,11 +143,12 @@ VSPlotter now supports auto-plot configurations that can be saved and loaded fro
 2. Save configurations to `.vscode/vsplotter.json` for workspace-specific settings
 3. Export configurations to share with team members
 4. Import configurations from other projects
+5. **Multi-file overlays**: use the reserved top-level key `"__overlays__"` with an array of plot objects that include `"overlayFiles"` (two or more absolute paths), plus `"x"`, `"y"`, and optional `"opts"`. On load, entries appear under **Saved Plots → Overlays** and **Saved Plot Settings → Overlays** (templates without concrete paths).
 
 
 ## Subplot Groups
 
-When using subplot layouts (`vertical`, `horizontal`, or `grid`), you can group Y-axis columns so that each group shares a single subplot panel:
+When using subplot layouts (`vertical`, `horizontal`, or `grid`) on a **single-file** plot or a **multi-file overlay** (with two or more Y columns), you can group Y-axis columns so that each group shares a single subplot panel:
 
 ```json
 {
@@ -173,6 +177,22 @@ Charts can be exported directly from the plot panel:
 
 This works for both single plots and subplot layouts.
 
+## Plot settings (chart webview)
+
+From any chart panel, click **Settings** (gear icon) in the toolbar to open a modal editor (VS Code–style tabs and Codicons, similar to the grid column settings UI).
+
+- **Data** – X column and Y columns (populated from CSV headers; for **overlay** plots, headers come from the first overlay file until you change the file list). For overlays, **Overlay files** lists the combined paths (**Add files…** opens a file picker; **Remove** keeps at least two files). **Overlay alignment** chooses **interpolate** (default) vs **row index** (first file’s X). Use **Select all** / **Unselect all** next to Y-axis columns when you want every column on or off the plot quickly.
+- **Layout** – Title, width/height (leave empty for automatic sizing). Subplot layout and optional **subplot groups** (each group row has **Select all** / **Unselect all**) apply to **single-file** plots and to **multi-file overlays** when you have **two or more Y columns** (each subplot stacks the same metrics across overlay files; groups use the same rules as single-file plots). On overlays, the default title (`Overlay: … vs …`, or `Overlay: …` when X is the built-in `<Row>` column) is recomputed when you change X or Y only if the title was still that default for the *previous* columns; a customized title is kept.
+- **Series** – Per–Y-series line options (label, stroke, fill, width, visibility, gaps, points).
+- **Axes** – Labels, axis **side** (dropdown: top/right/bottom/left → uPlot 0–3), scale key, stroke, grid; add extra axes if needed.
+- **Scales** – Time/auto flags, direction, numeric min/max range; add custom scale keys.
+- **Legend / Cursor** – Legend and cursor visibility options.
+- **Advanced** – Full `opts` object as JSON (functions and hooks cannot be round-tripped from the webview).
+
+**Save** applies changes to saved plot settings (same tree update as the command **VSPlotter: Edit Plot Settings**) and reloads the chart **in the same panel** (no second tab). **Cancel** closes without saving. If the **Advanced** tab is active when you save, its JSON replaces the structured `opts` built from the other tabs for that save.
+
+The command **VSPlotter: Edit Plot Settings** adds **Overlay files** and **Overlay alignment** when the item is a multi-file overlay, and **Subplots layout** / **Subplot groups** when the overlay has at least two Y columns, so you can change which workspace files are combined (each file must include the current X and Y columns) and how metrics are split across panels.
+
 ---
 
 > Overlay Plot from Multiple Files
@@ -182,7 +202,18 @@ Compare data from different files side-by-side on a single chart:
 1. Run the command `VSPlotter: Overlay Plot from Multiple Files` from the Command Palette.
 2. Select 2 or more files from your workspace.
 3. Choose the X-axis column and one or more Y-axis columns.
-4. Each file's data is plotted as a separate series, with the filename prefix in the legend for easy identification.
+4. Choose **overlay X alignment** for this plot: the quick pick reflects **`vsplotter.defaultOverlayAlignMode`** when `overlayAlignMode` would be omitted from saved JSON, explains **interpolate** vs **row index**, and stores a per-plot choice (you can change it later in chart **Settings → Data** or **Edit Plot Settings**).
+5. Each file's data is plotted as a separate series, with the filename prefix in the legend for easy identification.
+
+**Overlay alignment** (chart **Settings → Data**, **Edit Plot Settings**, or JSON `overlayAlignMode`):
+
+- **Workspace default when omitted**: set **`vsplotter.defaultOverlayAlignMode`** in VS Code Settings to `interpolate` or `index`. If a saved overlay omits `overlayAlignMode`, that setting is used. Per-plot `overlayAlignMode` in JSON always overrides.
+- **Interpolate to common numeric X**: sorted union of all files’ numeric X values; each Y series is **linearly interpolated** onto that grid (`null` outside that series’ X range; no extrapolation). Suited to different sample rates or timestamps on a shared numeric axis.
+- **Row index (first file’s X)** (`"overlayAlignMode": "index"`): only the first file’s X; Y values align by **row index** (legacy). Best when rows match across files or X is `<Row>`. Mismatched row lengths are padded/truncated (with a console warning); sampled X mismatch across files logs a hint to try interpolate.
+
+If interpolation is not possible (no finite numeric X/Y pairs), VSPlotter falls back to row-index mode and shows a warning.
+
+The overlay is saved automatically under **Saved Plots → Overlays** and **Saved Plot Settings → Overlays**, and is included when you use **Save Auto-Plot Configuration** (under the `"__overlays__"` key). In `.vscode/vsplotter.json`, use the `"__overlays__"` key or the empty pattern `""` for overlay entries; **regex file patterns skip overlay objects** when applying config per file (by design). Click an overlay entry or run **VSPlotter: Open Saved Overlay Plot** to reopen it. Edit, duplicate, delete, and copy JSON work like other saved plots.
 
 ---
 
@@ -219,7 +250,7 @@ See the [CHANGELOG](CHANGELOG.md) for details on each release.
 
 ## Acknowledgements
 
-VSPlotter is powered by [uPlot](https://github.com/leeoniya/uPlot) and [AG Grid](https://www.ag-grid.com/charts).
+VSPlotter is powered by [uPlot](https://github.com/leeoniya/uPlot) and [AG Grid](https://www.ag-grid.com/).
 
 ## Contributing
 

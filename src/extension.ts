@@ -1,13 +1,253 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot,
+import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, createOverlayPlotInfo,
          PlotTreeItem, plotTreeDataProvider, showFileQuickPick,
          PlotFileData, UserSettings, parseFile, parseCSVHeadersOnly, ParseProgress,
          AutoPlotConfig, createAllSavedPlotsForFile, getWorkspaceFilenames, SubplotLayout, GridSettings,
-         detectDelimiter, processFileData, computeColumnStatistics, buildGridStatisticsPresentation,
-         disambiguateFilePaths, getActiveFile} from './vsplotter';
+         detectDelimiter, computeColumnStatistics, buildGridStatisticsPresentation,
+         getActiveFile, realignPlotSettingsAfterColumnChange, overlayAutoTitle,
+         collectRawColumnKeysForPlot, ROW_NUM_NAME, PLOT_COMPUTED_ID_PREFIX,
+         resolvePlotComputedColumnPrefix,
+         analyzePlotComputedExprForBridge,
+         OVERLAY_ALIGN_INDEX, OVERLAY_ALIGN_INTERPOLATE, resolveOverlayAlignMode,
+         type OverlayAlignMode,
+         type PlotComputedColumnDef } from './vsplotter';
 import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
+
+/**
+ * Sample chart uses non-empty `opts` for styling and legend/cursor demo data.
+ * Layout: vertical subplots with groups — Sin+Cos in one panel, **EnumTest** (string column) in another
+ * so subgroup layout and enum tick labels are demonstrated. Axes/scales are left to `toPlotOptions`.
+ */
+const SAMPLE_CHART_UOPTS = {
+    title: 'Sample Plot',
+    width: 1000,
+    height: 500,
+    series: [
+        { label: 'X' },
+        { label: 'Sin(x)', stroke: '#0e639c', fill: 'rgba(14,99,156,0.12)', width: 2, show: true },
+        { label: 'Cos(x)', stroke: '#c5860a', width: 2, show: true },
+        { label: 'EnumTest', stroke: '#6a9955', width: 2, show: true }
+    ],
+    legend: { show: true, live: true },
+    cursor: { show: true, lock: false }
+} as uPlot.Options;
+
+/** Metadata for the chart webview plot-settings editor (column headers, identity for save). */
+export type ChartEditorMeta = {
+    previousSettingsJson: string;
+    filename: string;
+    headerFile: string;
+    isOverlay: boolean;
+    /** When `'grid'`, Settings uses live grid columns/extraction; chart-side computed columns are hidden. */
+    dataSource?: 'file' | 'grid';
+};
+
+const GRID_RPC_TIMEOUT_MS = 15000;
+let nextGridRpcRequestId = 1;
+const gridRpcPending = new Map<
+    number,
+    {
+        resolve: (v: unknown) => void;
+        reject: (e: Error) => void;
+        timeout: ReturnType<typeof setTimeout>;
+    }
+>();
+
+/** Returns true if `message` was a grid RPC result and consumed. */
+function completeGridRpcRequest(message: {
+    command?: string;
+    requestId?: number;
+    error?: string;
+    [key: string]: unknown;
+}): boolean {
+    if (
+        message.command !== 'vsplotterGridChartContextResult' &&
+        message.command !== 'vsplotterGridExtractPlotDataResult'
+    ) {
+        return false;
+    }
+    const id = message.requestId;
+    if (typeof id !== 'number') {
+        return true;
+    }
+    const pending = gridRpcPending.get(id);
+    if (!pending) {
+        return true;
+    }
+    clearTimeout(pending.timeout);
+    gridRpcPending.delete(id);
+    if (message.error) {
+        pending.reject(new Error(String(message.error)));
+    } else {
+        pending.resolve(message);
+    }
+    return true;
+}
+
+function postGridRpc(
+    gridPanel: vscode.WebviewPanel,
+    command: string,
+    payload: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+    return new Promise((resolve, reject) => {
+        const requestId = nextGridRpcRequestId++;
+        const timeout = setTimeout(() => {
+            if (gridRpcPending.has(requestId)) {
+                gridRpcPending.delete(requestId);
+                reject(new Error('Grid request timed out'));
+            }
+        }, GRID_RPC_TIMEOUT_MS);
+        gridRpcPending.set(requestId, {
+            resolve: v => resolve(v as Record<string, unknown>),
+            reject,
+            timeout
+        });
+        gridPanel.webview.postMessage({ command, requestId, ...payload });
+    });
+}
+
+/** Remove chart-side computed column definitions (grid-linked plots use AG Grid valueGetters only). */
+function plotSettingsStripPlotComputed(settings: PlotSettings): PlotSettings {
+    const o = settings.toJSON();
+    delete o.plotComputedColumns;
+    delete o.plotComputedColumnPrefix;
+    return PlotSettings.fromJSON(o);
+}
+
+function buildChartEditorMeta(
+    plotInfo: PlotInfo,
+    filePath: string | undefined,
+    dataSource: 'file' | 'grid' = 'file'
+): ChartEditorMeta {
+    const settings = plotInfo.settings;
+    const isOverlay = PlotSettings.isOverlay(settings);
+    const overlayFiles = settings.overlayFiles;
+    const headerFile =
+        isOverlay && overlayFiles?.length
+            ? overlayFiles.find(f => fs.existsSync(f)) ?? overlayFiles[0]
+            : filePath;
+    return {
+        previousSettingsJson: settings.json,
+        filename: filePath && filePath.length > 0 ? filePath : '',
+        headerFile: headerFile || '',
+        isOverlay,
+        dataSource
+    };
+}
+
+function attachEditorMeta(
+    plotInfo: PlotInfo,
+    filePath: string | undefined,
+    dataSource: 'file' | 'grid' = 'file'
+): PlotInfo & { editorMeta: ChartEditorMeta } {
+    return { ...plotInfo, editorMeta: buildChartEditorMeta(plotInfo, filePath, dataSource) };
+}
+
+function effectivePlotComputedPrefix(cs: { plotComputedColumnPrefix?: string }): string {
+    return resolvePlotComputedColumnPrefix(cs.plotComputedColumnPrefix, new UserSettings().plotComputedColumnPrefix);
+}
+
+type OverlayAlignQuickPickItem = vscode.QuickPickItem & {
+    value: typeof OVERLAY_ALIGN_INDEX | typeof OVERLAY_ALIGN_INTERPOLATE;
+};
+
+/**
+ * Overlay X-alignment choices for quick pick. `resolvedDefault` is listed first; its `description`
+ * notes that omitting `overlayAlignMode` in plot JSON follows `vsplotter.defaultOverlayAlignMode`.
+ * @param forNewOverlayWizard — when true, the preselected option is described as the workspace default for omitted JSON; when false (Edit Plot Settings), as the plot’s effective alignment.
+ */
+function overlayAlignModeQuickPickItems(
+    resolvedDefault: OverlayAlignMode,
+    forNewOverlayWizard?: boolean
+): OverlayAlignQuickPickItem[] {
+    const interpolateItem: OverlayAlignQuickPickItem = {
+        label: 'Interpolate to common numeric X',
+        description:
+            resolvedDefault === OVERLAY_ALIGN_INTERPOLATE
+                ? forNewOverlayWizard
+                    ? 'Workspace default — omit overlayAlignMode in plot JSON to use this'
+                    : 'Current: interpolate to common numeric X'
+                : 'Sorted union of numeric X; linear interpolation per Y series',
+        detail:
+            'Builds one shared X from all files (sorted unique values). Each Y series is linearly interpolated onto that grid; values are null outside that file’s X range (no extrapolation). If X is not numeric, VSPlotter falls back to row-index mode and warns.',
+        value: OVERLAY_ALIGN_INTERPOLATE
+    };
+    const indexItem: OverlayAlignQuickPickItem = {
+        label: 'Row index (first file’s X)',
+        description:
+            resolvedDefault === OVERLAY_ALIGN_INDEX
+                ? forNewOverlayWizard
+                    ? 'Workspace default — omit overlayAlignMode in plot JSON to use this'
+                    : 'Current: row index (first file’s X)'
+                : 'First file’s X only; Y columns align by row index',
+        detail:
+            'Uses the first overlay file’s X for the whole chart; each file’s Y lines up by row number. Unequal row counts are padded or truncated. If X samples differ across files, the console may suggest trying interpolation.',
+        value: OVERLAY_ALIGN_INDEX
+    };
+    return resolvedDefault === OVERLAY_ALIGN_INTERPOLATE
+        ? [interpolateItem, indexItem]
+        : [indexItem, interpolateItem];
+}
+
+/**
+ * Updates all tree locations for a plot identified by the previous {@link PlotSettings.json} snapshot.
+ */
+export function applySavedPlotSettingsUpdate(
+    itemJson: string,
+    updated: PlotSettings,
+    oldSettings: PlotSettings,
+    filename: string | undefined
+): void {
+    const isOverlay = PlotSettings.isOverlay(oldSettings);
+
+    if (filename && !isOverlay) {
+        const savedPlotsFileNode = plotTreeDataProvider.savedPlotsRoot.getFileNode(filename);
+        if (savedPlotsFileNode) {
+            const savedPlotsPlotItem = savedPlotsFileNode.children.find(child => child.settings?.json === itemJson);
+            if (savedPlotsPlotItem) {
+                plotTreeDataProvider.savedPlotsRoot.updatePlotItem(savedPlotsPlotItem, updated);
+            }
+        }
+
+        const fileExplorerFileNode = plotTreeDataProvider.fileExplorerRoot.findFileItem(filename);
+        if (fileExplorerFileNode) {
+            const fileExplorerPlotItem = fileExplorerFileNode.children.find(child => child.settings?.json === itemJson);
+            if (fileExplorerPlotItem) {
+                plotTreeDataProvider.fileExplorerRoot.updatePlotItem(fileExplorerPlotItem, updated);
+            }
+        }
+
+        const settingsPlotItem = plotTreeDataProvider.settingsRoot.findPlotItemBySettingsJson(itemJson);
+        if (settingsPlotItem) {
+            plotTreeDataProvider.settingsRoot.updatePlotItem(settingsPlotItem, updated);
+        }
+
+        plotTreeDataProvider.refresh();
+    } else if (isOverlay) {
+        const overlayItem = plotTreeDataProvider.savedPlotsRoot.findOverlayPlotItemBySettingsJson(itemJson);
+        if (overlayItem) {
+            plotTreeDataProvider.savedPlotsRoot.updateOverlayPlotItem(overlayItem, updated);
+        } else {
+            // Chart was opened from a template (or never listed under Saved Plots → Overlays): register concrete overlay.
+            plotTreeDataProvider.addOverlayPlot(updated);
+        }
+        plotTreeDataProvider.replaceOverlayInAutoConfig(oldSettings, updated);
+        const templateUpdated = PlotSettings.asOverlayTemplate(updated);
+        const settingsPlotItem = plotTreeDataProvider.settingsRoot.findOverlayTemplateItem(oldSettings);
+        if (settingsPlotItem) {
+            plotTreeDataProvider.settingsRoot.updatePlotItem(settingsPlotItem, templateUpdated);
+        }
+        plotTreeDataProvider.refresh();
+    } else {
+        const settingsPlotItem = plotTreeDataProvider.settingsRoot.findPlotItemBySettingsJson(itemJson);
+        if (settingsPlotItem) {
+            plotTreeDataProvider.settingsRoot.updatePlotItem(settingsPlotItem, updated);
+            plotTreeDataProvider.refresh();
+        }
+    }
+}
 
 export async function activate(context: vscode.ExtensionContext) {
     let activeGridPanel: vscode.WebviewPanel | undefined;
@@ -32,47 +272,23 @@ export async function activate(context: vscode.ExtensionContext) {
             const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
                 path.join(context.extensionPath, 'media'))).toString();
 
-            // Handle messages sent from the webview
-            panel.webview.onDidReceiveMessage(async message => {
-                switch (message.command) {
-                    case 'initComplete':
-                        try {
-                            const file: string = path.join(context.extensionPath, 'media', 'sampledata.csv');
-                            const settings : PlotSettings  = new PlotSettings('X', ['Sin(x)', 'EnumTest']);
-                            const info : PlotInfo = await createPlotInfo(file, settings, new UserSettings().enumerateStrings);
-                            if (info && info.rowCount) {
-                                info.rowCount = info.rowCount - 1; // Subtract 1 to exclude the header row
-                            }
-                            panel.webview.postMessage({ command: 'createPlot', data: info });
-                        } catch (error) {
-                            const errorMessage = error instanceof Error ? error.message : String(error);
-                            vscode.window.showErrorMessage(`Error loading CSV: ${errorMessage}`);
-                        }
-                        break;
-                    case 'saveChartAsPng':
-                        try {
-                            const saveUri = await vscode.window.showSaveDialog({
-                                defaultUri: vscode.Uri.file('chart.png'),
-                                filters: { 'PNG Image': ['png'] }
-                            });
-                            if (saveUri) {
-                                const base64Data = message.data.dataUrl.replace(/^data:image\/png;base64,/, '');
-                                await vscode.workspace.fs.writeFile(saveUri, Buffer.from(base64Data, 'base64'));
-                                vscode.window.showInformationMessage(`Chart saved to ${path.basename(saveUri.fsPath)}`);
-                            }
-                        } catch (error) {
-                            const errorMessage = error instanceof Error ? error.message : String(error);
-                            vscode.window.showErrorMessage(`Error saving chart: ${errorMessage}`);
-                        }
-                        break;
-                    case 'copyChartToClipboard':
-                        try {
-                            vscode.window.showInformationMessage('Chart copied to clipboard');
-                        } catch (error) {
-                            const errorMessage = error instanceof Error ? error.message : String(error);
-                            vscode.window.showErrorMessage(`Error copying chart: ${errorMessage}`);
-                        }
-                        break;
+            const sampleUserSettings = new UserSettings();
+            const sampleFile = path.join(context.extensionPath, 'media', 'data', 'sampledata.csv');
+            const sampleState: {
+                plotInfo?: PlotInfo;
+                filePath: string | undefined;
+                dataSource: 'file' | 'grid';
+            } = { filePath: sampleFile, dataSource: 'file' };
+            registerChartWebviewPanel(panel, sampleState, sampleUserSettings, {
+                loadOnInit: async () => {
+                    const settings = new PlotSettings(
+                        'X',
+                        ['Sin(x)', 'Cos(x)', 'EnumTest'],
+                        { ...SAMPLE_CHART_UOPTS },
+                        'vertical',
+                        [['Sin(x)', 'Cos(x)'], ['Sin(x)', 'EnumTest']]
+                    );
+                    return createPlotInfo(sampleFile, settings, sampleUserSettings.enumerateStrings);
                 }
             });
 
@@ -109,11 +325,393 @@ export async function activate(context: vscode.ExtensionContext) {
         // Create a pattern that matches files with similar names and the same extension
         return `.*${escapedBasename}.*\\${ext}$`;
     }
+
+    type ChartPanelState = {
+        plotInfo?: PlotInfo;
+        filePath: string | undefined;
+        linkedGridPanel?: vscode.WebviewPanel;
+        dataSource: 'file' | 'grid';
+    };
+
+    function registerChartWebviewPanel(
+        panel: vscode.WebviewPanel,
+        state: ChartPanelState,
+        userSettings: UserSettings,
+        options?: { loadOnInit?: () => Promise<PlotInfo> }
+    ): void {
+        panel.webview.onDidReceiveMessage(async message => {
+            switch (message.command) {
+                case 'initComplete':
+                    try {
+                        let info = state.plotInfo;
+                        if (options?.loadOnInit) {
+                            info = await options.loadOnInit();
+                            state.plotInfo = info;
+                        }
+                        if (!info) {
+                            vscode.window.showErrorMessage('Plot failed to load.');
+                            return;
+                        }
+                        panel.webview.postMessage({
+                            command: 'createPlot',
+                            data: {
+                                ...attachEditorMeta(info, state.filePath, state.dataSource),
+                                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
+                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
+                            }
+                        });
+                    } catch (error) {
+                        const errorMessage = error instanceof Error ? error.message : String(error);
+                        vscode.window.showErrorMessage(`Error loading plot: ${errorMessage}`);
+                    }
+                    break;
+                case 'requestColumnHeaders': {
+                    if (state.dataSource === 'grid') {
+                        if (!state.linkedGridPanel) {
+                            panel.webview.postMessage({
+                                command: 'columnHeaders',
+                                headers: [],
+                                columnLabels: {},
+                                gridLinkLost: true,
+                                error: 'Source grid was closed. Reopen the grid and plot again.',
+                                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
+                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
+                            });
+                            break;
+                        }
+                        try {
+                            const res = (await postGridRpc(
+                                state.linkedGridPanel,
+                                'vsplotterGridChartContext',
+                                {}
+                            )) as {
+                                columns?: { field: string; label: string }[];
+                                error?: string;
+                            };
+                            if (res.error) {
+                                throw new Error(String(res.error));
+                            }
+                            const cols = res.columns ?? [];
+                            const headers = cols.map(c => c.field);
+                            const columnLabels: Record<string, string> = {};
+                            for (const c of cols) {
+                                if (c.field) {
+                                    columnLabels[c.field] = c.label || c.field;
+                                }
+                            }
+                            panel.webview.postMessage({
+                                command: 'columnHeaders',
+                                headers,
+                                columnLabels,
+                                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
+                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
+                            });
+                        } catch (error) {
+                            const errorMessage = error instanceof Error ? error.message : String(error);
+                            panel.webview.postMessage({
+                                command: 'columnHeaders',
+                                headers: [],
+                                columnLabels: {},
+                                error: errorMessage,
+                                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
+                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
+                            });
+                        }
+                        break;
+                    }
+                    const headerPath =
+                        (typeof message.headerFile === 'string' && message.headerFile.length > 0
+                            ? message.headerFile
+                            : undefined) ?? state.filePath;
+                    try {
+                        const headers = headerPath ? await parseCSVHeadersOnly(headerPath) : [];
+                        panel.webview.postMessage({
+                            command: 'columnHeaders',
+                            headers,
+                            columnLabels: {},
+                            plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
+                            defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
+                        });
+                    } catch (error) {
+                        const errorMessage = error instanceof Error ? error.message : String(error);
+                        panel.webview.postMessage({
+                            command: 'columnHeaders',
+                            headers: [],
+                            columnLabels: {},
+                            error: errorMessage,
+                            plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
+                            defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
+                        });
+                    }
+                    break;
+                }
+                case 'analyzePlotComputedExpr': {
+                    const expr = typeof message.expr === 'string' ? message.expr : '';
+                    const host = message.host === 'grid' ? 'grid' : 'chart';
+                    const requestId = message.requestId;
+                    const r = analyzePlotComputedExprForBridge(expr, host);
+                    panel.webview.postMessage({
+                        command: 'plotExprAnalyzed',
+                        requestId,
+                        ok: r.ok,
+                        error: r.error,
+                        references: r.references
+                    });
+                    break;
+                }
+                case 'pickOverlayFiles': {
+                    const existingPaths = Array.isArray(message.existingPaths)
+                        ? message.existingPaths.filter((p: unknown) => typeof p === 'string')
+                        : [];
+                    const xCol = typeof message.x === 'string' ? message.x : '';
+                    const yCols = Array.isArray(message.y)
+                        ? message.y.filter((c: unknown) => typeof c === 'string')
+                        : [];
+                    try {
+                        const uris = await vscode.window.showOpenDialog({
+                            canSelectMany: true,
+                            openLabel: 'Add overlay files',
+                            filters: {
+                                'CSV / data': ['csv', 'tsv', 'txt'],
+                                'All': ['*']
+                            }
+                        });
+                        if (!uris || uris.length === 0) {
+                            panel.webview.postMessage({ command: 'overlayFilesPickResult', cancelled: true });
+                            break;
+                        }
+                        const picked = uris.map(u => u.fsPath);
+                        const merged = [...new Set([...existingPaths, ...picked])];
+                        if (merged.length < 2) {
+                            panel.webview.postMessage({
+                                command: 'overlayFilesPickResult',
+                                error: 'An overlay needs at least 2 files.'
+                            });
+                            break;
+                        }
+                        let pickErr: string | undefined;
+                        for (const p of merged) {
+                            const headers = await parseCSVHeadersOnly(p);
+                            const missingX = xCol && !headers.includes(xCol);
+                            const missingY = yCols.some((c: string) => !headers.includes(c));
+                            if (missingX || missingY) {
+                                pickErr = `File ${path.basename(
+                                    p
+                                )} is missing the X column or one of the Y columns in this plot.`;
+                                break;
+                            }
+                        }
+                        if (pickErr) {
+                            panel.webview.postMessage({ command: 'overlayFilesPickResult', error: pickErr });
+                        } else {
+                            panel.webview.postMessage({ command: 'overlayFilesPickResult', paths: merged });
+                        }
+                    } catch (err) {
+                        const msg = err instanceof Error ? err.message : String(err);
+                        panel.webview.postMessage({ command: 'overlayFilesPickResult', error: msg });
+                    }
+                    break;
+                }
+                case 'savePlotSettings': {
+                    try {
+                        const draft = message.draft;
+                        const prevJson = message.previousSettingsJson;
+                        if (!draft || typeof prevJson !== 'string') {
+                            panel.webview.postMessage({
+                                command: 'plotSettingsSaveResult',
+                                ok: false,
+                                error: 'Invalid save message'
+                            });
+                            return;
+                        }
+                        if (!state.plotInfo) {
+                            panel.webview.postMessage({
+                                command: 'plotSettingsSaveResult',
+                                ok: false,
+                                error: 'Plot not loaded yet'
+                            });
+                            return;
+                        }
+                        const oldSettings = PlotSettings.fromJSON(JSON.parse(prevJson) as Parameters<typeof PlotSettings.fromJSON>[0]);
+                        const updated = PlotSettings.fromJSON(draft as Parameters<typeof PlotSettings.fromJSON>[0]);
+                        if (!PlotSettings.isValid(updated)) {
+                            panel.webview.postMessage({
+                                command: 'plotSettingsSaveResult',
+                                ok: false,
+                                error: 'Invalid plot settings'
+                            });
+                            return;
+                        }
+                        const toApply = realignPlotSettingsAfterColumnChange(oldSettings, updated);
+                        if (!PlotSettings.isValid(toApply)) {
+                            panel.webview.postMessage({
+                                command: 'plotSettingsSaveResult',
+                                ok: false,
+                                error: 'Invalid plot settings after column realignment'
+                            });
+                            return;
+                        }
+                        const toPersist =
+                            state.dataSource === 'grid' ? plotSettingsStripPlotComputed(toApply) : toApply;
+                        const meta = buildChartEditorMeta(state.plotInfo, state.filePath, state.dataSource);
+                        const headerPath = meta.headerFile || meta.filename;
+                        if (
+                            headerPath &&
+                            !PlotSettings.isOverlay(toPersist) &&
+                            state.dataSource !== 'grid'
+                        ) {
+                            try {
+                                const headers = await parseCSVHeadersOnly(headerPath);
+                                const headerData: PlotFileData = { headers, rowData: [] };
+                                if (!toPersist.appliesTo(headerData)) {
+                                    panel.webview.postMessage({
+                                        command: 'plotSettingsSaveResult',
+                                        ok: false,
+                                        error: `Selected columns are not all present in the data file (need X=${toPersist.x}, Y=${toPersist.y.join(', ')})`
+                                    });
+                                    return;
+                                }
+                            } catch (err) {
+                                const msg = err instanceof Error ? err.message : String(err);
+                                panel.webview.postMessage({
+                                    command: 'plotSettingsSaveResult',
+                                    ok: false,
+                                    error: `Could not read column headers: ${msg}`
+                                });
+                                return;
+                            }
+                        }
+                        if (state.dataSource === 'grid' && !state.linkedGridPanel) {
+                            panel.webview.postMessage({
+                                command: 'plotSettingsSaveResult',
+                                ok: false,
+                                error: 'Source grid was closed. Reopen the grid and plot again to refresh this chart.'
+                            });
+                            return;
+                        }
+                        let gridExtracted: PlotFileData | undefined;
+                        if (state.dataSource === 'grid' && state.linkedGridPanel) {
+                            try {
+                                const ex = (await postGridRpc(state.linkedGridPanel, 'vsplotterGridExtractPlotData', {
+                                    x: toPersist.x,
+                                    y: toPersist.y
+                                })) as { filteredData?: PlotFileData; error?: string };
+                                if (ex.error) {
+                                    throw new Error(String(ex.error));
+                                }
+                                if (!ex.filteredData || !Array.isArray(ex.filteredData.rowData)) {
+                                    throw new Error('Grid did not return plot data');
+                                }
+                                gridExtracted = ex.filteredData;
+                            } catch (err) {
+                                const msg = err instanceof Error ? err.message : String(err);
+                                panel.webview.postMessage({
+                                    command: 'plotSettingsSaveResult',
+                                    ok: false,
+                                    error: msg
+                                });
+                                return;
+                            }
+                        }
+                        applySavedPlotSettingsUpdate(
+                            prevJson,
+                            toPersist,
+                            oldSettings,
+                            state.filePath && state.filePath.length > 0 ? state.filePath : undefined
+                        );
+                        vscode.window.setStatusBarMessage('Plot settings updated successfully', 3000);
+
+                        let newInfo: PlotInfo;
+                        if (PlotSettings.isOverlay(toPersist) && toPersist.overlayFiles) {
+                            newInfo = await createOverlayPlotInfo(toPersist, {
+                                onProgress: (p: ParseProgress) => {
+                                    vscode.window.setStatusBarMessage(
+                                        `Parsing overlay: ${p.percentage.toFixed(1)}%`,
+                                        1000
+                                    );
+                                }
+                            });
+                            state.filePath = toPersist.overlayFiles[0];
+                        } else if (state.filePath && state.filePath.length > 0) {
+                            newInfo = await createPlotInfo(
+                                state.filePath,
+                                toPersist,
+                                userSettings.enumerateStrings,
+                                gridExtracted,
+                                {
+                                    onProgress: (p: ParseProgress) => {
+                                        vscode.window.setStatusBarMessage(
+                                            `Parsing ${path.basename(state.filePath!)}: ${p.percentage.toFixed(1)}%`,
+                                            1000
+                                        );
+                                    }
+                                },
+                                true
+                            );
+                        } else {
+                            panel.webview.postMessage({
+                                command: 'plotSettingsSaveResult',
+                                ok: false,
+                                error: 'No file path available to reload the plot'
+                            });
+                            return;
+                        }
+                        state.plotInfo = newInfo;
+                        panel.title = newInfo.settings.title;
+                        panel.webview.postMessage({
+                            command: 'createPlot',
+                            data: {
+                                ...attachEditorMeta(newInfo, state.filePath, state.dataSource),
+                                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
+                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
+                            }
+                        });
+                        panel.webview.postMessage({ command: 'plotSettingsSaveResult', ok: true });
+                    } catch (error) {
+                        const errorMessage = error instanceof Error ? error.message : String(error);
+                        panel.webview.postMessage({
+                            command: 'plotSettingsSaveResult',
+                            ok: false,
+                            error: errorMessage
+                        });
+                    }
+                    break;
+                }
+                case 'saveChartAsPng':
+                    try {
+                        const saveUri = await vscode.window.showSaveDialog({
+                            defaultUri: vscode.Uri.file('chart.png'),
+                            filters: { 'PNG Image': ['png'] }
+                        });
+                        if (saveUri) {
+                            const base64Data = message.data.dataUrl.replace(/^data:image\/png;base64,/, '');
+                            await vscode.workspace.fs.writeFile(saveUri, Buffer.from(base64Data, 'base64'));
+                            vscode.window.showInformationMessage(`Chart saved to ${path.basename(saveUri.fsPath)}`);
+                        }
+                    } catch (error) {
+                        const errorMessage = error instanceof Error ? error.message : String(error);
+                        vscode.window.showErrorMessage(`Error saving chart: ${errorMessage}`);
+                    }
+                    break;
+                case 'copyChartToClipboard':
+                    try {
+                        vscode.window.showInformationMessage('Chart copied to clipboard');
+                    } catch (error) {
+                        const errorMessage = error instanceof Error ? error.message : String(error);
+                        vscode.window.showErrorMessage(`Error copying chart: ${errorMessage}`);
+                    }
+                    break;
+            }
+        });
+    }
     
     // Create a chart with different possible arguments
-    async function createChart(arg: vscode.Uri | string | PlotTreeItem | undefined = undefined, 
-                               settings: PlotSettings | undefined = undefined,
-                               existingData: PlotFileData | undefined = undefined) {
+    async function createChart(
+        arg: vscode.Uri | string | PlotTreeItem | undefined = undefined,
+        settings: PlotSettings | undefined = undefined,
+        existingData: PlotFileData | undefined = undefined,
+        options?: { linkedGridPanel?: vscode.WebviewPanel }
+    ) {
             try {
                 let filePath = getFilePath(arg);
                 if (filePath.length < 1 && !existingData) {
@@ -166,42 +764,22 @@ export async function activate(context: vscode.ExtensionContext) {
                         const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
                             path.join(context.extensionPath, 'media'))).toString();
 
-                        panel.webview.onDidReceiveMessage(async message => {
-                            switch (message.command) {
-                                case 'initComplete':
-                                    try {
-                                        panel.webview.postMessage({ command: 'createPlot', data: plotInfo });
-                                    } catch (error) {
-                                        const errorMessage = error instanceof Error ? error.message : String(error);
-                                        vscode.window.showErrorMessage(`Error loading CSV: ${errorMessage}`);
-                                    }
-                                    break;
-                                case 'saveChartAsPng':
-                                    try {
-                                        const saveUri = await vscode.window.showSaveDialog({
-                                            defaultUri: vscode.Uri.file('chart.png'),
-                                            filters: { 'PNG Image': ['png'] }
-                                        });
-                                        if (saveUri) {
-                                            const base64Data = message.data.dataUrl.replace(/^data:image\/png;base64,/, '');
-                                            await vscode.workspace.fs.writeFile(saveUri, Buffer.from(base64Data, 'base64'));
-                                            vscode.window.showInformationMessage(`Chart saved to ${path.basename(saveUri.fsPath)}`);
-                                        }
-                                    } catch (error) {
-                                        const errorMessage = error instanceof Error ? error.message : String(error);
-                                        vscode.window.showErrorMessage(`Error saving chart: ${errorMessage}`);
-                                    }
-                                    break;
-                                case 'copyChartToClipboard':
-                                    try {
-                                        vscode.window.showInformationMessage('Chart copied to clipboard');
-                                    } catch (error) {
-                                        const errorMessage = error instanceof Error ? error.message : String(error);
-                                        vscode.window.showErrorMessage(`Error copying chart: ${errorMessage}`);
-                                    }
-                                    break;
-                            }
-                        });
+                        const chartState: ChartPanelState = {
+                            plotInfo: plotInfo!,
+                            filePath: filePath.length > 0 ? filePath : undefined,
+                            linkedGridPanel: options?.linkedGridPanel,
+                            dataSource: options?.linkedGridPanel ? 'grid' : 'file'
+                        };
+                        registerChartWebviewPanel(panel, chartState, userSettings);
+                        if (options?.linkedGridPanel) {
+                            const gp = options.linkedGridPanel;
+                            const sub = gp.onDidDispose(() => {
+                                if (chartState.linkedGridPanel === gp) {
+                                    chartState.linkedGridPanel = undefined;
+                                }
+                            });
+                            panel.onDidDispose(() => sub.dispose());
+                        }
 
                         const htmlFilePath = path.join(context.extensionPath, 'media', 'chart.html');
                         panel.webview.html = getWebviewContentFromFile(mediaUri, htmlFilePath);
@@ -213,6 +791,85 @@ export async function activate(context: vscode.ExtensionContext) {
         };
 
     async function createNewChart(settings: PlotSettings | undefined) {
+        if (settings && PlotSettings.isValid(settings) && PlotSettings.isOverlayTemplate(settings)) {
+            const filenames = await getWorkspaceFilenames(vscode);
+            if (filenames.length === 0) {
+                vscode.window.showWarningMessage('No supported files found in workspace.');
+                return;
+            }
+            const fileItems = filenames.map(filename => ({
+                label: path.basename(filename),
+                description: filename,
+                filename: filename
+            }));
+            const selectedFiles = await vscode.window.showQuickPick(fileItems, {
+                placeHolder: 'Select 2 or more files for multi-file overlay',
+                canPickMany: true,
+                matchOnDescription: true
+            });
+            if (!selectedFiles || selectedFiles.length < 2) {
+                if (selectedFiles !== undefined) {
+                    vscode.window.showWarningMessage('Overlay plots need at least 2 files.');
+                }
+                return;
+            }
+            const overlayPaths = selectedFiles.map(f => f.filename);
+            const rawNeeded = collectRawColumnKeysForPlot(settings).filter(c => c !== ROW_NUM_NAME);
+            for (const fp of overlayPaths) {
+                try {
+                    const headers = await parseCSVHeadersOnly(fp);
+                    const missing = rawNeeded.filter(col => !headers.includes(col));
+                    if (missing.length > 0) {
+                        vscode.window.showErrorMessage(
+                            `File "${path.basename(fp)}" is missing column(s): ${missing.join(', ')}`
+                        );
+                        return;
+                    }
+                } catch (err) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    vscode.window.showErrorMessage(`Could not read "${path.basename(fp)}": ${msg}`);
+                    return;
+                }
+            }
+            const merged = new PlotSettings(
+                settings.x,
+                settings.y,
+                settings.opts,
+                settings.subplots,
+                settings.subplotGroups,
+                overlayPaths,
+                settings.plotComputedColumns,
+                settings.plotComputedColumnPrefix,
+                settings.overlayAlignMode,
+                false
+            );
+            await openOverlayFromSettings(merged);
+            return;
+        }
+
+        if (settings && PlotSettings.isValid(settings) && PlotSettings.isOverlay(settings) && settings.overlayFiles) {
+            for (const f of settings.overlayFiles) {
+                try {
+                    await vscode.workspace.fs.stat(vscode.Uri.file(f));
+                } catch {
+                    vscode.window.showErrorMessage(`Overlay plot: file not found: ${f}`);
+                    return;
+                }
+            }
+            for (const f of settings.overlayFiles) {
+                const headers = await parseCSVHeadersOnly(f);
+                const hasCols = headers.includes(settings.x) && settings.y.every(col => headers.includes(col));
+                if (!hasCols) {
+                    vscode.window.showErrorMessage(
+                        `Overlay settings require columns in ${path.basename(f)}: ${settings.x}, ${settings.y.join(', ')}`
+                    );
+                    return;
+                }
+            }
+            await openOverlayFromSettings(settings);
+            return;
+        }
+
         // Get all available files
         const filenames = await getWorkspaceFilenames(vscode);
         
@@ -535,6 +1192,9 @@ export async function activate(context: vscode.ExtensionContext) {
             };
 
             panel.webview.onDidReceiveMessage(async message => {
+                if (completeGridRpcRequest(message)) {
+                    return;
+                }
                 switch (message.command) {
                     case 'initComplete':
                         try {
@@ -584,7 +1244,7 @@ export async function activate(context: vscode.ExtensionContext) {
                                 );
                             }
                             
-                            createChart(filePath, settings, dataToPlot);
+                            createChart(filePath, settings, dataToPlot, { linkedGridPanel: panel });
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
                             vscode.window.showErrorMessage(`Error create Plot from Grid: ${errorMessage}`);
@@ -676,6 +1336,20 @@ export async function activate(context: vscode.ExtensionContext) {
                             vscode.window.showErrorMessage(`Error copying to clipboard: ${errorMessage}`);
                         }
                         break;
+                    case 'analyzePlotComputedExpr': {
+                        const expr = typeof message.expr === 'string' ? message.expr : '';
+                        const host = message.host === 'grid' ? 'grid' : 'chart';
+                        const requestId = message.requestId;
+                        const r = analyzePlotComputedExprForBridge(expr, host);
+                        panel.webview.postMessage({
+                            command: 'plotExprAnalyzed',
+                            requestId,
+                            ok: r.ok,
+                            error: r.error,
+                            references: r.references
+                        });
+                        break;
+                    }
                 }
             });
 
@@ -742,7 +1416,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.showSampleGrid', async () => {
-            createAGGrid(path.join(context.extensionPath, 'media', 'sampledata.csv'));
+            createAGGrid(path.join(context.extensionPath, 'media', 'data', 'sampledata.csv'));
         }
     ));
 
@@ -837,6 +1511,7 @@ export async function activate(context: vscode.ExtensionContext) {
                         
                         // Re-apply configurations to all files
                         provider.applyAutoPlotConfigsToAllFiles(require('vscode'));
+                        provider.applyOverlayAutoConfigs();
                         
                         // Refresh the tree view
                         provider._onDidChangeTreeData.fire();
@@ -896,46 +1571,53 @@ export async function activate(context: vscode.ExtensionContext) {
         const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
             path.join(context.extensionPath, 'media'))).toString();
 
-        panel.webview.onDidReceiveMessage(async message => {
-            switch (message.command) {
-                case 'initComplete':
-                    try {
-                        panel.webview.postMessage({ command: 'createPlot', data: plotInfo });
-                    } catch (error) {
-                        const errorMessage = error instanceof Error ? error.message : String(error);
-                        vscode.window.showErrorMessage(`Error loading plot: ${errorMessage}`);
-                    }
-                    break;
-                case 'saveChartAsPng':
-                    try {
-                        const saveUri = await vscode.window.showSaveDialog({
-                            defaultUri: vscode.Uri.file('chart.png'),
-                            filters: { 'PNG Image': ['png'] }
-                        });
-                        if (saveUri) {
-                            const base64Data = message.data.dataUrl.replace(/^data:image\/png;base64,/, '');
-                            await vscode.workspace.fs.writeFile(saveUri, Buffer.from(base64Data, 'base64'));
-                            vscode.window.showInformationMessage(`Chart saved to ${path.basename(saveUri.fsPath)}`);
-                        }
-                    } catch (error) {
-                        const errorMessage = error instanceof Error ? error.message : String(error);
-                        vscode.window.showErrorMessage(`Error saving chart: ${errorMessage}`);
-                    }
-                    break;
-                case 'copyChartToClipboard':
-                    try {
-                        vscode.window.showInformationMessage('Chart copied to clipboard');
-                    } catch (error) {
-                        const errorMessage = error instanceof Error ? error.message : String(error);
-                        vscode.window.showErrorMessage(`Error copying chart: ${errorMessage}`);
-                    }
-                    break;
-            }
-        });
+        const chartState: ChartPanelState = {
+            plotInfo,
+            filePath: filePath.length > 0 ? filePath : undefined,
+            dataSource: 'file'
+        };
+        registerChartWebviewPanel(panel, chartState, userSettings);
 
         const htmlFilePath = path.join(context.extensionPath, 'media', 'chart.html');
         panel.webview.html = getWebviewContentFromFile(mediaUri, htmlFilePath);
     }
+
+    async function openOverlayFromSettings(settings: PlotSettings) {
+        if (!PlotSettings.isOverlay(settings) || !settings.overlayFiles) {
+            vscode.window.showErrorMessage('Invalid overlay plot settings.');
+            return;
+        }
+        for (const f of settings.overlayFiles) {
+            try {
+                await vscode.workspace.fs.stat(vscode.Uri.file(f));
+            } catch {
+                vscode.window.showErrorMessage(`Overlay plot: file not found: ${f}`);
+                return;
+            }
+        }
+        const userSettings = new UserSettings();
+        try {
+            const plotInfo = await createOverlayPlotInfo(settings, {
+                onProgress: (progress: ParseProgress) => {
+                    vscode.window.setStatusBarMessage(
+                        `Parsing overlay: ${progress.percentage.toFixed(1)}%`,
+                        1000
+                    );
+                }
+            });
+            await createPlotPanel(plotInfo, settings.overlayFiles[0], userSettings);
+            plotTreeDataProvider.addOverlayPlot(plotInfo.settings);
+        } catch (error) {
+            const errorMessage = error instanceof Error ? error.message : String(error);
+            vscode.window.showErrorMessage(`Overlay plot: ${errorMessage}`);
+        }
+    }
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.openOverlayPlot', async (settings: PlotSettings) => {
+            await openOverlayFromSettings(settings);
+        })
+    );
 
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.openAllSavedPlots', async (arg: vscode.Uri | string | PlotTreeItem | undefined = undefined) => {
@@ -1090,6 +1772,27 @@ export async function activate(context: vscode.ExtensionContext) {
         })
     );
 
+    /** When editing global/saved plot settings (no tree file path), pick a workspace file to read CSV headers for column quick picks. */
+    async function pickWorkspaceFileForColumnHeaders(placeHolder: string): Promise<string | undefined> {
+        const filenames = await getWorkspaceFilenames(vscode);
+        if (filenames.length === 0) {
+            vscode.window.showWarningMessage(
+                'No supported files found in workspace. Add a data file to choose column names.'
+            );
+            return undefined;
+        }
+        const fileItems = filenames.map(filename => ({
+            label: path.basename(filename),
+            description: filename,
+            filename
+        }));
+        const picked = await vscode.window.showQuickPick(fileItems, {
+            placeHolder,
+            matchOnDescription: true
+        });
+        return picked?.filename;
+    }
+
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.editPlotSettings', async (item: PlotTreeItem) => {
             if (!item || !item.settings) {
@@ -1104,8 +1807,45 @@ export async function activate(context: vscode.ExtensionContext) {
             }
 
             const settings = item.settings as PlotSettings;
-            let currentSettings = { ...settings.toJSON() } as { x: string; y: string[]; opts?: uPlot.Options; subplots?: SubplotLayout; subplotGroups?: string[][] };
+            const editUserSettings = new UserSettings();
+            const isFullOverlay = PlotSettings.isOverlay(settings);
+            const isOverlayTemplate = PlotSettings.isOverlayTemplate(settings);
+            const isOverlayUi = isFullOverlay || isOverlayTemplate;
+            const overlayHeaderFile =
+                isFullOverlay && settings.overlayFiles
+                    ? settings.overlayFiles.find(f => fs.existsSync(f)) ?? settings.overlayFiles[0]
+                    : undefined;
+            let currentSettings = { ...settings.toJSON() } as {
+                x: string;
+                y: string[];
+                opts?: uPlot.Options;
+                subplots?: SubplotLayout;
+                subplotGroups?: string[][];
+                overlayFiles?: string[];
+                overlayAlignMode?: typeof OVERLAY_ALIGN_INDEX | typeof OVERLAY_ALIGN_INTERPOLATE;
+                plotComputedColumns?: Record<string, PlotComputedColumnDef>;
+                plotComputedColumnPrefix?: string;
+                overlayTemplate?: boolean;
+            };
             let hasChanges = false;
+
+            const syncCurrentFromPlotSettings = (s: PlotSettings) => {
+                const j = s.toJSON();
+                currentSettings.x = j.x;
+                currentSettings.y = j.y;
+                currentSettings.opts = j.opts;
+                currentSettings.subplots = j.subplots;
+                currentSettings.subplotGroups = j.subplotGroups;
+                currentSettings.overlayFiles = j.overlayFiles;
+                currentSettings.overlayAlignMode = j.overlayAlignMode;
+                currentSettings.plotComputedColumns = j.plotComputedColumns;
+                currentSettings.plotComputedColumnPrefix = j.plotComputedColumnPrefix;
+                if (j.overlayTemplate) {
+                    currentSettings.overlayTemplate = true;
+                } else {
+                    delete currentSettings.overlayTemplate;
+                }
+            };
 
             try {
                 // Main editing loop - continue until user saves or cancels
@@ -1127,6 +1867,34 @@ export async function activate(context: vscode.ExtensionContext) {
                             description: `Current: ${currentSettings.y.join(', ')}`,
                             detail: 'Change the columns used for the Y-axis'
                         },
+                        ...(isOverlayUi
+                            ? [
+                                ...(isFullOverlay
+                                    ? [
+                                          {
+                                              label: '$(layers) Overlay files',
+                                              value: 'overlayFiles',
+                                              description: `Current: ${currentSettings.overlayFiles?.length ?? 0} file(s)`,
+                                              detail: (currentSettings.overlayFiles ?? [])
+                                                  .map(f => path.basename(f))
+                                                  .join(', ') ||
+                                                  'Choose 2+ workspace files (same X/Y columns in each)'
+                                          }
+                                      ]
+                                    : []),
+                                {
+                                    label: '$(git-merge) Overlay alignment',
+                                    value: 'overlayAlign',
+                                    description:
+                                        resolveOverlayAlignMode(currentSettings, editUserSettings.defaultOverlayAlignMode) ===
+                                        OVERLAY_ALIGN_INDEX
+                                            ? 'Current: Row index (first file’s X)'
+                                            : 'Current: Interpolate to common numeric X',
+                                    detail:
+                                        'Per-plot JSON overlayAlignMode overrides. If omitted, uses vsplotter.defaultOverlayAlignMode.'
+                                }
+                            ]
+                            : []),
                         { 
                             label: '$(tag) Plot Title', 
                             value: 'title', 
@@ -1145,24 +1913,38 @@ export async function activate(context: vscode.ExtensionContext) {
                             description: `Current: ${currentHeight}`,
                             detail: 'Set plot height (number or empty for automatic resize)'
                         },
-                        { 
-                            label: '$(split-vertical) Subplots Layout', 
-                            value: 'subplots', 
-                            description: `Current: ${currentSettings.subplots || '<Use default>'}`,
-                            detail: 'Set subplot layout: horizontal, vertical, grid, or none'
-                        },
-                        { 
-                            label: '$(list-tree) Subplot Groups', 
-                            value: 'subplotGroups', 
-                            description: currentSettings.subplotGroups ? `${currentSettings.subplotGroups.length} group(s)` : '<Not set>',
-                            detail: 'Group Y columns into subplot panels (each group shares one subplot)'
-                        },
+                        ...(!isFullOverlay || (isFullOverlay && currentSettings.y.length > 1)
+                            ? [
+                                { 
+                                    label: '$(split-vertical) Subplots Layout', 
+                                    value: 'subplots', 
+                                    description: `Current: ${currentSettings.subplots || '<Use default>'}`,
+                                    detail: 'Set subplot layout: horizontal, vertical, grid, or none'
+                                },
+                                { 
+                                    label: '$(list-tree) Subplot Groups', 
+                                    value: 'subplotGroups', 
+                                    description: currentSettings.subplotGroups ? `${currentSettings.subplotGroups.length} group(s)` : '<Not set>',
+                                    detail: 'Group Y columns into subplot panels (each group shares one subplot)'
+                                }
+                            ]
+                            : []),
                         { 
                             label: '$(symbol-object) Plot Options', 
                             value: 'opts', 
                             description: 'Advanced plot configuration',
                             detail: 'Edit advanced uPlot options (JSON)'
                         },
+                        ...(!isFullOverlay
+                            ? [
+                                  {
+                                      label: '$(symbol-parameter) Synthetic id prefix',
+                                      value: 'plotComputedPrefix',
+                                      description: `Current: ${effectivePlotComputedPrefix(currentSettings)}`,
+                                      detail: 'Prefix for synthetic series ids (default __vp: from settings); must be non-empty'
+                                  }
+                              ]
+                            : []),
                         { 
                             label: hasChanges ? '$(check) Save Changes' : '$(save) Save Changes', 
                             value: 'save', 
@@ -1188,60 +1970,26 @@ export async function activate(context: vscode.ExtensionContext) {
 
                     // Handle the selected option
                     if (selectedOption.value === 'save') {
-                        // Save changes and exit
                         const updatedSettings = PlotSettings.fromJSON(currentSettings);
-
-                        // Update the tree item by finding and replacing it in each root where it exists
-                        if (item.filename) {
-                            // Find and update in savedPlotsRoot
-                            const savedPlotsFileNode = plotTreeDataProvider.savedPlotsRoot.getFileNode(item.filename);
-                            if (savedPlotsFileNode) {
-                                const savedPlotsPlotItem = savedPlotsFileNode.children.find(child => 
-                                    child.settings?.json === item.settings?.json
-                                );
-                                if (savedPlotsPlotItem) {
-                                    plotTreeDataProvider.savedPlotsRoot.updatePlotItem(savedPlotsPlotItem, updatedSettings);
-                                }
-                            }
-                            
-                            // Find and update in fileExplorerRoot
-                            const fileExplorerFileNode = plotTreeDataProvider.fileExplorerRoot.findFileItem(item.filename);
-                            if (fileExplorerFileNode) {
-                                const fileExplorerPlotItem = fileExplorerFileNode.children.find(child => 
-                                    child.settings?.json === item.settings?.json
-                                );
-                                if (fileExplorerPlotItem) {
-                                    plotTreeDataProvider.fileExplorerRoot.updatePlotItem(fileExplorerPlotItem, updatedSettings);
-                                }
-                            }
-                            
-                            // Find and update in settingsRoot (only if it's a global settings item)
-                            const settingsPlotItem = plotTreeDataProvider.settingsRoot.children.find(child => 
-                                child.settings?.json === item.settings?.json
-                            );
-                            if (settingsPlotItem) {
-                                plotTreeDataProvider.settingsRoot.updatePlotItem(settingsPlotItem, updatedSettings);
-                            }
-                            
-                            // Refresh the tree
-                            plotTreeDataProvider.refresh();
-                        } else {
-                            // This is a global settings item (no filename), only update in settingsRoot
-                            const settingsPlotItem = plotTreeDataProvider.settingsRoot.children.find(child => 
-                                child.settings?.json === item.settings?.json
-                            );
-                            if (settingsPlotItem) {
-                                plotTreeDataProvider.settingsRoot.updatePlotItem(settingsPlotItem, updatedSettings);
-                                plotTreeDataProvider.refresh();
-                            }
-                        }
+                        applySavedPlotSettingsUpdate(
+                            item.settings!.json,
+                            updatedSettings,
+                            settings,
+                            item.filename
+                        );
 
                         vscode.window.setStatusBarMessage('Plot settings updated successfully', 3000);
 
                         // Auto-open plot with updated settings if enabled
                         const autoOpen = new UserSettings().autoOpenAfterEdit;
-                        if (autoOpen && item.filename) {
-                            createChart(vscode.Uri.file(item.filename), updatedSettings);
+                        if (autoOpen) {
+                            if (item.filename) {
+                                createChart(vscode.Uri.file(item.filename), updatedSettings);
+                            } else if (PlotSettings.isOverlay(updatedSettings)) {
+                                await openOverlayFromSettings(updatedSettings);
+                            } else if (PlotSettings.isOverlayTemplate(updatedSettings)) {
+                                await createNewChart(updatedSettings);
+                            }
                         }
 
                         return; // Exit the loop
@@ -1256,66 +2004,164 @@ export async function activate(context: vscode.ExtensionContext) {
                     let newValue: any = null;
                     
                     switch (selectedOption.value) {
-                        case 'x':
-                            // Get available columns from the file
-                            if (item.filename) {
-                                try {
-                                    const headers = await parseCSVHeadersOnly(item.filename);
-                                const xColumn = await vscode.window.showQuickPick(headers, {
+                        case 'x': {
+                            let headerPath = item.filename ?? overlayHeaderFile;
+                            if (!headerPath) {
+                                headerPath = await pickWorkspaceFileForColumnHeaders(
+                                    'Pick a sample file to list columns for the X-axis (settings stay reusable across files)'
+                                );
+                            }
+                            if (!headerPath) {
+                                continue;
+                            }
+                            try {
+                                const headers = await parseCSVHeadersOnly(headerPath);
+                                const computedIds = Object.keys(currentSettings.plotComputedColumns ?? {});
+                                const xPool = [...new Set([...headers, ...computedIds])];
+                                const xColumn = await vscode.window.showQuickPick(xPool, {
                                     placeHolder: '$(settings-editor-label-icon) Select new X-axis column',
                                     matchOnDescription: true
-                                });
-                                    if (xColumn) {
-                                        newValue = xColumn;
-                                    }
-                                } catch (error) {
-                                    vscode.window.showErrorMessage(`Error reading file headers: ${error}`);
-                                    continue; // Continue the loop
-                                }
-                            } else {
-                                const xColumn = await vscode.window.showInputBox({
-                                    prompt: '$(settings-edit) Enter new X-axis column name',
-                                    value: currentSettings.x,
-                                    validateInput: (value) => value.trim() ? null : 'Column name cannot be empty'
                                 });
                                 if (xColumn) {
                                     newValue = xColumn;
                                 }
+                            } catch (error) {
+                                vscode.window.showErrorMessage(`Error reading file headers: ${error}`);
+                                continue;
                             }
                             break;
+                        }
 
-                        case 'y':
-                            // Get available columns from the file
-                            if (item.filename) {
-                                try {
-                                    const headers = await parseCSVHeadersOnly(item.filename);
-                                    const yPickItems = headers.map(h => ({
-                                        label: h,
-                                        picked: currentSettings.y.includes(h)
-                                    }));
-                                    const yColumns = await vscode.window.showQuickPick(yPickItems, {
-                                        placeHolder: '$(symbol-array) Select Y-axis column(s)',
-                                        canPickMany: true,
-                                        matchOnDescription: true
-                                    });
-                                    if (yColumns && yColumns.length > 0) {
-                                        newValue = yColumns.map(c => c.label);
-                                    }
-                                } catch (error) {
-                                    vscode.window.showErrorMessage(`Error reading file headers: ${error}`);
-                                    continue; // Continue the loop
-                                }
-                            } else {
-                                const yColumnsInput = await vscode.window.showInputBox({
-                                    prompt: '$(settings-edit) Enter Y-axis column name(s) (comma-separated)',
-                                    value: currentSettings.y.join(', '),
-                                    validateInput: (value) => value.trim() ? null : 'At least one column name is required'
+                        case 'y': {
+                            let headerPathY = item.filename ?? overlayHeaderFile;
+                            if (!headerPathY) {
+                                headerPathY = await pickWorkspaceFileForColumnHeaders(
+                                    'Pick a sample file to list columns for the Y-axis (settings stay reusable across files)'
+                                );
+                            }
+                            if (!headerPathY) {
+                                continue;
+                            }
+                            try {
+                                const headers = await parseCSVHeadersOnly(headerPathY);
+                                const computedIds = Object.keys(currentSettings.plotComputedColumns ?? {});
+                                const yPool = [...new Set([...headers, ...computedIds])];
+                                const yPickItems = yPool.map(h => ({
+                                    label: h,
+                                    picked: currentSettings.y.includes(h)
+                                }));
+                                const yColumns = await vscode.window.showQuickPick(yPickItems, {
+                                    placeHolder: '$(symbol-array) Select Y-axis column(s)',
+                                    canPickMany: true,
+                                    matchOnDescription: true
                                 });
-                                if (yColumnsInput) {
-                                    newValue = yColumnsInput.split(',').map(col => col.trim()).filter(col => col);
+                                if (yColumns && yColumns.length > 0) {
+                                    newValue = yColumns.map(c => c.label);
                                 }
+                            } catch (error) {
+                                vscode.window.showErrorMessage(`Error reading file headers: ${error}`);
+                                continue;
                             }
                             break;
+                        }
+
+                        case 'plotComputedPrefix': {
+                            const v = await vscode.window.showInputBox({
+                                prompt: 'Synthetic series id prefix (non-empty; default from VS Code setting)',
+                                value: effectivePlotComputedPrefix(currentSettings),
+                                validateInput: s => (s.trim().length > 0 ? null : 'Prefix cannot be blank')
+                            });
+                            if (v === undefined) {
+                                continue;
+                            }
+                            const t = v.trim();
+                            if (t === new UserSettings().plotComputedColumnPrefix) {
+                                delete currentSettings.plotComputedColumnPrefix;
+                            } else {
+                                currentSettings.plotComputedColumnPrefix = t;
+                            }
+                            hasChanges = true;
+                            continue;
+                        }
+
+                        case 'overlayFiles': {
+                            const filenames = await getWorkspaceFilenames(vscode);
+                            if (filenames.length === 0) {
+                                vscode.window.showWarningMessage('No supported files found in workspace.');
+                                continue;
+                            }
+                            const currentPaths = new Set(currentSettings.overlayFiles ?? []);
+                            const fileItems = filenames.map(filename => ({
+                                label: path.basename(filename),
+                                description: filename,
+                                filename,
+                                picked: currentPaths.has(filename)
+                            }));
+                            const selectedFiles = await vscode.window.showQuickPick(fileItems, {
+                                placeHolder: 'Select 2 or more files to overlay (each must include the current X and Y columns)',
+                                canPickMany: true,
+                                matchOnDescription: true
+                            });
+                            if (!selectedFiles) {
+                                continue;
+                            }
+                            if (selectedFiles.length < 2) {
+                                vscode.window.showWarningMessage('Overlay plots need at least 2 files.');
+                                continue;
+                            }
+                            const paths = selectedFiles.map(f => f.filename);
+                            const probe = PlotSettings.fromJSON(
+                                currentSettings as Parameters<typeof PlotSettings.fromJSON>[0]
+                            );
+                            const rawNeeded = collectRawColumnKeysForPlot(probe).filter(c => c !== ROW_NUM_NAME);
+                            let columnsOk = true;
+                            for (const fp of paths) {
+                                try {
+                                    const headers = await parseCSVHeadersOnly(fp);
+                                    const missing = rawNeeded.filter(col => !headers.includes(col));
+                                    if (missing.length > 0) {
+                                        columnsOk = false;
+                                        vscode.window.showErrorMessage(
+                                            `File "${path.basename(fp)}" is missing column(s): ${missing.join(', ')}`
+                                        );
+                                        break;
+                                    }
+                                } catch (err) {
+                                    columnsOk = false;
+                                    const msg = err instanceof Error ? err.message : String(err);
+                                    vscode.window.showErrorMessage(`Could not read "${path.basename(fp)}": ${msg}`);
+                                    break;
+                                }
+                            }
+                            if (!columnsOk) {
+                                continue;
+                            }
+                            newValue = paths;
+                            break;
+                        }
+
+                        case 'overlayAlign': {
+                            const alignPick = await vscode.window.showQuickPick(
+                                overlayAlignModeQuickPickItems(
+                                    resolveOverlayAlignMode(currentSettings, editUserSettings.defaultOverlayAlignMode)
+                                ),
+                                {
+                                    placeHolder:
+                                        'How should overlay series share the X axis? (Omitted overlayAlignMode uses vsplotter.defaultOverlayAlignMode)',
+                                    matchOnDescription: true
+                                }
+                            );
+                            if (!alignPick) {
+                                continue;
+                            }
+                            if (alignPick.value === OVERLAY_ALIGN_INDEX) {
+                                currentSettings.overlayAlignMode = OVERLAY_ALIGN_INDEX;
+                            } else {
+                                delete currentSettings.overlayAlignMode;
+                            }
+                            hasChanges = true;
+                            continue;
+                        }
 
                         case 'title':
                             const newTitle = await vscode.window.showInputBox({
@@ -1480,12 +2326,34 @@ export async function activate(context: vscode.ExtensionContext) {
                     // Update the current settings if a new value was provided
                     if (newValue !== null || newValue === undefined || selectedOption.value === 'title' || selectedOption.value === 'width' || selectedOption.value === 'height' || selectedOption.value === 'subplots' || selectedOption.value === 'subplotGroups') {
                         switch (selectedOption.value) {
-                            case 'x':
+                            case 'x': {
+                                const prev = PlotSettings.fromJSON(
+                                    currentSettings as Parameters<typeof PlotSettings.fromJSON>[0]
+                                );
                                 currentSettings.x = newValue;
+                                const aligned = realignPlotSettingsAfterColumnChange(
+                                    prev,
+                                    PlotSettings.fromJSON(currentSettings as Parameters<typeof PlotSettings.fromJSON>[0])
+                                );
+                                syncCurrentFromPlotSettings(aligned);
                                 hasChanges = true;
                                 break;
-                            case 'y':
+                            }
+                            case 'y': {
+                                const prev = PlotSettings.fromJSON(
+                                    currentSettings as Parameters<typeof PlotSettings.fromJSON>[0]
+                                );
                                 currentSettings.y = newValue;
+                                const aligned = realignPlotSettingsAfterColumnChange(
+                                    prev,
+                                    PlotSettings.fromJSON(currentSettings as Parameters<typeof PlotSettings.fromJSON>[0])
+                                );
+                                syncCurrentFromPlotSettings(aligned);
+                                hasChanges = true;
+                                break;
+                            }
+                            case 'overlayFiles':
+                                currentSettings.overlayFiles = newValue;
                                 hasChanges = true;
                                 break;
                             case 'title':
@@ -1567,14 +2435,11 @@ export async function activate(context: vscode.ExtensionContext) {
                                 return plotSettings.opts?.title || plotSettings.title;
                             }));
                     }
+                } else if (PlotSettings.isOverlay(settings)) {
+                    existingTitles.push(...plotTreeDataProvider.savedPlotsRoot.getOverlayPlotTitles());
                 } else {
-                    // For global settings, check titles in settingsRoot
-                    existingTitles.push(...plotTreeDataProvider.settingsRoot.children
-                        .filter(child => child.settings && 'x' in child.settings)
-                        .map(child => {
-                            const plotSettings = child.settings as PlotSettings;
-                            return plotSettings.opts?.title || plotSettings.title;
-                        }));
+                    // For global settings, check titles in settingsRoot (not overlay templates)
+                    existingTitles.push(...plotTreeDataProvider.settingsRoot.getNonOverlaySavedPlotSettingTitles());
                 }
 
                 // Generate unique title
@@ -1590,6 +2455,8 @@ export async function activate(context: vscode.ExtensionContext) {
                 // Add the duplicated plot to the tree
                 if (item.filename) {
                     plotTreeDataProvider.addItem(item.filename, duplicatedSettings);
+                } else if (PlotSettings.isOverlay(settings)) {
+                    plotTreeDataProvider.addOverlayPlot(duplicatedSettings);
                 } else {
                     // For global settings (no filename)
                     plotTreeDataProvider.addItem('', duplicatedSettings);
@@ -1606,6 +2473,7 @@ export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.overlayPlot', async () => {
             try {
+                const userSettings = new UserSettings();
                 const filenames = await getWorkspaceFilenames(vscode);
                 if (filenames.length === 0) {
                     vscode.window.showWarningMessage('No supported files found in workspace.');
@@ -1643,150 +2511,55 @@ export async function activate(context: vscode.ExtensionContext) {
                 );
                 if (!yColumns || yColumns.length === 0) { return; }
 
-                // Parse all files and merge data
-                const userSettings = new UserSettings();
-                const allSeriesData: { name: string; x: (number | null)[]; y: Map<string, (number | null)[]> }[] = [];
-
-                const displayNames = disambiguateFilePaths(selectedFiles.map(f => f.filename));
-
-                for (let fileIdx = 0; fileIdx < selectedFiles.length; fileIdx++) {
-                    const file = selectedFiles[fileIdx];
-                    const fileData = await parseFile(file.filename, {
-                        onProgress: (progress: ParseProgress) => {
-                            vscode.window.setStatusBarMessage(
-                                `Parsing ${path.basename(file.filename)}: ${progress.percentage.toFixed(1)}%`, 1000
-                            );
-                        }
-                    });
-                    
-                    const basename = displayNames[fileIdx];
-                    const settings = new PlotSettings(xColumn, yColumns);
-                    const enumData = processFileData(fileData, settings, userSettings.enumerateStrings);
-                    
-                    const xData = enumData.data[xColumn] as (number | null)[];
-                    const yMap = new Map<string, (number | null)[]>();
-                    for (const yCol of yColumns) {
-                        yMap.set(yCol, enumData.data[yCol] as (number | null)[]);
-                    }
-                    
-                    allSeriesData.push({ name: basename, x: xData, y: yMap });
-                }
-
-                // Build merged aligned data: use first file's X values as reference
-                const mergedX = allSeriesData[0].x;
-                const mergedYSeries: { data: (number | null)[]; label: string }[] = [];
-                
-                for (const fileEntry of allSeriesData) {
-                    for (const yCol of yColumns) {
-                        const yData = fileEntry.y.get(yCol);
-                        if (yData) {
-                            const label = allSeriesData.length > 1 
-                                ? `${fileEntry.name}: ${yCol}` 
-                                : yCol;
-                            mergedYSeries.push({ data: yData, label });
-                        }
-                    }
-                }
-
-                // Build uPlot options
-                const series: uPlot.Series[] = [
-                    { label: xColumn }
-                ];
-                mergedYSeries.forEach((s, index) => {
-                    const colorIndex = index % userSettings.seriesColors.length;
-                    series.push({
-                        label: s.label,
-                        stroke: userSettings.seriesColors[colorIndex][0],
-                        fill: userSettings.seriesColors[colorIndex][1],
-                        width: userSettings.seriesWidth,
-                        scale: 'y'
-                    });
-                });
-
-                const plotData: uPlot.AlignedData = [
-                    mergedX as number[],
-                    ...mergedYSeries.map(s => s.data as number[])
-                ];
-
-                const width = userSettings.plotWidth;
-                const height = userSettings.plotHeight;
-
-                const opts: uPlot.Options = {
-                    id: 'chart',
-                    width: width as number,
-                    height: height as number,
-                    scales: {
-                        x: { time: false },
-                        y: { auto: true } as uPlot.Scale
-                    },
-                    series: series,
-                    axes: [
-                        { label: xColumn, stroke: '#fff', ticks: { stroke: '#fff' }, side: 2 },
-                        { label: yColumns.join(', '), stroke: '#fff', ticks: { stroke: '#fff', font: userSettings.tickFont } as any, grid: { stroke: userSettings.gridStroke }, side: 3 }
-                    ] as uPlot.Axis[],
-                    legend: { show: true }
-                };
-
-                const fileNames = selectedFiles.map(f => path.basename(f.filename)).join(', ');
-                const plotTitle = `Overlay: ${yColumns.join(', ')} vs ${xColumn}`;
-
-                const plotInfo: PlotInfo = {
-                    data: plotData,
-                    opts: opts,
-                    settings: new PlotSettings(xColumn, yColumns, { ...opts, title: plotTitle } as uPlot.Options),
-                    filenames: selectedFiles.map(f => f.filename),
-                    rowCount: mergedX.length
-                };
-
-                // Create the webview panel
-                const panel = vscode.window.createWebviewPanel(
-                    'uPlotChart',
-                    plotTitle,
-                    vscode.ViewColumn.One,
+                const extensionDefaultAlign = resolveOverlayAlignMode({}, userSettings.defaultOverlayAlignMode);
+                const alignPick = await vscode.window.showQuickPick(
+                    overlayAlignModeQuickPickItems(extensionDefaultAlign, true),
                     {
-                        enableScripts: true,
-                        localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))],
-                        retainContextWhenHidden: userSettings.retainPlotContextWhenHidden
+                        placeHolder: `Overlay X alignment (omit overlayAlignMode in JSON → ${extensionDefaultAlign === OVERLAY_ALIGN_INTERPOLATE ? 'interpolate' : 'row index'} via vsplotter.defaultOverlayAlignMode)`,
+                        matchOnDescription: true
                     }
                 );
+                if (!alignPick) {
+                    return;
+                }
 
-                panel.iconPath = {
-                    light: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-graph-light.svg')),
-                    dark: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-graph-dark.svg'))
-                };
+                const plotTitle = overlayAutoTitle(xColumn, yColumns, userSettings.plotComputedColumnPrefix);
+                const overlayPaths = selectedFiles.map(f => f.filename);
+                let overlayAlignMode: OverlayAlignMode | undefined;
+                if (alignPick.value === OVERLAY_ALIGN_INDEX) {
+                    overlayAlignMode =
+                        userSettings.defaultOverlayAlignMode === OVERLAY_ALIGN_INDEX
+                            ? undefined
+                            : OVERLAY_ALIGN_INDEX;
+                } else {
+                    overlayAlignMode =
+                        userSettings.defaultOverlayAlignMode === OVERLAY_ALIGN_INTERPOLATE
+                            ? undefined
+                            : OVERLAY_ALIGN_INTERPOLATE;
+                }
+                const overlaySettings = new PlotSettings(
+                    xColumn,
+                    yColumns,
+                    { title: plotTitle } as uPlot.Options,
+                    undefined,
+                    undefined,
+                    overlayPaths,
+                    undefined,
+                    userSettings.plotComputedColumnPrefix,
+                    overlayAlignMode
+                );
 
-                const mediaUri = panel.webview.asWebviewUri(vscode.Uri.file(
-                    path.join(context.extensionPath, 'media'))).toString();
-
-                panel.webview.onDidReceiveMessage(async message => {
-                    switch (message.command) {
-                        case 'initComplete':
-                            panel.webview.postMessage({ command: 'createPlot', data: plotInfo });
-                            break;
-                        case 'saveChartAsPng':
-                            try {
-                                const saveUri = await vscode.window.showSaveDialog({
-                                    defaultUri: vscode.Uri.file('chart.png'),
-                                    filters: { 'PNG Image': ['png'] }
-                                });
-                                if (saveUri) {
-                                    const base64Data = message.data.dataUrl.replace(/^data:image\/png;base64,/, '');
-                                    await vscode.workspace.fs.writeFile(saveUri, Buffer.from(base64Data, 'base64'));
-                                    vscode.window.showInformationMessage(`Chart saved to ${path.basename(saveUri.fsPath)}`);
-                                }
-                            } catch (error) {
-                                const errorMessage = error instanceof Error ? error.message : String(error);
-                                vscode.window.showErrorMessage(`Error saving chart: ${errorMessage}`);
-                            }
-                            break;
-                        case 'copyChartToClipboard':
-                            vscode.window.showInformationMessage('Chart copied to clipboard');
-                            break;
+                const plotInfo = await createOverlayPlotInfo(overlaySettings, {
+                    onProgress: (progress: ParseProgress) => {
+                        vscode.window.setStatusBarMessage(
+                            `Parsing overlay: ${progress.percentage.toFixed(1)}%`,
+                            1000
+                        );
                     }
                 });
 
-                const htmlFilePath = path.join(context.extensionPath, 'media', 'chart.html');
-                panel.webview.html = getWebviewContentFromFile(mediaUri, htmlFilePath);
+                await createPlotPanel(plotInfo, overlayPaths[0], userSettings);
+                plotTreeDataProvider.addOverlayPlot(plotInfo.settings);
 
                 vscode.window.setStatusBarMessage(`Overlay plot created from ${selectedFiles.length} files`, 3000);
             } catch (error) {

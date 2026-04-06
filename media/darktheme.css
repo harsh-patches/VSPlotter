@@ -309,6 +309,7 @@ color: #007bff;
     white-space: nowrap;
     min-width: 0;
     cursor: pointer;
+    user-select: none;
 }
 
 .horizontal-layout {
