@@ -498,7 +498,7 @@
             "cellDataType": "number",
             "sortable": true,
             "filter": true,
-            "valueGetter": "(() => { const i = params.node.rowIndex; if (i == null || i < 1) return null; const prevRow = params.api.getDisplayedRowAtIndex(i - 1); if (!prevRow || !prevRow.data) return null; const f = \"Sin(x)\"; const a = prevRow.data[f], b = params.data[f]; if (a == null || b == null) return null; const na = Number(a), nb = Number(b); return (isNaN(na) || isNaN(nb)) ? null : nb - na; })()"
+            "valueGetter": "(() => { const i = params.node.rowIndex; if (i == null) return null; if (i < 1) return 0; const prevRow = params.api.getDisplayedRowAtIndex(i - 1); if (!prevRow || !prevRow.data) return null; const f = \"Sin(x)\"; const a = prevRow.data[f], b = params.data[f]; if (a == null || b == null) return null; const na = Number(a), nb = Number(b); return (isNaN(na) || isNaN(nb)) ? null : nb - na; })()"
           },
           {
             "field": "Grid_log_Sin",

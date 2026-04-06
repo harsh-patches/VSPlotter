@@ -37,10 +37,11 @@ const RULES_PREVIEW_DEBOUNCE_MS = 300;
 /**
  * Value-getter expression (for use as `return <expr>`) for delta vs previous displayed row.
  * Plot “delta” uses file order; grid uses AG Grid display order after sort/filter.
+ * First displayed row returns 0 (synthetic anchor) so plot-from-grid matches plot Y delta and avoids a null leading point.
  */
 function makeDisplayedRowDeltaValueGetterExpression(columnId) {
     return (
-        '(() => { const i = params.node.rowIndex; if (i == null || i < 1) return null; ' +
+        '(() => { const i = params.node.rowIndex; if (i == null) return null; if (i < 1) return 0; ' +
         'const prevRow = params.api.getDisplayedRowAtIndex(i - 1); if (!prevRow || !prevRow.data) return null; ' +
         'const f = ' +
         JSON.stringify(columnId) +
