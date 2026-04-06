@@ -2,7 +2,7 @@
   "name": "vsplotter",
   "displayName": "VS Plotter",
   "description": "Lightweight, high-performance CSV Plotting extension for Visual Studio Code",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "publisher": "RafaelArvelo",
   "engines": {
     "vscode": "^1.60.0"
@@ -111,6 +111,11 @@
         "icon": "$(layers)"
       },
       {
+        "command": "vsplotter.openOverlayPlot",
+        "title": "VSPlotter: Open Saved Overlay Plot",
+        "icon": "$(layers)"
+      },
+      {
         "command": "vsplotter.plotFromGrid",
         "title": "VSPlotter: Plot Selected Grid Columns",
         "icon": "$(graph)"
@@ -196,25 +201,25 @@
         },
         {
           "command": "vsplotter.editPlotSettings",
-          "when": "view == vsplotterPlots && viewItem == plot",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == overlayPlot)",
           "group": "inline",
           "order": 1
         },
         {
           "command": "vsplotter.duplicatePlotSettings",
-          "when": "view == vsplotterPlots && viewItem == plot",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == overlayPlot)",
           "group": "inline",
           "order": 2
         },
         {
           "command": "vsplotter.deleteItem",
-          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == savedPlotFile || viewItem == settingsRootItem || viewItem == savedPlotsRootItem || viewItem == gridSettingsRootItem || viewItem == gridSettings)",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == overlayPlot || viewItem == savedPlotFile || viewItem == settingsRootItem || viewItem == savedPlotsRootItem || viewItem == gridSettingsRootItem || viewItem == gridSettings)",
           "group": "inline",
           "order": 3
         },
         {
           "command": "vsplotter.copyJSONSettings",
-          "when": "view == vsplotterPlots && (viewItem == file || viewItem == plot || viewItem == savedPlotFile || viewItem == gridSettings)",
+          "when": "view == vsplotterPlots && (viewItem == file || viewItem == plot || viewItem == overlayPlot || viewItem == savedPlotFile || viewItem == gridSettings)",
           "group": "context"
         }
       ],
@@ -307,6 +312,21 @@
           "default": null,
           "description": "Height of the plot window. Set to 0 or null for automatic height that fills the panel."
         },
+        "vsplotter.plotComputedColumnPrefix": {
+          "type": "string",
+          "default": "__vp:",
+          "minLength": 1,
+          "description": "Non-empty prefix for synthetic plot column ids (x/y and plotComputedColumns keys). Per-plot JSON may set plotComputedColumnPrefix to override for that plot only."
+        },
+        "vsplotter.defaultOverlayAlignMode": {
+          "type": "string",
+          "enum": [
+            "interpolate",
+            "index"
+          ],
+          "default": "interpolate",
+          "description": "When a multi-file overlay omits overlayAlignMode in saved plot JSON, use this: interpolate (sorted union of numeric X, linear interpolation per series) or index (first file’s X, row-aligned Y). Per-plot overlayAlignMode in JSON overrides."
+        },
         "vsplotter.seriesWidth": {
           "type": "number",
           "default": 2,
@@ -315,7 +335,7 @@
         "vsplotter.enumerateStrings": {
           "type": "boolean",
           "default": true,
-          "description": "Enable enumeratation of non-numeric data. Disabling may increase performance but will not plot string data"
+          "description": "Enable enumeration of non-numeric data. Disabling may increase performance but will not plot string data"
         },
         "vsplotter.autoRefreshFileExplorer": {
           "type": "boolean",

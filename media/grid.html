@@ -1,11 +1,12 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="vsplotter-grid-root">
     <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="stylesheet" href="./lib/uPlot.min.css">
     <link rel="stylesheet" href="./darktheme.css">
     <link rel="stylesheet" href="./lib/codicon.css">
+    <link rel="stylesheet" href="./computed-column-editor.css">
     <style>
         .filter-toggle-btn {
             display: inline-flex;
@@ -50,6 +51,8 @@
             min-width: 220px;
             padding: 4px 0;
             border-radius: 4px;
+            /* Submenu flies out to the right; must not clip the panel. */
+            overflow: visible;
         }
 
         .context-menu-item {
@@ -81,6 +84,84 @@
             height: 1px;
             background: var(--vscode-menu-separatorBackground, #454545);
             margin: 4px 0;
+        }
+
+        .context-menu-submenu-root {
+            position: relative;
+        }
+
+        .context-menu-submenu-root .context-menu-submenu-label {
+            padding-right: 8px;
+        }
+
+        .context-menu-submenu-root .context-menu-submenu-label span:last-child {
+            margin-left: auto;
+            opacity: 0.85;
+        }
+
+        .context-menu-submenu-panel {
+            display: none;
+            position: absolute;
+            left: calc(100% - 8px);
+            top: -4px;
+            min-width: 260px;
+            /* Cap height so long preset lists scroll inside the panel (not the grid). */
+            max-height: 420px;
+            max-height: min(70vh, 420px);
+            min-height: 0;
+            overflow-x: hidden;
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            touch-action: pan-y;
+            -webkit-overflow-scrolling: touch;
+            scrollbar-width: thin;
+            scrollbar-color: var(--vscode-scrollbarSlider-background, rgba(121, 121, 121, 0.45))
+                var(--vscode-scrollbarSlider-background, rgba(121, 121, 121, 0.12));
+            padding: 4px 0;
+            background: var(--vscode-menu-background, #252526);
+            border: 1px solid var(--vscode-menu-border, #454545);
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+            border-radius: 4px;
+            z-index: 1001;
+        }
+
+        .context-menu-submenu-panel::-webkit-scrollbar {
+            width: 8px;
+        }
+
+        .context-menu-submenu-panel::-webkit-scrollbar-track {
+            background: transparent;
+        }
+
+        .context-menu-submenu-panel::-webkit-scrollbar-thumb {
+            background: var(--vscode-scrollbarSlider-background, rgba(121, 121, 121, 0.45));
+            border-radius: 4px;
+        }
+
+        .context-menu-submenu-panel::-webkit-scrollbar-thumb:hover {
+            background: var(--vscode-scrollbarSlider-hoverBackground, rgba(121, 121, 121, 0.65));
+        }
+
+        .context-menu-submenu-root:not(.disabled):hover > .context-menu-submenu-panel,
+        .context-menu-submenu-root:not(.disabled):focus-within > .context-menu-submenu-panel,
+        .context-menu-submenu-root:not(.disabled).context-menu-submenu-open > .context-menu-submenu-panel {
+            display: block;
+        }
+
+        /* When the main menu is near the right edge, fly out left instead of right (see adjustGridFormulaSubmenuPosition). */
+        .context-menu-submenu-root.context-menu-submenu-root--flip-left > .context-menu-submenu-panel {
+            left: auto;
+            right: calc(100% - 8px);
+        }
+
+        .context-menu-submenu-root.disabled .context-menu-submenu-label {
+            opacity: 0.4;
+            cursor: not-allowed;
+            pointer-events: none;
+        }
+
+        .context-menu-submenu-panel .context-menu-item {
+            white-space: nowrap;
         }
 
         .modal {
@@ -291,9 +372,55 @@
         #info-bar #file-info {
             margin: 0;
         }
+
+        /* Fill the webview and let the grid region scroll (flex min-height chain). */
+        html.vsplotter-grid-root,
+        body.vsplotter-grid-page {
+            height: 100%;
+            max-height: 100%;
+        }
+        body.vsplotter-grid-page {
+            align-items: stretch;
+            justify-content: flex-start;
+            width: 100%;
+            max-width: 100%;
+            box-sizing: border-box;
+            overflow: hidden;
+        }
+        body.vsplotter-grid-page #info-bar {
+            flex-shrink: 0;
+            min-width: 0;
+            overflow-x: auto;
+            overflow-y: visible;
+        }
+        body.vsplotter-grid-page #top-layout {
+            flex: 1 1 0;
+            min-height: 0;
+            height: auto;
+            overflow: hidden;
+            align-items: stretch;
+            justify-content: flex-start;
+        }
+        body.vsplotter-grid-page #sidebar {
+            min-height: 0;
+            overflow: hidden;
+        }
+        body.vsplotter-grid-page #sidebar-content {
+            min-height: 0;
+            overflow-x: auto;
+            overflow-y: auto;
+        }
+        body.vsplotter-grid-page #grid-container {
+            flex: 1 1 0;
+            min-width: 0;
+            min-height: 0;
+            width: auto;
+            height: auto;
+            overflow: auto;
+        }
     </style>
 </head>
-<body>
+<body class="vsplotter-grid-page">
     <script src="./lib/ag-grid-community.min.js"></script>
     <script src="./lib/uPlot.iife.min.js"></script>
     <div id="info-bar" class="horizontal-layout" style="margin: 5px; gap: 10px; align-items: center; min-width: 0;">
@@ -414,9 +541,75 @@
             <span class="codicon codicon-settings-gear"></span>
             <span>Edit Column Settings...</span>
         </div>
-        <div class="context-menu-item" id="context-copy-column" onclick="copyColumn(); hideContextMenu();">
+        <div id="context-grid-formula-submenu" class="context-menu-submenu-root">
+            <div class="context-menu-item context-menu-submenu-label" tabindex="-1"
+                 onclick="toggleGridFormulaSubmenu(event)">
+                <span class="codicon codicon-symbol-event"></span>
+                <span style="flex: 1">Add derived column…</span>
+                <span class="codicon codicon-chevron-right"></span>
+            </div>
+            <div class="context-menu-submenu-panel">
+                <div class="context-menu-item" onclick="applyGridTransformPresetAsNewColumn('delta'); hideContextMenu();">
+                    <span class="codicon codicon-triangle-up"></span>
+                    <span>Delta vs previous displayed row</span>
+                </div>
+                <div class="context-menu-item" onclick="applyGridTransformPresetAsNewColumn('log'); hideContextMenu();">
+                    <span class="codicon codicon-symbol-operator"></span>
+                    <span>log</span>
+                </div>
+                <div class="context-menu-item" onclick="applyGridTransformPresetAsNewColumn('sqrt'); hideContextMenu();">
+                    <span class="codicon codicon-symbol-operator"></span>
+                    <span>sqrt</span>
+                </div>
+                <div class="context-menu-item" onclick="applyGridTransformPresetAsNewColumn('abs'); hideContextMenu();">
+                    <span class="codicon codicon-symbol-operator"></span>
+                    <span>abs</span>
+                </div>
+                <div class="context-menu-item" onclick="applyGridTransformPresetAsNewColumn('exp'); hideContextMenu();">
+                    <span class="codicon codicon-symbol-operator"></span>
+                    <span>exp</span>
+                </div>
+                <div class="context-menu-item" onclick="applyGridTransformPresetAsNewColumn('sin'); hideContextMenu();">
+                    <span class="codicon codicon-symbol-operator"></span>
+                    <span>sin (rad)</span>
+                </div>
+                <div class="context-menu-item" onclick="applyGridTransformPresetAsNewColumn('cos'); hideContextMenu();">
+                    <span class="codicon codicon-symbol-operator"></span>
+                    <span>cos (rad)</span>
+                </div>
+                <div class="context-menu-item" onclick="applyGridTransformPresetAsNewColumn('tan'); hideContextMenu();">
+                    <span class="codicon codicon-symbol-operator"></span>
+                    <span>tan (rad)</span>
+                </div>
+                <div class="context-menu-item" onclick="applyGridTransformPresetAsNewColumn('min'); hideContextMenu();">
+                    <span class="codicon codicon-symbol-operator"></span>
+                    <span>min (constant, filtered rows)</span>
+                </div>
+                <div class="context-menu-item" onclick="applyGridTransformPresetAsNewColumn('max'); hideContextMenu();">
+                    <span class="codicon codicon-symbol-operator"></span>
+                    <span>max (constant, filtered rows)</span>
+                </div>
+                <div class="context-menu-item" onclick="applyGridTransformPresetAsNewColumn('mean'); hideContextMenu();">
+                    <span class="codicon codicon-symbol-operator"></span>
+                    <span>mean (constant, filtered rows)</span>
+                </div>
+                <div class="context-menu-item" onclick="applyGridTransformPresetAsNewColumn('std'); hideContextMenu();">
+                    <span class="codicon codicon-symbol-operator"></span>
+                    <span>std pop. (constant, filtered rows)</span>
+                </div>
+            </div>
+        </div>
+        <div class="context-menu-item" id="context-copy-column" onclick="if (!this.classList.contains('disabled')) { copySelectedColumns(); hideContextMenu(); }">
             <span class="codicon codicon-files"></span>
-            <span>Copy Column</span>
+            <span>Copy Selected Columns</span>
+        </div>
+        <div class="context-menu-item" id="context-hide-column" onclick="if (!this.classList.contains('disabled')) { hideContextColumn(); }">
+            <span class="codicon codicon-eye-closed"></span>
+            <span>Hide Selected Columns</span>
+        </div>
+        <div class="context-menu-item" id="context-hide-other-columns" onclick="if (!this.classList.contains('disabled')) { hideOtherColumnsThanSelection(); }">
+            <span class="codicon codicon-eye"></span>
+            <span>Hide Other Columns</span>
         </div>
         <div class="context-menu-item" onclick="insertCustomColumn(); hideContextMenu();">
             <span class="codicon codicon-add"></span>
@@ -424,7 +617,7 @@
         </div>
         <div class="context-menu-item" id="context-delete-column" onclick="if (!this.classList.contains('disabled')) { deleteColumn(); hideContextMenu(); }">
             <span class="codicon codicon-trash"></span>
-            <span>Delete Column</span>
+            <span>Delete Selected Columns</span>
         </div>
         <div class="context-menu-separator"></div>
         <div class="context-menu-item" onclick="copySettingsToClipboard(); hideContextMenu();">
@@ -438,6 +631,26 @@
         <div class="context-menu-item" onclick="saveSettingsToFile(); hideContextMenu();">
             <span class="codicon codicon-save"></span>
             <span>Save Settings to File</span>
+        </div>
+    </div>
+    
+    <!-- Delete column (sandboxed webview blocks window.confirm / alert) -->
+    <div id="delete-column-modal" class="modal" style="display: none; z-index: 2100;">
+        <div class="modal-content" style="max-width: 420px;">
+            <div class="modal-header">
+                <h3 id="delete-column-modal-title">Delete column?</h3>
+                <span class="codicon codicon-close" onclick="closeDeleteColumnModal()" style="cursor: pointer; font-size: 16px;" title="Close"></span>
+            </div>
+            <div class="modal-body" style="padding: 16px; flex: none;">
+                <p id="delete-column-modal-message" style="margin: 0; font-size: 13px; color: var(--vscode-foreground, #ccc);"></p>
+            </div>
+            <div id="delete-column-modal-footer-confirm" class="modal-footer">
+                <button type="button" class="button" onclick="closeDeleteColumnModal()">Cancel</button>
+                <button type="button" class="button" onclick="executePendingDeleteColumn()" style="background: rgba(241, 76, 76, 0.35); color: #f48771;">Delete</button>
+            </div>
+            <div id="delete-column-modal-footer-alert" class="modal-footer" style="display: none;">
+                <button type="button" class="button" onclick="closeDeleteColumnModal()">OK</button>
+            </div>
         </div>
     </div>
     
@@ -474,10 +687,34 @@
                         <input type="number" id="col-width" class="input" placeholder="Auto" min="50" max="1000">
                     </div>
                     <div class="form-group">
+                        <label for="col-formula-preset">Formula preset</label>
+                        <select id="col-formula-preset" class="input" onchange="onColumnFormulaPresetChange()">
+                            <option value="custom">Custom formula…</option>
+                            <option value="none">None (data column)</option>
+                            <option value="delta">Delta vs previous displayed row</option>
+                            <option value="diff">Diff (= delta, display order)</option>
+                            <option value="log">log</option>
+                            <option value="log10">log10</option>
+                            <option value="log1p">log1p</option>
+                            <option value="sqrt">sqrt</option>
+                            <option value="abs">abs</option>
+                            <option value="exp">exp</option>
+                            <option value="sin">sin (rad)</option>
+                            <option value="cos">cos (rad)</option>
+                            <option value="tan">tan (rad)</option>
+                            <option value="min">min (constant, filtered rows)</option>
+                            <option value="max">max (constant, filtered rows)</option>
+                            <option value="mean">mean (constant, filtered rows)</option>
+                            <option value="std">std pop. (constant, filtered rows)</option>
+                        </select>
+                        <div style="font-size: 11px; color: #999; margin-top: 4px;">Plot charts use file row order for delta; the grid uses the current sort/filter display order (first visible row is 0, like plot Y delta). Min/max/mean/std use filtered visible rows.</div>
+                    </div>
+                    <div class="form-group">
                         <label for="col-value-getter">Value Formula (JavaScript)</label>
                         <textarea id="col-value-getter" class="input" rows="3" placeholder="e.g., params.data.A * params.data.B&#10;Leave blank for data column"></textarea>
                         <div style="font-size: 11px; color: #999; margin-top: 3px;">
                             Available: <code>params.data.ColumnName</code>, <code>params.getValue('ColumnName')</code>, <code>Math.*</code>, etc.
+                            The built-in row index column must use brackets: <code>params.data["&lt;Row&gt;"]</code> or <code>params.getValue('&lt;Row&gt;')</code> (not <code>params.data.&lt;Row&gt;</code>).
                         </div>
                     </div>
                     <div class="form-group" style="display: flex; gap: 15px; align-items: center;">
@@ -525,6 +762,8 @@
         </div>
     </div>
     
+    <script src="./computed-column-presets.js"></script>
+    <script src="./computed-column-editor.js"></script>
     <script src="./plot-standalone.js"></script>
 </body>
 </html>
