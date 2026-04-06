@@ -59,7 +59,7 @@ All shortcuts use `Ctrl+Alt` (`⌃⌥` on Mac) to avoid conflicts with VS Code d
 
 VSPlotter is built on top of the [uPlot](https://github.com/leeoniya/uPlot) charting library, known for its exceptional performance and small footprint. This ensures that VSPlotter can handle large datasets with ease, providing a smooth and responsive plotting experience even for complex visualizations.
 
-For Data Grid visualizations, [AG Grid](https://www.ag-grid.com/charts) is used for a full-featured, high-performance spreadsheet like viewer for CSV files.
+For data grid visualizations, [AG Grid](https://www.ag-grid.com/) is used for a full-featured, high-performance spreadsheet-like viewer for CSV files.
 
 ### Large File Optimizations
 
@@ -78,7 +78,7 @@ For Data Grid visualizations, [AG Grid](https://www.ag-grid.com/charts) is used 
 > Create a plot from a file
 
 1. Open a `.csv` file or left-click the file from the Explorer window.
-2. Select the `VSPlotter: Create Plot from file` from the command pallete.
+2. Select the `VSPlotter: Create Plot from file` from the command palette.
 3. Select your desired X-Axis (default is the row number).
 4. Select 1 or more columns for the Y-Axis.
 5. Click `OK` to create the plot.
@@ -93,7 +93,7 @@ For Data Grid visualizations, [AG Grid](https://www.ag-grid.com/charts) is used 
 > Create a plot from a grid table
 
 1. Open a `.csv` file or left-click the file from the Explorer window.
-2. Select the `VSPlotter: Create Grid Table from file` from the command pallete.
+2. Select the `VSPlotter: Create Grid Table from file` from the command palette.
 3. Select your desired X-Axis in the dropdown menu (default is the row number).
 4. Select one or more Y-axis columns by clicking column headers or the **name labels** next to the sidebar visibility checkboxes (click again to deselect). **Shift+click** a second header or label to add every **visible** column between that column and the previous non-Shift click to the selection (order follows the grid’s displayed columns).
 5. Optional: right-click the grid and use the context menu — **Hide Selected Columns** hides the current selection; **Hide Other Columns** hides everything that is *not* selected so only those columns remain visible (restore columns with the sidebar checkboxes or **Show / Hide All**).
@@ -250,7 +250,7 @@ See the [CHANGELOG](CHANGELOG.md) for details on each release.
 
 ## Acknowledgements
 
-VSPlotter is powered by [uPlot](https://github.com/leeoniya/uPlot) and [AG Grid](https://www.ag-grid.com/charts).
+VSPlotter is powered by [uPlot](https://github.com/leeoniya/uPlot) and [AG Grid](https://www.ag-grid.com/).
 
 ## Contributing
 

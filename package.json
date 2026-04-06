@@ -335,7 +335,7 @@
         "vsplotter.enumerateStrings": {
           "type": "boolean",
           "default": true,
-          "description": "Enable enumeratation of non-numeric data. Disabling may increase performance but will not plot string data"
+          "description": "Enable enumeration of non-numeric data. Disabling may increase performance but will not plot string data"
         },
         "vsplotter.autoRefreshFileExplorer": {
           "type": "boolean",
