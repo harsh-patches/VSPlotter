@@ -1760,6 +1760,7 @@ suite('VSPlotter Test Suite', () => {
 		const provider = new vsplotter.PlotTreeDataProvider();
 		
 		// Mock vscode API
+		const mockWatcher = { onDidChange: () => {}, onDidCreate: () => {}, onDidDelete: () => {}, dispose: () => {} };
 		const mockVSCode = {
 			workspace: {
 				workspaceFolders: [
@@ -1783,8 +1784,10 @@ suite('VSPlotter Test Suite', () => {
 						}
 						throw new Error('File not found');
 					}
-				}
+				},
+				createFileSystemWatcher: () => mockWatcher
 			},
+			RelativePattern: class { constructor(_base: any, _pattern: string) {} },
 			Uri: {
 				joinPath: (baseUri: any, ...paths: string[]) => {
 					return { fsPath: `${baseUri.fsPath}/${paths.join('/')}` };
@@ -1795,6 +1798,10 @@ suite('VSPlotter Test Suite', () => {
 		// Mock file explorer root
 		const mockFileExplorerRoot = {
 			initializeExplorer: async () => {},
+			getFileItemMap: () => new Map([
+				['/workspace1/data.csv', { filename: '/workspace1/data.csv', contextValue: 'file', children: [] }],
+				['/workspace2/sensor_data.json', { filename: '/workspace2/sensor_data.json', contextValue: 'file', children: [] }]
+			]),
 			children: [
 				{
 					filename: '/workspace1/data.csv',

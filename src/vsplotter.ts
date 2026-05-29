@@ -1415,6 +1415,13 @@ export class PlotTreeItem extends vscode.TreeItem {
         this.filename = filename;
         this.settings = settings;
         this.children = [];
+
+        // Stable id for VS Code to preserve expansion state across refreshes
+        if (filename && settings) {
+            this.id = `${filename}::${settings.json}`;
+        } else if (filename) {
+            this.id = filename;
+        }
     }
 
     /**
@@ -1932,9 +1939,10 @@ export class FileExplorerRootItem extends PlotTreeItem {
             this._cancellationToken.cancel();
         }
 
-        // Clear existing workspace folders to prevent duplicates on refresh
+        // Clear existing state to prevent stale entries
         this.children = [];
         this.workspaceFolders.clear();
+        this._fileItemMap.clear();
 
         // Create new cancellation token
         this._cancellationToken = new vscode.CancellationTokenSource();
@@ -2098,6 +2106,13 @@ export class FileExplorerRootItem extends PlotTreeItem {
     }
 
     /**
+     * Returns the file item map for iteration by external callers
+     */
+    getFileItemMap(): Map<string, PlotTreeItem> {
+        return this._fileItemMap;
+    }
+
+    /**
      * Finds a file item in the tree by its full path
      */
     findFileItem(filePath: string): PlotTreeItem | undefined {
@@ -2230,6 +2245,99 @@ export class FileExplorerRootItem extends PlotTreeItem {
     }
 
     /**
+     * Incrementally adds a file to the tree, creating ancestor folders as needed.
+     * @returns true if the file was added, false if it already exists or doesn't match filters
+     */
+    incrementalAddFile(filePath: string, vscode: any): boolean {
+        const userSettings = new UserSettings(vscode);
+        const supportedExtensions = userSettings.fileExtensions;
+        const ext = path.extname(filePath).toLowerCase();
+        
+        if (!supportedExtensions.includes(ext)) { return false; }
+        if (!this.matchesPathPatterns(filePath, userSettings)) { return false; }
+        if (this._fileItemMap.has(filePath)) { return false; }
+
+        // Find which workspace folder this file belongs to
+        const workspaceFolders = vscode.workspace.workspaceFolders;
+        if (!workspaceFolders) { return false; }
+
+        let matchedRoot: PlotTreeItem | undefined;
+        let relativePath = '';
+        for (const folder of workspaceFolders) {
+            if (filePath.startsWith(folder.uri.fsPath)) {
+                matchedRoot = this.workspaceFolders.get(folder.uri.fsPath);
+                relativePath = filePath.slice(folder.uri.fsPath.length + 1);
+                break;
+            }
+        }
+        if (!matchedRoot) { return false; }
+
+        // Ensure ancestor folder chain exists
+        const parts = relativePath.split(path.sep);
+        const fileName = parts.pop()!;
+        let currentParent = matchedRoot;
+
+        for (const folderName of parts) {
+            let folderItem = currentParent.children.find(
+                c => c.contextValue === 'folder' && c.label === folderName
+            );
+            if (!folderItem) {
+                const folderPath = path.join(
+                    currentParent.filename || '',
+                    folderName
+                );
+                folderItem = new PlotTreeItem(folderName, folderPath);
+                folderItem.iconPath = new vscode.ThemeIcon('folder');
+                folderItem.contextValue = 'folder';
+                currentParent.addChild(folderItem);
+            }
+            currentParent = folderItem;
+        }
+
+        // Add file node
+        const fileItem = new PlotTreeItem(fileName, filePath);
+        fileItem.iconPath = new vscode.ThemeIcon('file-text');
+        fileItem.contextValue = 'file';
+        currentParent.addChild(fileItem);
+        this._fileItemMap.set(filePath, fileItem);
+        return true;
+    }
+
+    /**
+     * Incrementally removes a file from the tree and prunes empty ancestor folders.
+     * @returns true if the file was removed
+     */
+    incrementalRemoveFile(filePath: string): boolean {
+        const fileItem = this._fileItemMap.get(filePath);
+        if (!fileItem) { return false; }
+
+        this._fileItemMap.delete(filePath);
+
+        // Remove from parent and prune empty ancestors
+        const removeFromParent = (node: PlotTreeItem, target: PlotTreeItem): boolean => {
+            const idx = node.children.indexOf(target);
+            if (idx !== -1) {
+                node.children.splice(idx, 1);
+                return true;
+            }
+            for (const child of node.children) {
+                if (removeFromParent(child, target)) {
+                    // Prune empty folder nodes (but not workspace roots)
+                    if (child.children.length === 0 && child.contextValue === 'folder') {
+                        const childIdx = node.children.indexOf(child);
+                        if (childIdx !== -1) { node.children.splice(childIdx, 1); }
+                    }
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        removeFromParent(this, fileItem);
+        return true;
+    }
+
+    /**
      * Sets up file system watchers for supported file extensions with debouncing
      */
     private setupFileWatchers(vscode: any, supportedExtensions: string[]): void {
@@ -2268,31 +2376,49 @@ export class FileExplorerRootItem extends PlotTreeItem {
                 );
             }
 
-            // Debounced refresh function
-            const debouncedRefresh = () => {
-                // Clear existing timeout
+            // Incremental file event handlers
+            const debouncedEvents: { type: 'create' | 'delete' | 'change'; uri: vscode.Uri }[] = [];
+            
+            const processEvents = () => {
                 if (this._refreshTimeout) {
                     clearTimeout(this._refreshTimeout);
                 }
-
-                // Set new timeout for debounced refresh
-                this._refreshTimeout = setTimeout(async () => {
+                this._refreshTimeout = setTimeout(() => {
                     try {
-                        // Cancel any ongoing scan
-                        this.cancelScan();
-                        
-                        // Re-initialize the explorer
-                        await this.initializeExplorer(vscode);
+                        let treeChanged = false;
+                        for (const event of debouncedEvents) {
+                            if (event.type === 'create') {
+                                if (this.incrementalAddFile(event.uri.fsPath, vscode)) {
+                                    treeChanged = true;
+                                }
+                            } else if (event.type === 'delete') {
+                                if (this.incrementalRemoveFile(event.uri.fsPath)) {
+                                    treeChanged = true;
+                                }
+                            }
+                            // 'change' events don't affect tree structure
+                        }
+                        debouncedEvents.length = 0;
+                        if (treeChanged && this._onTreeUpdate) {
+                            this._onTreeUpdate();
+                        }
                     } catch (error) {
-                        console.warn('Error during debounced file explorer refresh:', error);
+                        console.warn('Error during incremental file explorer update:', error);
                     }
-                }, 1000); // 1 second debounce
+                }, 500);
             };
 
-            // Watch for file changes, additions, and deletions
-            watcher.onDidChange(debouncedRefresh);
-            watcher.onDidCreate(debouncedRefresh);
-            watcher.onDidDelete(debouncedRefresh);
+            watcher.onDidCreate((uri: vscode.Uri) => {
+                debouncedEvents.push({ type: 'create', uri });
+                processEvents();
+            });
+            watcher.onDidDelete((uri: vscode.Uri) => {
+                debouncedEvents.push({ type: 'delete', uri });
+                processEvents();
+            });
+            watcher.onDidChange((_uri: vscode.Uri) => {
+                // Content changes don't affect tree structure - no action needed
+            });
 
             this._fileWatchers.push(watcher);
         }
@@ -2357,6 +2483,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     public readonly fileExplorerRoot: FileExplorerRootItem;
     private _autoPlotConfigs: AutoPlotConfig[] = [];
     private _gridSettingsMap: Map<string, GridSettings> = new Map(); // Maps filename to grid settings
+    private _configWatchers: vscode.FileSystemWatcher[] = [];
 
     constructor() {
         this.settingsRoot = new SettingsRootItem();
@@ -2517,12 +2644,83 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         // Initialize file explorer (this will also set up file watchers if enabled)
         await this.fileExplorerRoot.initializeExplorer(vscode);
         
-        // Apply auto-plot configurations to all discovered files
-        this.applyAutoPlotConfigsToAllFiles(vscode);
+        // Sync metadata (saved plots, grid settings, auto-configs) onto file nodes
+        this.syncFileMetadata(vscode);
+
+        // Set up config file watchers
+        this.setupConfigWatchers(vscode);
 
         this.applyOverlayAutoConfigs();
         
         this._onDidChangeTreeData.fire();
+    }
+
+    /**
+     * Re-syncs metadata (saved plots, grid settings, auto-configs) onto file nodes
+     * in the file explorer. Called after any tree rebuild to restore associations
+     * without losing data from savedPlotsRoot or _gridSettingsMap.
+     */
+    syncFileMetadata(vscode: any = require('vscode')): void {
+        for (const [filePath, fileItem] of this.fileExplorerRoot.getFileItemMap()) {
+            // Re-attach saved plots from the canonical savedPlotsRoot store
+            const savedPlots = this.savedPlotsRoot.getSavedPlotsForFile(filePath);
+            for (const plotItem of savedPlots) {
+                if (plotItem.settings && 'x' in plotItem.settings && 'y' in plotItem.settings) {
+                    const plotSettings = plotItem.settings as PlotSettings;
+                    // Check if already exists on the file node (addSavedPlot deduplicates)
+                    const exists = fileItem.children.find(c => c.settings?.json === plotSettings.json);
+                    if (!exists) {
+                        const newPlotItem = new PlotTreeItem(plotSettings.title, filePath, plotSettings);
+                        fileItem.addChild(newPlotItem);
+                    }
+                }
+            }
+
+            // Re-attach grid settings
+            const gridSettings = this._gridSettingsMap.get(filePath);
+            if (gridSettings) {
+                const exists = fileItem.children.find(c => c.settings?.json === gridSettings.json);
+                if (!exists) {
+                    const gridItem = new PlotTreeItem(gridSettings.title || 'Grid Settings', filePath, gridSettings);
+                    fileItem.addChild(gridItem);
+                }
+            }
+        }
+
+        // Apply auto-plot configs to all files
+        this.applyAutoPlotConfigsToAllFiles(vscode);
+    }
+
+    /**
+     * Watches .vscode/vsplotter.json files for changes and reloads configs per-workspace
+     */
+    private setupConfigWatchers(vscode: any): void {
+        // Dispose existing config watchers
+        for (const w of this._configWatchers) { w.dispose(); }
+        this._configWatchers = [];
+
+        const workspaceFolders = vscode.workspace.workspaceFolders;
+        if (!workspaceFolders) { return; }
+
+        for (const folder of workspaceFolders) {
+            try {
+                const pattern = new vscode.RelativePattern(folder, '.vscode/vsplotter.json');
+                const watcher = vscode.workspace.createFileSystemWatcher(pattern);
+
+                const reloadConfig = async () => {
+                    await this.loadAutoPlotConfigs(vscode);
+                    this.syncFileMetadata(vscode);
+                    this._onDidChangeTreeData.fire();
+                };
+
+                watcher.onDidChange(reloadConfig);
+                watcher.onDidCreate(reloadConfig);
+                watcher.onDidDelete(reloadConfig);
+                this._configWatchers.push(watcher);
+            } catch (error) {
+                console.warn('Failed to create config watcher for', folder.uri.fsPath, error);
+            }
+        }
     }
 
     /**
@@ -2931,6 +3129,8 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
      */
     dispose(): void {
         this.fileExplorerRoot.dispose();
+        for (const w of this._configWatchers) { w.dispose(); }
+        this._configWatchers = [];
     }
 };
 
