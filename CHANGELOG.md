@@ -4,6 +4,17 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [Unreleased]
+
+### Changed
+- **Incremental File Explorer Refresh**
+  - File watchers now add/remove individual files instead of rebuilding the entire tree
+  - Folder ancestor chains are created/pruned automatically on file add/delete
+  - Expansion state preserved across refreshes via stable `TreeItem.id`
+  - `.vscode/vsplotter.json` changes are watched per-workspace and auto-reload configs
+  - `syncFileMetadata()` re-attaches saved plots and grid settings after any tree rebuild
+  - Fixed bug: `_fileItemMap` was never cleared on rescan (stale entries for deleted files)
+
 ## [1.8.1] - 2026-04-06
 
 ### Fixed

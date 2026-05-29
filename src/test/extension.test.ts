@@ -6160,4 +6160,144 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(item!.settings?.json, ps.json);
         });
     });
+
+    suite('Incremental File Explorer Refresh', () => {
+        test('PlotTreeItem should have stable id based on filename', () => {
+            const item = new vsplotter.PlotTreeItem('test.csv', '/path/to/test.csv');
+            assert.strictEqual(item.id, '/path/to/test.csv');
+        });
+
+        test('PlotTreeItem with settings should have compound id', () => {
+            const settings = new vsplotter.PlotSettings('X', ['Y']);
+            const item = new vsplotter.PlotTreeItem('plot', '/path/to/file.csv', settings);
+            assert.strictEqual(item.id, `/path/to/file.csv::${settings.json}`);
+        });
+
+        test('PlotTreeItem without filename should have no custom id', () => {
+            const item = new vsplotter.PlotTreeItem('Root Label');
+            assert.strictEqual(item.id, undefined);
+        });
+
+        test('FileExplorerRootItem.getFileItemMap returns the internal map', () => {
+            const root = new vsplotter.FileExplorerRootItem();
+            const map = root.getFileItemMap();
+            assert.ok(map instanceof Map);
+            assert.strictEqual(map.size, 0);
+        });
+
+        test('incrementalAddFile should add file to tree with ancestor folders', () => {
+            const root = new vsplotter.FileExplorerRootItem();
+            const wsPath = '/workspace';
+            
+            // Simulate workspace folder registration
+            const wsFolder = new vsplotter.PlotTreeItem('workspace', wsPath);
+            wsFolder.contextValue = 'workspace-folder';
+            root.addChild(wsFolder);
+            root.workspaceFolders.set(wsPath, wsFolder);
+
+            const mockVSCode = {
+                workspace: {
+                    workspaceFolders: [{ uri: { fsPath: wsPath } }],
+                    getConfiguration: () => ({
+                        get: (_key: string, defaultValue: any) => defaultValue
+                    })
+                },
+                ThemeIcon: class { constructor(public id: string) {} }
+            };
+
+            const result = root.incrementalAddFile('/workspace/data/test.csv', mockVSCode);
+            assert.strictEqual(result, true);
+            assert.ok(root.getFileItemMap().has('/workspace/data/test.csv'));
+            
+            // Verify folder was created
+            const dataFolder = wsFolder.children.find(c => c.label === 'data');
+            assert.ok(dataFolder);
+            
+            // Verify file is under the folder
+            const fileItem = dataFolder!.children.find(c => c.label === 'test.csv');
+            assert.ok(fileItem);
+        });
+
+        test('incrementalAddFile should reject duplicate files', () => {
+            const root = new vsplotter.FileExplorerRootItem();
+            const wsPath = '/workspace';
+            const wsFolder = new vsplotter.PlotTreeItem('workspace', wsPath);
+            wsFolder.contextValue = 'workspace-folder';
+            root.addChild(wsFolder);
+            root.workspaceFolders.set(wsPath, wsFolder);
+
+            const mockVSCode = {
+                workspace: {
+                    workspaceFolders: [{ uri: { fsPath: wsPath } }],
+                    getConfiguration: () => ({
+                        get: (_key: string, defaultValue: any) => defaultValue
+                    })
+                },
+                ThemeIcon: class { constructor(public id: string) {} }
+            };
+
+            root.incrementalAddFile('/workspace/test.csv', mockVSCode);
+            const secondAdd = root.incrementalAddFile('/workspace/test.csv', mockVSCode);
+            assert.strictEqual(secondAdd, false);
+        });
+
+        test('incrementalRemoveFile should remove file and prune empty folders', () => {
+            const root = new vsplotter.FileExplorerRootItem();
+            const wsPath = '/workspace';
+            const wsFolder = new vsplotter.PlotTreeItem('workspace', wsPath);
+            wsFolder.contextValue = 'workspace-folder';
+            root.addChild(wsFolder);
+            root.workspaceFolders.set(wsPath, wsFolder);
+
+            const mockVSCode = {
+                workspace: {
+                    workspaceFolders: [{ uri: { fsPath: wsPath } }],
+                    getConfiguration: () => ({
+                        get: (_key: string, defaultValue: any) => defaultValue
+                    })
+                },
+                ThemeIcon: class { constructor(public id: string) {} }
+            };
+
+            root.incrementalAddFile('/workspace/data/sub/test.csv', mockVSCode);
+            assert.strictEqual(root.getFileItemMap().size, 1);
+
+            const removed = root.incrementalRemoveFile('/workspace/data/sub/test.csv');
+            assert.strictEqual(removed, true);
+            assert.strictEqual(root.getFileItemMap().size, 0);
+            
+            // Empty 'sub' and 'data' folders should be pruned
+            assert.strictEqual(wsFolder.children.length, 0);
+        });
+
+        test('incrementalRemoveFile should not prune folders with other files', () => {
+            const root = new vsplotter.FileExplorerRootItem();
+            const wsPath = '/workspace';
+            const wsFolder = new vsplotter.PlotTreeItem('workspace', wsPath);
+            wsFolder.contextValue = 'workspace-folder';
+            root.addChild(wsFolder);
+            root.workspaceFolders.set(wsPath, wsFolder);
+
+            const mockVSCode = {
+                workspace: {
+                    workspaceFolders: [{ uri: { fsPath: wsPath } }],
+                    getConfiguration: () => ({
+                        get: (_key: string, defaultValue: any) => defaultValue
+                    })
+                },
+                ThemeIcon: class { constructor(public id: string) {} }
+            };
+
+            root.incrementalAddFile('/workspace/data/a.csv', mockVSCode);
+            root.incrementalAddFile('/workspace/data/b.csv', mockVSCode);
+            
+            root.incrementalRemoveFile('/workspace/data/a.csv');
+            
+            // 'data' folder should remain because b.csv is still there
+            const dataFolder = wsFolder.children.find(c => c.label === 'data');
+            assert.ok(dataFolder);
+            assert.strictEqual(dataFolder!.children.length, 1);
+            assert.strictEqual(dataFolder!.children[0].label, 'b.csv');
+        });
+    });
 });
