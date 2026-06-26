@@ -6,6 +6,9 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+### Fixed
+- **Subplot Y-axis labels**: Grid, vertical, and horizontal subplots now show each panel’s own Y ruler label (and grouped panels show only that group’s columns), instead of repeating the combined full-chart numeric axis title on every subplot.
+
 ### Changed
 - **Incremental File Explorer Refresh**
   - File watchers now add/remove individual files instead of rebuilding the entire tree

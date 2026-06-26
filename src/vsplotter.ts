@@ -3734,7 +3734,14 @@ function mergeSavedGroupedSubplotAxesOntoComputed(
             return ax;
         }
         let out = applySideFromPick({ ...ax }, pick);
-        if (typeof pick.label === 'string' && pick.label.trim().length > 0) {
+        // Parent full-chart numeric axis label lists every Y column; do not apply it to each panel.
+        const skipCombinedNumericLabel =
+            typeof pick.scale === 'string' && pick.scale === 'numeric';
+        if (
+            typeof pick.label === 'string' &&
+            pick.label.trim().length > 0 &&
+            !skipCombinedNumericLabel
+        ) {
             out = { ...out, label: pick.label.trim() } as uPlot.Axis;
         }
         return out;
@@ -5003,6 +5010,8 @@ export function generateSubplotConfigs(
             } as uPlot.Axis;
             const fullYAxis = fullChartAxisForYColumn(options, settings, index, enumLabels);
             const mergedYAxis = mergeAxisOntoDefault(defaultYAxis, fullYAxis);
+            // Parent opts.axes for numeric Y is one combined ruler for the full chart; keep this panel's label.
+            mergedYAxis.label = yLabel;
             mergedYAxis.scale = 'y';
 
             const baseSubScales: ScalesConfig = {

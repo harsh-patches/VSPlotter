@@ -1094,6 +1094,10 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(subplots[1].opts.title, undefined); // No title for subplots
 		assert.deepStrictEqual(subplots[1].data[0], [1, 2, 3]); // X data
 		assert.deepStrictEqual(subplots[1].data[1], [1000, 1005, 1010]); // Pressure data
+
+		// Each panel gets its own Y ruler label, not the combined full-chart numeric label
+		assert.strictEqual((subplots[0].opts.axes![1] as any).label, 'Temp');
+		assert.strictEqual((subplots[1].opts.axes![1] as any).label, 'Pressure');
 	});
 
 	test('generateSubplotConfigs - handles enums correctly', () => {
@@ -6112,6 +6116,23 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(sc.x.time, true);
             assert.strictEqual(sc.numeric.auto, false);
             assert.deepStrictEqual(sc.numeric.range, [0, 99]);
+        });
+
+        test('generateSubplotConfigs grouped keeps per-panel Y ruler labels', () => {
+            const groups = [['Y1', 'Y2'], ['Y3']];
+            const opts = {
+                axes: [
+                    { label: 'Time', side: 2 },
+                    { label: 'Y1, Y2, Y3', side: 3, scale: 'numeric' }
+                ]
+            } as uPlot.Options;
+            const settings = new vsplotter.PlotSettings('Time', ['Y1', 'Y2', 'Y3'], opts, 'grid', groups);
+            const data: any = [[1, 2], [10, 20], [30, 40], [50, 60]];
+            const options = vsplotter.toPlotOptions(settings);
+            const configs = vsplotter.generateSubplotConfigs(data, settings, options);
+            assert.strictEqual(configs.length, 2);
+            assert.strictEqual(String((configs[0].opts.axes![1] as any).label), 'Y1, Y2');
+            assert.strictEqual(String((configs[1].opts.axes![1] as any).label), 'Y3');
         });
 
         test('generateSubplotConfigs ungrouped merges opts.scales x and y onto each panel', () => {
