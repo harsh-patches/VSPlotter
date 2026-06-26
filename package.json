@@ -119,6 +119,36 @@
         "command": "vsplotter.plotFromGrid",
         "title": "VSPlotter: Plot Selected Grid Columns",
         "icon": "$(graph)"
+      },
+      {
+        "command": "vsplotter.setSubplotLayout",
+        "title": "VSPlotter: Set Subplot Layout",
+        "icon": "$(split-vertical)"
+      },
+      {
+        "command": "vsplotter.setSubplotLayout.horizontal",
+        "title": "Horizontal",
+        "icon": "$(split-horizontal)"
+      },
+      {
+        "command": "vsplotter.setSubplotLayout.vertical",
+        "title": "Vertical",
+        "icon": "$(split-vertical)"
+      },
+      {
+        "command": "vsplotter.setSubplotLayout.grid",
+        "title": "Grid",
+        "icon": "$(layout)"
+      },
+      {
+        "command": "vsplotter.setSubplotLayout.none",
+        "title": "None (single plot)",
+        "icon": "$(close)"
+      },
+      {
+        "command": "vsplotter.setSubplotLayout.default",
+        "title": "Use workspace default",
+        "icon": "$(settings-gear)"
       }
     ],
     "keybindings": [
@@ -152,6 +182,13 @@
             "key": "ctrl+alt+p",
             "when": "activeWebviewPanelId == 'AGGrid'"
         }
+    ],
+    "submenus": [
+      {
+        "id": "vsplotter.subplotLayoutMenu",
+        "label": "Subplot layout",
+        "icon": "$(split-vertical)"
+      }
     ],
     "menus": {
       "explorer/context": [
@@ -206,6 +243,12 @@
           "order": 1
         },
         {
+          "submenu": "vsplotter.subplotLayoutMenu",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == overlayPlot)",
+          "group": "inline",
+          "order": 1.5
+        },
+        {
           "command": "vsplotter.duplicatePlotSettings",
           "when": "view == vsplotterPlots && (viewItem == plot || viewItem == overlayPlot)",
           "group": "inline",
@@ -223,6 +266,33 @@
           "group": "context"
         }
       ],
+      "vsplotter.subplotLayoutMenu": [
+        {
+          "command": "vsplotter.setSubplotLayout.horizontal",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == overlayPlot)",
+          "group": "1_layout@1"
+        },
+        {
+          "command": "vsplotter.setSubplotLayout.vertical",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == overlayPlot)",
+          "group": "1_layout@2"
+        },
+        {
+          "command": "vsplotter.setSubplotLayout.grid",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == overlayPlot)",
+          "group": "1_layout@3"
+        },
+        {
+          "command": "vsplotter.setSubplotLayout.none",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == overlayPlot)",
+          "group": "1_layout@4"
+        },
+        {
+          "command": "vsplotter.setSubplotLayout.default",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == overlayPlot)",
+          "group": "1_layout@5"
+        }
+      ],
       "view/title": [
         {
           "command": "vsplotter.openSettings",
@@ -232,7 +302,13 @@
         },
         {
           "command": "vsplotter.refreshExplorer",
-          "when": "view == vsplotterPlots",
+          "when": "view == vsplotterPlots && !vsplotter.explorerRefreshInProgress",
+          "group": "navigation",
+          "order": 1
+        },
+        {
+          "command": "vsplotter.cancelRefresh",
+          "when": "view == vsplotterPlots && vsplotter.explorerRefreshInProgress",
           "group": "navigation",
           "order": 1
         },
@@ -253,12 +329,6 @@
           "when": "view == vsplotterPlots",
           "group": "navigation",
           "order": 4
-        },
-        {
-          "command": "vsplotter.cancelRefresh",
-          "when": "view == vsplotterPlots",
-          "group": "navigation",
-          "order": 5
         }
       ]
     },

@@ -6194,6 +6194,20 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(item.id, `/path/to/file.csv::${settings.json}`);
         });
 
+        test('scoped PlotTreeItem ids are unique across sidebar sections', () => {
+            const filePath = '/path/to/data.csv';
+            const settings = new vsplotter.PlotSettings('X', ['Y']);
+            const explorerFile = new vsplotter.PlotTreeItem('data.csv', filePath, undefined, vsplotter.TreeIdScope.Explorer);
+            const savedPlotsFile = new vsplotter.PlotTreeItem('data.csv', filePath, undefined, vsplotter.TreeIdScope.SavedPlots);
+            assert.notStrictEqual(explorerFile.id, savedPlotsFile.id);
+            assert.strictEqual(explorerFile.id, `${vsplotter.TreeIdScope.Explorer}::${filePath}`);
+            assert.strictEqual(savedPlotsFile.id, `${vsplotter.TreeIdScope.SavedPlots}::${filePath}`);
+
+            const explorerPlot = new vsplotter.PlotTreeItem('plot', filePath, settings, vsplotter.TreeIdScope.Explorer);
+            const savedPlotsPlot = new vsplotter.PlotTreeItem('plot', filePath, settings, vsplotter.TreeIdScope.SavedPlots);
+            assert.notStrictEqual(explorerPlot.id, savedPlotsPlot.id);
+        });
+
         test('PlotTreeItem without filename should have no custom id', () => {
             const item = new vsplotter.PlotTreeItem('Root Label');
             assert.strictEqual(item.id, undefined);

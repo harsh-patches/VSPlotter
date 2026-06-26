@@ -6,10 +6,16 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+### Added
+- **Plots sidebar — subplot layout**: Saved plot nodes with 2+ Y columns show the current layout as a description and a layout-specific icon (single-file plots). Use the inline **Subplot layout** submenu (horizontal, vertical, grid, none, or workspace default) to update `subplots` in saved JSON—the same field as **Edit Plot Settings** and the chart **Settings → Layout** tab.
+
 ### Fixed
+- **Plots sidebar — subplot layout label**: Tree descriptions like `default (vertical)` now refresh when `vsplotter.openInSubPlots` changes or when subplot layout is updated from chart/edit settings (recomputed on each tree render).
 - **Subplot Y-axis labels**: Grid, vertical, and horizontal subplots now show each panel’s own Y ruler label (and grouped panels show only that group’s columns), instead of repeating the combined full-chart numeric axis title on every subplot.
+- **Plots sidebar tree IDs**: File and plot nodes now use section-scoped `TreeItem.id` values (e.g. `explorer::…` vs `saved-plots::…`) so the same CSV path can appear under **File Explorer** and **Saved Plots** without triggering VS Code’s “Element with id … is already registered” error.
 
 ### Changed
+- **File Explorer refresh button**: The sidebar refresh control now switches to cancel while a workspace scan is in progress, instead of showing separate refresh and cancel buttons.
 - **Incremental File Explorer Refresh**
   - File watchers now add/remove individual files instead of rebuilding the entire tree
   - Folder ancestor chains are created/pruned automatically on file add/delete

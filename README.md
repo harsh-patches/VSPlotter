@@ -164,7 +164,7 @@ When using subplot layouts (`vertical`, `horizontal`, or `grid`) on a **single-f
 
 This produces 2 subplots instead of 4 — each panel renders its columns overlaid like a `subplots: "none"` plot. Colors are assigned continuously across all groups. Columns not assigned to any group automatically go into a catch-all panel.
 
-You can also configure groups interactively via `Edit Plot Settings` → `Subplot Groups`.
+You can also configure groups interactively via `Edit Plot Settings` → `Subplot Groups`, or set **Subplot layout** from the **VSPlotter Plots** sidebar (inline submenu on each saved plot with 2+ Y columns; updates the same `subplots` JSON field as the settings dialog).
 
 ## Chart Export
 

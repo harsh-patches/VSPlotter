@@ -62,6 +62,94 @@ export type ScalesConfig = {
  */
 export type SubplotLayout = 'horizontal' | 'vertical' | 'grid' | 'none';
 
+/** Per-plot subplot layout choice including “inherit workspace default”. */
+export type SubplotLayoutChoice = SubplotLayout | 'default';
+
+/** Whether saved settings can use a multi-panel subplot layout (needs 2+ Y columns). */
+export function plotSettingsSupportSubplotLayout(settings: PlotSettings): boolean {
+    return settings.y.length > 1;
+}
+
+/** Resolved layout: explicit `settings.subplots` or workspace `vsplotter.openInSubPlots`. */
+export function effectiveSubplotLayout(
+    settings: Pick<PlotSettings, 'subplots'>,
+    userSettings: UserSettings = new UserSettings()
+): SubplotLayout {
+    return settings.subplots !== undefined ? settings.subplots : userSettings.openInSubPlots;
+}
+
+/** Codicon for a resolved subplot layout (tree view / menus). */
+export function subplotLayoutThemeIcon(layout: SubplotLayout): vscode.ThemeIcon {
+    switch (layout) {
+        case 'horizontal':
+            return new vscode.ThemeIcon('split-horizontal');
+        case 'vertical':
+            return new vscode.ThemeIcon('split-vertical');
+        case 'grid':
+            return new vscode.ThemeIcon('layout');
+        default:
+            return new vscode.ThemeIcon('graph');
+    }
+}
+
+/** Secondary tree label: explicit layout or `default (…)` when inheriting workspace setting. */
+export function subplotLayoutTreeDescription(
+    settings: PlotSettings,
+    userSettings: UserSettings = new UserSettings()
+): string {
+    const effective = effectiveSubplotLayout(settings, userSettings);
+    if (settings.subplots !== undefined) {
+        return effective;
+    }
+    return `default (${effective})`;
+}
+
+/** Shared quick-pick entries for subplot layout (edit settings + tree command). */
+export const SUBPLOT_LAYOUT_QUICK_PICK_OPTIONS: ReadonlyArray<{
+    label: string;
+    value: SubplotLayout | undefined;
+    description: string;
+}> = [
+    { label: '$(split-horizontal) Horizontal', value: 'horizontal', description: 'Arrange subplots side-by-side' },
+    { label: '$(split-vertical) Vertical', value: 'vertical', description: 'Stack subplots vertically' },
+    { label: '$(layout) Grid', value: 'grid', description: 'Arrange subplots in a grid' },
+    { label: '$(close) None', value: 'none', description: 'Use single plot with all Y-axes' },
+    { label: '$(settings-gear) Use Default', value: undefined, description: 'Use global vsplotter.openInSubPlots setting' }
+];
+
+/** Returns new {@link PlotSettings} with `subplots` set or cleared (`default` → inherit workspace). */
+export function plotSettingsWithSubplotLayout(
+    settings: PlotSettings,
+    layout: SubplotLayoutChoice
+): PlotSettings {
+    const json = settings.toJSON();
+    if (layout === 'default') {
+        delete json.subplots;
+    } else {
+        json.subplots = layout;
+    }
+    return PlotSettings.fromJSON(json);
+}
+
+/** Refreshes tree description/icon from current plot JSON and workspace default. */
+export function applyPlotTreeSubplotPresentation(
+    item: vscode.TreeItem,
+    plotSettings: PlotSettings
+): void {
+    if (!plotSettingsSupportSubplotLayout(plotSettings)) {
+        item.description = undefined;
+        if (!PlotSettings.isOverlay(plotSettings) && !PlotSettings.isOverlayTemplate(plotSettings)) {
+            item.iconPath = new vscode.ThemeIcon('graph');
+        }
+        return;
+    }
+    const userSettings = new UserSettings();
+    item.description = subplotLayoutTreeDescription(plotSettings, userSettings);
+    if (!PlotSettings.isOverlay(plotSettings) && !PlotSettings.isOverlayTemplate(plotSettings)) {
+        item.iconPath = subplotLayoutThemeIcon(effectiveSubplotLayout(plotSettings, userSettings));
+    }
+}
+
 /** Reserved top-level key in `.vscode/vsplotter.json` for multi-file overlay plot entries. */
 export const VS_OVERLAYS_CONFIG_KEY = '__overlays__';
 
@@ -1336,6 +1424,39 @@ export type PlotInfo = {
     rowCount?: number;
 };
 
+/** Prefix scopes so TreeItem.id values are unique across all sidebar sections. */
+export const TreeIdScope = {
+    Explorer: 'explorer',
+    SavedPlots: 'saved-plots',
+    Settings: 'settings',
+    GridSettings: 'grid-settings',
+} as const;
+
+export type TreeIdScopeValue = typeof TreeIdScope[keyof typeof TreeIdScope];
+
+/** Builds a VS Code–unique TreeItem.id for a plot tree node. */
+export function buildPlotTreeItemId(
+    idScope: TreeIdScopeValue | undefined,
+    label: string,
+    filename?: string,
+    settings?: PlotSettings | GridSettings
+): string | undefined {
+    const prefix = idScope ? `${idScope}::` : '';
+    if (filename && settings) {
+        return `${prefix}${filename}::${settings.json}`;
+    }
+    if (filename) {
+        return `${prefix}${filename}`;
+    }
+    if (settings) {
+        return `${prefix}${settings.json}`;
+    }
+    if (idScope) {
+        return `${prefix}${label}`;
+    }
+    return undefined;
+}
+
 /**
  * Represents an item in the plot tree view.
  * Can represent either a file or an individual plot within a file.
@@ -1351,7 +1472,8 @@ export class PlotTreeItem extends vscode.TreeItem {
     constructor(
         public readonly label: string,
         public readonly filename?: string,
-        public readonly settings?: PlotSettings | GridSettings
+        public readonly settings?: PlotSettings | GridSettings,
+        idScope?: TreeIdScopeValue
     ) {
         super(label, (settings) ? vscode.TreeItemCollapsibleState.None : vscode.TreeItemCollapsibleState.Expanded);
         const uri = (filename) ? vscode.Uri.file(filename) : undefined;
@@ -1370,6 +1492,7 @@ export class PlotTreeItem extends vscode.TreeItem {
             if (PlotSettings.isOverlay(plotSettings)) {
                 this.iconPath = new vscode.ThemeIcon('layers');
                 this.contextValue = 'overlayPlot';
+                applyPlotTreeSubplotPresentation(this, plotSettings);
                 this.tooltip = plotSettings.tooltip;
                 this.command = {
                     command: 'vsplotter.openOverlayPlot',
@@ -1379,6 +1502,7 @@ export class PlotTreeItem extends vscode.TreeItem {
             } else if (PlotSettings.isOverlayTemplate(plotSettings)) {
                 this.iconPath = new vscode.ThemeIcon('layers');
                 this.contextValue = 'overlayPlot';
+                applyPlotTreeSubplotPresentation(this, plotSettings);
                 this.tooltip = plotSettings.tooltip;
                 this.command = {
                     command: 'vsplotter.createNewChart',
@@ -1388,6 +1512,7 @@ export class PlotTreeItem extends vscode.TreeItem {
             } else {
                 this.iconPath = new vscode.ThemeIcon('graph');
                 this.contextValue = 'plot';
+                applyPlotTreeSubplotPresentation(this, plotSettings);
                 if (uri) {
                     this.tooltip = new vscode.MarkdownString(
                         `**Filename**: ${path.basename(uri.fsPath)}  
@@ -1417,11 +1542,7 @@ export class PlotTreeItem extends vscode.TreeItem {
         this.children = [];
 
         // Stable id for VS Code to preserve expansion state across refreshes
-        if (filename && settings) {
-            this.id = `${filename}::${settings.json}`;
-        } else if (filename) {
-            this.id = filename;
-        }
+        this.id = buildPlotTreeItemId(idScope, label, filename, settings);
     }
 
     /**
@@ -1455,7 +1576,7 @@ export class SettingsRootItem extends PlotTreeItem {
 
     private ensureOverlaysGroup(): PlotTreeItem {
         if (!this._overlaysGroup) {
-            const group = new PlotTreeItem('Overlays', undefined, undefined);
+            const group = new PlotTreeItem('Overlays', undefined, undefined, TreeIdScope.Settings);
             group.tooltip = 'Multi-file overlay templates (pick files when opening)';
             group.iconPath = new vscode.ThemeIcon('layers');
             group.contextValue = 'savedOverlaysGroup';
@@ -1549,7 +1670,7 @@ export class SettingsRootItem extends PlotTreeItem {
     updatePlotItem(oldPlotItem: PlotTreeItem, newSettings: PlotSettings): void {
         const plotIndex = this.children.findIndex(child => child === oldPlotItem);
         if (plotIndex !== -1) {
-            const newPlotItem = new PlotTreeItem(newSettings.title, undefined, newSettings);
+            const newPlotItem = new PlotTreeItem(newSettings.title, undefined, newSettings, TreeIdScope.Settings);
             newPlotItem.contextValue = oldPlotItem.contextValue;
             this.children[plotIndex] = newPlotItem;
             return;
@@ -1557,7 +1678,7 @@ export class SettingsRootItem extends PlotTreeItem {
         if (this._overlaysGroup) {
             const overlayIdx = this._overlaysGroup.children.findIndex(child => child === oldPlotItem);
             if (overlayIdx !== -1) {
-                const newPlotItem = new PlotTreeItem(newSettings.title, undefined, newSettings);
+                const newPlotItem = new PlotTreeItem(newSettings.title, undefined, newSettings, TreeIdScope.Settings);
                 newPlotItem.contextValue = oldPlotItem.contextValue;
                 this._overlaysGroup.children[overlayIdx] = newPlotItem;
             }
@@ -1602,7 +1723,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
 
     private ensureOverlaysGroup(): PlotTreeItem {
         if (!this._overlaysGroup) {
-            const group = new PlotTreeItem('Overlays', undefined, undefined);
+            const group = new PlotTreeItem('Overlays', undefined, undefined, TreeIdScope.SavedPlots);
             group.tooltip = 'Multi-file overlay plots';
             group.iconPath = new vscode.ThemeIcon('layers');
             group.contextValue = 'savedOverlaysGroup';
@@ -1625,7 +1746,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
         if (exists) {
             return;
         }
-        const plotItem = new PlotTreeItem(settings.title, undefined, settings);
+        const plotItem = new PlotTreeItem(settings.title, undefined, settings, TreeIdScope.SavedPlots);
         plotItem.contextValue = 'overlayPlot';
         group.addChild(plotItem);
     }
@@ -1653,7 +1774,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
         if (plotIndex === -1) {
             return;
         }
-        const newPlotItem = new PlotTreeItem(newSettings.title, undefined, newSettings);
+        const newPlotItem = new PlotTreeItem(newSettings.title, undefined, newSettings, TreeIdScope.SavedPlots);
         newPlotItem.contextValue = 'overlayPlot';
         this._overlaysGroup.children[plotIndex] = newPlotItem;
     }
@@ -1689,7 +1810,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
         let fileNode = this._fileNodes.get(filename);
         if (!fileNode) {
             const basename = path.basename(filename);
-            fileNode = new PlotTreeItem(basename, filename);
+            fileNode = new PlotTreeItem(basename, filename, undefined, TreeIdScope.SavedPlots);
             fileNode.tooltip = `Saved plots for ${filename}`;
             fileNode.iconPath = new vscode.ThemeIcon('file');
             fileNode.contextValue = 'savedPlotFile';
@@ -1704,7 +1825,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
         );
         
         if (!existingPlot) {
-            const plotItem = new PlotTreeItem(settings.title, filename, settings);
+            const plotItem = new PlotTreeItem(settings.title, filename, settings, TreeIdScope.SavedPlots);
             plotItem.contextValue = 'plot'; // Make it deletable
             fileNode.addChild(plotItem);
         }
@@ -1768,12 +1889,16 @@ export class SavedPlotsRootItem extends PlotTreeItem {
         if (fileNode) {
             const plotIndex = fileNode.children.findIndex(child => child === oldPlotItem);
             if (plotIndex !== -1) {
-                const newPlotItem = new PlotTreeItem(newSettings.title, oldPlotItem.filename, newSettings);
+                const newPlotItem = new PlotTreeItem(newSettings.title, oldPlotItem.filename, newSettings, TreeIdScope.SavedPlots);
                 newPlotItem.contextValue = oldPlotItem.contextValue;
                 fileNode.children[plotIndex] = newPlotItem;
             }
         }
     }
+}
+
+function setExplorerRefreshInProgress(vscode: typeof import('vscode'), inProgress: boolean): void {
+    void vscode.commands.executeCommand('setContext', 'vsplotter.explorerRefreshInProgress', inProgress);
 }
 
 /**
@@ -1946,6 +2071,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
 
         // Create new cancellation token
         this._cancellationToken = new vscode.CancellationTokenSource();
+        setExplorerRefreshInProgress(vscode, true);
 
         // Create status bar item for progress updates
         this._statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
@@ -1971,7 +2097,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
                     return;
                 }
 
-                const folderItem = new PlotTreeItem(folder.name, folder.uri.fsPath);
+                const folderItem = new PlotTreeItem(folder.name, folder.uri.fsPath, undefined, TreeIdScope.Explorer);
                 folderItem.iconPath = new vscode.ThemeIcon('folder');
                 folderItem.contextValue = 'workspace-folder';
                 this.addChild(folderItem);
@@ -2030,7 +2156,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
                                 );
                                 
                                 if (hasSupportedFiles) {
-                                    const folderItem = new PlotTreeItem(name, fullPath);
+                                    const folderItem = new PlotTreeItem(name, fullPath, undefined, TreeIdScope.Explorer);
                                     folderItem.iconPath = new vscode.ThemeIcon('folder');
                                     folderItem.contextValue = 'folder';
                                     parentItem.addChild(folderItem);
@@ -2045,7 +2171,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
                                 if (supportedExtensions.includes(ext)) {
                                     // Check path patterns
                                     if (this.matchesPathPatterns(fullPath, userSettings)) {
-                                        const fileItem = new PlotTreeItem(name, fullPath);
+                                        const fileItem = new PlotTreeItem(name, fullPath, undefined, TreeIdScope.Explorer);
                                         fileItem.iconPath = new vscode.ThemeIcon('file-text');
                                         fileItem.contextValue = 'file';
                                         parentItem.addChild(fileItem);
@@ -2089,6 +2215,8 @@ export class FileExplorerRootItem extends PlotTreeItem {
             }
 
         } finally {
+            setExplorerRefreshInProgress(vscode, false);
+
             // Show completion status briefly before hiding
             if (this._statusBarItem) {
                 this._statusBarItem.text = `$(check) Scan complete - ${totalFound} files found`;
@@ -2131,7 +2259,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
         // Create file item if it doesn't exist
         if (!fileItem) {
             const basename = path.basename(filePath);
-            fileItem = new PlotTreeItem(basename, filePath);
+            fileItem = new PlotTreeItem(basename, filePath, undefined, TreeIdScope.Explorer);
             fileItem.tooltip = `Saved plots for ${filePath}`;
             fileItem.iconPath = new vscode.ThemeIcon('file');
             fileItem.contextValue = 'file';
@@ -2146,7 +2274,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
         );
         
         if (!existingPlot) {
-            const plotItem = new PlotTreeItem(settings.title, filePath, settings);
+            const plotItem = new PlotTreeItem(settings.title, filePath, settings, TreeIdScope.Explorer);
             fileItem.addChild(plotItem);
         }
     }
@@ -2163,7 +2291,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
         if (fileItem) {
             const plotIndex = fileItem.children.findIndex(child => child === oldPlotItem);
             if (plotIndex !== -1) {
-                const newPlotItem = new PlotTreeItem(newSettings.title, oldPlotItem.filename, newSettings);
+                const newPlotItem = new PlotTreeItem(newSettings.title, oldPlotItem.filename, newSettings, TreeIdScope.Explorer);
                 newPlotItem.contextValue = oldPlotItem.contextValue;
                 fileItem.children[plotIndex] = newPlotItem;
             }
@@ -2179,7 +2307,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
         // Create file item if it doesn't exist
         if (!fileItem) {
             const basename = path.basename(filePath);
-            fileItem = new PlotTreeItem(basename, filePath);
+            fileItem = new PlotTreeItem(basename, filePath, undefined, TreeIdScope.Explorer);
             fileItem.tooltip = `Saved grid settings for ${filePath}`;
             fileItem.iconPath = new vscode.ThemeIcon('file');
             fileItem.contextValue = 'file';
@@ -2194,7 +2322,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
         );
         
         if (!existingGrid) {
-            const gridItem = new PlotTreeItem(settings.title || 'Grid Settings', filePath, settings);
+            const gridItem = new PlotTreeItem(settings.title || 'Grid Settings', filePath, settings, TreeIdScope.Explorer);
             fileItem.addChild(gridItem);
         }
     }
@@ -2286,7 +2414,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
                     currentParent.filename || '',
                     folderName
                 );
-                folderItem = new PlotTreeItem(folderName, folderPath);
+                folderItem = new PlotTreeItem(folderName, folderPath, undefined, TreeIdScope.Explorer);
                 folderItem.iconPath = new vscode.ThemeIcon('folder');
                 folderItem.contextValue = 'folder';
                 currentParent.addChild(folderItem);
@@ -2295,7 +2423,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
         }
 
         // Add file node
-        const fileItem = new PlotTreeItem(fileName, filePath);
+        const fileItem = new PlotTreeItem(fileName, filePath, undefined, TreeIdScope.Explorer);
         fileItem.iconPath = new vscode.ThemeIcon('file-text');
         fileItem.contextValue = 'file';
         currentParent.addChild(fileItem);
@@ -2453,6 +2581,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
         if (this._cancellationToken) {
             this._cancellationToken.dispose();
         }
+        setExplorerRefreshInProgress(vscode, false);
     }
 }
 
@@ -2670,7 +2799,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                     // Check if already exists on the file node (addSavedPlot deduplicates)
                     const exists = fileItem.children.find(c => c.settings?.json === plotSettings.json);
                     if (!exists) {
-                        const newPlotItem = new PlotTreeItem(plotSettings.title, filePath, plotSettings);
+                        const newPlotItem = new PlotTreeItem(plotSettings.title, filePath, plotSettings, TreeIdScope.Explorer);
                         fileItem.addChild(newPlotItem);
                     }
                 }
@@ -2681,7 +2810,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             if (gridSettings) {
                 const exists = fileItem.children.find(c => c.settings?.json === gridSettings.json);
                 if (!exists) {
-                    const gridItem = new PlotTreeItem(gridSettings.title || 'Grid Settings', filePath, gridSettings);
+                    const gridItem = new PlotTreeItem(gridSettings.title || 'Grid Settings', filePath, gridSettings, TreeIdScope.Explorer);
                     fileItem.addChild(gridItem);
                 }
             }
@@ -2764,6 +2893,9 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
      * @returns The tree item or a promise that resolves to the tree item.
      */
     getTreeItem(element: PlotTreeItem): vscode.TreeItem | Thenable<vscode.TreeItem> {
+        if (element.settings && 'x' in element.settings && 'y' in element.settings) {
+            applyPlotTreeSubplotPresentation(element, element.settings as PlotSettings);
+        }
         return element;
     }
 
@@ -2795,7 +2927,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         if (settings && PlotSettings.isOverlayTemplate(settings)) {
             let templateNode = this.settingsRoot.findOverlayTemplateItem(settings);
             if (!templateNode) {
-                templateNode = new PlotTreeItem(settings.title, undefined, settings);
+                templateNode = new PlotTreeItem(settings.title, undefined, settings, TreeIdScope.Settings);
                 this.settingsRoot.addOverlayTemplateItem(templateNode);
                 this._onDidChangeTreeData.fire();
             }
@@ -2807,7 +2939,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
         // Add a node for the settings
         if (settings && !settingsNode) {
-            settingsNode = new PlotTreeItem(settings.title, undefined, settings);
+            settingsNode = new PlotTreeItem(settings.title, undefined, settings, TreeIdScope.Settings);
             this.settingsRoot.addChild(settingsNode);
             changed = true;
         }
@@ -2839,7 +2971,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         let settingsNode = this.settingsRoot.findOverlayTemplateItem(settings);
         let changed = false;
         if (!settingsNode) {
-            settingsNode = new PlotTreeItem(template.title, undefined, template);
+            settingsNode = new PlotTreeItem(template.title, undefined, template, TreeIdScope.Settings);
             this.settingsRoot.addOverlayTemplateItem(settingsNode);
             changed = true;
         }
@@ -2862,7 +2994,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         let settingsNode = this.settingsRoot.findOverlayTemplateItem(settings);
         let changed = false;
         if (!settingsNode) {
-            settingsNode = new PlotTreeItem(template.title, undefined, template);
+            settingsNode = new PlotTreeItem(template.title, undefined, template, TreeIdScope.Settings);
             this.settingsRoot.addOverlayTemplateItem(settingsNode);
             changed = true;
         }
@@ -2891,7 +3023,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
         // Add a node for the grid settings
         if (settings && !settingsNode) {
-            const gridNode = new PlotTreeItem(settings.title || 'Grid Settings', undefined, settings);
+            const gridNode = new PlotTreeItem(settings.title || 'Grid Settings', undefined, settings, TreeIdScope.GridSettings);
             gridNode.contextValue = 'gridSettings';
             gridNode.tooltip = settings.tooltip;
             gridNode.command = {

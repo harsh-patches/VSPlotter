@@ -3,13 +3,14 @@ import * as path from 'path';
 import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, createOverlayPlotInfo,
          PlotTreeItem, plotTreeDataProvider, showFileQuickPick,
          PlotFileData, UserSettings, parseFile, parseCSVHeadersOnly, ParseProgress,
-         AutoPlotConfig, createAllSavedPlotsForFile, getWorkspaceFilenames, SubplotLayout, GridSettings,
+         AutoPlotConfig, createAllSavedPlotsForFile, getWorkspaceFilenames, SubplotLayout, SubplotLayoutChoice, GridSettings,
          detectDelimiter, computeColumnStatistics, buildGridStatisticsPresentation,
          getActiveFile, realignPlotSettingsAfterColumnChange, overlayAutoTitle,
          collectRawColumnKeysForPlot, collectPhysicalCsvColumnKeysForPlot, ROW_NUM_NAME, PLOT_COMPUTED_ID_PREFIX,
          resolvePlotComputedColumnPrefix,
          analyzePlotComputedExprForBridge,
          OVERLAY_ALIGN_INDEX, OVERLAY_ALIGN_INTERPOLATE, resolveOverlayAlignMode,
+         plotSettingsSupportSubplotLayout, plotSettingsWithSubplotLayout, SUBPLOT_LAYOUT_QUICK_PICK_OPTIONS,
          type OverlayAlignMode,
          type PlotComputedColumnDef } from './vsplotter';
 import * as fs from 'fs';
@@ -1402,6 +1403,14 @@ export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(plotTreeDataProvider);
 
     context.subscriptions.push(
+        vscode.workspace.onDidChangeConfiguration((e) => {
+            if (e.affectsConfiguration('vsplotter.openInSubPlots')) {
+                plotTreeDataProvider.refresh();
+            }
+        })
+    );
+
+    context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.deleteItem', (item: PlotTreeItem) => {
             plotTreeDataProvider.deleteItem(item);
         })
@@ -1793,6 +1802,75 @@ export async function activate(context: vscode.ExtensionContext) {
             matchOnDescription: true
         });
         return picked?.filename;
+    }
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.setSubplotLayout', async (
+            item: PlotTreeItem,
+            layout?: SubplotLayoutChoice
+        ) => {
+            if (!item?.settings || !('x' in item.settings && 'y' in item.settings)) {
+                vscode.window.showWarningMessage('No plot settings to update.');
+                return;
+            }
+
+            const settings = item.settings as PlotSettings;
+            if (!plotSettingsSupportSubplotLayout(settings)) {
+                vscode.window.showWarningMessage('Subplot layout requires at least 2 Y-axis columns.');
+                return;
+            }
+
+            let chosen: SubplotLayoutChoice | undefined = layout;
+            if (chosen === undefined) {
+                const selected = await vscode.window.showQuickPick(
+                    [...SUBPLOT_LAYOUT_QUICK_PICK_OPTIONS],
+                    {
+                        placeHolder: '$(split-vertical) Select subplot layout',
+                        matchOnDescription: true
+                    }
+                );
+                if (!selected) {
+                    return;
+                }
+                chosen = selected.value === undefined ? 'default' : selected.value;
+            }
+
+            const updated = plotSettingsWithSubplotLayout(settings, chosen);
+            if (updated.subplots === settings.subplots) {
+                return;
+            }
+
+            applySavedPlotSettingsUpdate(item.settings.json, updated, settings, item.filename);
+            vscode.window.setStatusBarMessage(
+                `Subplot layout: ${updated.subplots ?? 'default'}`,
+                3000
+            );
+
+            if (new UserSettings().autoOpenAfterEdit) {
+                if (item.filename) {
+                    createChart(vscode.Uri.file(item.filename), updated);
+                } else if (PlotSettings.isOverlay(updated)) {
+                    await openOverlayFromSettings(updated);
+                } else if (PlotSettings.isOverlayTemplate(updated)) {
+                    await createNewChart(updated);
+                }
+            }
+        })
+    );
+
+    const subplotLayoutMenuCommands: Array<[string, SubplotLayoutChoice]> = [
+        ['vsplotter.setSubplotLayout.horizontal', 'horizontal'],
+        ['vsplotter.setSubplotLayout.vertical', 'vertical'],
+        ['vsplotter.setSubplotLayout.grid', 'grid'],
+        ['vsplotter.setSubplotLayout.none', 'none'],
+        ['vsplotter.setSubplotLayout.default', 'default']
+    ];
+    for (const [commandId, layoutChoice] of subplotLayoutMenuCommands) {
+        context.subscriptions.push(
+            vscode.commands.registerCommand(commandId, (item: PlotTreeItem) =>
+                vscode.commands.executeCommand('vsplotter.setSubplotLayout', item, layoutChoice)
+            )
+        );
     }
 
     context.subscriptions.push(
@@ -2223,17 +2301,13 @@ export async function activate(context: vscode.ExtensionContext) {
                             break;
 
                         case 'subplots':
-                            const subplotsOptions = [
-                                { label: '$(split-horizontal) Horizontal', value: 'horizontal', description: 'Arrange subplots side-by-side' },
-                                { label: '$(split-vertical) Vertical', value: 'vertical', description: 'Stack subplots vertically' },
-                                { label: '$(layout) Grid', value: 'grid', description: 'Arrange subplots in a grid' },
-                                { label: '$(close) None', value: 'none', description: 'Use single plot with all Y-axes' },
-                                { label: '$(settings-gear) Use Default', value: undefined, description: 'Use global setting' }
-                            ];
-                            const selectedSubplots = await vscode.window.showQuickPick(subplotsOptions, {
-                                placeHolder: '$(split-vertical) Select subplot layout',
-                                matchOnDescription: true
-                            });
+                            const selectedSubplots = await vscode.window.showQuickPick(
+                                [...SUBPLOT_LAYOUT_QUICK_PICK_OPTIONS],
+                                {
+                                    placeHolder: '$(split-vertical) Select subplot layout',
+                                    matchOnDescription: true
+                                }
+                            );
                             if (selectedSubplots) {
                                 newValue = selectedSubplots.value;
                             }
