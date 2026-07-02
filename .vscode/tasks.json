@@ -18,10 +18,16 @@
         },
         {
             "type": "shell",
-            "command": "xvfb-run -a npm test",
-            "group": "build",
-            "problemMatcher": ["$tsc"],
-            "label": "npm: run test"
+            "command": "xvfb-run -a npm run test",
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "group": {
+                "kind": "test",
+                "isDefault": true
+            },
+            "problemMatcher": [],
+            "label": "test (xvfb-run)"
         }
     ]
 }
