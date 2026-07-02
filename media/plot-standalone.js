@@ -3133,6 +3133,76 @@ function isVsCodeEnvironment() {
     return typeof acquireVsCodeApi === 'function';
 }
 
+let liveRefreshWorkspaceEnabled = false;
+let liveRefreshPanelEnabled = undefined;
+
+function syncLiveRefreshFromPayload(raw) {
+    if (!raw) {
+        return;
+    }
+    if (raw.liveRefreshEnabled === true) {
+        liveRefreshWorkspaceEnabled = true;
+    } else if (raw.liveRefreshEnabled === false) {
+        liveRefreshWorkspaceEnabled = false;
+    }
+    if (raw.liveRefreshPanelEnabled === true || raw.liveRefreshPanelEnabled === false) {
+        liveRefreshPanelEnabled = raw.liveRefreshPanelEnabled;
+    }
+}
+
+function isGridLiveRefreshActive() {
+    if (liveRefreshPanelEnabled === true) {
+        return true;
+    }
+    if (liveRefreshPanelEnabled === false) {
+        return false;
+    }
+    return liveRefreshWorkspaceEnabled === true;
+}
+
+function toggleGridLiveRefresh() {
+    if (!isVsCodeEnvironment() || !vscode) {
+        return;
+    }
+    const next = !isGridLiveRefreshActive();
+    liveRefreshPanelEnabled = next;
+    vscode.postMessage({ command: 'setLiveRefresh', enabled: next });
+    updateGridLiveRefreshUi();
+}
+
+function requestRefreshGrid() {
+    if (!isVsCodeEnvironment() || !vscode) {
+        return;
+    }
+    vscode.postMessage({ command: 'refreshGrid' });
+}
+
+function formatGridLiveRefreshAgo(ms) {
+    const sec = Math.max(0, Math.round((Date.now() - ms) / 1000));
+    if (sec < 5) {
+        return 'just now';
+    }
+    if (sec < 60) {
+        return sec + 's ago';
+    }
+    return Math.round(sec / 60) + 'm ago';
+}
+
+function updateGridLiveRefreshUi() {
+    const btn = document.getElementById('btn-live-refresh');
+    const label = document.getElementById('live-refresh-label');
+    const status = document.getElementById('live-refresh-status');
+    if (!btn || !label) {
+        return;
+    }
+    const active = isGridLiveRefreshActive();
+    btn.classList.toggle('active', active);
+    label.textContent = active ? 'Live on' : 'Live off';
+    if (status && !status.dataset.lastMsg) {
+        status.textContent = active ? 'Watching file for changes' : '';
+    }
+}
+
 function handleVSCodeMessage(message) {
 
     if (isVsCodeEnvironment()) {
@@ -3157,6 +3227,8 @@ function handleVSCodeMessage(message) {
                     renderStatistics(message.data.statistics);
                 }
                 syncRegexModeUiFromToggle();
+                syncLiveRefreshFromPayload(message.data);
+                updateGridLiveRefreshUi();
                 break;
             case 'createGridInit': {
                 // Progressive loading: create grid with metadata immediately
@@ -3213,6 +3285,60 @@ function handleVSCodeMessage(message) {
                         renderStatistics(init.statistics);
                     }
                 }
+                break;
+            }
+            case 'gridDataReplace': {
+                const payload = message.data;
+                if (!payload || !gridInstance) {
+                    break;
+                }
+                if (payload.filename) {
+                    const el = document.getElementById('file-path-text');
+                    if (el) {
+                        el.textContent = payload.filename;
+                        el.title = payload.filename;
+                    }
+                }
+                if (payload.rowCount !== undefined) {
+                    const rc = document.getElementById('row-count-text');
+                    if (rc) {
+                        rc.textContent = payload.rowCount.toLocaleString();
+                    }
+                }
+                if (payload.data && Array.isArray(payload.data.rowData)) {
+                    gridInstance.setGridOption('rowData', payload.data.rowData);
+                }
+                if (payload.statistics) {
+                    renderStatistics(payload.statistics);
+                }
+                syncLiveRefreshFromPayload(payload);
+                updateGridLiveRefreshUi();
+                break;
+            }
+            case 'liveRefreshStatus': {
+                const status = document.getElementById('live-refresh-status');
+                if (!status) {
+                    break;
+                }
+                if (message.ok && message.updatedAt) {
+                    status.dataset.lastMsg = '1';
+                    status.textContent = 'Updated ' + formatGridLiveRefreshAgo(message.updatedAt);
+                } else if (message.error) {
+                    status.dataset.lastMsg = '1';
+                    status.textContent = 'Refresh failed';
+                }
+                break;
+            }
+            case 'liveRefreshConfig': {
+                if (message.workspaceEnabled === true || message.workspaceEnabled === false) {
+                    liveRefreshWorkspaceEnabled = message.workspaceEnabled;
+                }
+                if (message.panelEnabled === true || message.panelEnabled === false) {
+                    liveRefreshPanelEnabled = message.panelEnabled;
+                } else if (message.panelEnabled === undefined || message.panelEnabled === null) {
+                    liveRefreshPanelEnabled = undefined;
+                }
+                updateGridLiveRefreshUi();
                 break;
             }
             case 'triggerPlotSelectedColumns':

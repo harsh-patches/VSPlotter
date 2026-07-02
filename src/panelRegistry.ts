@@ -1,0 +1,135 @@
+import * as path from 'path';
+import * as vscode from 'vscode';
+import type { GridSettings, PlotInfo, UserSettings } from './vsplotter';
+
+/** Normalize paths for registry lookups (absolute, platform separators). */
+export function normalizePanelFilePath(filePath: string): string {
+    return path.normalize(path.resolve(filePath));
+}
+
+export type ChartPanelState = {
+    plotInfo?: PlotInfo;
+    filePath: string | undefined;
+    linkedGridPanel?: vscode.WebviewPanel;
+    dataSource: 'file' | 'grid';
+    /** Per-panel live refresh; undefined follows workspace `liveRefresh.enabled`. */
+    liveRefreshEnabled?: boolean;
+};
+
+export type RegisteredChart = {
+    panel: vscode.WebviewPanel;
+    state: ChartPanelState;
+    userSettings: UserSettings;
+};
+
+export type RegisteredGrid = {
+    panel: vscode.WebviewPanel;
+    filePath: string;
+    gridSettings?: GridSettings;
+    rowCount: number;
+    liveRefreshEnabled?: boolean;
+};
+
+/**
+ * Tracks open chart and grid webview panels for live file refresh.
+ */
+export class OpenPanelRegistry {
+    private readonly _charts = new Set<RegisteredChart>();
+    private readonly _grids = new Set<RegisteredGrid>();
+
+    registerChart(entry: RegisteredChart): void {
+        this._charts.add(entry);
+        entry.panel.onDidDispose(() => {
+            this._charts.delete(entry);
+        });
+    }
+
+    registerGrid(entry: RegisteredGrid): void {
+        this._grids.add(entry);
+        entry.panel.onDidDispose(() => {
+            this._grids.delete(entry);
+        });
+    }
+
+    getCharts(): RegisteredChart[] {
+        return [...this._charts];
+    }
+
+    getGrids(): RegisteredGrid[] {
+        return [...this._grids];
+    }
+
+    getChartsForFile(filePath: string): RegisteredChart[] {
+        const key = normalizePanelFilePath(filePath);
+        return this.getCharts().filter(c => this.chartSourceFiles(c).some(p => normalizePanelFilePath(p) === key));
+    }
+
+    getGridsForFile(filePath: string): RegisteredGrid[] {
+        const key = normalizePanelFilePath(filePath);
+        return this.getGrids().filter(g => normalizePanelFilePath(g.filePath) === key);
+    }
+
+    getChartsLinkedToGrid(gridPanel: vscode.WebviewPanel): RegisteredChart[] {
+        return this.getCharts().filter(c => c.state.linkedGridPanel === gridPanel);
+    }
+
+    findChartByPanel(panel: vscode.WebviewPanel): RegisteredChart | undefined {
+        return this.getCharts().find(c => c.panel === panel);
+    }
+
+    findGridByPanel(panel: vscode.WebviewPanel): RegisteredGrid | undefined {
+        return this.getGrids().find(g => g.panel === panel);
+    }
+
+    /** Absolute paths this chart depends on for file-based refresh (empty for grid-only). */
+    chartSourceFiles(entry: RegisteredChart): string[] {
+        const s = entry.state.plotInfo?.settings;
+        if (!s) {
+            return entry.state.filePath ? [entry.state.filePath] : [];
+        }
+        if (s.overlayFiles && s.overlayFiles.length >= 2) {
+            return [...s.overlayFiles];
+        }
+        if (entry.state.dataSource === 'grid') {
+            return [];
+        }
+        return entry.state.filePath ? [entry.state.filePath] : [];
+    }
+
+    isChartLiveRefreshEnabled(entry: RegisteredChart, workspaceEnabled: boolean): boolean {
+        if (!workspaceEnabled) {
+            return entry.state.liveRefreshEnabled === true;
+        }
+        if (entry.state.dataSource === 'grid') {
+            return false;
+        }
+        if (entry.state.liveRefreshEnabled === false) {
+            return false;
+        }
+        return this.chartSourceFiles(entry).length > 0;
+    }
+
+    /** Whether a grid-linked chart should replot after its source grid reloads from a file watch. */
+    isGridLinkedChartLiveRefreshEnabled(entry: RegisteredChart, workspaceEnabled: boolean): boolean {
+        if (entry.state.dataSource !== 'grid') {
+            return false;
+        }
+        if (entry.state.liveRefreshEnabled === true) {
+            return true;
+        }
+        if (entry.state.liveRefreshEnabled === false) {
+            return false;
+        }
+        return workspaceEnabled;
+    }
+
+    isGridLiveRefreshEnabled(entry: RegisteredGrid, workspaceEnabled: boolean, refreshGrids: boolean): boolean {
+        if (!workspaceEnabled || !refreshGrids) {
+            return entry.liveRefreshEnabled === true;
+        }
+        if (entry.liveRefreshEnabled === false) {
+            return false;
+        }
+        return true;
+    }
+}

@@ -418,6 +418,32 @@
             height: auto;
             overflow: auto;
         }
+        #grid-toolbar {
+            display: flex;
+            gap: 6px;
+            align-items: center;
+            flex-shrink: 0;
+        }
+        #grid-toolbar .grid-toolbar-btn {
+            padding: 4px 10px;
+            background: transparent;
+            color: var(--vscode-foreground, #ccc);
+            border: 1px solid var(--vscode-panel-border, #454545);
+            border-radius: 3px;
+            cursor: pointer;
+            font-size: 12px;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            white-space: nowrap;
+        }
+        #grid-toolbar .grid-toolbar-btn:hover {
+            background: var(--vscode-toolbar-hoverBackground, rgba(255, 255, 255, 0.06));
+        }
+        #grid-toolbar .grid-toolbar-btn.active {
+            background: rgba(14, 99, 156, 0.45);
+            color: #4FC1FF;
+        }
     </style>
 </head>
 <body class="vsplotter-grid-page">
@@ -447,10 +473,21 @@
             </table>
         </div>
         </div>
+        <div id="grid-toolbar">
+            <button type="button" class="grid-toolbar-btn" id="btn-refresh-grid" onclick="requestRefreshGrid()" title="Reload grid from file on disk">
+                <span class="codicon codicon-refresh"></span>
+                Refresh
+            </button>
+            <button type="button" class="grid-toolbar-btn" id="btn-live-refresh" onclick="toggleGridLiveRefresh()" title="Auto-refresh when the data file changes on disk">
+                <span class="codicon codicon-pulse"></span>
+                <span id="live-refresh-label">Live</span>
+            </button>
+        </div>
         <div id="file-info">
             <span class="file-path">File: <span id="file-path-text">Loading...</span></span>
         <span class="row-count">Rows: <span id="row-count-text">-</span></span>
         <span id="loading-status" style="color: #4FC1FF; font-style: italic; display: none;"></span>
+        <span id="live-refresh-status" class="live-refresh-status" style="font-size:11px;color:#888;margin-left:8px;"></span>
     </div>
     </div>
     <div id="top-layout" class="horizontal-layout">

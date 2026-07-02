@@ -63,6 +63,10 @@
         #export-toolbar .toolbar-btn:hover {
             background: var(--vscode-toolbar-hoverBackground, rgba(255,255,255,0.06));
         }
+        #export-toolbar .toolbar-btn.active {
+            background: rgba(14, 99, 156, 0.45);
+            color: #4FC1FF;
+        }
         .modal {
             display: none;
             position: fixed;
@@ -305,6 +309,14 @@
                 <span class="codicon codicon-gear"></span>
                 Settings
             </button>
+            <button type="button" class="toolbar-btn" id="btn-refresh-plot" onclick="requestRefreshPlot()" title="Reload plot from file or linked grid">
+                <span class="codicon codicon-refresh"></span>
+                Refresh
+            </button>
+            <button type="button" class="toolbar-btn" id="btn-live-refresh" onclick="toggleLiveRefresh()" title="Auto-refresh when the data file changes on disk">
+                <span class="codicon codicon-pulse"></span>
+                <span id="live-refresh-label">Live</span>
+            </button>
             <button onclick="copyChartToClipboard()">📋 Copy to Clipboard</button>
             <button onclick="saveChartAsPng()">💾 Save as PNG</button>
             <span id="export-status" style="font-size: 11px; color: #888;"></span>
@@ -312,6 +324,7 @@
         <div id="file-info">
             <span class="file-path">File: <span id="file-path-text">Loading...</span></span>
             <span class="row-count">Rows: <span id="row-count-text">-</span></span>
+            <span id="live-refresh-status" class="live-refresh-status" style="font-size:11px;color:#888;margin-left:8px;"></span>
         </div>
     </div>
     <div id="chart"></div>
@@ -517,12 +530,71 @@
             }
             return k;
         }
+        /** Workspace vsplotter.liveRefresh.enabled (per-plot xColumnType: datetime overrides when off). */
+        let datetimeColumnsEnabledFromHost = true;
+        let liveRefreshWorkspaceEnabled = false;
+        let liveRefreshPanelEnabled = undefined;
+
+        function requestRefreshPlot() {
+            vscode.postMessage({ command: 'refreshPlot' });
+            showExportStatus('Refreshing…');
+        }
+
+        function toggleLiveRefresh() {
+            const next = !isLiveRefreshActive();
+            liveRefreshPanelEnabled = next;
+            vscode.postMessage({ command: 'setLiveRefresh', enabled: next });
+            updateLiveRefreshUi();
+        }
+
+        function isLiveRefreshActive() {
+            if (liveRefreshPanelEnabled === true) {
+                return true;
+            }
+            if (liveRefreshPanelEnabled === false) {
+                return false;
+            }
+            return liveRefreshWorkspaceEnabled === true;
+        }
+
+        function updateLiveRefreshUi() {
+            const btn = document.getElementById('btn-live-refresh');
+            const label = document.getElementById('live-refresh-label');
+            const status = document.getElementById('live-refresh-status');
+            const gridLinked = chartEditorMeta && chartEditorMeta.dataSource === 'grid';
+            if (btn) {
+                btn.title = gridLinked
+                    ? "Auto-refresh when the source grid's data file changes on disk"
+                    : 'Auto-refresh when the data file changes on disk';
+            }
+            if (!btn || !label) {
+                return;
+            }
+            const active = isLiveRefreshActive();
+            btn.classList.toggle('active', active);
+            label.textContent = active ? 'Live on' : 'Live off';
+            if (status && !status.dataset.lastMsg) {
+                status.textContent = active
+                    ? (gridLinked ? 'Following grid file changes' : 'Watching file for changes')
+                    : '';
+            }
+        }
+
+        function formatLiveRefreshAgo(ms) {
+            const sec = Math.max(0, Math.round((Date.now() - ms) / 1000));
+            if (sec < 5) {
+                return 'just now';
+            }
+            if (sec < 60) {
+                return sec + 's ago';
+            }
+            return Math.round(sec / 60) + 'm ago';
+        }
+
         /** Resolved workspace default from extension (vsplotter.plotComputedColumnPrefix). */
         let defaultPlotComputedPrefixFromHost = '__vp:';
         /** Resolved workspace default when plot JSON omits overlayAlignMode (vsplotter.defaultOverlayAlignMode). */
         let defaultOverlayAlignModeFromHost = 'interpolate';
-        /** Workspace vsplotter.datetimeColumns.enabled (per-plot xColumnType: datetime overrides when off). */
-        let datetimeColumnsEnabledFromHost = true;
         let plotSettingsActiveTab = 'ps-data';
         let _psComputedSrcRefreshTimer = null;
 
@@ -535,6 +607,8 @@
             delete copy.plotComputedColumnPrefixDefault;
             delete copy.defaultOverlayAlignMode;
             delete copy.datetimeColumnsEnabled;
+            delete copy.liveRefreshEnabled;
+            delete copy.liveRefreshPanelEnabled;
             return copy;
         }
 
@@ -2720,31 +2794,104 @@ ${htmlContent}
             showExportStatus('Saving...');
         }
 
+        function syncHostSettingsFromPayload(raw) {
+            if (!raw) {
+                return;
+            }
+            if (
+                typeof raw.plotComputedColumnPrefixDefault === 'string' &&
+                raw.plotComputedColumnPrefixDefault.trim().length > 0
+            ) {
+                defaultPlotComputedPrefixFromHost = raw.plotComputedColumnPrefixDefault.trim();
+            }
+            if (raw.defaultOverlayAlignMode === 'index') {
+                defaultOverlayAlignModeFromHost = 'index';
+            } else if (raw.defaultOverlayAlignMode === 'interpolate') {
+                defaultOverlayAlignModeFromHost = 'interpolate';
+            }
+            if (raw.datetimeColumnsEnabled === false) {
+                datetimeColumnsEnabledFromHost = false;
+            } else if (raw.datetimeColumnsEnabled !== undefined) {
+                datetimeColumnsEnabledFromHost = true;
+            }
+            if (raw.liveRefreshEnabled === true) {
+                liveRefreshWorkspaceEnabled = true;
+            } else if (raw.liveRefreshEnabled === false) {
+                liveRefreshWorkspaceEnabled = false;
+            }
+            if (raw.liveRefreshPanelEnabled === true || raw.liveRefreshPanelEnabled === false) {
+                liveRefreshPanelEnabled = raw.liveRefreshPanelEnabled;
+            }
+        }
+
+        function canIncrementalChartUpdate(payload) {
+            if (!chart || charts.length > 0 || !payload || !payload.data || !payload.opts) {
+                return false;
+            }
+            if (payload.subplots && payload.subplots.length > 0) {
+                return false;
+            }
+            if (!Array.isArray(payload.data) || payload.data.length === 0) {
+                return false;
+            }
+            return chart.series.length === payload.data.length;
+        }
+
+        function applyChartPayload(raw, isUpdate) {
+            syncHostSettingsFromPayload(raw);
+            chartEditorMeta = raw && raw.editorMeta ? raw.editorMeta : null;
+            const payload = stripEditorMeta(raw);
+            lastChartPayload = payload;
+
+            if (isUpdate && canIncrementalChartUpdate(payload)) {
+                chart.setData(payload.data, true);
+                if (payload.rowCount !== undefined) {
+                    document.getElementById('row-count-text').textContent = payload.rowCount.toLocaleString();
+                }
+                updateLiveRefreshUi();
+                return;
+            }
+
+            createPlot(lastChartPayload);
+            updateLiveRefreshUi();
+        }
+
         window.addEventListener('message', event => {
             const message = event.data;
             switch (message.command) {
                 case 'createPlot': {
-                    const raw = message.data;
-                    if (
-                        raw &&
-                        typeof raw.plotComputedColumnPrefixDefault === 'string' &&
-                        raw.plotComputedColumnPrefixDefault.trim().length > 0
-                    ) {
-                        defaultPlotComputedPrefixFromHost = raw.plotComputedColumnPrefixDefault.trim();
+                    applyChartPayload(message.data, false);
+                    break;
+                }
+                case 'updatePlot': {
+                    applyChartPayload(message.data, true);
+                    break;
+                }
+                case 'liveRefreshStatus': {
+                    const status = document.getElementById('live-refresh-status');
+                    if (!status) {
+                        break;
                     }
-                    if (raw && raw.defaultOverlayAlignMode === 'index') {
-                        defaultOverlayAlignModeFromHost = 'index';
-                    } else if (raw && raw.defaultOverlayAlignMode === 'interpolate') {
-                        defaultOverlayAlignModeFromHost = 'interpolate';
+                    if (message.ok && message.updatedAt) {
+                        status.dataset.lastMsg = '1';
+                        status.textContent = 'Updated ' + formatLiveRefreshAgo(message.updatedAt);
+                    } else if (message.error) {
+                        status.dataset.lastMsg = '1';
+                        status.textContent = 'Refresh failed';
+                        showExportStatus(String(message.error));
                     }
-                    if (raw && raw.datetimeColumnsEnabled === false) {
-                        datetimeColumnsEnabledFromHost = false;
-                    } else if (raw) {
-                        datetimeColumnsEnabledFromHost = true;
+                    break;
+                }
+                case 'liveRefreshConfig': {
+                    if (message.workspaceEnabled === true || message.workspaceEnabled === false) {
+                        liveRefreshWorkspaceEnabled = message.workspaceEnabled;
                     }
-                    chartEditorMeta = raw && raw.editorMeta ? raw.editorMeta : null;
-                    lastChartPayload = stripEditorMeta(raw);
-                    createPlot(lastChartPayload);
+                    if (message.panelEnabled === true || message.panelEnabled === false) {
+                        liveRefreshPanelEnabled = message.panelEnabled;
+                    } else if (message.panelEnabled === undefined || message.panelEnabled === null) {
+                        liveRefreshPanelEnabled = undefined;
+                    }
+                    updateLiveRefreshUi();
                     break;
                 }
                 case 'columnHeaders':

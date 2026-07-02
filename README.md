@@ -4,6 +4,8 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 
 ## Features
 
+- ✅ **Live plot refresh**: Toolbar **Refresh** / **Live** on charts; **`vsplotter.liveRefresh.enabled`** for automatic updates when data files change on disk
+- ✅ **Live plot refresh**: Chart toolbar **Refresh** / **Live**; **`vsplotter.liveRefresh.enabled`** for automatic updates when data files change on disk
 - ✅ **Datetime X columns**: ISO dates (`2004-09-01`) and timestamps plot on real time axes (uPlot `time` scale); **`vsplotter.datetimeColumns.enabled`** toggles auto-detection; per-plot **`xColumnType`** / **`datetimeTimezone`** in chart Settings and JSON
 - ✅ Supported file types: CSV, TSV, JSON (with custom delimiter support)
 - ✅ Create plots from CSV files within VS Code
@@ -269,6 +271,18 @@ Per-plot overrides (chart **Settings → Data**, **Edit Plot Settings**, or JSON
 | `datetimeTimezone` | `utc`, `local` | Tick label display timezone |
 
 `xColumnType: datetime` forces a time axis even when the workspace master switch is off.
+
+---
+
+> Live plot refresh
+
+Reload open plots when data files change on disk (e.g. growing log CSVs):
+
+1. **Manual**: chart toolbar **Refresh** or command **VSPlotter: Refresh Plot**; grid toolbar **Refresh** reloads the table from disk
+2. **Automatic**: **`vsplotter.liveRefresh.enabled`** is on by default; open plots and grids refresh when their data files change on disk
+3. **Per panel**: chart and grid toolbar **Live** toggles auto-refresh for that panel (overrides when global is off)
+
+Related settings: **`vsplotter.liveRefresh.throttleMs`** (minimum ms between reloads while a file is changing; default 500 — match your stream rate, e.g. 100 for ~10 Hz), **`vsplotter.liveRefresh.refreshGrids`** (allow grids to participate in live refresh; default on), **`vsplotter.liveRefresh.maxFileSizeMb`** (skip huge files, default 50). Grid-linked charts replot when the source grid reloads; use each panel's **Live** toggle to opt in or out. Demo: `python3 scripts/live-refresh-demo.py init` then `stream --smooth` (plot the **sine** column).
 
 ---
 

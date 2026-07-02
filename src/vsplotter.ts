@@ -3865,6 +3865,12 @@ export class UserSettings {
     public readonly defaultOverlayAlignMode: OverlayAlignMode;
     /** When false, datetime columns are not auto-detected; per-plot xColumnType: datetime still applies. */
     public readonly datetimeColumnsEnabled: boolean;
+    /** Master switch for automatic plot/grid refresh when watched files change on disk. */
+    public readonly liveRefreshEnabled: boolean;
+    public readonly liveRefreshThrottleMs: number;
+    public readonly liveRefreshRefreshGrids: boolean;
+    /** Skip live refresh when file size exceeds this (MB); 0 = no limit. */
+    public readonly liveRefreshMaxFileSizeMb: number;
 
     /**
      * Constructs a UserSettings instance, retrieving configuration values from the VS Code workspace settings.
@@ -3935,6 +3941,10 @@ export class UserSettings {
         this.defaultOverlayAlignMode =
             oaRaw === OVERLAY_ALIGN_INDEX ? OVERLAY_ALIGN_INDEX : OVERLAY_ALIGN_INTERPOLATE;
         this.datetimeColumnsEnabled = this.getConfigurationValue(vscode, 'datetimeColumns.enabled', true);
+        this.liveRefreshEnabled = this.getConfigurationValue(vscode, 'liveRefresh.enabled', true);
+        this.liveRefreshThrottleMs = this.getConfigurationValue(vscode, 'liveRefresh.throttleMs', 500);
+        this.liveRefreshRefreshGrids = this.getConfigurationValue(vscode, 'liveRefresh.refreshGrids', true);
+        this.liveRefreshMaxFileSizeMb = this.getConfigurationValue(vscode, 'liveRefresh.maxFileSizeMb', 50);
     }
 
     /**

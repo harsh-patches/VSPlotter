@@ -36,6 +36,11 @@
         "icon": "$(plus)"
       },
       {
+        "command": "vsplotter.refreshPlot",
+        "title": "VSPlotter: Refresh Plot",
+        "icon": "$(refresh)"
+      },
+      {
         "command": "vsplotter.createNewChart",
         "title": "VSPlotter: Create new plot from a workspace file",
         "icon": "$(plus)"
@@ -411,6 +416,29 @@
           "type": "boolean",
           "default": true,
           "description": "Detect and parse datetime X columns for uPlot time axes. When false, date-like strings use the normal text/enum path unless a plot sets xColumnType to datetime."
+        },
+        "vsplotter.liveRefresh.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "When enabled, open file-based plots and grids refresh automatically when their data files change on disk (throttled). Use the chart toolbar Live toggle to override per plot."
+        },
+        "vsplotter.liveRefresh.throttleMs": {
+          "type": "number",
+          "default": 500,
+          "minimum": 100,
+          "maximum": 10000,
+          "description": "Minimum interval (ms) between live plot/grid reloads while a file is changing."
+        },
+        "vsplotter.liveRefresh.refreshGrids": {
+          "type": "boolean",
+          "default": true,
+          "description": "When live refresh is enabled, also reload open grid tables for changed files."
+        },
+        "vsplotter.liveRefresh.maxFileSizeMb": {
+          "type": "number",
+          "default": 50,
+          "minimum": 0,
+          "description": "Skip live refresh when a data file exceeds this size in megabytes (0 = no limit)."
         },
         "vsplotter.autoRefreshFileExplorer": {
           "type": "boolean",
