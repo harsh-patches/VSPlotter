@@ -407,6 +407,11 @@
           "default": true,
           "description": "Enable enumeration of non-numeric data. Disabling may increase performance but will not plot string data"
         },
+        "vsplotter.datetimeColumns.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Detect and parse datetime X columns for uPlot time axes. When false, date-like strings use the normal text/enum path unless a plot sets xColumnType to datetime."
+        },
         "vsplotter.autoRefreshFileExplorer": {
           "type": "boolean",
           "default": false,

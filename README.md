@@ -4,6 +4,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 
 ## Features
 
+- ✅ **Datetime X columns**: ISO dates (`2004-09-01`) and timestamps plot on real time axes (uPlot `time` scale); **`vsplotter.datetimeColumns.enabled`** toggles auto-detection; per-plot **`xColumnType`** / **`datetimeTimezone`** in chart Settings and JSON
 - ✅ Supported file types: CSV, TSV, JSON (with custom delimiter support)
 - ✅ Create plots from CSV files within VS Code
 - ✅ Create AG Grid Tables from CSV files
@@ -253,6 +254,21 @@ When opening a grid table, a **Summary Statistics** panel appears above the data
 - Click the **Summary Statistics** header to expand/collapse the panel.
 - Shows per-column statistics for numeric columns: **Count**, **Nulls**, **Min**, **Max**, **Mean**, **Median**, and **Std Dev**.
 - Text columns show count and null count.
+
+---
+
+> Datetime X columns
+
+When **`vsplotter.datetimeColumns.enabled`** is on (default), VSPlotter detects ISO dates (`2004-09-01`), common timestamps, and epoch numeric columns on the **X axis** and plots them on a uPlot **time scale** (values stored as Unix seconds).
+
+Per-plot overrides (chart **Settings → Data**, **Edit Plot Settings**, or JSON):
+
+| Field | Values | Purpose |
+|---|---|---|
+| `xColumnType` | `auto`, `datetime`, `text`, `number` | Force or suppress datetime handling for this plot’s X column |
+| `datetimeTimezone` | `utc`, `local` | Tick label display timezone |
+
+`xColumnType: datetime` forces a time axis even when the workspace master switch is off.
 
 ---
 

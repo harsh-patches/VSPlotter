@@ -13,7 +13,9 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, cre
          plotSettingsSupportSubplotLayout, plotSettingsWithSubplotLayout, SUBPLOT_LAYOUT_QUICK_PICK_OPTIONS,
          applyColumnTypesToPlotFileData,
          type OverlayAlignMode,
-         type PlotComputedColumnDef } from './vsplotter';
+         type PlotComputedColumnDef,
+         type XColumnType,
+         type DatetimeTimezone } from './vsplotter';
 import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
 
@@ -359,7 +361,8 @@ export async function activate(context: vscode.ExtensionContext) {
                             data: {
                                 ...attachEditorMeta(info, state.filePath, state.dataSource),
                                 plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
-                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
+                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode,
+                                datetimeColumnsEnabled: userSettings.datetimeColumnsEnabled
                             }
                         });
                     } catch (error) {
@@ -377,7 +380,8 @@ export async function activate(context: vscode.ExtensionContext) {
                                 gridLinkLost: true,
                                 error: 'Source grid was closed. Reopen the grid and plot again.',
                                 plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
-                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
+                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode,
+                                datetimeColumnsEnabled: userSettings.datetimeColumnsEnabled
                             });
                             break;
                         }
@@ -406,7 +410,8 @@ export async function activate(context: vscode.ExtensionContext) {
                                 headers,
                                 columnLabels,
                                 plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
-                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
+                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode,
+                                datetimeColumnsEnabled: userSettings.datetimeColumnsEnabled
                             });
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
@@ -416,7 +421,8 @@ export async function activate(context: vscode.ExtensionContext) {
                                 columnLabels: {},
                                 error: errorMessage,
                                 plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
-                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
+                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode,
+                                datetimeColumnsEnabled: userSettings.datetimeColumnsEnabled
                             });
                         }
                         break;
@@ -432,7 +438,8 @@ export async function activate(context: vscode.ExtensionContext) {
                             headers,
                             columnLabels: {},
                             plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
-                            defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
+                            defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode,
+                            datetimeColumnsEnabled: userSettings.datetimeColumnsEnabled
                         });
                     } catch (error) {
                         const errorMessage = error instanceof Error ? error.message : String(error);
@@ -442,7 +449,8 @@ export async function activate(context: vscode.ExtensionContext) {
                             columnLabels: {},
                             error: errorMessage,
                             plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
-                            defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
+                            defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode,
+                            datetimeColumnsEnabled: userSettings.datetimeColumnsEnabled
                         });
                     }
                     break;
@@ -665,7 +673,8 @@ export async function activate(context: vscode.ExtensionContext) {
                             data: {
                                 ...attachEditorMeta(newInfo, state.filePath, state.dataSource),
                                 plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
-                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
+                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode,
+                                datetimeColumnsEnabled: userSettings.datetimeColumnsEnabled
                             }
                         });
                         panel.webview.postMessage({ command: 'plotSettingsSaveResult', ok: true });
@@ -1922,6 +1931,9 @@ export async function activate(context: vscode.ExtensionContext) {
                 plotComputedColumns?: Record<string, PlotComputedColumnDef>;
                 plotComputedColumnPrefix?: string;
                 overlayTemplate?: boolean;
+                xColumnType?: XColumnType;
+                datetimeFormat?: string;
+                datetimeTimezone?: DatetimeTimezone;
             };
             let hasChanges = false;
 
@@ -1941,6 +1953,20 @@ export async function activate(context: vscode.ExtensionContext) {
                 } else {
                     delete currentSettings.overlayTemplate;
                 }
+                if (j.xColumnType && j.xColumnType !== 'auto') {
+                    currentSettings.xColumnType = j.xColumnType;
+                } else {
+                    delete currentSettings.xColumnType;
+                }
+                currentSettings.datetimeFormat = j.datetimeFormat;
+                if (!j.datetimeFormat) {
+                    delete currentSettings.datetimeFormat;
+                }
+                if (j.datetimeTimezone && j.datetimeTimezone !== 'utc') {
+                    currentSettings.datetimeTimezone = j.datetimeTimezone;
+                } else {
+                    delete currentSettings.datetimeTimezone;
+                }
             };
 
             try {
@@ -1956,6 +1982,18 @@ export async function activate(context: vscode.ExtensionContext) {
                             value: 'x', 
                             description: `Current: ${currentSettings.x}`,
                             detail: 'Change the column used for the X-axis'
+                        },
+                        {
+                            label: '$(calendar) X column type',
+                            value: 'xColumnType',
+                            description: `Current: ${currentSettings.xColumnType || 'auto'}`,
+                            detail: 'Auto, datetime (time axis), text (category), or number'
+                        },
+                        {
+                            label: '$(globe) Time axis display',
+                            value: 'datetimeTimezone',
+                            description: `Current: ${currentSettings.datetimeTimezone || 'utc'}`,
+                            detail: 'UTC or local timezone for time-axis tick labels'
                         },
                         { 
                             label: '$(symbol-array) Y-Axis Column(s)', 
@@ -2126,6 +2164,60 @@ export async function activate(context: vscode.ExtensionContext) {
                                 continue;
                             }
                             break;
+                        }
+
+                        case 'xColumnType': {
+                            const items: Array<vscode.QuickPickItem & { value: XColumnType }> = [
+                                {
+                                    label: 'Auto',
+                                    description: editUserSettings.datetimeColumnsEnabled
+                                        ? 'Detect datetime when enabled globally'
+                                        : 'Global datetime detection is off',
+                                    value: 'auto'
+                                },
+                                {
+                                    label: 'Datetime (time axis)',
+                                    description: editUserSettings.datetimeColumnsEnabled
+                                        ? 'Force time axis'
+                                        : 'Force time axis (overrides global off)',
+                                    value: 'datetime'
+                                },
+                                { label: 'Text (category / enum)', value: 'text' },
+                                { label: 'Number', value: 'number' }
+                            ];
+                            const pick = await vscode.window.showQuickPick(items, {
+                                placeHolder: 'How should the X column be interpreted?'
+                            });
+                            if (!pick) {
+                                continue;
+                            }
+                            if (pick.value === 'auto') {
+                                delete currentSettings.xColumnType;
+                            } else {
+                                currentSettings.xColumnType = pick.value;
+                            }
+                            hasChanges = true;
+                            continue;
+                        }
+
+                        case 'datetimeTimezone': {
+                            const pick = await vscode.window.showQuickPick(
+                                [
+                                    { label: 'UTC', value: 'utc' },
+                                    { label: 'Local timezone', value: 'local' }
+                                ],
+                                { placeHolder: 'Time-axis tick label timezone' }
+                            );
+                            if (!pick) {
+                                continue;
+                            }
+                            if (pick.value === 'utc') {
+                                delete currentSettings.datetimeTimezone;
+                            } else {
+                                currentSettings.datetimeTimezone = 'local';
+                            }
+                            hasChanges = true;
+                            continue;
                         }
 
                         case 'y': {

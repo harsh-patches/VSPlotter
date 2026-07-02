@@ -87,6 +87,22 @@
           "description": "Array of column names for the y-axis",
           "examples": [["Temperature"], ["Temperature", "Pressure"], ["value"]]
         },
+        "xColumnType": {
+          "type": "string",
+          "enum": ["auto", "datetime", "text", "number"],
+          "default": "auto",
+          "description": "How to interpret the X column. auto follows vsplotter.datetimeColumns.enabled for detection; datetime/text/number force that mode for this plot."
+        },
+        "datetimeFormat": {
+          "type": "string",
+          "description": "Optional format hint when datetime auto-detect is ambiguous."
+        },
+        "datetimeTimezone": {
+          "type": "string",
+          "enum": ["utc", "local"],
+          "default": "utc",
+          "description": "Display timezone for time-axis tick labels (values stored as UTC epoch seconds)."
+        },
         "plotComputedColumnPrefix": {
           "type": "string",
           "minLength": 1,

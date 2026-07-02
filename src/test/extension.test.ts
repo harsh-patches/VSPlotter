@@ -6458,4 +6458,66 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(dataFolder!.children[0].label, 'b.csv');
         });
     });
+
+    test('datetime: parseDatetimeValue ISO date', () => {
+        const sec = vsplotter.parseDatetimeValue('2004-09-01');
+        assert.ok(sec !== null);
+        const d = new Date(sec! * 1000);
+        assert.strictEqual(d.getUTCFullYear(), 2004);
+        assert.strictEqual(d.getUTCMonth(), 8);
+        assert.strictEqual(d.getUTCDate(), 1);
+    });
+
+    test('datetime: resolveXColumnMode respects master switch and per-plot override', () => {
+        const values = ['2004-09-01', '2004-09-02'];
+        assert.strictEqual(
+            vsplotter.resolveXColumnMode({ x: 'Date', xColumnType: 'auto' }, false, values),
+            'heuristic'
+        );
+        assert.strictEqual(
+            vsplotter.resolveXColumnMode({ x: 'Date', xColumnType: 'datetime' }, false, values),
+            'datetime'
+        );
+        assert.strictEqual(
+            vsplotter.resolveXColumnMode({ x: 'Date', xColumnType: 'auto' }, true, values),
+            'datetime'
+        );
+        assert.strictEqual(
+            vsplotter.resolveXColumnMode({ x: 'Date', xColumnType: 'text' }, true, values),
+            'text'
+        );
+    });
+
+    test('datetime: processFileData parses ISO X column', () => {
+        const plotData: vsplotter.PlotFileData = {
+            headers: ['Date', 'Close'],
+            rowData: [
+                { Date: '2004-09-01', Close: 100 },
+                { Date: '2004-09-02', Close: 101 }
+            ]
+        };
+        const settings = new vsplotter.PlotSettings('Date', ['Close']);
+        const result = vsplotter.processFileData(plotData, settings, true, true);
+        assert.strictEqual(typeof result.data.Date[0], 'number');
+        assert.ok((result.data.Date[0] as number) > 1e9);
+        assert.ok(!result.labels.Date);
+    });
+
+    test('datetime: toPlotOptions enables time scale when xIsDatetime', () => {
+        const settings = new vsplotter.PlotSettings('Date', ['Close']);
+        const options = vsplotter.toPlotOptions(settings, undefined, { xIsDatetime: true });
+        assert.strictEqual(options.scales?.x?.time, true);
+    });
+
+    test('datetime: createPlotInfo GOOG.csv Date column', async () => {
+        const googPath = path.join(__dirname, '..', '..', 'test', 'GOOG.csv');
+        if (!fs.existsSync(googPath)) {
+            return;
+        }
+        const settings = new vsplotter.PlotSettings('Date', ['Close.TEst..']);
+        const info = await vsplotter.createPlotInfo(googPath, settings, true, undefined, undefined, true);
+        assert.strictEqual(info.xIsDatetime, true);
+        assert.strictEqual(info.opts.scales?.x?.time, true);
+        assert.ok((info.data[0][0] as number) > 1e9);
+    });
 });

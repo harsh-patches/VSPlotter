@@ -2,6 +2,26 @@ import * as fs from 'fs';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import uPlot from '../media/lib/uPlot';
+import {
+    type DatetimeTimezone,
+    type ResolvedXColumnMode,
+    type XColumnType,
+    parseDatetimeSeries,
+    resolveXColumnMode,
+    sortAlignedDataByX,
+} from './datetime';
+
+export {
+    type DatetimeTimezone,
+    type ResolvedXColumnMode,
+    type XColumnType,
+    inferDatetimeColumn,
+    isDatetimeHeaderHint,
+    parseDatetimeSeries,
+    parseDatetimeValue,
+    resolveXColumnMode,
+    sortAlignedDataByX,
+} from './datetime';
 
 // Helper function to check if X axis is the built-in row number column
 export const ROW_NUM_NAME = "<Row>";
@@ -24,7 +44,7 @@ export type RowItems = {
 export type PlotFileData = {
     headers : string[],
     rowData : RowItems[],
-    columnTypes?: { [key: string]: 'number' | 'text' }
+    columnTypes?: { [key: string]: 'number' | 'text' | 'datetime' }
 };
 
 // 
@@ -869,7 +889,13 @@ export class PlotSettings {
          * When true, these settings describe a reusable multi-file overlay (Saved Plot Settings) without absolute paths.
          * Concrete overlays use {@link overlayFiles} with 2+ paths instead.
          */
-        public readonly overlayTemplate = false
+        public readonly overlayTemplate = false,
+        /** How to interpret the X column: auto follows {@link UserSettings.datetimeColumnsEnabled}. */
+        public readonly xColumnType: XColumnType = 'auto',
+        /** Optional strptime-style hint when datetime auto-detect is ambiguous. */
+        public readonly datetimeFormat?: string,
+        /** Display timezone for time-axis labels (values stored as UTC epoch seconds). */
+        public readonly datetimeTimezone: DatetimeTimezone = 'utc'
     ) {
         this.x = x;
         this.y = Array.isArray(y) ? y : [y];
@@ -1121,6 +1147,9 @@ ${alignHint}`
         plotComputedColumnPrefix?: string;
         overlayAlignMode?: OverlayAlignMode;
         overlayTemplate?: boolean;
+        xColumnType?: XColumnType;
+        datetimeFormat?: string;
+        datetimeTimezone?: DatetimeTimezone;
     } {
         const result: {
             x: string;
@@ -1133,6 +1162,9 @@ ${alignHint}`
             plotComputedColumnPrefix?: string;
             overlayAlignMode?: OverlayAlignMode;
             overlayTemplate?: boolean;
+            xColumnType?: XColumnType;
+            datetimeFormat?: string;
+            datetimeTimezone?: DatetimeTimezone;
         } = {
             x: this.x,
             y: this.y
@@ -1164,6 +1196,15 @@ ${alignHint}`
         if (this.overlayTemplate) {
             result.overlayTemplate = true;
         }
+        if (this.xColumnType !== 'auto') {
+            result.xColumnType = this.xColumnType;
+        }
+        if (this.datetimeFormat) {
+            result.datetimeFormat = this.datetimeFormat;
+        }
+        if (this.datetimeTimezone !== 'utc') {
+            result.datetimeTimezone = this.datetimeTimezone;
+        }
         return result;
     }
 
@@ -1182,6 +1223,9 @@ ${alignHint}`
         plotComputedColumnPrefix?: string;
         overlayAlignMode?: OverlayAlignMode;
         overlayTemplate?: boolean;
+        xColumnType?: XColumnType;
+        datetimeFormat?: string;
+        datetimeTimezone?: DatetimeTimezone;
     }): PlotSettings {
         const wf = getDefaultPlotComputedPrefixFromWorkspace();
         const prefix = resolvePlotComputedColumnPrefix(obj.plotComputedColumnPrefix, wf);
@@ -1189,6 +1233,13 @@ ${alignHint}`
             obj.overlayAlignMode === OVERLAY_ALIGN_INDEX || obj.overlayAlignMode === OVERLAY_ALIGN_INTERPOLATE
                 ? obj.overlayAlignMode
                 : undefined;
+        const xColType: XColumnType =
+            obj.xColumnType === 'datetime' ||
+            obj.xColumnType === 'text' ||
+            obj.xColumnType === 'number'
+                ? obj.xColumnType
+                : 'auto';
+        const tz: DatetimeTimezone = obj.datetimeTimezone === 'local' ? 'local' : 'utc';
         return new PlotSettings(
             obj.x,
             obj.y,
@@ -1199,7 +1250,10 @@ ${alignHint}`
             obj.plotComputedColumns,
             prefix,
             align,
-            obj.overlayTemplate === true
+            obj.overlayTemplate === true,
+            xColType,
+            obj.datetimeFormat,
+            tz
         );
     }
 };
@@ -1320,7 +1374,10 @@ export function realignPlotSettingsAfterColumnChange(previous: PlotSettings, nex
             next.plotComputedColumns,
             next.plotComputedColumnPrefix,
             next.overlayAlignMode,
-            next.overlayTemplate
+            next.overlayTemplate,
+            next.xColumnType,
+            next.datetimeFormat,
+            next.datetimeTimezone
         );
     }
 
@@ -1382,7 +1439,10 @@ export function realignPlotSettingsAfterColumnChange(previous: PlotSettings, nex
         next.plotComputedColumns,
         next.plotComputedColumnPrefix,
         next.overlayAlignMode,
-        next.overlayTemplate
+        next.overlayTemplate,
+        next.xColumnType,
+        next.datetimeFormat,
+        next.datetimeTimezone
     );
 }
 
@@ -1422,6 +1482,9 @@ export type PlotInfo = {
     subplotLayout?: SubplotLayout;
     filenames?: string[];
     rowCount?: number;
+    /** True when X is plotted on uPlot's time scale (Unix seconds). */
+    xIsDatetime?: boolean;
+    datetimeTimezone?: DatetimeTimezone;
 };
 
 /** Prefix scopes so TreeItem.id values are unique across all sidebar sections. */
@@ -1898,7 +1961,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
 }
 
 function setExplorerRefreshInProgress(vscode: typeof import('vscode'), inProgress: boolean): void {
-    void vscode.commands.executeCommand('setContext', 'vsplotter.explorerRefreshInProgress', inProgress);
+    void vscode.commands?.executeCommand?.('setContext', 'vsplotter.explorerRefreshInProgress', inProgress);
 }
 
 /**
@@ -3677,9 +3740,9 @@ export function isColumnTypeRegexKey(key: string): boolean {
  */
 export function applyColumnTypeOverrides(
     headers: string[],
-    inferred: { [key: string]: 'number' | 'text' },
+    inferred: { [key: string]: 'number' | 'text' | 'datetime' },
     overrides: ColumnTypeOverrides
-): { [key: string]: 'number' | 'text' } {
+): { [key: string]: 'number' | 'text' | 'datetime' } {
     const result = { ...inferred };
     if (!overrides || Object.keys(overrides).length === 0) {
         return result;
@@ -3800,6 +3863,8 @@ export class UserSettings {
      * When overlay plot JSON omits `overlayAlignMode`, use this alignment ({@link OVERLAY_ALIGN_INTERPOLATE} or {@link OVERLAY_ALIGN_INDEX}).
      */
     public readonly defaultOverlayAlignMode: OverlayAlignMode;
+    /** When false, datetime columns are not auto-detected; per-plot xColumnType: datetime still applies. */
+    public readonly datetimeColumnsEnabled: boolean;
 
     /**
      * Constructs a UserSettings instance, retrieving configuration values from the VS Code workspace settings.
@@ -3869,6 +3934,7 @@ export class UserSettings {
         const oaRaw = this.getConfigurationValue(vscode, 'defaultOverlayAlignMode', OVERLAY_ALIGN_INTERPOLATE);
         this.defaultOverlayAlignMode =
             oaRaw === OVERLAY_ALIGN_INDEX ? OVERLAY_ALIGN_INDEX : OVERLAY_ALIGN_INTERPOLATE;
+        this.datetimeColumnsEnabled = this.getConfigurationValue(vscode, 'datetimeColumns.enabled', true);
     }
 
     /**
@@ -4143,11 +4209,15 @@ function fullChartAxisForYColumn(
  */
 export function toPlotOptions(
     settings: PlotSettings,
-    enumLabels?: EnumMap
+    enumLabels?: EnumMap,
+    plotAxisOptions?: { xIsDatetime?: boolean }
 ): uPlot.Options {
 
     const userSettings : UserSettings = new UserSettings();
     const pfx = settings.plotComputedColumnPrefix;
+    const xIsDatetime = plotAxisOptions?.xIsDatetime === true;
+    const userXTime = settings.opts?.scales?.x?.time;
+    const xTimeScale = userXTime === true || (xIsDatetime && userXTime !== false);
 
     // Identify which y-axes are enumerated and which are numeric
     const enumeratedAxes = new Set(enumLabels ? Object.keys(enumLabels) : []);
@@ -4215,7 +4285,7 @@ export function toPlotOptions(
 
     // Build scales
     let scales: ScalesConfig = {
-        x: { time: false },
+        x: { time: xTimeScale },
         numeric: { auto: true } as uPlot.Scale  // Shared scale for numeric data
     };
 
@@ -5250,7 +5320,7 @@ export function parseGridSettingsFile(filename: string): Promise<GridSettingsFil
  * @returns An EnumeratedData object with parsed and potentially enumerated data
  */
 export function processFileData(fileData: PlotFileData, settings: PlotSettings,
-    generateEnumLabels: boolean = true): EnumeratedData {
+    generateEnumLabels: boolean = true, datetimeColumnsEnabled: boolean = true): EnumeratedData {
     const result: EnumeratedData = { data: {}, labels: {} };
     const keys = collectKeysForProcessFileData(settings, fileData.headers);
 
@@ -5262,7 +5332,45 @@ export function processFileData(fileData: PlotFileData, settings: PlotSettings,
                 result.data[key] = new Array(values.length).fill(null);
                 return;
             }
+
+            const isXColumn = key === settings.x && settings.x !== ROW_NUM_NAME;
+            const xMode: ResolvedXColumnMode | null = isXColumn
+                ? resolveXColumnMode(settings, datetimeColumnsEnabled, values)
+                : null;
+
+            if (isXColumn && xMode === 'datetime') {
+                result.data[key] = parseDatetimeSeries(values, settings.datetimeFormat);
+                if (fileData.columnTypes) {
+                    fileData.columnTypes[key] = 'datetime';
+                }
+                return;
+            }
+
             const firstValue = values[0];
+
+            if (isXColumn && xMode === 'number') {
+                result.data[key] = values.map(v => {
+                    const num = typeof v === 'number' ? v : Number(v);
+                    return (isNaN(num) || v === '' || v === null || v === undefined) ? null : num;
+                });
+                return;
+            }
+
+            if (isXColumn && xMode === 'text') {
+                if (generateEnumLabels) {
+                    const enumLabels = [...new Set(values)].sort();
+                    result.data[key] = values
+                        .filter(v => v !== null)
+                        .map(v => enumLabels.indexOf(v as string));
+                    result.labels[key] = enumLabels
+                        .filter(label => typeof label === 'string')
+                        .map(label => label as string);
+                } else {
+                    result.data[key] = new Array(values.length).fill(0);
+                    console.warn(`Skipping string data in column ${key}, enumerations not enabled`);
+                }
+                return;
+            }
             
             // Check if data is already numeric (optimized for pre-converted data)
             if (typeof firstValue === 'number') {
@@ -5971,9 +6079,19 @@ export async function createOverlayPlotInfo(
             undefined,
             undefined,
             settings.plotComputedColumns,
-            settings.plotComputedColumnPrefix
+            settings.plotComputedColumnPrefix,
+            undefined,
+            false,
+            settings.xColumnType,
+            settings.datetimeFormat,
+            settings.datetimeTimezone
         );
-        const enumData = processFileData(fileData, perFileSettings, userSettings.enumerateStrings);
+        const enumData = processFileData(
+            fileData,
+            perFileSettings,
+            userSettings.enumerateStrings,
+            userSettings.datetimeColumnsEnabled
+        );
         evaluateAndMergePlotComputedColumns(enumData, fileData, perFileSettings);
         const xData = (enumData.data[xColumn] ?? []) as (number | null)[];
         const yMap = new Map<string, (number | null)[]>();
@@ -5982,6 +6100,13 @@ export async function createOverlayPlotInfo(
             yMap.set(yCol, (enumData.data[yCol] ?? []) as (number | null)[]);
         }
         allSeriesData.push({ name: basename, x: xData, y: yMap });
+    }
+
+    let xIsDatetime = false;
+    if (xColumn !== ROW_NUM_NAME && allSeriesData.length > 0) {
+        const probeX = allSeriesData[0].x;
+        xIsDatetime =
+            resolveXColumnMode(settings, userSettings.datetimeColumnsEnabled, probeX) === 'datetime';
     }
 
     const alignMode = resolveOverlayAlignMode(settings, userSettings.defaultOverlayAlignMode);
@@ -6005,6 +6130,10 @@ export async function createOverlayPlotInfo(
         const idx = buildOverlayIndexAligned(settings, allSeriesData, yColumns, pfx, overlayFiles);
         plotData = idx.plotData;
         mergedYSeries = idx.mergedYSeries;
+    }
+
+    if (xIsDatetime) {
+        plotData = sortAlignedDataByX(plotData);
     }
 
     validateData(overlayFiles[0] ?? 'overlay', plotData);
@@ -6036,8 +6165,11 @@ export async function createOverlayPlotInfo(
         }
     ] as uPlot.Axis[];
 
+    const userXTime = settings.opts?.scales?.x?.time;
+    const xTimeScale = userXTime === true || (xIsDatetime && userXTime !== false);
+
     const baseScales: ScalesConfig = {
-        x: { time: false },
+        x: { time: xTimeScale },
         y: { auto: true } as uPlot.Scale
     };
     const opts: uPlot.Options = {
@@ -6067,7 +6199,11 @@ export async function createOverlayPlotInfo(
         overlayFiles,
         settings.plotComputedColumns,
         settings.plotComputedColumnPrefix,
-        settings.overlayAlignMode
+        settings.overlayAlignMode,
+        false,
+        settings.xColumnType,
+        settings.datetimeFormat,
+        settings.datetimeTimezone
     );
 
     return {
@@ -6077,7 +6213,9 @@ export async function createOverlayPlotInfo(
         filenames: [...overlayFiles],
         rowCount: plotData[0]?.length ?? 0,
         subplots: subplotConfigs,
-        subplotLayout: subplotConfigs && subplotLayout !== 'none' ? subplotLayout : undefined
+        subplotLayout: subplotConfigs && subplotLayout !== 'none' ? subplotLayout : undefined,
+        xIsDatetime: xIsDatetime || undefined,
+        datetimeTimezone: xIsDatetime ? settings.datetimeTimezone : undefined
     };
 }
 
@@ -6127,7 +6265,20 @@ export async function createPlotInfo(
         columnsToInclude: physicalColumns
     });
 
-    const enumData: EnumeratedData = processFileData(fileData, settings, generateEnumLabels);
+    const userSettings = new UserSettings();
+    let xIsDatetime = false;
+    if (settings.x !== ROW_NUM_NAME) {
+        const xValues = fileData.rowData.map(row => row[settings.x]);
+        xIsDatetime =
+            resolveXColumnMode(settings, userSettings.datetimeColumnsEnabled, xValues) === 'datetime';
+    }
+
+    const enumData: EnumeratedData = processFileData(
+        fileData,
+        settings,
+        generateEnumLabels,
+        userSettings.datetimeColumnsEnabled
+    );
     hydrateGridDerivedColumnsIfMissing(enumData, fileData, settings);
     evaluateAndMergePlotComputedColumns(enumData, fileData, settings);
 
@@ -6137,7 +6288,7 @@ export async function createPlotInfo(
 
     // Generate plot options with enum information
     const enumLabelsOrUndefined = (Object.keys(enumLabels).length > 0) ? enumLabels : undefined;
-    const options: uPlot.Options = toPlotOptions(settings, enumLabelsOrUndefined);
+    const options: uPlot.Options = toPlotOptions(settings, enumLabelsOrUndefined, { xIsDatetime });
 
     const xArr = (enumData.data[settings.x] ?? []) as PlotSeries;
     let plotData: uPlot.AlignedData = [
@@ -6145,6 +6296,9 @@ export async function createPlotInfo(
         ...settings.y.map(col => (enumData.data[col] ?? []) as number[])
     ];
     plotData = trimLeadingRowWhenXAxisIsDelta(plotData, chartXUsesDeltaTrim(settings));
+    if (xIsDatetime) {
+        plotData = sortAlignedDataByX(plotData);
+    }
 
     // Pre-calculate enum axis configurations
     const enumAxisConfigs: EnumAxisConfig[] = [];
@@ -6162,7 +6316,6 @@ export async function createPlotInfo(
 
     // Generate subplot configurations if enabled
     // Check settings.subplots first, then fall back to userSettings.openInSubPlots
-    const userSettings = new UserSettings();
     const subplotLayout = settings.subplots !== undefined 
         ? settings.subplots 
         : userSettings.openInSubPlots;
@@ -6183,7 +6336,9 @@ export async function createPlotInfo(
         rowCount: plotData[0]?.length || 0,
         enumAxisConfigs: enumAxisConfigs.length > 0 ? enumAxisConfigs : undefined,
         subplots: subplotConfigs,
-        subplotLayout: subplotLayout !== 'none' ? subplotLayout : undefined
+        subplotLayout: subplotLayout !== 'none' ? subplotLayout : undefined,
+        xIsDatetime: xIsDatetime || undefined,
+        datetimeTimezone: xIsDatetime ? settings.datetimeTimezone : undefined
     };
 
     if (!skipTreeAdd) {
