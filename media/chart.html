@@ -63,6 +63,10 @@
         #export-toolbar .toolbar-btn:hover {
             background: var(--vscode-toolbar-hoverBackground, rgba(255,255,255,0.06));
         }
+        #export-toolbar .toolbar-btn.active {
+            background: rgba(14, 99, 156, 0.45);
+            color: #4FC1FF;
+        }
         .modal {
             display: none;
             position: fixed;
@@ -214,7 +218,27 @@
             cursor: not-allowed;
         }
         .y-col-list { max-height: 140px; overflow-y: auto; border: 1px solid var(--vscode-input-border); border-radius: 3px; padding: 6px; }
-        .y-col-list label { display: flex; align-items: center; gap: 6px; font-weight: normal; margin: 4px 0; cursor: pointer; }
+        .y-col-list label,
+        .ps-column-pick-label {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-weight: normal;
+            margin: 4px 0;
+            cursor: pointer;
+            overflow: visible;
+            text-overflow: clip;
+            white-space: nowrap;
+            min-width: 0;
+            flex: 1 1 auto;
+        }
+        .ps-col-pick-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+            margin-bottom: 4px;
+        }
         .subplot-group-row { border: 1px dashed var(--vscode-panel-border); padding: 8px; margin-bottom: 8px; border-radius: 4px; }
         .hint { font-size: 10px; color: #888; margin-top: 4px; }
         #file-info {
@@ -285,6 +309,14 @@
                 <span class="codicon codicon-gear"></span>
                 Settings
             </button>
+            <button type="button" class="toolbar-btn" id="btn-refresh-plot" onclick="requestRefreshPlot()" title="Reload plot from file or linked grid">
+                <span class="codicon codicon-refresh"></span>
+                Refresh
+            </button>
+            <button type="button" class="toolbar-btn" id="btn-live-refresh" onclick="toggleLiveRefresh()" title="Auto-refresh when the data file changes on disk">
+                <span class="codicon codicon-pulse"></span>
+                <span id="live-refresh-label">Live</span>
+            </button>
             <button onclick="copyChartToClipboard()">📋 Copy to Clipboard</button>
             <button onclick="saveChartAsPng()">💾 Save as PNG</button>
             <span id="export-status" style="font-size: 11px; color: #888;"></span>
@@ -292,6 +324,7 @@
         <div id="file-info">
             <span class="file-path">File: <span id="file-path-text">Loading...</span></span>
             <span class="row-count">Rows: <span id="row-count-text">-</span></span>
+            <span id="live-refresh-status" class="live-refresh-status" style="font-size:11px;color:#888;margin-left:8px;"></span>
         </div>
     </div>
     <div id="chart"></div>
@@ -314,9 +347,26 @@
             <div class="modal-body">
                 <div id="tab-ps-data" class="tab-content active">
                     <div class="form-group">
-                        <label for="ps-x">X-axis column</label>
-                        <select id="ps-x" class="input"></select>
+                        <span id="ps-x-label" class="ps-col-heading-label" style="display:block;margin-bottom:4px;">X-axis column</span>
+                        <div id="ps-x-list" class="y-col-list" role="radiogroup" aria-labelledby="ps-x-label"></div>
                         <div class="hint">Uses the first overlay file’s headers when multiple files are overlaid. Valid computed column ids are added here automatically (or use <strong>Refresh lists</strong> next to Y columns).</div>
+                    </div>
+                    <div class="form-group">
+                        <label for="ps-x-column-type">X column type</label>
+                        <select id="ps-x-column-type" class="input" onchange="plotSettingsSyncXColumnTypeFromUi()">
+                            <option value="auto">Auto (detect datetime when enabled)</option>
+                            <option value="datetime">Datetime (time axis)</option>
+                            <option value="text">Text (category / enum)</option>
+                            <option value="number">Number</option>
+                        </select>
+                        <div id="ps-x-datetime-hint" class="hint"></div>
+                    </div>
+                    <div class="form-group" id="ps-datetime-timezone-wrap">
+                        <label for="ps-datetime-timezone">Time axis display</label>
+                        <select id="ps-datetime-timezone" class="input" onchange="plotSettingsSyncDatetimeTimezoneFromUi()">
+                            <option value="utc">UTC</option>
+                            <option value="local">Local timezone</option>
+                        </select>
                     </div>
                     <div class="form-group">
                         <div class="ps-col-heading">
@@ -480,6 +530,67 @@
             }
             return k;
         }
+        /** Workspace vsplotter.liveRefresh.enabled (per-plot xColumnType: datetime overrides when off). */
+        let datetimeColumnsEnabledFromHost = true;
+        let liveRefreshWorkspaceEnabled = false;
+        let liveRefreshPanelEnabled = undefined;
+
+        function requestRefreshPlot() {
+            vscode.postMessage({ command: 'refreshPlot' });
+            showExportStatus('Refreshing…');
+        }
+
+        function toggleLiveRefresh() {
+            const next = !isLiveRefreshActive();
+            liveRefreshPanelEnabled = next;
+            vscode.postMessage({ command: 'setLiveRefresh', enabled: next });
+            updateLiveRefreshUi();
+        }
+
+        function isLiveRefreshActive() {
+            if (liveRefreshPanelEnabled === true) {
+                return true;
+            }
+            if (liveRefreshPanelEnabled === false) {
+                return false;
+            }
+            return liveRefreshWorkspaceEnabled === true;
+        }
+
+        function updateLiveRefreshUi() {
+            const btn = document.getElementById('btn-live-refresh');
+            const label = document.getElementById('live-refresh-label');
+            const status = document.getElementById('live-refresh-status');
+            const gridLinked = chartEditorMeta && chartEditorMeta.dataSource === 'grid';
+            if (btn) {
+                btn.title = gridLinked
+                    ? "Auto-refresh when the source grid's data file changes on disk"
+                    : 'Auto-refresh when the data file changes on disk';
+            }
+            if (!btn || !label) {
+                return;
+            }
+            const active = isLiveRefreshActive();
+            btn.classList.toggle('active', active);
+            label.textContent = active ? 'Live on' : 'Live off';
+            if (status && !status.dataset.lastMsg) {
+                status.textContent = active
+                    ? (gridLinked ? 'Following grid file changes' : 'Watching file for changes')
+                    : '';
+            }
+        }
+
+        function formatLiveRefreshAgo(ms) {
+            const sec = Math.max(0, Math.round((Date.now() - ms) / 1000));
+            if (sec < 5) {
+                return 'just now';
+            }
+            if (sec < 60) {
+                return sec + 's ago';
+            }
+            return Math.round(sec / 60) + 'm ago';
+        }
+
         /** Resolved workspace default from extension (vsplotter.plotComputedColumnPrefix). */
         let defaultPlotComputedPrefixFromHost = '__vp:';
         /** Resolved workspace default when plot JSON omits overlayAlignMode (vsplotter.defaultOverlayAlignMode). */
@@ -495,6 +606,9 @@
             delete copy.editorMeta;
             delete copy.plotComputedColumnPrefixDefault;
             delete copy.defaultOverlayAlignMode;
+            delete copy.datetimeColumnsEnabled;
+            delete copy.liveRefreshEnabled;
+            delete copy.liveRefreshPanelEnabled;
             return copy;
         }
 
@@ -513,7 +627,51 @@
             if (s === undefined || s === null) {
                 return '';
             }
-            return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+            return String(s)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function readPlotSettingsXColumn() {
+            const checked = document.querySelector('#ps-x-list input[type=radio]:checked');
+            if (checked) {
+                return checked.getAttribute('data-col') || '';
+            }
+            return plotSettingsDraft && plotSettingsDraft.x ? plotSettingsDraft.x : '';
+        }
+
+        function appendPlotSettingsColumnPickRow(host, inputType, groupName, fieldKey, displayLabel, checked) {
+            const row = document.createElement('div');
+            row.className = 'ps-col-pick-row';
+            const safeId =
+                (inputType === 'radio' ? 'ps-x-' : 'ps-y-') + String(fieldKey).replace(/[^a-zA-Z0-9]/g, '_');
+            const input = document.createElement('input');
+            input.type = inputType;
+            if (groupName) {
+                input.name = groupName;
+            }
+            input.id = safeId;
+            input.setAttribute('data-col', fieldKey);
+            input.checked = !!checked;
+            if (inputType === 'radio') {
+                input.addEventListener('change', function () {
+                    if (plotSettingsDraft && input.checked) {
+                        plotSettingsDraft.x = fieldKey;
+                    }
+                });
+            }
+            const lab = document.createElement('label');
+            lab.setAttribute('for', safeId);
+            lab.className = 'ps-column-pick-label';
+            lab.textContent = displayLabel;
+            lab.title = displayLabel;
+            row.appendChild(input);
+            row.appendChild(lab);
+            host.appendChild(row);
+            return input;
         }
 
         function isOverlayPlotDraft(d) {
@@ -696,6 +854,15 @@
             if (s.overlayAlignMode === 'index' || s.overlayAlignMode === 'interpolate') {
                 d.overlayAlignMode = s.overlayAlignMode;
             }
+            if (s.xColumnType && s.xColumnType !== 'auto') {
+                d.xColumnType = s.xColumnType;
+            }
+            if (s.datetimeFormat) {
+                d.datetimeFormat = s.datetimeFormat;
+            }
+            if (s.datetimeTimezone && s.datetimeTimezone !== 'utc') {
+                d.datetimeTimezone = s.datetimeTimezone;
+            }
             if (isChartDataSourceGrid()) {
                 delete d.plotComputedColumns;
                 delete d.plotComputedColumnPrefix;
@@ -777,12 +944,12 @@
             if (!plotSettingsDraft) {
                 return;
             }
-            const xSel = document.getElementById('ps-x');
+            const xList = document.getElementById('ps-x-list');
             const yList = document.getElementById('ps-y-list');
-            if (!xSel || !yList) {
+            if (!xList || !yList) {
                 return;
             }
-            const prevX = xSel.value;
+            const prevX = readPlotSettingsXColumn();
             const selectedY = new Set(plotSettingsDraft.y);
             document.querySelectorAll('#ps-y-list input[type=checkbox]:checked').forEach((cb) => {
                 selectedY.add(cb.getAttribute('data-col'));
@@ -809,18 +976,25 @@
                 }
             });
 
-            xSel.innerHTML = headers
-                .map((h) => {
-                    const lab = columnLabelsForSettings[h] || h;
-                    return '<option value="' + escapeHtml(h) + '">' + escapeHtml(lab) + '</option>';
-                })
-                .join('');
-            if (prevX && headers.includes(prevX)) {
-                xSel.value = prevX;
-            } else if (plotSettingsDraft.x && headers.includes(plotSettingsDraft.x)) {
-                xSel.value = plotSettingsDraft.x;
-            } else if (headers.length > 0) {
-                xSel.value = headers[0];
+            xList.innerHTML = '';
+            let xPick = prevX;
+            if (headers.length === 0) {
+                xList.innerHTML =
+                    '<span class="hint">No column headers loaded — edit X/Y columns in Advanced JSON.</span>';
+            } else {
+                if (xPick && headers.indexOf(xPick) === -1) {
+                    xPick = '';
+                }
+                if (!xPick && plotSettingsDraft.x && headers.includes(plotSettingsDraft.x)) {
+                    xPick = plotSettingsDraft.x;
+                }
+                if (!xPick) {
+                    xPick = headers[0];
+                }
+                headers.forEach((h) => {
+                    const display = plotSettingsDataColumnLabel(h);
+                    appendPlotSettingsColumnPickRow(xList, 'radio', 'ps-x-col', h, display, h === xPick);
+                });
             }
 
             yList.innerHTML = '';
@@ -842,21 +1016,8 @@
                 return;
             }
             headers.forEach((h) => {
-                const row = document.createElement('div');
-                row.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:4px;';
-                const id = 'ps-y-' + h.replace(/[^a-zA-Z0-9]/g, '_');
-                const cb = document.createElement('input');
-                cb.type = 'checkbox';
-                cb.id = id;
-                cb.setAttribute('data-col', h);
-                cb.checked = selectedY.has(h);
-                const lab = document.createElement('label');
-                lab.setAttribute('for', id);
-                lab.textContent = columnLabelsForSettings[h] || h;
-                lab.style.flex = '1 1 200px';
-                row.appendChild(cb);
-                row.appendChild(lab);
-                yList.appendChild(row);
+                const display = plotSettingsDataColumnLabel(h);
+                appendPlotSettingsColumnPickRow(yList, 'checkbox', null, h, display, selectedY.has(h));
             });
             const yAct = document.getElementById('ps-y-col-actions');
             const ySel = document.getElementById('ps-y-select-all');
@@ -871,7 +1032,7 @@
             if (yRef) {
                 yRef.disabled = false;
             }
-            plotSettingsDraft.x = xSel.value;
+            plotSettingsDraft.x = readPlotSettingsXColumn();
             syncPlotSettingsYFromDataCheckboxes();
         }
 
@@ -1189,7 +1350,7 @@
             if (id === 'ps-advanced') {
                 syncAdvancedTextareaFromDraft();
             } else if (id === 'ps-layout' && plotSettingsDraft) {
-                plotSettingsDraft.x = document.getElementById('ps-x').value;
+                plotSettingsDraft.x = readPlotSettingsXColumn();
                 const yBoxes = document.querySelectorAll('#ps-y-list input[type=checkbox]');
                 if (yBoxes.length > 0) {
                     const yChecked = [];
@@ -1200,7 +1361,7 @@
                 }
                 populatePlotSettingsLayoutTab();
             } else if (id === 'ps-series' && plotSettingsDraft) {
-                plotSettingsDraft.x = document.getElementById('ps-x').value;
+                plotSettingsDraft.x = readPlotSettingsXColumn();
                 const yBoxes = document.querySelectorAll('#ps-y-list input[type=checkbox]');
                 if (yBoxes.length > 0) {
                     const yChecked = [];
@@ -1340,6 +1501,80 @@
             });
         }
 
+        function plotSettingsSyncXColumnTypeFromUi() {
+            if (!plotSettingsDraft) {
+                return;
+            }
+            const sel = document.getElementById('ps-x-column-type');
+            if (!sel) {
+                return;
+            }
+            const v = sel.value;
+            if (v === 'datetime' || v === 'text' || v === 'number') {
+                plotSettingsDraft.xColumnType = v;
+            } else {
+                delete plotSettingsDraft.xColumnType;
+            }
+            updatePlotSettingsXDatetimeHint();
+        }
+
+        function plotSettingsSyncDatetimeTimezoneFromUi() {
+            if (!plotSettingsDraft) {
+                return;
+            }
+            const sel = document.getElementById('ps-datetime-timezone');
+            if (!sel) {
+                return;
+            }
+            if (sel.value === 'local') {
+                plotSettingsDraft.datetimeTimezone = 'local';
+            } else {
+                delete plotSettingsDraft.datetimeTimezone;
+            }
+        }
+
+        function updatePlotSettingsXDatetimeHint() {
+            const hint = document.getElementById('ps-x-datetime-hint');
+            const tzWrap = document.getElementById('ps-datetime-timezone-wrap');
+            if (!hint || !plotSettingsDraft) {
+                return;
+            }
+            const typeSel = document.getElementById('ps-x-column-type');
+            const mode = typeSel ? typeSel.value : (plotSettingsDraft.xColumnType || 'auto');
+            const forceDatetime = mode === 'datetime';
+            const showTz = forceDatetime || mode === 'auto';
+            if (tzWrap) {
+                tzWrap.style.display = showTz ? '' : 'none';
+            }
+            if (!datetimeColumnsEnabledFromHost && forceDatetime) {
+                hint.textContent =
+                    'Global datetime detection is off in Settings; this plot will still use a time axis.';
+            } else if (!datetimeColumnsEnabledFromHost && mode === 'auto') {
+                hint.textContent =
+                    'Datetime auto-detection is off (vsplotter.datetimeColumns.enabled). Choose Datetime to force a time axis.';
+            } else if (lastChartPayload && lastChartPayload.xIsDatetime) {
+                hint.textContent = 'Current chart uses a time axis (Unix seconds internally).';
+            } else {
+                hint.textContent =
+                    'Auto detects ISO dates (e.g. 2004-09-01) and common timestamps when global detection is enabled.';
+            }
+        }
+
+        function populatePlotSettingsXColumnTypeUi() {
+            if (!plotSettingsDraft) {
+                return;
+            }
+            const typeSel = document.getElementById('ps-x-column-type');
+            const tzSel = document.getElementById('ps-datetime-timezone');
+            if (typeSel) {
+                typeSel.value = plotSettingsDraft.xColumnType || 'auto';
+            }
+            if (tzSel) {
+                tzSel.value = plotSettingsDraft.datetimeTimezone === 'local' ? 'local' : 'utc';
+            }
+            updatePlotSettingsXDatetimeHint();
+        }
+
         function populatePlotSettingsDataTab() {
             if (!plotSettingsDraft) {
                 return;
@@ -1347,6 +1582,7 @@
             updatePlotSettingsComputedSectionVisibility();
             renderPlotSettingsComputedRows();
             refreshPlotSettingsXYColumnPickers();
+            populatePlotSettingsXColumnTypeUi();
             updateOverlayAlignUi();
             updatePlotSettingsOverlayFilesUi();
         }
@@ -1767,7 +2003,7 @@
         }
 
         function collectPlotSettingsFromDom() {
-            plotSettingsDraft.x = document.getElementById('ps-x').value;
+            plotSettingsDraft.x = readPlotSettingsXColumn();
             const yBoxes = document.querySelectorAll('#ps-y-list input[type=checkbox]');
             if (yBoxes.length > 0) {
                 const yChecked = [];
@@ -2013,6 +2249,17 @@
                     draftOut.overlayAlignMode = 'interpolate';
                 }
             }
+            plotSettingsSyncXColumnTypeFromUi();
+            plotSettingsSyncDatetimeTimezoneFromUi();
+            if (plotSettingsDraft.xColumnType && plotSettingsDraft.xColumnType !== 'auto') {
+                draftOut.xColumnType = plotSettingsDraft.xColumnType;
+            }
+            if (plotSettingsDraft.datetimeFormat) {
+                draftOut.datetimeFormat = plotSettingsDraft.datetimeFormat;
+            }
+            if (plotSettingsDraft.datetimeTimezone && plotSettingsDraft.datetimeTimezone !== 'utc') {
+                draftOut.datetimeTimezone = plotSettingsDraft.datetimeTimezone;
+            }
             if (!isChartDataSourceGrid()) {
                 if (plotSettingsDraft.plotComputedColumns && Object.keys(plotSettingsDraft.plotComputedColumns).length > 0) {
                     draftOut.plotComputedColumns = plotSettingsDraft.plotComputedColumns;
@@ -2037,6 +2284,43 @@
             }
             updateSubplotAddGroupButtonState();
         });
+
+        function applyDatetimeAxisFunctions(info) {
+            if (!info || !info.xIsDatetime || !info.opts || !info.opts.axes || !info.opts.axes.length) {
+                return;
+            }
+            const xData = info.data && info.data[0] ? info.data[0] : [];
+            const dateOnly =
+                xData.length > 0 &&
+                xData.every(v => {
+                    if (v == null) {
+                        return true;
+                    }
+                    const d = new Date(v * 1000);
+                    return (
+                        d.getUTCHours() === 0 &&
+                        d.getUTCMinutes() === 0 &&
+                        d.getUTCSeconds() === 0 &&
+                        d.getUTCMilliseconds() === 0
+                    );
+                });
+            const useUtc = info.datetimeTimezone !== 'local';
+            const convertFunc = (u, vals) =>
+                vals.map(v => {
+                    if (v == null || v === undefined) {
+                        return '';
+                    }
+                    const d = new Date(v * 1000);
+                    if (isNaN(d.getTime())) {
+                        return '';
+                    }
+                    if (dateOnly) {
+                        return d.toLocaleDateString(undefined, useUtc ? { timeZone: 'UTC' } : undefined);
+                    }
+                    return d.toLocaleString(undefined, useUtc ? { timeZone: 'UTC' } : undefined);
+                });
+            info.opts.axes[0].values = convertFunc;
+        }
 
         function applyEnumFunctions(info) {
             if (!info.enumAxisConfigs) {
@@ -2156,6 +2440,7 @@
 
         function createSinglePlot(info, container) {
             applyEnumFunctions(info);
+            applyDatetimeAxisFunctions(info);
             
             // Track which dimensions are responsive
             responsiveWidth = (info.opts.width === null || info.opts.width === undefined || info.opts.width === 0);
@@ -2266,6 +2551,12 @@
                 };
 
                 applyEnumFunctionsToSubplot(subplotConfig);
+                applyDatetimeAxisFunctions({
+                    xIsDatetime: info.xIsDatetime,
+                    datetimeTimezone: info.datetimeTimezone,
+                    opts: subplotConfig.opts,
+                    data: subplotConfig.data
+                });
 
                 const subChart = new uPlot(subplotConfig.opts, subplotConfig.data, subplotDiv);
                 charts.push({ chart: subChart, container: subplotDiv });
@@ -2503,26 +2794,104 @@ ${htmlContent}
             showExportStatus('Saving...');
         }
 
+        function syncHostSettingsFromPayload(raw) {
+            if (!raw) {
+                return;
+            }
+            if (
+                typeof raw.plotComputedColumnPrefixDefault === 'string' &&
+                raw.plotComputedColumnPrefixDefault.trim().length > 0
+            ) {
+                defaultPlotComputedPrefixFromHost = raw.plotComputedColumnPrefixDefault.trim();
+            }
+            if (raw.defaultOverlayAlignMode === 'index') {
+                defaultOverlayAlignModeFromHost = 'index';
+            } else if (raw.defaultOverlayAlignMode === 'interpolate') {
+                defaultOverlayAlignModeFromHost = 'interpolate';
+            }
+            if (raw.datetimeColumnsEnabled === false) {
+                datetimeColumnsEnabledFromHost = false;
+            } else if (raw.datetimeColumnsEnabled !== undefined) {
+                datetimeColumnsEnabledFromHost = true;
+            }
+            if (raw.liveRefreshEnabled === true) {
+                liveRefreshWorkspaceEnabled = true;
+            } else if (raw.liveRefreshEnabled === false) {
+                liveRefreshWorkspaceEnabled = false;
+            }
+            if (raw.liveRefreshPanelEnabled === true || raw.liveRefreshPanelEnabled === false) {
+                liveRefreshPanelEnabled = raw.liveRefreshPanelEnabled;
+            }
+        }
+
+        function canIncrementalChartUpdate(payload) {
+            if (!chart || charts.length > 0 || !payload || !payload.data || !payload.opts) {
+                return false;
+            }
+            if (payload.subplots && payload.subplots.length > 0) {
+                return false;
+            }
+            if (!Array.isArray(payload.data) || payload.data.length === 0) {
+                return false;
+            }
+            return chart.series.length === payload.data.length;
+        }
+
+        function applyChartPayload(raw, isUpdate) {
+            syncHostSettingsFromPayload(raw);
+            chartEditorMeta = raw && raw.editorMeta ? raw.editorMeta : null;
+            const payload = stripEditorMeta(raw);
+            lastChartPayload = payload;
+
+            if (isUpdate && canIncrementalChartUpdate(payload)) {
+                chart.setData(payload.data, true);
+                if (payload.rowCount !== undefined) {
+                    document.getElementById('row-count-text').textContent = payload.rowCount.toLocaleString();
+                }
+                updateLiveRefreshUi();
+                return;
+            }
+
+            createPlot(lastChartPayload);
+            updateLiveRefreshUi();
+        }
+
         window.addEventListener('message', event => {
             const message = event.data;
             switch (message.command) {
                 case 'createPlot': {
-                    const raw = message.data;
-                    if (
-                        raw &&
-                        typeof raw.plotComputedColumnPrefixDefault === 'string' &&
-                        raw.plotComputedColumnPrefixDefault.trim().length > 0
-                    ) {
-                        defaultPlotComputedPrefixFromHost = raw.plotComputedColumnPrefixDefault.trim();
+                    applyChartPayload(message.data, false);
+                    break;
+                }
+                case 'updatePlot': {
+                    applyChartPayload(message.data, true);
+                    break;
+                }
+                case 'liveRefreshStatus': {
+                    const status = document.getElementById('live-refresh-status');
+                    if (!status) {
+                        break;
                     }
-                    if (raw && raw.defaultOverlayAlignMode === 'index') {
-                        defaultOverlayAlignModeFromHost = 'index';
-                    } else if (raw && raw.defaultOverlayAlignMode === 'interpolate') {
-                        defaultOverlayAlignModeFromHost = 'interpolate';
+                    if (message.ok && message.updatedAt) {
+                        status.dataset.lastMsg = '1';
+                        status.textContent = 'Updated ' + formatLiveRefreshAgo(message.updatedAt);
+                    } else if (message.error) {
+                        status.dataset.lastMsg = '1';
+                        status.textContent = 'Refresh failed';
+                        showExportStatus(String(message.error));
                     }
-                    chartEditorMeta = raw && raw.editorMeta ? raw.editorMeta : null;
-                    lastChartPayload = stripEditorMeta(raw);
-                    createPlot(lastChartPayload);
+                    break;
+                }
+                case 'liveRefreshConfig': {
+                    if (message.workspaceEnabled === true || message.workspaceEnabled === false) {
+                        liveRefreshWorkspaceEnabled = message.workspaceEnabled;
+                    }
+                    if (message.panelEnabled === true || message.panelEnabled === false) {
+                        liveRefreshPanelEnabled = message.panelEnabled;
+                    } else if (message.panelEnabled === undefined || message.panelEnabled === null) {
+                        liveRefreshPanelEnabled = undefined;
+                    }
+                    updateLiveRefreshUi();
                     break;
                 }
                 case 'columnHeaders':
@@ -2543,6 +2912,11 @@ ${htmlContent}
                         defaultOverlayAlignModeFromHost = 'index';
                     } else if (message.defaultOverlayAlignMode === 'interpolate') {
                         defaultOverlayAlignModeFromHost = 'interpolate';
+                    }
+                    if (message.datetimeColumnsEnabled === false) {
+                        datetimeColumnsEnabledFromHost = false;
+                    } else if (message.datetimeColumnsEnabled !== undefined) {
+                        datetimeColumnsEnabledFromHost = true;
                     }
                     if (message.gridLinkLost && message.error) {
                         showPlotSettingsError(String(message.error));

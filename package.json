@@ -2,7 +2,7 @@
   "name": "vsplotter",
   "displayName": "VS Plotter",
   "description": "Lightweight, high-performance CSV Plotting extension for Visual Studio Code",
-  "version": "1.8.1",
+  "version": "1.9.0",
   "publisher": "RafaelArvelo",
   "engines": {
     "vscode": "^1.60.0"
@@ -34,6 +34,11 @@
         "command": "vsplotter.createChart",
         "title": "VSPlotter: Create Plot from file",
         "icon": "$(plus)"
+      },
+      {
+        "command": "vsplotter.refreshPlot",
+        "title": "VSPlotter: Refresh Plot",
+        "icon": "$(refresh)"
       },
       {
         "command": "vsplotter.createNewChart",
@@ -119,6 +124,36 @@
         "command": "vsplotter.plotFromGrid",
         "title": "VSPlotter: Plot Selected Grid Columns",
         "icon": "$(graph)"
+      },
+      {
+        "command": "vsplotter.setSubplotLayout",
+        "title": "VSPlotter: Set Subplot Layout",
+        "icon": "$(split-vertical)"
+      },
+      {
+        "command": "vsplotter.setSubplotLayout.horizontal",
+        "title": "Horizontal",
+        "icon": "$(split-horizontal)"
+      },
+      {
+        "command": "vsplotter.setSubplotLayout.vertical",
+        "title": "Vertical",
+        "icon": "$(split-vertical)"
+      },
+      {
+        "command": "vsplotter.setSubplotLayout.grid",
+        "title": "Grid",
+        "icon": "$(layout)"
+      },
+      {
+        "command": "vsplotter.setSubplotLayout.none",
+        "title": "None (single plot)",
+        "icon": "$(close)"
+      },
+      {
+        "command": "vsplotter.setSubplotLayout.default",
+        "title": "Use workspace default",
+        "icon": "$(settings-gear)"
       }
     ],
     "keybindings": [
@@ -152,6 +187,13 @@
             "key": "ctrl+alt+p",
             "when": "activeWebviewPanelId == 'AGGrid'"
         }
+    ],
+    "submenus": [
+      {
+        "id": "vsplotter.subplotLayoutMenu",
+        "label": "Subplot layout",
+        "icon": "$(split-vertical)"
+      }
     ],
     "menus": {
       "explorer/context": [
@@ -206,6 +248,12 @@
           "order": 1
         },
         {
+          "submenu": "vsplotter.subplotLayoutMenu",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == overlayPlot)",
+          "group": "inline",
+          "order": 1.5
+        },
+        {
           "command": "vsplotter.duplicatePlotSettings",
           "when": "view == vsplotterPlots && (viewItem == plot || viewItem == overlayPlot)",
           "group": "inline",
@@ -223,6 +271,33 @@
           "group": "context"
         }
       ],
+      "vsplotter.subplotLayoutMenu": [
+        {
+          "command": "vsplotter.setSubplotLayout.horizontal",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == overlayPlot)",
+          "group": "1_layout@1"
+        },
+        {
+          "command": "vsplotter.setSubplotLayout.vertical",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == overlayPlot)",
+          "group": "1_layout@2"
+        },
+        {
+          "command": "vsplotter.setSubplotLayout.grid",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == overlayPlot)",
+          "group": "1_layout@3"
+        },
+        {
+          "command": "vsplotter.setSubplotLayout.none",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == overlayPlot)",
+          "group": "1_layout@4"
+        },
+        {
+          "command": "vsplotter.setSubplotLayout.default",
+          "when": "view == vsplotterPlots && (viewItem == plot || viewItem == overlayPlot)",
+          "group": "1_layout@5"
+        }
+      ],
       "view/title": [
         {
           "command": "vsplotter.openSettings",
@@ -232,7 +307,13 @@
         },
         {
           "command": "vsplotter.refreshExplorer",
-          "when": "view == vsplotterPlots",
+          "when": "view == vsplotterPlots && !vsplotter.explorerRefreshInProgress",
+          "group": "navigation",
+          "order": 1
+        },
+        {
+          "command": "vsplotter.cancelRefresh",
+          "when": "view == vsplotterPlots && vsplotter.explorerRefreshInProgress",
           "group": "navigation",
           "order": 1
         },
@@ -253,12 +334,6 @@
           "when": "view == vsplotterPlots",
           "group": "navigation",
           "order": 4
-        },
-        {
-          "command": "vsplotter.cancelRefresh",
-          "when": "view == vsplotterPlots",
-          "group": "navigation",
-          "order": 5
         }
       ]
     },
@@ -336,6 +411,34 @@
           "type": "boolean",
           "default": true,
           "description": "Enable enumeration of non-numeric data. Disabling may increase performance but will not plot string data"
+        },
+        "vsplotter.datetimeColumns.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Detect and parse datetime X columns for uPlot time axes. When false, date-like strings use the normal text/enum path unless a plot sets xColumnType to datetime."
+        },
+        "vsplotter.liveRefresh.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "When enabled, open file-based plots and grids refresh automatically when their data files change on disk (throttled). Use the chart toolbar Live toggle to override per plot."
+        },
+        "vsplotter.liveRefresh.throttleMs": {
+          "type": "number",
+          "default": 500,
+          "minimum": 100,
+          "maximum": 10000,
+          "description": "Minimum interval (ms) between live plot/grid reloads while a file is changing."
+        },
+        "vsplotter.liveRefresh.refreshGrids": {
+          "type": "boolean",
+          "default": true,
+          "description": "When live refresh is enabled, also reload open grid tables for changed files."
+        },
+        "vsplotter.liveRefresh.maxFileSizeMb": {
+          "type": "number",
+          "default": 50,
+          "minimum": 0,
+          "description": "Skip live refresh when a data file exceeds this size in megabytes (0 = no limit)."
         },
         "vsplotter.autoRefreshFileExplorer": {
           "type": "boolean",
@@ -506,6 +609,15 @@
           "type": "object",
           "default": null,
           "description": "AG Grid filter model to apply per-column filters. Keys are column names, values are filter definitions. Example: {\"Status\": {\"filterType\": \"text\", \"type\": \"contains\", \"filter\": \"Pass\"}, \"Score\": {\"filterType\": \"number\", \"type\": \"greaterThan\", \"filter\": 90}}"
+        },
+        "vsplotter.gridUserOptions.columnTypes": {
+          "type": "object",
+          "default": null,
+          "description": "Default column type overrides for grids. Keys are exact column names or regex patterns (when not an exact header). Values are \"number\" or \"text\". Also supported in .vscode/vsplotter.json grid presets (global \"\" and file-pattern keys); file-specific presets override globals when opening a grid.",
+          "additionalProperties": {
+            "type": "string",
+            "enum": ["number", "text"]
+          }
         },
         "vsplotter.gridUserOptions.styles": {
           "type": "object",

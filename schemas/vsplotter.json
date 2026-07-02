@@ -87,6 +87,22 @@
           "description": "Array of column names for the y-axis",
           "examples": [["Temperature"], ["Temperature", "Pressure"], ["value"]]
         },
+        "xColumnType": {
+          "type": "string",
+          "enum": ["auto", "datetime", "text", "number"],
+          "default": "auto",
+          "description": "How to interpret the X column. auto follows vsplotter.datetimeColumns.enabled for detection; datetime/text/number force that mode for this plot."
+        },
+        "datetimeFormat": {
+          "type": "string",
+          "description": "Optional format hint when datetime auto-detect is ambiguous."
+        },
+        "datetimeTimezone": {
+          "type": "string",
+          "enum": ["utc", "local"],
+          "default": "utc",
+          "description": "Display timezone for time-axis tick labels (values stored as UTC epoch seconds)."
+        },
         "plotComputedColumnPrefix": {
           "type": "string",
           "minLength": 1,
@@ -527,6 +543,23 @@
             }
           }
         },
+        "columnTypes": {
+          "type": "object",
+          "description": "Override inferred column types when opening a grid. Keys are exact column names or JavaScript regex patterns. Regex is used only when the key is not an exact header and contains regex metacharacters (e.g. `^`, `$`, `.*`). Plain names with dots (e.g. `C1.234`) are literal-only — a lone `.` is not treated as \"any character\". Merged in order: workspace defaults, global \"\" presets, file-pattern presets, then the explicit saved grid entry.",
+          "patternProperties": {
+            "^.*$": {
+              "type": "string",
+              "enum": ["number", "text"]
+            }
+          },
+          "examples": [
+            {
+              "ID": "text",
+              "^.*Temp.*$": "number",
+              "Timestamp": "text"
+            }
+          ]
+        },
         "styles": {
           "type": "object",
           "description": "Custom CSS styles for cell classes. Default styles include semantic names (cell-pass, cell-fail, cell-warning, cell-error, cell-info, cell-ok, cell-special) and color-based names (cell-green, cell-red, cell-blue, cell-yellow, cell-orange, cell-purple, cell-pink, cell-cyan, cell-gray, and light variants).",
@@ -962,7 +995,11 @@
           "title": "Global Grid Settings",
           "userOptions": {
             "enableColumnQuickFilter": true,
-            "enableAutofitOnLoad": true
+            "enableAutofitOnLoad": true,
+            "columnTypes": {
+              "^ID$": "text",
+              ".*Temp.*": "number"
+            }
           }
         }
       ]

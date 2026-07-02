@@ -1094,6 +1094,10 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(subplots[1].opts.title, undefined); // No title for subplots
 		assert.deepStrictEqual(subplots[1].data[0], [1, 2, 3]); // X data
 		assert.deepStrictEqual(subplots[1].data[1], [1000, 1005, 1010]); // Pressure data
+
+		// Each panel gets its own Y ruler label, not the combined full-chart numeric label
+		assert.strictEqual((subplots[0].opts.axes![1] as any).label, 'Temp');
+		assert.strictEqual((subplots[1].opts.axes![1] as any).label, 'Pressure');
 	});
 
 	test('generateSubplotConfigs - handles enums correctly', () => {
@@ -1760,6 +1764,7 @@ suite('VSPlotter Test Suite', () => {
 		const provider = new vsplotter.PlotTreeDataProvider();
 		
 		// Mock vscode API
+		const mockWatcher = { onDidChange: () => {}, onDidCreate: () => {}, onDidDelete: () => {}, dispose: () => {} };
 		const mockVSCode = {
 			workspace: {
 				workspaceFolders: [
@@ -1783,8 +1788,10 @@ suite('VSPlotter Test Suite', () => {
 						}
 						throw new Error('File not found');
 					}
-				}
+				},
+				createFileSystemWatcher: () => mockWatcher
 			},
+			RelativePattern: class { constructor(_base: any, _pattern: string) {} },
 			Uri: {
 				joinPath: (baseUri: any, ...paths: string[]) => {
 					return { fsPath: `${baseUri.fsPath}/${paths.join('/')}` };
@@ -1795,6 +1802,10 @@ suite('VSPlotter Test Suite', () => {
 		// Mock file explorer root
 		const mockFileExplorerRoot = {
 			initializeExplorer: async () => {},
+			getFileItemMap: () => new Map([
+				['/workspace1/data.csv', { filename: '/workspace1/data.csv', contextValue: 'file', children: [] }],
+				['/workspace2/sensor_data.json', { filename: '/workspace2/sensor_data.json', contextValue: 'file', children: [] }]
+			]),
 			children: [
 				{
 					filename: '/workspace1/data.csv',
@@ -4489,6 +4500,129 @@ suite('VSPlotter Test Suite', () => {
         });
     });
 
+    suite('Grid column type overrides', () => {
+        test('applyColumnTypeOverrides should apply exact and regex keys', () => {
+            const headers = ['ID', 'Temperature', 'UserID', 'Sin(x)'];
+            const inferred = { ID: 'number', Temperature: 'text', UserID: 'number', 'Sin(x)': 'number' } as const;
+            const overrides: vsplotter.ColumnTypeOverrides = {
+                ID: 'text',
+                '^.*Temp.*$': 'number',
+                'Sin(x)': 'text'
+            };
+
+            const result = vsplotter.applyColumnTypeOverrides(headers, { ...inferred }, overrides);
+
+            assert.strictEqual(result.ID, 'text');
+            assert.strictEqual(result.Temperature, 'number');
+            assert.strictEqual(result['Sin(x)'], 'text');
+            assert.strictEqual(result.UserID, 'number');
+        });
+
+        test('mergeGridUserOptions should merge columnTypes with later keys winning', () => {
+            const base: vsplotter.GridUserOptions = {
+                enableColumnQuickFilter: false,
+                enableAutofitOnLoad: true,
+                columnTypes: { ID: 'number', Value: 'text' }
+            };
+            const merged = vsplotter.mergeGridUserOptions(base, {
+                columnTypes: { ID: 'text', '.*Score.*': 'number' }
+            });
+
+            assert.strictEqual(merged.columnTypes?.ID, 'text');
+            assert.strictEqual(merged.columnTypes?.Value, 'text');
+            assert.strictEqual(merged.columnTypes?.['.*Score.*'], 'number');
+        });
+
+        test('applyColumnTypesToPlotFileData should coerce values after override', () => {
+            const data: vsplotter.PlotFileData = {
+                headers: ['ID', 'Value'],
+                rowData: [
+                    { ID: 123, Value: '4.5' },
+                    { ID: 456, Value: '7' }
+                ],
+                columnTypes: { ID: 'number', Value: 'text' }
+            };
+
+            vsplotter.applyColumnTypesToPlotFileData(data, { ID: 'text', Value: 'number' }, true);
+
+            assert.strictEqual(data.columnTypes?.ID, 'text');
+            assert.strictEqual(data.columnTypes?.Value, 'number');
+            assert.strictEqual(data.rowData[0].ID, '123');
+            assert.strictEqual(data.rowData[0].Value, 4.5);
+            assert.strictEqual(data.rowData[1].Value, 7);
+        });
+
+        test('applyColumnTypeOverrides should not treat dotted literal keys as regex', () => {
+            const headers = ['High', 'Low', 'Close'];
+            const inferred: { [key: string]: 'number' | 'text' } = { High: 'text', Low: 'text', Close: 'text' };
+            const overrides: vsplotter.ColumnTypeOverrides = {
+                'Hig.h': 'number',
+                'Lo.w': 'number'
+            };
+
+            const result = vsplotter.applyColumnTypeOverrides(headers, { ...inferred }, overrides);
+
+            assert.strictEqual(result.High, 'text');
+            assert.strictEqual(result.Low, 'text');
+            assert.strictEqual(result.Close, 'text');
+        });
+
+        test('isColumnTypeRegexKey should detect regex vs literal keys', () => {
+            assert.strictEqual(vsplotter.isColumnTypeRegexKey('^EnumTest.*'), true);
+            assert.strictEqual(vsplotter.isColumnTypeRegexKey('C1.234'), false);
+            assert.strictEqual(vsplotter.isColumnTypeRegexKey('Hig.h'), false);
+            assert.strictEqual(vsplotter.isColumnTypeRegexKey('Adj Close'), false);
+        });
+
+        test('resolveEffectiveGridSettings should not use auto-config preset titles', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            (provider as any)._autoPlotConfigs = [
+                {
+                    '': [{
+                        userOptions: {
+                            enableColumnQuickFilter: true,
+                            enableAutofitOnLoad: false,
+                            columnTypes: { ID: 'text' }
+                        }
+                    }],
+                    '.*sensor.*\\.csv$': [{
+                        userOptions: {
+                            enableAutofitOnLoad: true,
+                            columnTypes: { Value: 'number' }
+                        },
+                        title: 'Sensor grid'
+                    }]
+                }
+            ];
+
+            const userSettings = new vsplotter.UserSettings({
+                workspace: {
+                    getConfiguration: () => ({
+                        get: (key: string, defaultValue: unknown) => defaultValue
+                    })
+                }
+            });
+
+            const explicit = new vsplotter.GridSettings(undefined, {
+                enableColumnQuickFilter: false,
+                enableAutofitOnLoad: true,
+                columnTypes: { Value: 'text' }
+            });
+
+            const resolved = provider.resolveEffectiveGridSettings(
+                '/data/sensor_log.csv',
+                userSettings,
+                explicit
+            );
+
+            assert.strictEqual(resolved.userOptions.enableColumnQuickFilter, false);
+            assert.strictEqual(resolved.userOptions.enableAutofitOnLoad, true);
+            assert.strictEqual(resolved.userOptions.columnTypes?.ID, 'text');
+            assert.strictEqual(resolved.userOptions.columnTypes?.Value, 'text');
+            assert.strictEqual(resolved.title, 'Grid Settings');
+        });
+    });
+
     // Tests for GridSettingsRootItem
     suite('GridSettingsRootItem Tests', () => {
         test('GridSettingsRootItem should be created with correct properties', () => {
@@ -6107,6 +6241,23 @@ suite('VSPlotter Test Suite', () => {
             assert.deepStrictEqual(sc.numeric.range, [0, 99]);
         });
 
+        test('generateSubplotConfigs grouped keeps per-panel Y ruler labels', () => {
+            const groups = [['Y1', 'Y2'], ['Y3']];
+            const opts = {
+                axes: [
+                    { label: 'Time', side: 2 },
+                    { label: 'Y1, Y2, Y3', side: 3, scale: 'numeric' }
+                ]
+            } as uPlot.Options;
+            const settings = new vsplotter.PlotSettings('Time', ['Y1', 'Y2', 'Y3'], opts, 'grid', groups);
+            const data: any = [[1, 2], [10, 20], [30, 40], [50, 60]];
+            const options = vsplotter.toPlotOptions(settings);
+            const configs = vsplotter.generateSubplotConfigs(data, settings, options);
+            assert.strictEqual(configs.length, 2);
+            assert.strictEqual(String((configs[0].opts.axes![1] as any).label), 'Y1, Y2');
+            assert.strictEqual(String((configs[1].opts.axes![1] as any).label), 'Y3');
+        });
+
         test('generateSubplotConfigs ungrouped merges opts.scales x and y onto each panel', () => {
             const settings = new vsplotter.PlotSettings(
                 'Time',
@@ -6152,5 +6303,221 @@ suite('VSPlotter Test Suite', () => {
             assert.ok(item);
             assert.strictEqual(item!.settings?.json, ps.json);
         });
+    });
+
+    suite('Incremental File Explorer Refresh', () => {
+        test('PlotTreeItem should have stable id based on filename', () => {
+            const item = new vsplotter.PlotTreeItem('test.csv', '/path/to/test.csv');
+            assert.strictEqual(item.id, '/path/to/test.csv');
+        });
+
+        test('PlotTreeItem with settings should have compound id', () => {
+            const settings = new vsplotter.PlotSettings('X', ['Y']);
+            const item = new vsplotter.PlotTreeItem('plot', '/path/to/file.csv', settings);
+            assert.strictEqual(item.id, `/path/to/file.csv::${settings.json}`);
+        });
+
+        test('scoped PlotTreeItem ids are unique across sidebar sections', () => {
+            const filePath = '/path/to/data.csv';
+            const settings = new vsplotter.PlotSettings('X', ['Y']);
+            const explorerFile = new vsplotter.PlotTreeItem('data.csv', filePath, undefined, vsplotter.TreeIdScope.Explorer);
+            const savedPlotsFile = new vsplotter.PlotTreeItem('data.csv', filePath, undefined, vsplotter.TreeIdScope.SavedPlots);
+            assert.notStrictEqual(explorerFile.id, savedPlotsFile.id);
+            assert.strictEqual(explorerFile.id, `${vsplotter.TreeIdScope.Explorer}::${filePath}`);
+            assert.strictEqual(savedPlotsFile.id, `${vsplotter.TreeIdScope.SavedPlots}::${filePath}`);
+
+            const explorerPlot = new vsplotter.PlotTreeItem('plot', filePath, settings, vsplotter.TreeIdScope.Explorer);
+            const savedPlotsPlot = new vsplotter.PlotTreeItem('plot', filePath, settings, vsplotter.TreeIdScope.SavedPlots);
+            assert.notStrictEqual(explorerPlot.id, savedPlotsPlot.id);
+        });
+
+        test('PlotTreeItem without filename should have no custom id', () => {
+            const item = new vsplotter.PlotTreeItem('Root Label');
+            assert.strictEqual(item.id, undefined);
+        });
+
+        test('FileExplorerRootItem.getFileItemMap returns the internal map', () => {
+            const root = new vsplotter.FileExplorerRootItem();
+            const map = root.getFileItemMap();
+            assert.ok(map instanceof Map);
+            assert.strictEqual(map.size, 0);
+        });
+
+        test('incrementalAddFile should add file to tree with ancestor folders', () => {
+            const root = new vsplotter.FileExplorerRootItem();
+            const wsPath = '/workspace';
+            
+            // Simulate workspace folder registration
+            const wsFolder = new vsplotter.PlotTreeItem('workspace', wsPath);
+            wsFolder.contextValue = 'workspace-folder';
+            root.addChild(wsFolder);
+            root.workspaceFolders.set(wsPath, wsFolder);
+
+            const mockVSCode = {
+                workspace: {
+                    workspaceFolders: [{ uri: { fsPath: wsPath } }],
+                    getConfiguration: () => ({
+                        get: (_key: string, defaultValue: any) => defaultValue
+                    })
+                },
+                ThemeIcon: class { constructor(public id: string) {} }
+            };
+
+            const result = root.incrementalAddFile('/workspace/data/test.csv', mockVSCode);
+            assert.strictEqual(result, true);
+            assert.ok(root.getFileItemMap().has('/workspace/data/test.csv'));
+            
+            // Verify folder was created
+            const dataFolder = wsFolder.children.find(c => c.label === 'data');
+            assert.ok(dataFolder);
+            
+            // Verify file is under the folder
+            const fileItem = dataFolder!.children.find(c => c.label === 'test.csv');
+            assert.ok(fileItem);
+        });
+
+        test('incrementalAddFile should reject duplicate files', () => {
+            const root = new vsplotter.FileExplorerRootItem();
+            const wsPath = '/workspace';
+            const wsFolder = new vsplotter.PlotTreeItem('workspace', wsPath);
+            wsFolder.contextValue = 'workspace-folder';
+            root.addChild(wsFolder);
+            root.workspaceFolders.set(wsPath, wsFolder);
+
+            const mockVSCode = {
+                workspace: {
+                    workspaceFolders: [{ uri: { fsPath: wsPath } }],
+                    getConfiguration: () => ({
+                        get: (_key: string, defaultValue: any) => defaultValue
+                    })
+                },
+                ThemeIcon: class { constructor(public id: string) {} }
+            };
+
+            root.incrementalAddFile('/workspace/test.csv', mockVSCode);
+            const secondAdd = root.incrementalAddFile('/workspace/test.csv', mockVSCode);
+            assert.strictEqual(secondAdd, false);
+        });
+
+        test('incrementalRemoveFile should remove file and prune empty folders', () => {
+            const root = new vsplotter.FileExplorerRootItem();
+            const wsPath = '/workspace';
+            const wsFolder = new vsplotter.PlotTreeItem('workspace', wsPath);
+            wsFolder.contextValue = 'workspace-folder';
+            root.addChild(wsFolder);
+            root.workspaceFolders.set(wsPath, wsFolder);
+
+            const mockVSCode = {
+                workspace: {
+                    workspaceFolders: [{ uri: { fsPath: wsPath } }],
+                    getConfiguration: () => ({
+                        get: (_key: string, defaultValue: any) => defaultValue
+                    })
+                },
+                ThemeIcon: class { constructor(public id: string) {} }
+            };
+
+            root.incrementalAddFile('/workspace/data/sub/test.csv', mockVSCode);
+            assert.strictEqual(root.getFileItemMap().size, 1);
+
+            const removed = root.incrementalRemoveFile('/workspace/data/sub/test.csv');
+            assert.strictEqual(removed, true);
+            assert.strictEqual(root.getFileItemMap().size, 0);
+            
+            // Empty 'sub' and 'data' folders should be pruned
+            assert.strictEqual(wsFolder.children.length, 0);
+        });
+
+        test('incrementalRemoveFile should not prune folders with other files', () => {
+            const root = new vsplotter.FileExplorerRootItem();
+            const wsPath = '/workspace';
+            const wsFolder = new vsplotter.PlotTreeItem('workspace', wsPath);
+            wsFolder.contextValue = 'workspace-folder';
+            root.addChild(wsFolder);
+            root.workspaceFolders.set(wsPath, wsFolder);
+
+            const mockVSCode = {
+                workspace: {
+                    workspaceFolders: [{ uri: { fsPath: wsPath } }],
+                    getConfiguration: () => ({
+                        get: (_key: string, defaultValue: any) => defaultValue
+                    })
+                },
+                ThemeIcon: class { constructor(public id: string) {} }
+            };
+
+            root.incrementalAddFile('/workspace/data/a.csv', mockVSCode);
+            root.incrementalAddFile('/workspace/data/b.csv', mockVSCode);
+            
+            root.incrementalRemoveFile('/workspace/data/a.csv');
+            
+            // 'data' folder should remain because b.csv is still there
+            const dataFolder = wsFolder.children.find(c => c.label === 'data');
+            assert.ok(dataFolder);
+            assert.strictEqual(dataFolder!.children.length, 1);
+            assert.strictEqual(dataFolder!.children[0].label, 'b.csv');
+        });
+    });
+
+    test('datetime: parseDatetimeValue ISO date', () => {
+        const sec = vsplotter.parseDatetimeValue('2004-09-01');
+        assert.ok(sec !== null);
+        const d = new Date(sec! * 1000);
+        assert.strictEqual(d.getUTCFullYear(), 2004);
+        assert.strictEqual(d.getUTCMonth(), 8);
+        assert.strictEqual(d.getUTCDate(), 1);
+    });
+
+    test('datetime: resolveXColumnMode respects master switch and per-plot override', () => {
+        const values = ['2004-09-01', '2004-09-02'];
+        assert.strictEqual(
+            vsplotter.resolveXColumnMode({ x: 'Date', xColumnType: 'auto' }, false, values),
+            'heuristic'
+        );
+        assert.strictEqual(
+            vsplotter.resolveXColumnMode({ x: 'Date', xColumnType: 'datetime' }, false, values),
+            'datetime'
+        );
+        assert.strictEqual(
+            vsplotter.resolveXColumnMode({ x: 'Date', xColumnType: 'auto' }, true, values),
+            'datetime'
+        );
+        assert.strictEqual(
+            vsplotter.resolveXColumnMode({ x: 'Date', xColumnType: 'text' }, true, values),
+            'text'
+        );
+    });
+
+    test('datetime: processFileData parses ISO X column', () => {
+        const plotData: vsplotter.PlotFileData = {
+            headers: ['Date', 'Close'],
+            rowData: [
+                { Date: '2004-09-01', Close: 100 },
+                { Date: '2004-09-02', Close: 101 }
+            ]
+        };
+        const settings = new vsplotter.PlotSettings('Date', ['Close']);
+        const result = vsplotter.processFileData(plotData, settings, true, true);
+        assert.strictEqual(typeof result.data.Date[0], 'number');
+        assert.ok((result.data.Date[0] as number) > 1e9);
+        assert.ok(!result.labels.Date);
+    });
+
+    test('datetime: toPlotOptions enables time scale when xIsDatetime', () => {
+        const settings = new vsplotter.PlotSettings('Date', ['Close']);
+        const options = vsplotter.toPlotOptions(settings, undefined, { xIsDatetime: true });
+        assert.strictEqual(options.scales?.x?.time, true);
+    });
+
+    test('datetime: createPlotInfo GOOG.csv Date column', async () => {
+        const googPath = path.join(__dirname, '..', '..', 'test', 'GOOG.csv');
+        if (!fs.existsSync(googPath)) {
+            return;
+        }
+        const settings = new vsplotter.PlotSettings('Date', ['Close.TEst..']);
+        const info = await vsplotter.createPlotInfo(googPath, settings, true, undefined, undefined, true);
+        assert.strictEqual(info.xIsDatetime, true);
+        assert.strictEqual(info.opts.scales?.x?.time, true);
+        assert.ok((info.data[0][0] as number) > 1e9);
     });
 });

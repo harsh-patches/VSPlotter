@@ -4,6 +4,33 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.9.0] - 2026-07-02
+
+### Added
+- **Live plot refresh**: Open charts reload from disk via toolbar **Refresh** or **VSPlotter: Refresh Plot**. **`vsplotter.liveRefresh.enabled`** (default on) watches data files and throttles automatic plot/grid updates (`liveRefresh.throttleMs`, `liveRefresh.refreshGrids`, `liveRefresh.maxFileSizeMb`). Chart and grid toolbar **Live** toggles override per panel; grid-linked charts replot when the source grid reloads; overlay plots refresh when any overlay file changes.
+- **Grid column type overrides**: `userOptions.columnTypes` in `.vscode/vsplotter.json` grid presets (and workspace setting `vsplotter.gridUserOptions.columnTypes`) overrides inferred number/text types after parse. Keys are exact column names or regex patterns (regex only when the key is not an exact header and contains metacharacters like `^` or `.*` — plain names with dots such as `C1.234` stay literal). Merge order is workspace defaults → global `""` presets → file-pattern presets → explicit saved grid. Auto-config presets merge options silently; the grid tab title stays the filename unless you open an explicit saved grid entry. Opening a grid from a file now auto-applies matching grid presets (filters, visibility, column types, etc.), not only when clicking a saved grid tree entry.
+- **First-class datetime X columns**: ISO dates (e.g. `2004-09-01`), common timestamps, and epoch numeric columns can drive uPlot **time axes** (Unix seconds internally) instead of category/enum indices. Workspace setting **`vsplotter.datetimeColumns.enabled`** (default on) gates auto-detection; per-plot **`xColumnType`** (`auto` | `datetime` | `text` | `number`) and **`datetimeTimezone`** (`utc` | `local`) override in chart **Settings → Data**, **Edit Plot Settings**, and `.vscode/vsplotter.json`. Unsorted datetime X is sorted before plotting; overlay interpolate alignment works on parsed time values.
+- **Plots sidebar — subplot layout**: Saved plot nodes with 2+ Y columns show the current layout as a description and a layout-specific icon (single-file plots). Use the inline **Subplot layout** submenu (horizontal, vertical, grid, none, or workspace default) to update `subplots` in saved JSON—the same field as **Edit Plot Settings** and the chart **Settings → Layout** tab.
+
+### Fixed
+- **Live plot refresh — grid-linked plots**: Charts created from an open grid now replot when the source grid reloads from a file change; the chart **Live** toggle controls whether each grid-linked plot follows those updates.
+- **Live plot refresh — grids**: Grid toolbar **Refresh** / **Live** toggles (same per-panel override semantics as charts).
+- **Chart Settings — column label text**: The Data tab X/Y pickers no longer use a native `<select>` for the X column (VS Code webviews could render garbled labels such as `Hig.h` or `Close.TEst..` when the data field and `headerName` differ). X is now a radio list like Y checkboxes, with full `headerName` text and hover tooltips.
+- **Plots sidebar — subplot layout label**: Tree descriptions like `default (vertical)` now refresh when `vsplotter.openInSubPlots` changes or when subplot layout is updated from chart/edit settings (recomputed on each tree render).
+- **Subplot Y-axis labels**: Grid, vertical, and horizontal subplots now show each panel’s own Y ruler label (and grouped panels show only that group’s columns), instead of repeating the combined full-chart numeric axis title on every subplot.
+- **Plots sidebar tree IDs**: File and plot nodes now use section-scoped `TreeItem.id` values (e.g. `explorer::…` vs `saved-plots::…`) so the same CSV path can appear under **File Explorer** and **Saved Plots** without triggering VS Code’s “Element with id … is already registered” error.
+
+### Changed
+- **Live plot refresh**: File watchers now **throttle** reloads (steady cadence during streaming) instead of debouncing until writes pause; chart webviews reuse the existing uPlot instance via `setData` on compatible updates. **`vsplotter.liveRefresh.enabled`** defaults to **on**.
+- **File Explorer refresh button**: The sidebar refresh control now switches to cancel while a workspace scan is in progress, instead of showing separate refresh and cancel buttons.
+- **Incremental File Explorer Refresh**
+  - File watchers now add/remove individual files instead of rebuilding the entire tree
+  - Folder ancestor chains are created/pruned automatically on file add/delete
+  - Expansion state preserved across refreshes via stable `TreeItem.id`
+  - `.vscode/vsplotter.json` changes are watched per-workspace and auto-reload configs
+  - `syncFileMetadata()` re-attaches saved plots and grid settings after any tree rebuild
+  - Fixed bug: `_fileItemMap` was never cleared on rescan (stale entries for deleted files)
+
 ## [1.8.1] - 2026-04-06
 
 ### Fixed

@@ -3,15 +3,21 @@ import * as path from 'path';
 import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, createOverlayPlotInfo,
          PlotTreeItem, plotTreeDataProvider, showFileQuickPick,
          PlotFileData, UserSettings, parseFile, parseCSVHeadersOnly, ParseProgress,
-         AutoPlotConfig, createAllSavedPlotsForFile, getWorkspaceFilenames, SubplotLayout, GridSettings,
+         AutoPlotConfig, createAllSavedPlotsForFile, getWorkspaceFilenames, SubplotLayout, SubplotLayoutChoice, GridSettings,
          detectDelimiter, computeColumnStatistics, buildGridStatisticsPresentation,
          getActiveFile, realignPlotSettingsAfterColumnChange, overlayAutoTitle,
          collectRawColumnKeysForPlot, collectPhysicalCsvColumnKeysForPlot, ROW_NUM_NAME, PLOT_COMPUTED_ID_PREFIX,
          resolvePlotComputedColumnPrefix,
          analyzePlotComputedExprForBridge,
          OVERLAY_ALIGN_INDEX, OVERLAY_ALIGN_INTERPOLATE, resolveOverlayAlignMode,
+         plotSettingsSupportSubplotLayout, plotSettingsWithSubplotLayout, SUBPLOT_LAYOUT_QUICK_PICK_OPTIONS,
+         applyColumnTypesToPlotFileData,
          type OverlayAlignMode,
-         type PlotComputedColumnDef } from './vsplotter';
+         type PlotComputedColumnDef,
+         type XColumnType,
+         type DatetimeTimezone } from './vsplotter';
+import { OpenPanelRegistry, type ChartPanelState, type RegisteredChart, type RegisteredGrid, normalizePanelFilePath } from './panelRegistry';
+import { LiveRefreshService } from './liveRefresh';
 import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
 
@@ -251,6 +257,282 @@ export function applySavedPlotSettingsUpdate(
 
 export async function activate(context: vscode.ExtensionContext) {
     let activeGridPanel: vscode.WebviewPanel | undefined;
+    const panelRegistry = new OpenPanelRegistry();
+    const chartReloadPending = new WeakSet<vscode.WebviewPanel>();
+    let lastActiveChartEntry: RegisteredChart | undefined;
+
+    async function fileWithinLiveRefreshLimit(filePath: string): Promise<boolean> {
+        const maxMb = new UserSettings().liveRefreshMaxFileSizeMb;
+        if (maxMb <= 0) {
+            return true;
+        }
+        try {
+            const stat = await fs.promises.stat(filePath);
+            return stat.size <= maxMb * 1024 * 1024;
+        } catch {
+            return false;
+        }
+    }
+
+    function postChartPlotMessage(
+        panel: vscode.WebviewPanel,
+        state: ChartPanelState,
+        plotInfo: PlotInfo,
+        userSettings: UserSettings,
+        command: 'createPlot' | 'updatePlot' = 'updatePlot'
+    ): void {
+        state.plotInfo = plotInfo;
+        panel.title = plotInfo.settings.title;
+        panel.webview.postMessage({
+            command,
+            data: {
+                ...attachEditorMeta(plotInfo, state.filePath, state.dataSource),
+                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
+                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode,
+                datetimeColumnsEnabled: userSettings.datetimeColumnsEnabled,
+                liveRefreshEnabled: userSettings.liveRefreshEnabled,
+                liveRefreshPanelEnabled: state.liveRefreshEnabled
+            }
+        });
+    }
+
+    function notifyChartLiveRefreshStatus(
+        panel: vscode.WebviewPanel,
+        payload: { ok: boolean; error?: string }
+    ): void {
+        panel.webview.postMessage({
+            command: 'liveRefreshStatus',
+            updatedAt: Date.now(),
+            ok: payload.ok,
+            error: payload.error
+        });
+    }
+
+    function notifyGridLiveRefreshStatus(
+        panel: vscode.WebviewPanel,
+        payload: { ok: boolean; error?: string }
+    ): void {
+        panel.webview.postMessage({
+            command: 'liveRefreshStatus',
+            updatedAt: Date.now(),
+            ok: payload.ok,
+            error: payload.error
+        });
+    }
+
+    function withGridLiveRefreshPayload<T extends Record<string, unknown>>(
+        gridInfo: T,
+        userSettings: UserSettings,
+        entry?: RegisteredGrid
+    ): T & { liveRefreshEnabled: boolean; liveRefreshPanelEnabled?: boolean } {
+        return {
+            ...gridInfo,
+            liveRefreshEnabled: userSettings.liveRefreshEnabled,
+            liveRefreshPanelEnabled: entry?.liveRefreshEnabled
+        };
+    }
+
+    async function reloadChartPanel(
+        entry: RegisteredChart,
+        options?: { command?: 'createPlot' | 'updatePlot' }
+    ): Promise<void> {
+        const { panel, state, userSettings } = entry;
+        if (!state.plotInfo?.settings) {
+            throw new Error('Plot not loaded');
+        }
+        const settings = state.plotInfo.settings;
+        const progressOptions = {
+            onProgress: (progress: ParseProgress) => {
+                vscode.window.setStatusBarMessage(
+                    `Refreshing ${path.basename(state.filePath ?? 'plot')}: ${progress.percentage.toFixed(1)}%`,
+                    1000
+                );
+            }
+        };
+
+        if (PlotSettings.isOverlay(settings) && settings.overlayFiles) {
+            for (const fp of settings.overlayFiles) {
+                if (!(await fileWithinLiveRefreshLimit(fp))) {
+                    throw new Error(`File exceeds live refresh size limit: ${path.basename(fp)}`);
+                }
+            }
+            const newInfo = await createOverlayPlotInfo(settings, progressOptions);
+            state.filePath = settings.overlayFiles[0];
+            postChartPlotMessage(panel, state, newInfo, userSettings, options?.command ?? 'updatePlot');
+            return;
+        }
+
+        if (state.dataSource === 'grid') {
+            if (!state.linkedGridPanel) {
+                throw new Error('Source grid was closed');
+            }
+            const ex = (await postGridRpc(state.linkedGridPanel, 'vsplotterGridExtractPlotData', {
+                x: settings.x,
+                y: settings.y
+            })) as { filteredData?: PlotFileData; error?: string };
+            if (ex.error) {
+                throw new Error(String(ex.error));
+            }
+            if (!ex.filteredData || !Array.isArray(ex.filteredData.rowData)) {
+                throw new Error('Grid did not return plot data');
+            }
+            if (!state.filePath) {
+                throw new Error('No file path for grid-linked plot');
+            }
+            const newInfo = await createPlotInfo(
+                state.filePath,
+                settings,
+                userSettings.enumerateStrings,
+                ex.filteredData,
+                progressOptions,
+                true
+            );
+            postChartPlotMessage(panel, state, newInfo, userSettings, options?.command ?? 'updatePlot');
+            return;
+        }
+
+        if (!state.filePath) {
+            throw new Error('No file path available to reload the plot');
+        }
+        if (!(await fileWithinLiveRefreshLimit(state.filePath))) {
+            throw new Error(`File exceeds live refresh size limit (${userSettings.liveRefreshMaxFileSizeMb} MB)`);
+        }
+        const newInfo = await createPlotInfo(
+            state.filePath,
+            settings,
+            userSettings.enumerateStrings,
+            undefined,
+            progressOptions,
+            true
+        );
+        postChartPlotMessage(panel, state, newInfo, userSettings, options?.command ?? 'updatePlot');
+    }
+
+    async function reloadGridPanel(entry: RegisteredGrid): Promise<void> {
+        const userSettings = new UserSettings();
+        const filePath = entry.filePath;
+        if (!(await fileWithinLiveRefreshLimit(filePath))) {
+            throw new Error(`File exceeds live refresh size limit (${userSettings.liveRefreshMaxFileSizeMb} MB)`);
+        }
+        const resolved = plotTreeDataProvider.resolveEffectiveGridSettings(
+            filePath,
+            userSettings,
+            entry.gridSettings
+        );
+        const gridOptions = resolved.gridOptions;
+        const gridUserOptions = resolved.userOptions;
+        const headers = await parseCSVHeadersOnly(filePath);
+        const effectiveSettings = new GridSettings(undefined, gridUserOptions);
+        const columnsToInclude = effectiveSettings.getColumnsToInclude(headers);
+        const fileData = await parseFile(filePath, {
+            convertNumericColumns: true,
+            columnsToInclude,
+            onProgress: (progress: ParseProgress) => {
+                vscode.window.setStatusBarMessage(
+                    `Refreshing grid ${path.basename(filePath)}: ${progress.percentage.toFixed(1)}%`,
+                    1000
+                );
+            }
+        });
+        applyColumnTypesToPlotFileData(fileData, gridUserOptions.columnTypes, true);
+        entry.rowCount = fileData.rowData.length;
+        const statistics = userSettings.computeColumnStatistics
+            ? buildGridStatisticsPresentation(fileData, computeColumnStatistics(fileData), gridOptions)
+            : undefined;
+        const gridInfo = withGridLiveRefreshPayload({
+            data: fileData,
+            gridOptions,
+            userOptions: gridUserOptions,
+            filename: filePath,
+            rowCount: fileData.rowData.length,
+            userSettings,
+            statistics
+        }, userSettings, entry);
+        if (fileData.rowData.length > 50000) {
+            await sendGridDataChunked(entry.panel, gridInfo);
+        } else {
+            entry.panel.webview.postMessage({ command: 'gridDataReplace', data: gridInfo });
+        }
+        notifyGridLiveRefreshStatus(entry.panel, { ok: true });
+        const linked = panelRegistry.getChartsLinkedToGrid(entry.panel);
+        for (const chartEntry of linked) {
+            if (
+                !panelRegistry.isGridLinkedChartLiveRefreshEnabled(
+                    chartEntry,
+                    userSettings.liveRefreshEnabled
+                )
+            ) {
+                continue;
+            }
+            try {
+                await reloadChartPanel(chartEntry);
+                notifyChartLiveRefreshStatus(chartEntry.panel, { ok: true });
+            } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                notifyChartLiveRefreshStatus(chartEntry.panel, { ok: false, error: msg });
+            }
+        }
+    }
+
+    async function scheduleChartReload(entry: RegisteredChart): Promise<void> {
+        const { panel } = entry;
+        if (chartReloadPending.has(panel)) {
+            return;
+        }
+        chartReloadPending.add(panel);
+        try {
+            await reloadChartPanel(entry);
+            notifyChartLiveRefreshStatus(panel, { ok: true });
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            notifyChartLiveRefreshStatus(panel, { ok: false, error: msg });
+        } finally {
+            chartReloadPending.delete(panel);
+        }
+    }
+
+    async function handleLiveRefreshPaths(paths: string[]): Promise<void> {
+        const userSettings = new UserSettings();
+        const seenCharts = new Set<vscode.WebviewPanel>();
+        const seenGrids = new Set<vscode.WebviewPanel>();
+        for (const rawPath of paths) {
+            const key = normalizePanelFilePath(rawPath);
+            if (userSettings.liveRefreshRefreshGrids) {
+                for (const gridEntry of panelRegistry.getGridsForFile(key)) {
+                    if (
+                        seenGrids.has(gridEntry.panel) ||
+                        !panelRegistry.isGridLiveRefreshEnabled(
+                            gridEntry,
+                            userSettings.liveRefreshEnabled,
+                            userSettings.liveRefreshRefreshGrids
+                        )
+                    ) {
+                        continue;
+                    }
+                    seenGrids.add(gridEntry.panel);
+                    try {
+                        await reloadGridPanel(gridEntry);
+                    } catch (err) {
+                        console.warn('Live grid refresh failed:', err);
+                    }
+                }
+            }
+            for (const chartEntry of panelRegistry.getChartsForFile(key)) {
+                if (
+                    seenCharts.has(chartEntry.panel) ||
+                    !panelRegistry.isChartLiveRefreshEnabled(chartEntry, userSettings.liveRefreshEnabled)
+                ) {
+                    continue;
+                }
+                seenCharts.add(chartEntry.panel);
+                void scheduleChartReload(chartEntry);
+            }
+        }
+    }
+
+    const liveRefreshService = new LiveRefreshService(panelRegistry, handleLiveRefreshPaths);
+    context.subscriptions.push(liveRefreshService);
+    liveRefreshService.syncWatchers();
 
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.showSampleChart', async () => {
@@ -326,19 +608,19 @@ export async function activate(context: vscode.ExtensionContext) {
         return `.*${escapedBasename}.*\\${ext}$`;
     }
 
-    type ChartPanelState = {
-        plotInfo?: PlotInfo;
-        filePath: string | undefined;
-        linkedGridPanel?: vscode.WebviewPanel;
-        dataSource: 'file' | 'grid';
-    };
-
     function registerChartWebviewPanel(
         panel: vscode.WebviewPanel,
         state: ChartPanelState,
         userSettings: UserSettings,
         options?: { loadOnInit?: () => Promise<PlotInfo> }
     ): void {
+        panelRegistry.registerChart({ panel, state, userSettings });
+        liveRefreshService.onConfigurationOrPanelsChanged();
+        panel.onDidChangeViewState(e => {
+            if (e.webviewPanel.active) {
+                lastActiveChartEntry = panelRegistry.findChartByPanel(panel);
+            }
+        });
         panel.webview.onDidReceiveMessage(async message => {
             switch (message.command) {
                 case 'initComplete':
@@ -357,7 +639,10 @@ export async function activate(context: vscode.ExtensionContext) {
                             data: {
                                 ...attachEditorMeta(info, state.filePath, state.dataSource),
                                 plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
-                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
+                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode,
+                                datetimeColumnsEnabled: userSettings.datetimeColumnsEnabled,
+                                liveRefreshEnabled: userSettings.liveRefreshEnabled,
+                                liveRefreshPanelEnabled: state.liveRefreshEnabled
                             }
                         });
                     } catch (error) {
@@ -375,7 +660,8 @@ export async function activate(context: vscode.ExtensionContext) {
                                 gridLinkLost: true,
                                 error: 'Source grid was closed. Reopen the grid and plot again.',
                                 plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
-                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
+                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode,
+                                datetimeColumnsEnabled: userSettings.datetimeColumnsEnabled
                             });
                             break;
                         }
@@ -404,7 +690,8 @@ export async function activate(context: vscode.ExtensionContext) {
                                 headers,
                                 columnLabels,
                                 plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
-                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
+                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode,
+                                datetimeColumnsEnabled: userSettings.datetimeColumnsEnabled
                             });
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
@@ -414,7 +701,8 @@ export async function activate(context: vscode.ExtensionContext) {
                                 columnLabels: {},
                                 error: errorMessage,
                                 plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
-                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
+                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode,
+                                datetimeColumnsEnabled: userSettings.datetimeColumnsEnabled
                             });
                         }
                         break;
@@ -430,7 +718,8 @@ export async function activate(context: vscode.ExtensionContext) {
                             headers,
                             columnLabels: {},
                             plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
-                            defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
+                            defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode,
+                            datetimeColumnsEnabled: userSettings.datetimeColumnsEnabled
                         });
                     } catch (error) {
                         const errorMessage = error instanceof Error ? error.message : String(error);
@@ -440,7 +729,8 @@ export async function activate(context: vscode.ExtensionContext) {
                             columnLabels: {},
                             error: errorMessage,
                             plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
-                            defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
+                            defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode,
+                            datetimeColumnsEnabled: userSettings.datetimeColumnsEnabled
                         });
                     }
                     break;
@@ -657,15 +947,7 @@ export async function activate(context: vscode.ExtensionContext) {
                             return;
                         }
                         state.plotInfo = newInfo;
-                        panel.title = newInfo.settings.title;
-                        panel.webview.postMessage({
-                            command: 'createPlot',
-                            data: {
-                                ...attachEditorMeta(newInfo, state.filePath, state.dataSource),
-                                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
-                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode
-                            }
-                        });
+                        postChartPlotMessage(panel, state, newInfo, userSettings, 'updatePlot');
                         panel.webview.postMessage({ command: 'plotSettingsSaveResult', ok: true });
                     } catch (error) {
                         const errorMessage = error instanceof Error ? error.message : String(error);
@@ -673,6 +955,33 @@ export async function activate(context: vscode.ExtensionContext) {
                             command: 'plotSettingsSaveResult',
                             ok: false,
                             error: errorMessage
+                        });
+                    }
+                    break;
+                }
+                case 'refreshPlot': {
+                    const entry = panelRegistry.findChartByPanel(panel);
+                    if (!entry) {
+                        break;
+                    }
+                    try {
+                        await reloadChartPanel(entry);
+                        notifyChartLiveRefreshStatus(panel, { ok: true });
+                    } catch (err) {
+                        const msg = err instanceof Error ? err.message : String(err);
+                        notifyChartLiveRefreshStatus(panel, { ok: false, error: msg });
+                        vscode.window.showErrorMessage(`Refresh plot failed: ${msg}`);
+                    }
+                    break;
+                }
+                case 'setLiveRefresh': {
+                    if (typeof message.enabled === 'boolean') {
+                        state.liveRefreshEnabled = message.enabled;
+                        liveRefreshService.onConfigurationOrPanelsChanged();
+                        panel.webview.postMessage({
+                            command: 'liveRefreshConfig',
+                            workspaceEnabled: userSettings.liveRefreshEnabled,
+                            panelEnabled: state.liveRefreshEnabled
                         });
                     }
                     break;
@@ -997,9 +1306,6 @@ export async function activate(context: vscode.ExtensionContext) {
         // Load user settings to merge with custom settings
         const userSettings = new UserSettings();
         
-        // Merge custom settings with global defaults BEFORE parsing
-        const gridUserOptions = settings?.userOptions || userSettings.gridUserOptions;
-
         // Process each selected file
         let successCount = 0;
         let errorCount = 0;
@@ -1008,6 +1314,12 @@ export async function activate(context: vscode.ExtensionContext) {
         for (const item of selectedItems) {
             try {
                 const uri = vscode.Uri.file(item.filename);
+                const resolved = plotTreeDataProvider.resolveEffectiveGridSettings(
+                    uri.fsPath,
+                    userSettings,
+                    settings
+                );
+                const gridUserOptions = resolved.userOptions;
                 
                 // Parse headers first to determine visible columns
                 const headers = await parseCSVHeadersOnly(uri.fsPath);
@@ -1025,7 +1337,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 }
                 
                 // Parse the full file with progress reporting
-                const fileData: PlotFileData = await parseFile(uri.fsPath, {
+                let fileData: PlotFileData = await parseFile(uri.fsPath, {
                     onProgress: (progress: ParseProgress) => {
                         vscode.window.setStatusBarMessage(
                             `Parsing ${path.basename(uri.fsPath)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,
@@ -1035,8 +1347,14 @@ export async function activate(context: vscode.ExtensionContext) {
                     convertNumericColumns: true,
                     columnsToInclude: columnsToInclude
                 });
+
+                applyColumnTypesToPlotFileData(fileData, gridUserOptions.columnTypes, true);
+
+                const effectiveGridSettings = settings
+                    ? new GridSettings(resolved.gridOptions, gridUserOptions, settings.title)
+                    : undefined;
                 
-                createAGGrid(uri, settings, fileData);
+                createAGGrid(uri, effectiveGridSettings, fileData);
                 successCount++;
             } catch (error) {
                 const errorMsg = `Error parsing ${path.basename(item.filename)}: ${error}`;
@@ -1110,10 +1428,13 @@ export async function activate(context: vscode.ExtensionContext) {
         
         // Load user settings first to merge with custom settings
         const userSettings = new UserSettings();
-        
-        // Merge custom settings with global defaults BEFORE parsing
-        const gridOptions = gridSettings?.gridOptions || userSettings.gridOptions;
-        const gridUserOptions = gridSettings?.userOptions || userSettings.gridUserOptions;
+        const resolved = plotTreeDataProvider.resolveEffectiveGridSettings(
+            filePath.length > 1 ? filePath : '',
+            userSettings,
+            gridSettings
+        );
+        const gridOptions = resolved.gridOptions;
+        const gridUserOptions = resolved.userOptions;
 
         // Add grid settings to tree if provided
         if (gridSettings) {
@@ -1153,12 +1474,15 @@ export async function activate(context: vscode.ExtensionContext) {
             columnsToInclude: columnsToInclude  // Only parse visible columns if specified
         }) : undefined;
 
+        if (fileData) {
+            applyColumnTypesToPlotFileData(fileData, gridUserOptions.columnTypes, true);
+        }
+
         if (fileData) { 
             // Create a webview panel with the file data
             
-            // Use custom title if provided in grid settings
-            const customTitle = gridSettings?.title;
-            const panelTitle = customTitle || ((filePath.length > 1) ? path.basename(filePath) : "New Grid Table");
+            // Tab title: explicit saved grid preset only — auto-config merges options silently (keeps filename)
+            const panelTitle = gridSettings?.title || ((filePath.length > 1) ? path.basename(filePath) : "New Grid Table");
             
             const panel = vscode.window.createWebviewPanel(
                 'AGGrid',
@@ -1178,12 +1502,23 @@ export async function activate(context: vscode.ExtensionContext) {
 
             activeGridPanel = panel;
             panel.onDidDispose(() => { if (activeGridPanel === panel) { activeGridPanel = undefined; } });
+            panel.onDidDispose(() => { liveRefreshService.onConfigurationOrPanelsChanged(); });
             panel.onDidChangeViewState(e => { if (e.webviewPanel.active) { activeGridPanel = panel; } });
+
+            if (filePath.length > 1) {
+                panelRegistry.registerGrid({
+                    panel,
+                    filePath,
+                    gridSettings,
+                    rowCount: fileData.rowData.length
+                });
+                liveRefreshService.onConfigurationOrPanelsChanged();
+            }
             
             const statistics = userSettings.computeColumnStatistics
                 ? buildGridStatisticsPresentation(fileData, computeColumnStatistics(fileData), gridOptions)
                 : undefined;
-            const gridInfo = {
+            const gridInfo = withGridLiveRefreshPayload({
                 data : fileData,
                 gridOptions : gridOptions,
                 userOptions : gridUserOptions,
@@ -1191,13 +1526,40 @@ export async function activate(context: vscode.ExtensionContext) {
                 rowCount : fileData.rowData.length,
                 userSettings : userSettings,
                 statistics : statistics
-            };
+            }, userSettings, panelRegistry.findGridByPanel(panel));
 
             panel.webview.onDidReceiveMessage(async message => {
                 if (completeGridRpcRequest(message)) {
                     return;
                 }
                 switch (message.command) {
+                    case 'refreshGrid': {
+                        const gridEntry = panelRegistry.findGridByPanel(panel);
+                        if (!gridEntry) {
+                            break;
+                        }
+                        try {
+                            await reloadGridPanel(gridEntry);
+                        } catch (err) {
+                            const msg = err instanceof Error ? err.message : String(err);
+                            notifyGridLiveRefreshStatus(panel, { ok: false, error: msg });
+                            vscode.window.showErrorMessage(`Refresh grid failed: ${msg}`);
+                        }
+                        break;
+                    }
+                    case 'setLiveRefresh': {
+                        const gridEntry = panelRegistry.findGridByPanel(panel);
+                        if (gridEntry && typeof message.enabled === 'boolean') {
+                            gridEntry.liveRefreshEnabled = message.enabled;
+                            liveRefreshService.onConfigurationOrPanelsChanged();
+                            panel.webview.postMessage({
+                                command: 'liveRefreshConfig',
+                                workspaceEnabled: userSettings.liveRefreshEnabled,
+                                panelEnabled: gridEntry.liveRefreshEnabled
+                            });
+                        }
+                        break;
+                    }
                     case 'initComplete':
                         try {
                             if (fileData.rowData.length > 50000) {
@@ -1277,7 +1639,7 @@ export async function activate(context: vscode.ExtensionContext) {
                                     const gridSettings = new GridSettings(gridOptions, gridUserOptions, settingsTitle);
                                     plotTreeDataProvider.addGridItem(filePath, gridSettings);
                                     
-                                    const gridInfo = {
+                                    const gridInfo = withGridLiveRefreshPayload({
                                         data: fileData,
                                         gridOptions: gridOptions,
                                         userOptions: gridUserOptions,
@@ -1291,7 +1653,7 @@ export async function activate(context: vscode.ExtensionContext) {
                                                 gridOptions
                                             )
                                             : undefined
-                                    };
+                                    }, userSettings, panelRegistry.findGridByPanel(panel));
                                     
                                     if (fileData.rowData.length > 50000) {
                                         await sendGridDataChunked(panel, gridInfo);
@@ -1400,6 +1762,39 @@ export async function activate(context: vscode.ExtensionContext) {
     
     // Add plotTreeDataProvider to subscriptions for proper disposal
     context.subscriptions.push(plotTreeDataProvider);
+
+    context.subscriptions.push(
+        vscode.workspace.onDidChangeConfiguration((e) => {
+            if (e.affectsConfiguration('vsplotter.openInSubPlots')) {
+                plotTreeDataProvider.refresh();
+            }
+            if (e.affectsConfiguration('vsplotter.liveRefresh')) {
+                liveRefreshService.syncWatchers();
+            }
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.refreshPlot', async () => {
+            const entry =
+                lastActiveChartEntry ??
+                panelRegistry.getCharts().find(c => c.panel.active) ??
+                panelRegistry.getCharts()[0];
+            if (!entry) {
+                vscode.window.showWarningMessage('No open plot to refresh.');
+                return;
+            }
+            try {
+                await reloadChartPanel(entry);
+                notifyChartLiveRefreshStatus(entry.panel, { ok: true });
+                vscode.window.setStatusBarMessage('Plot refreshed', 2000);
+            } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                notifyChartLiveRefreshStatus(entry.panel, { ok: false, error: msg });
+                vscode.window.showErrorMessage(`Refresh plot failed: ${msg}`);
+            }
+        })
+    );
 
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.deleteItem', (item: PlotTreeItem) => {
@@ -1796,6 +2191,75 @@ export async function activate(context: vscode.ExtensionContext) {
     }
 
     context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.setSubplotLayout', async (
+            item: PlotTreeItem,
+            layout?: SubplotLayoutChoice
+        ) => {
+            if (!item?.settings || !('x' in item.settings && 'y' in item.settings)) {
+                vscode.window.showWarningMessage('No plot settings to update.');
+                return;
+            }
+
+            const settings = item.settings as PlotSettings;
+            if (!plotSettingsSupportSubplotLayout(settings)) {
+                vscode.window.showWarningMessage('Subplot layout requires at least 2 Y-axis columns.');
+                return;
+            }
+
+            let chosen: SubplotLayoutChoice | undefined = layout;
+            if (chosen === undefined) {
+                const selected = await vscode.window.showQuickPick(
+                    [...SUBPLOT_LAYOUT_QUICK_PICK_OPTIONS],
+                    {
+                        placeHolder: '$(split-vertical) Select subplot layout',
+                        matchOnDescription: true
+                    }
+                );
+                if (!selected) {
+                    return;
+                }
+                chosen = selected.value === undefined ? 'default' : selected.value;
+            }
+
+            const updated = plotSettingsWithSubplotLayout(settings, chosen);
+            if (updated.subplots === settings.subplots) {
+                return;
+            }
+
+            applySavedPlotSettingsUpdate(item.settings.json, updated, settings, item.filename);
+            vscode.window.setStatusBarMessage(
+                `Subplot layout: ${updated.subplots ?? 'default'}`,
+                3000
+            );
+
+            if (new UserSettings().autoOpenAfterEdit) {
+                if (item.filename) {
+                    createChart(vscode.Uri.file(item.filename), updated);
+                } else if (PlotSettings.isOverlay(updated)) {
+                    await openOverlayFromSettings(updated);
+                } else if (PlotSettings.isOverlayTemplate(updated)) {
+                    await createNewChart(updated);
+                }
+            }
+        })
+    );
+
+    const subplotLayoutMenuCommands: Array<[string, SubplotLayoutChoice]> = [
+        ['vsplotter.setSubplotLayout.horizontal', 'horizontal'],
+        ['vsplotter.setSubplotLayout.vertical', 'vertical'],
+        ['vsplotter.setSubplotLayout.grid', 'grid'],
+        ['vsplotter.setSubplotLayout.none', 'none'],
+        ['vsplotter.setSubplotLayout.default', 'default']
+    ];
+    for (const [commandId, layoutChoice] of subplotLayoutMenuCommands) {
+        context.subscriptions.push(
+            vscode.commands.registerCommand(commandId, (item: PlotTreeItem) =>
+                vscode.commands.executeCommand('vsplotter.setSubplotLayout', item, layoutChoice)
+            )
+        );
+    }
+
+    context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.editPlotSettings', async (item: PlotTreeItem) => {
             if (!item || !item.settings) {
                 vscode.window.showWarningMessage('No plot settings to edit.');
@@ -1828,6 +2292,9 @@ export async function activate(context: vscode.ExtensionContext) {
                 plotComputedColumns?: Record<string, PlotComputedColumnDef>;
                 plotComputedColumnPrefix?: string;
                 overlayTemplate?: boolean;
+                xColumnType?: XColumnType;
+                datetimeFormat?: string;
+                datetimeTimezone?: DatetimeTimezone;
             };
             let hasChanges = false;
 
@@ -1847,6 +2314,20 @@ export async function activate(context: vscode.ExtensionContext) {
                 } else {
                     delete currentSettings.overlayTemplate;
                 }
+                if (j.xColumnType && j.xColumnType !== 'auto') {
+                    currentSettings.xColumnType = j.xColumnType;
+                } else {
+                    delete currentSettings.xColumnType;
+                }
+                currentSettings.datetimeFormat = j.datetimeFormat;
+                if (!j.datetimeFormat) {
+                    delete currentSettings.datetimeFormat;
+                }
+                if (j.datetimeTimezone && j.datetimeTimezone !== 'utc') {
+                    currentSettings.datetimeTimezone = j.datetimeTimezone;
+                } else {
+                    delete currentSettings.datetimeTimezone;
+                }
             };
 
             try {
@@ -1862,6 +2343,18 @@ export async function activate(context: vscode.ExtensionContext) {
                             value: 'x', 
                             description: `Current: ${currentSettings.x}`,
                             detail: 'Change the column used for the X-axis'
+                        },
+                        {
+                            label: '$(calendar) X column type',
+                            value: 'xColumnType',
+                            description: `Current: ${currentSettings.xColumnType || 'auto'}`,
+                            detail: 'Auto, datetime (time axis), text (category), or number'
+                        },
+                        {
+                            label: '$(globe) Time axis display',
+                            value: 'datetimeTimezone',
+                            description: `Current: ${currentSettings.datetimeTimezone || 'utc'}`,
+                            detail: 'UTC or local timezone for time-axis tick labels'
                         },
                         { 
                             label: '$(symbol-array) Y-Axis Column(s)', 
@@ -2032,6 +2525,60 @@ export async function activate(context: vscode.ExtensionContext) {
                                 continue;
                             }
                             break;
+                        }
+
+                        case 'xColumnType': {
+                            const items: Array<vscode.QuickPickItem & { value: XColumnType }> = [
+                                {
+                                    label: 'Auto',
+                                    description: editUserSettings.datetimeColumnsEnabled
+                                        ? 'Detect datetime when enabled globally'
+                                        : 'Global datetime detection is off',
+                                    value: 'auto'
+                                },
+                                {
+                                    label: 'Datetime (time axis)',
+                                    description: editUserSettings.datetimeColumnsEnabled
+                                        ? 'Force time axis'
+                                        : 'Force time axis (overrides global off)',
+                                    value: 'datetime'
+                                },
+                                { label: 'Text (category / enum)', value: 'text' },
+                                { label: 'Number', value: 'number' }
+                            ];
+                            const pick = await vscode.window.showQuickPick(items, {
+                                placeHolder: 'How should the X column be interpreted?'
+                            });
+                            if (!pick) {
+                                continue;
+                            }
+                            if (pick.value === 'auto') {
+                                delete currentSettings.xColumnType;
+                            } else {
+                                currentSettings.xColumnType = pick.value;
+                            }
+                            hasChanges = true;
+                            continue;
+                        }
+
+                        case 'datetimeTimezone': {
+                            const pick = await vscode.window.showQuickPick(
+                                [
+                                    { label: 'UTC', value: 'utc' },
+                                    { label: 'Local timezone', value: 'local' }
+                                ],
+                                { placeHolder: 'Time-axis tick label timezone' }
+                            );
+                            if (!pick) {
+                                continue;
+                            }
+                            if (pick.value === 'utc') {
+                                delete currentSettings.datetimeTimezone;
+                            } else {
+                                currentSettings.datetimeTimezone = 'local';
+                            }
+                            hasChanges = true;
+                            continue;
                         }
 
                         case 'y': {
@@ -2223,17 +2770,13 @@ export async function activate(context: vscode.ExtensionContext) {
                             break;
 
                         case 'subplots':
-                            const subplotsOptions = [
-                                { label: '$(split-horizontal) Horizontal', value: 'horizontal', description: 'Arrange subplots side-by-side' },
-                                { label: '$(split-vertical) Vertical', value: 'vertical', description: 'Stack subplots vertically' },
-                                { label: '$(layout) Grid', value: 'grid', description: 'Arrange subplots in a grid' },
-                                { label: '$(close) None', value: 'none', description: 'Use single plot with all Y-axes' },
-                                { label: '$(settings-gear) Use Default', value: undefined, description: 'Use global setting' }
-                            ];
-                            const selectedSubplots = await vscode.window.showQuickPick(subplotsOptions, {
-                                placeHolder: '$(split-vertical) Select subplot layout',
-                                matchOnDescription: true
-                            });
+                            const selectedSubplots = await vscode.window.showQuickPick(
+                                [...SUBPLOT_LAYOUT_QUICK_PICK_OPTIONS],
+                                {
+                                    placeHolder: '$(split-vertical) Select subplot layout',
+                                    matchOnDescription: true
+                                }
+                            );
                             if (selectedSubplots) {
                                 newValue = selectedSubplots.value;
                             }

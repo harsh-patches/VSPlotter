@@ -4,6 +4,9 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 
 ## Features
 
+- ✅ **Live plot refresh**: Toolbar **Refresh** / **Live** on charts; **`vsplotter.liveRefresh.enabled`** for automatic updates when data files change on disk
+- ✅ **Live plot refresh**: Chart toolbar **Refresh** / **Live**; **`vsplotter.liveRefresh.enabled`** for automatic updates when data files change on disk
+- ✅ **Datetime X columns**: ISO dates (`2004-09-01`) and timestamps plot on real time axes (uPlot `time` scale); **`vsplotter.datetimeColumns.enabled`** toggles auto-detection; per-plot **`xColumnType`** / **`datetimeTimezone`** in chart Settings and JSON
 - ✅ Supported file types: CSV, TSV, JSON (with custom delimiter support)
 - ✅ Create plots from CSV files within VS Code
 - ✅ Create AG Grid Tables from CSV files
@@ -144,6 +147,35 @@ VSPlotter now supports auto-plot configurations that can be saved and loaded fro
 3. Export configurations to share with team members
 4. Import configurations from other projects
 5. **Multi-file overlays**: use the reserved top-level key `"__overlays__"` with an array of plot objects that include `"overlayFiles"` (two or more absolute paths), plus `"x"`, `"y"`, and optional `"opts"`. On load, entries appear under **Saved Plots → Overlays** and **Saved Plot Settings → Overlays** (templates without concrete paths).
+6. **Grid presets**: grid entries in the same JSON file can set `userOptions` (filters, visible columns, **`columnTypes`**, etc.). Use `""` for global presets and a regex file path for per-pattern defaults. When you open a grid from a file, matching presets merge automatically (workspace `vsplotter.gridUserOptions` → global `""` → file pattern → explicit saved grid entry).
+
+### Grid column types
+
+First-row inference can mis-classify IDs, timestamps, or mixed columns. Override types in a grid preset:
+
+```json
+{
+  "": [{
+    "title": "Global grid defaults",
+    "userOptions": {
+      "columnTypes": {
+        "^ID$": "text",
+        ".*Temp.*": "number"
+      }
+    }
+  }],
+  ".*sensor.*\\.csv$": [{
+    "userOptions": {
+      "columnTypes": {
+        "Timestamp": "text",
+        "Value": "number"
+      }
+    }
+  }]
+}
+```
+
+Keys that match a header exactly apply literally; other keys are treated as JavaScript regex patterns. The same `columnTypes` object is available as the workspace setting `vsplotter.gridUserOptions.columnTypes`.
 
 
 ## Subplot Groups
@@ -164,7 +196,7 @@ When using subplot layouts (`vertical`, `horizontal`, or `grid`) on a **single-f
 
 This produces 2 subplots instead of 4 — each panel renders its columns overlaid like a `subplots: "none"` plot. Colors are assigned continuously across all groups. Columns not assigned to any group automatically go into a catch-all panel.
 
-You can also configure groups interactively via `Edit Plot Settings` → `Subplot Groups`.
+You can also configure groups interactively via `Edit Plot Settings` → `Subplot Groups`, or set **Subplot layout** from the **VSPlotter Plots** sidebar (inline submenu on each saved plot with 2+ Y columns; updates the same `subplots` JSON field as the settings dialog).
 
 ## Chart Export
 
@@ -224,6 +256,33 @@ When opening a grid table, a **Summary Statistics** panel appears above the data
 - Click the **Summary Statistics** header to expand/collapse the panel.
 - Shows per-column statistics for numeric columns: **Count**, **Nulls**, **Min**, **Max**, **Mean**, **Median**, and **Std Dev**.
 - Text columns show count and null count.
+
+---
+
+> Datetime X columns
+
+When **`vsplotter.datetimeColumns.enabled`** is on (default), VSPlotter detects ISO dates (`2004-09-01`), common timestamps, and epoch numeric columns on the **X axis** and plots them on a uPlot **time scale** (values stored as Unix seconds).
+
+Per-plot overrides (chart **Settings → Data**, **Edit Plot Settings**, or JSON):
+
+| Field | Values | Purpose |
+|---|---|---|
+| `xColumnType` | `auto`, `datetime`, `text`, `number` | Force or suppress datetime handling for this plot’s X column |
+| `datetimeTimezone` | `utc`, `local` | Tick label display timezone |
+
+`xColumnType: datetime` forces a time axis even when the workspace master switch is off.
+
+---
+
+> Live plot refresh
+
+Reload open plots when data files change on disk (e.g. growing log CSVs):
+
+1. **Manual**: chart toolbar **Refresh** or command **VSPlotter: Refresh Plot**; grid toolbar **Refresh** reloads the table from disk
+2. **Automatic**: **`vsplotter.liveRefresh.enabled`** is on by default; open plots and grids refresh when their data files change on disk
+3. **Per panel**: chart and grid toolbar **Live** toggles auto-refresh for that panel (overrides when global is off)
+
+Related settings: **`vsplotter.liveRefresh.throttleMs`** (minimum ms between reloads while a file is changing; default 500 — match your stream rate, e.g. 100 for ~10 Hz), **`vsplotter.liveRefresh.refreshGrids`** (allow grids to participate in live refresh; default on), **`vsplotter.liveRefresh.maxFileSizeMb`** (skip huge files, default 50). Grid-linked charts replot when the source grid reloads; use each panel's **Live** toggle to opt in or out. Demo: `python3 scripts/live-refresh-demo.py init` then `stream --smooth` (plot the **sine** column).
 
 ---
 

@@ -2,6 +2,26 @@ import * as fs from 'fs';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import uPlot from '../media/lib/uPlot';
+import {
+    type DatetimeTimezone,
+    type ResolvedXColumnMode,
+    type XColumnType,
+    parseDatetimeSeries,
+    resolveXColumnMode,
+    sortAlignedDataByX,
+} from './datetime';
+
+export {
+    type DatetimeTimezone,
+    type ResolvedXColumnMode,
+    type XColumnType,
+    inferDatetimeColumn,
+    isDatetimeHeaderHint,
+    parseDatetimeSeries,
+    parseDatetimeValue,
+    resolveXColumnMode,
+    sortAlignedDataByX,
+} from './datetime';
 
 // Helper function to check if X axis is the built-in row number column
 export const ROW_NUM_NAME = "<Row>";
@@ -24,7 +44,7 @@ export type RowItems = {
 export type PlotFileData = {
     headers : string[],
     rowData : RowItems[],
-    columnTypes?: { [key: string]: 'number' | 'text' }
+    columnTypes?: { [key: string]: 'number' | 'text' | 'datetime' }
 };
 
 // 
@@ -61,6 +81,94 @@ export type ScalesConfig = {
  * Subplot layout options
  */
 export type SubplotLayout = 'horizontal' | 'vertical' | 'grid' | 'none';
+
+/** Per-plot subplot layout choice including “inherit workspace default”. */
+export type SubplotLayoutChoice = SubplotLayout | 'default';
+
+/** Whether saved settings can use a multi-panel subplot layout (needs 2+ Y columns). */
+export function plotSettingsSupportSubplotLayout(settings: PlotSettings): boolean {
+    return settings.y.length > 1;
+}
+
+/** Resolved layout: explicit `settings.subplots` or workspace `vsplotter.openInSubPlots`. */
+export function effectiveSubplotLayout(
+    settings: Pick<PlotSettings, 'subplots'>,
+    userSettings: UserSettings = new UserSettings()
+): SubplotLayout {
+    return settings.subplots !== undefined ? settings.subplots : userSettings.openInSubPlots;
+}
+
+/** Codicon for a resolved subplot layout (tree view / menus). */
+export function subplotLayoutThemeIcon(layout: SubplotLayout): vscode.ThemeIcon {
+    switch (layout) {
+        case 'horizontal':
+            return new vscode.ThemeIcon('split-horizontal');
+        case 'vertical':
+            return new vscode.ThemeIcon('split-vertical');
+        case 'grid':
+            return new vscode.ThemeIcon('layout');
+        default:
+            return new vscode.ThemeIcon('graph');
+    }
+}
+
+/** Secondary tree label: explicit layout or `default (…)` when inheriting workspace setting. */
+export function subplotLayoutTreeDescription(
+    settings: PlotSettings,
+    userSettings: UserSettings = new UserSettings()
+): string {
+    const effective = effectiveSubplotLayout(settings, userSettings);
+    if (settings.subplots !== undefined) {
+        return effective;
+    }
+    return `default (${effective})`;
+}
+
+/** Shared quick-pick entries for subplot layout (edit settings + tree command). */
+export const SUBPLOT_LAYOUT_QUICK_PICK_OPTIONS: ReadonlyArray<{
+    label: string;
+    value: SubplotLayout | undefined;
+    description: string;
+}> = [
+    { label: '$(split-horizontal) Horizontal', value: 'horizontal', description: 'Arrange subplots side-by-side' },
+    { label: '$(split-vertical) Vertical', value: 'vertical', description: 'Stack subplots vertically' },
+    { label: '$(layout) Grid', value: 'grid', description: 'Arrange subplots in a grid' },
+    { label: '$(close) None', value: 'none', description: 'Use single plot with all Y-axes' },
+    { label: '$(settings-gear) Use Default', value: undefined, description: 'Use global vsplotter.openInSubPlots setting' }
+];
+
+/** Returns new {@link PlotSettings} with `subplots` set or cleared (`default` → inherit workspace). */
+export function plotSettingsWithSubplotLayout(
+    settings: PlotSettings,
+    layout: SubplotLayoutChoice
+): PlotSettings {
+    const json = settings.toJSON();
+    if (layout === 'default') {
+        delete json.subplots;
+    } else {
+        json.subplots = layout;
+    }
+    return PlotSettings.fromJSON(json);
+}
+
+/** Refreshes tree description/icon from current plot JSON and workspace default. */
+export function applyPlotTreeSubplotPresentation(
+    item: vscode.TreeItem,
+    plotSettings: PlotSettings
+): void {
+    if (!plotSettingsSupportSubplotLayout(plotSettings)) {
+        item.description = undefined;
+        if (!PlotSettings.isOverlay(plotSettings) && !PlotSettings.isOverlayTemplate(plotSettings)) {
+            item.iconPath = new vscode.ThemeIcon('graph');
+        }
+        return;
+    }
+    const userSettings = new UserSettings();
+    item.description = subplotLayoutTreeDescription(plotSettings, userSettings);
+    if (!PlotSettings.isOverlay(plotSettings) && !PlotSettings.isOverlayTemplate(plotSettings)) {
+        item.iconPath = subplotLayoutThemeIcon(effectiveSubplotLayout(plotSettings, userSettings));
+    }
+}
 
 /** Reserved top-level key in `.vscode/vsplotter.json` for multi-file overlay plot entries. */
 export const VS_OVERLAYS_CONFIG_KEY = '__overlays__';
@@ -781,7 +889,13 @@ export class PlotSettings {
          * When true, these settings describe a reusable multi-file overlay (Saved Plot Settings) without absolute paths.
          * Concrete overlays use {@link overlayFiles} with 2+ paths instead.
          */
-        public readonly overlayTemplate = false
+        public readonly overlayTemplate = false,
+        /** How to interpret the X column: auto follows {@link UserSettings.datetimeColumnsEnabled}. */
+        public readonly xColumnType: XColumnType = 'auto',
+        /** Optional strptime-style hint when datetime auto-detect is ambiguous. */
+        public readonly datetimeFormat?: string,
+        /** Display timezone for time-axis labels (values stored as UTC epoch seconds). */
+        public readonly datetimeTimezone: DatetimeTimezone = 'utc'
     ) {
         this.x = x;
         this.y = Array.isArray(y) ? y : [y];
@@ -1033,6 +1147,9 @@ ${alignHint}`
         plotComputedColumnPrefix?: string;
         overlayAlignMode?: OverlayAlignMode;
         overlayTemplate?: boolean;
+        xColumnType?: XColumnType;
+        datetimeFormat?: string;
+        datetimeTimezone?: DatetimeTimezone;
     } {
         const result: {
             x: string;
@@ -1045,6 +1162,9 @@ ${alignHint}`
             plotComputedColumnPrefix?: string;
             overlayAlignMode?: OverlayAlignMode;
             overlayTemplate?: boolean;
+            xColumnType?: XColumnType;
+            datetimeFormat?: string;
+            datetimeTimezone?: DatetimeTimezone;
         } = {
             x: this.x,
             y: this.y
@@ -1076,6 +1196,15 @@ ${alignHint}`
         if (this.overlayTemplate) {
             result.overlayTemplate = true;
         }
+        if (this.xColumnType !== 'auto') {
+            result.xColumnType = this.xColumnType;
+        }
+        if (this.datetimeFormat) {
+            result.datetimeFormat = this.datetimeFormat;
+        }
+        if (this.datetimeTimezone !== 'utc') {
+            result.datetimeTimezone = this.datetimeTimezone;
+        }
         return result;
     }
 
@@ -1094,6 +1223,9 @@ ${alignHint}`
         plotComputedColumnPrefix?: string;
         overlayAlignMode?: OverlayAlignMode;
         overlayTemplate?: boolean;
+        xColumnType?: XColumnType;
+        datetimeFormat?: string;
+        datetimeTimezone?: DatetimeTimezone;
     }): PlotSettings {
         const wf = getDefaultPlotComputedPrefixFromWorkspace();
         const prefix = resolvePlotComputedColumnPrefix(obj.plotComputedColumnPrefix, wf);
@@ -1101,6 +1233,13 @@ ${alignHint}`
             obj.overlayAlignMode === OVERLAY_ALIGN_INDEX || obj.overlayAlignMode === OVERLAY_ALIGN_INTERPOLATE
                 ? obj.overlayAlignMode
                 : undefined;
+        const xColType: XColumnType =
+            obj.xColumnType === 'datetime' ||
+            obj.xColumnType === 'text' ||
+            obj.xColumnType === 'number'
+                ? obj.xColumnType
+                : 'auto';
+        const tz: DatetimeTimezone = obj.datetimeTimezone === 'local' ? 'local' : 'utc';
         return new PlotSettings(
             obj.x,
             obj.y,
@@ -1111,7 +1250,10 @@ ${alignHint}`
             obj.plotComputedColumns,
             prefix,
             align,
-            obj.overlayTemplate === true
+            obj.overlayTemplate === true,
+            xColType,
+            obj.datetimeFormat,
+            tz
         );
     }
 };
@@ -1232,7 +1374,10 @@ export function realignPlotSettingsAfterColumnChange(previous: PlotSettings, nex
             next.plotComputedColumns,
             next.plotComputedColumnPrefix,
             next.overlayAlignMode,
-            next.overlayTemplate
+            next.overlayTemplate,
+            next.xColumnType,
+            next.datetimeFormat,
+            next.datetimeTimezone
         );
     }
 
@@ -1294,7 +1439,10 @@ export function realignPlotSettingsAfterColumnChange(previous: PlotSettings, nex
         next.plotComputedColumns,
         next.plotComputedColumnPrefix,
         next.overlayAlignMode,
-        next.overlayTemplate
+        next.overlayTemplate,
+        next.xColumnType,
+        next.datetimeFormat,
+        next.datetimeTimezone
     );
 }
 
@@ -1334,7 +1482,43 @@ export type PlotInfo = {
     subplotLayout?: SubplotLayout;
     filenames?: string[];
     rowCount?: number;
+    /** True when X is plotted on uPlot's time scale (Unix seconds). */
+    xIsDatetime?: boolean;
+    datetimeTimezone?: DatetimeTimezone;
 };
+
+/** Prefix scopes so TreeItem.id values are unique across all sidebar sections. */
+export const TreeIdScope = {
+    Explorer: 'explorer',
+    SavedPlots: 'saved-plots',
+    Settings: 'settings',
+    GridSettings: 'grid-settings',
+} as const;
+
+export type TreeIdScopeValue = typeof TreeIdScope[keyof typeof TreeIdScope];
+
+/** Builds a VS Code–unique TreeItem.id for a plot tree node. */
+export function buildPlotTreeItemId(
+    idScope: TreeIdScopeValue | undefined,
+    label: string,
+    filename?: string,
+    settings?: PlotSettings | GridSettings
+): string | undefined {
+    const prefix = idScope ? `${idScope}::` : '';
+    if (filename && settings) {
+        return `${prefix}${filename}::${settings.json}`;
+    }
+    if (filename) {
+        return `${prefix}${filename}`;
+    }
+    if (settings) {
+        return `${prefix}${settings.json}`;
+    }
+    if (idScope) {
+        return `${prefix}${label}`;
+    }
+    return undefined;
+}
 
 /**
  * Represents an item in the plot tree view.
@@ -1351,7 +1535,8 @@ export class PlotTreeItem extends vscode.TreeItem {
     constructor(
         public readonly label: string,
         public readonly filename?: string,
-        public readonly settings?: PlotSettings | GridSettings
+        public readonly settings?: PlotSettings | GridSettings,
+        idScope?: TreeIdScopeValue
     ) {
         super(label, (settings) ? vscode.TreeItemCollapsibleState.None : vscode.TreeItemCollapsibleState.Expanded);
         const uri = (filename) ? vscode.Uri.file(filename) : undefined;
@@ -1370,6 +1555,7 @@ export class PlotTreeItem extends vscode.TreeItem {
             if (PlotSettings.isOverlay(plotSettings)) {
                 this.iconPath = new vscode.ThemeIcon('layers');
                 this.contextValue = 'overlayPlot';
+                applyPlotTreeSubplotPresentation(this, plotSettings);
                 this.tooltip = plotSettings.tooltip;
                 this.command = {
                     command: 'vsplotter.openOverlayPlot',
@@ -1379,6 +1565,7 @@ export class PlotTreeItem extends vscode.TreeItem {
             } else if (PlotSettings.isOverlayTemplate(plotSettings)) {
                 this.iconPath = new vscode.ThemeIcon('layers');
                 this.contextValue = 'overlayPlot';
+                applyPlotTreeSubplotPresentation(this, plotSettings);
                 this.tooltip = plotSettings.tooltip;
                 this.command = {
                     command: 'vsplotter.createNewChart',
@@ -1388,6 +1575,7 @@ export class PlotTreeItem extends vscode.TreeItem {
             } else {
                 this.iconPath = new vscode.ThemeIcon('graph');
                 this.contextValue = 'plot';
+                applyPlotTreeSubplotPresentation(this, plotSettings);
                 if (uri) {
                     this.tooltip = new vscode.MarkdownString(
                         `**Filename**: ${path.basename(uri.fsPath)}  
@@ -1415,6 +1603,9 @@ export class PlotTreeItem extends vscode.TreeItem {
         this.filename = filename;
         this.settings = settings;
         this.children = [];
+
+        // Stable id for VS Code to preserve expansion state across refreshes
+        this.id = buildPlotTreeItemId(idScope, label, filename, settings);
     }
 
     /**
@@ -1448,7 +1639,7 @@ export class SettingsRootItem extends PlotTreeItem {
 
     private ensureOverlaysGroup(): PlotTreeItem {
         if (!this._overlaysGroup) {
-            const group = new PlotTreeItem('Overlays', undefined, undefined);
+            const group = new PlotTreeItem('Overlays', undefined, undefined, TreeIdScope.Settings);
             group.tooltip = 'Multi-file overlay templates (pick files when opening)';
             group.iconPath = new vscode.ThemeIcon('layers');
             group.contextValue = 'savedOverlaysGroup';
@@ -1542,7 +1733,7 @@ export class SettingsRootItem extends PlotTreeItem {
     updatePlotItem(oldPlotItem: PlotTreeItem, newSettings: PlotSettings): void {
         const plotIndex = this.children.findIndex(child => child === oldPlotItem);
         if (plotIndex !== -1) {
-            const newPlotItem = new PlotTreeItem(newSettings.title, undefined, newSettings);
+            const newPlotItem = new PlotTreeItem(newSettings.title, undefined, newSettings, TreeIdScope.Settings);
             newPlotItem.contextValue = oldPlotItem.contextValue;
             this.children[plotIndex] = newPlotItem;
             return;
@@ -1550,7 +1741,7 @@ export class SettingsRootItem extends PlotTreeItem {
         if (this._overlaysGroup) {
             const overlayIdx = this._overlaysGroup.children.findIndex(child => child === oldPlotItem);
             if (overlayIdx !== -1) {
-                const newPlotItem = new PlotTreeItem(newSettings.title, undefined, newSettings);
+                const newPlotItem = new PlotTreeItem(newSettings.title, undefined, newSettings, TreeIdScope.Settings);
                 newPlotItem.contextValue = oldPlotItem.contextValue;
                 this._overlaysGroup.children[overlayIdx] = newPlotItem;
             }
@@ -1595,7 +1786,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
 
     private ensureOverlaysGroup(): PlotTreeItem {
         if (!this._overlaysGroup) {
-            const group = new PlotTreeItem('Overlays', undefined, undefined);
+            const group = new PlotTreeItem('Overlays', undefined, undefined, TreeIdScope.SavedPlots);
             group.tooltip = 'Multi-file overlay plots';
             group.iconPath = new vscode.ThemeIcon('layers');
             group.contextValue = 'savedOverlaysGroup';
@@ -1618,7 +1809,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
         if (exists) {
             return;
         }
-        const plotItem = new PlotTreeItem(settings.title, undefined, settings);
+        const plotItem = new PlotTreeItem(settings.title, undefined, settings, TreeIdScope.SavedPlots);
         plotItem.contextValue = 'overlayPlot';
         group.addChild(plotItem);
     }
@@ -1646,7 +1837,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
         if (plotIndex === -1) {
             return;
         }
-        const newPlotItem = new PlotTreeItem(newSettings.title, undefined, newSettings);
+        const newPlotItem = new PlotTreeItem(newSettings.title, undefined, newSettings, TreeIdScope.SavedPlots);
         newPlotItem.contextValue = 'overlayPlot';
         this._overlaysGroup.children[plotIndex] = newPlotItem;
     }
@@ -1682,7 +1873,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
         let fileNode = this._fileNodes.get(filename);
         if (!fileNode) {
             const basename = path.basename(filename);
-            fileNode = new PlotTreeItem(basename, filename);
+            fileNode = new PlotTreeItem(basename, filename, undefined, TreeIdScope.SavedPlots);
             fileNode.tooltip = `Saved plots for ${filename}`;
             fileNode.iconPath = new vscode.ThemeIcon('file');
             fileNode.contextValue = 'savedPlotFile';
@@ -1697,7 +1888,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
         );
         
         if (!existingPlot) {
-            const plotItem = new PlotTreeItem(settings.title, filename, settings);
+            const plotItem = new PlotTreeItem(settings.title, filename, settings, TreeIdScope.SavedPlots);
             plotItem.contextValue = 'plot'; // Make it deletable
             fileNode.addChild(plotItem);
         }
@@ -1761,12 +1952,16 @@ export class SavedPlotsRootItem extends PlotTreeItem {
         if (fileNode) {
             const plotIndex = fileNode.children.findIndex(child => child === oldPlotItem);
             if (plotIndex !== -1) {
-                const newPlotItem = new PlotTreeItem(newSettings.title, oldPlotItem.filename, newSettings);
+                const newPlotItem = new PlotTreeItem(newSettings.title, oldPlotItem.filename, newSettings, TreeIdScope.SavedPlots);
                 newPlotItem.contextValue = oldPlotItem.contextValue;
                 fileNode.children[plotIndex] = newPlotItem;
             }
         }
     }
+}
+
+function setExplorerRefreshInProgress(vscode: typeof import('vscode'), inProgress: boolean): void {
+    void vscode.commands?.executeCommand?.('setContext', 'vsplotter.explorerRefreshInProgress', inProgress);
 }
 
 /**
@@ -1932,12 +2127,14 @@ export class FileExplorerRootItem extends PlotTreeItem {
             this._cancellationToken.cancel();
         }
 
-        // Clear existing workspace folders to prevent duplicates on refresh
+        // Clear existing state to prevent stale entries
         this.children = [];
         this.workspaceFolders.clear();
+        this._fileItemMap.clear();
 
         // Create new cancellation token
         this._cancellationToken = new vscode.CancellationTokenSource();
+        setExplorerRefreshInProgress(vscode, true);
 
         // Create status bar item for progress updates
         this._statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
@@ -1963,7 +2160,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
                     return;
                 }
 
-                const folderItem = new PlotTreeItem(folder.name, folder.uri.fsPath);
+                const folderItem = new PlotTreeItem(folder.name, folder.uri.fsPath, undefined, TreeIdScope.Explorer);
                 folderItem.iconPath = new vscode.ThemeIcon('folder');
                 folderItem.contextValue = 'workspace-folder';
                 this.addChild(folderItem);
@@ -2022,7 +2219,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
                                 );
                                 
                                 if (hasSupportedFiles) {
-                                    const folderItem = new PlotTreeItem(name, fullPath);
+                                    const folderItem = new PlotTreeItem(name, fullPath, undefined, TreeIdScope.Explorer);
                                     folderItem.iconPath = new vscode.ThemeIcon('folder');
                                     folderItem.contextValue = 'folder';
                                     parentItem.addChild(folderItem);
@@ -2037,7 +2234,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
                                 if (supportedExtensions.includes(ext)) {
                                     // Check path patterns
                                     if (this.matchesPathPatterns(fullPath, userSettings)) {
-                                        const fileItem = new PlotTreeItem(name, fullPath);
+                                        const fileItem = new PlotTreeItem(name, fullPath, undefined, TreeIdScope.Explorer);
                                         fileItem.iconPath = new vscode.ThemeIcon('file-text');
                                         fileItem.contextValue = 'file';
                                         parentItem.addChild(fileItem);
@@ -2081,6 +2278,8 @@ export class FileExplorerRootItem extends PlotTreeItem {
             }
 
         } finally {
+            setExplorerRefreshInProgress(vscode, false);
+
             // Show completion status briefly before hiding
             if (this._statusBarItem) {
                 this._statusBarItem.text = `$(check) Scan complete - ${totalFound} files found`;
@@ -2095,6 +2294,13 @@ export class FileExplorerRootItem extends PlotTreeItem {
             // Set up file watchers for automatic refresh
             this.setupFileWatchers(vscode, supportedExtensions);
         }
+    }
+
+    /**
+     * Returns the file item map for iteration by external callers
+     */
+    getFileItemMap(): Map<string, PlotTreeItem> {
+        return this._fileItemMap;
     }
 
     /**
@@ -2116,7 +2322,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
         // Create file item if it doesn't exist
         if (!fileItem) {
             const basename = path.basename(filePath);
-            fileItem = new PlotTreeItem(basename, filePath);
+            fileItem = new PlotTreeItem(basename, filePath, undefined, TreeIdScope.Explorer);
             fileItem.tooltip = `Saved plots for ${filePath}`;
             fileItem.iconPath = new vscode.ThemeIcon('file');
             fileItem.contextValue = 'file';
@@ -2131,7 +2337,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
         );
         
         if (!existingPlot) {
-            const plotItem = new PlotTreeItem(settings.title, filePath, settings);
+            const plotItem = new PlotTreeItem(settings.title, filePath, settings, TreeIdScope.Explorer);
             fileItem.addChild(plotItem);
         }
     }
@@ -2148,7 +2354,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
         if (fileItem) {
             const plotIndex = fileItem.children.findIndex(child => child === oldPlotItem);
             if (plotIndex !== -1) {
-                const newPlotItem = new PlotTreeItem(newSettings.title, oldPlotItem.filename, newSettings);
+                const newPlotItem = new PlotTreeItem(newSettings.title, oldPlotItem.filename, newSettings, TreeIdScope.Explorer);
                 newPlotItem.contextValue = oldPlotItem.contextValue;
                 fileItem.children[plotIndex] = newPlotItem;
             }
@@ -2164,7 +2370,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
         // Create file item if it doesn't exist
         if (!fileItem) {
             const basename = path.basename(filePath);
-            fileItem = new PlotTreeItem(basename, filePath);
+            fileItem = new PlotTreeItem(basename, filePath, undefined, TreeIdScope.Explorer);
             fileItem.tooltip = `Saved grid settings for ${filePath}`;
             fileItem.iconPath = new vscode.ThemeIcon('file');
             fileItem.contextValue = 'file';
@@ -2179,7 +2385,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
         );
         
         if (!existingGrid) {
-            const gridItem = new PlotTreeItem(settings.title || 'Grid Settings', filePath, settings);
+            const gridItem = new PlotTreeItem(settings.title || 'Grid Settings', filePath, settings, TreeIdScope.Explorer);
             fileItem.addChild(gridItem);
         }
     }
@@ -2230,6 +2436,99 @@ export class FileExplorerRootItem extends PlotTreeItem {
     }
 
     /**
+     * Incrementally adds a file to the tree, creating ancestor folders as needed.
+     * @returns true if the file was added, false if it already exists or doesn't match filters
+     */
+    incrementalAddFile(filePath: string, vscode: any): boolean {
+        const userSettings = new UserSettings(vscode);
+        const supportedExtensions = userSettings.fileExtensions;
+        const ext = path.extname(filePath).toLowerCase();
+        
+        if (!supportedExtensions.includes(ext)) { return false; }
+        if (!this.matchesPathPatterns(filePath, userSettings)) { return false; }
+        if (this._fileItemMap.has(filePath)) { return false; }
+
+        // Find which workspace folder this file belongs to
+        const workspaceFolders = vscode.workspace.workspaceFolders;
+        if (!workspaceFolders) { return false; }
+
+        let matchedRoot: PlotTreeItem | undefined;
+        let relativePath = '';
+        for (const folder of workspaceFolders) {
+            if (filePath.startsWith(folder.uri.fsPath)) {
+                matchedRoot = this.workspaceFolders.get(folder.uri.fsPath);
+                relativePath = filePath.slice(folder.uri.fsPath.length + 1);
+                break;
+            }
+        }
+        if (!matchedRoot) { return false; }
+
+        // Ensure ancestor folder chain exists
+        const parts = relativePath.split(path.sep);
+        const fileName = parts.pop()!;
+        let currentParent = matchedRoot;
+
+        for (const folderName of parts) {
+            let folderItem = currentParent.children.find(
+                c => c.contextValue === 'folder' && c.label === folderName
+            );
+            if (!folderItem) {
+                const folderPath = path.join(
+                    currentParent.filename || '',
+                    folderName
+                );
+                folderItem = new PlotTreeItem(folderName, folderPath, undefined, TreeIdScope.Explorer);
+                folderItem.iconPath = new vscode.ThemeIcon('folder');
+                folderItem.contextValue = 'folder';
+                currentParent.addChild(folderItem);
+            }
+            currentParent = folderItem;
+        }
+
+        // Add file node
+        const fileItem = new PlotTreeItem(fileName, filePath, undefined, TreeIdScope.Explorer);
+        fileItem.iconPath = new vscode.ThemeIcon('file-text');
+        fileItem.contextValue = 'file';
+        currentParent.addChild(fileItem);
+        this._fileItemMap.set(filePath, fileItem);
+        return true;
+    }
+
+    /**
+     * Incrementally removes a file from the tree and prunes empty ancestor folders.
+     * @returns true if the file was removed
+     */
+    incrementalRemoveFile(filePath: string): boolean {
+        const fileItem = this._fileItemMap.get(filePath);
+        if (!fileItem) { return false; }
+
+        this._fileItemMap.delete(filePath);
+
+        // Remove from parent and prune empty ancestors
+        const removeFromParent = (node: PlotTreeItem, target: PlotTreeItem): boolean => {
+            const idx = node.children.indexOf(target);
+            if (idx !== -1) {
+                node.children.splice(idx, 1);
+                return true;
+            }
+            for (const child of node.children) {
+                if (removeFromParent(child, target)) {
+                    // Prune empty folder nodes (but not workspace roots)
+                    if (child.children.length === 0 && child.contextValue === 'folder') {
+                        const childIdx = node.children.indexOf(child);
+                        if (childIdx !== -1) { node.children.splice(childIdx, 1); }
+                    }
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        removeFromParent(this, fileItem);
+        return true;
+    }
+
+    /**
      * Sets up file system watchers for supported file extensions with debouncing
      */
     private setupFileWatchers(vscode: any, supportedExtensions: string[]): void {
@@ -2268,31 +2567,49 @@ export class FileExplorerRootItem extends PlotTreeItem {
                 );
             }
 
-            // Debounced refresh function
-            const debouncedRefresh = () => {
-                // Clear existing timeout
+            // Incremental file event handlers
+            const debouncedEvents: { type: 'create' | 'delete' | 'change'; uri: vscode.Uri }[] = [];
+            
+            const processEvents = () => {
                 if (this._refreshTimeout) {
                     clearTimeout(this._refreshTimeout);
                 }
-
-                // Set new timeout for debounced refresh
-                this._refreshTimeout = setTimeout(async () => {
+                this._refreshTimeout = setTimeout(() => {
                     try {
-                        // Cancel any ongoing scan
-                        this.cancelScan();
-                        
-                        // Re-initialize the explorer
-                        await this.initializeExplorer(vscode);
+                        let treeChanged = false;
+                        for (const event of debouncedEvents) {
+                            if (event.type === 'create') {
+                                if (this.incrementalAddFile(event.uri.fsPath, vscode)) {
+                                    treeChanged = true;
+                                }
+                            } else if (event.type === 'delete') {
+                                if (this.incrementalRemoveFile(event.uri.fsPath)) {
+                                    treeChanged = true;
+                                }
+                            }
+                            // 'change' events don't affect tree structure
+                        }
+                        debouncedEvents.length = 0;
+                        if (treeChanged && this._onTreeUpdate) {
+                            this._onTreeUpdate();
+                        }
                     } catch (error) {
-                        console.warn('Error during debounced file explorer refresh:', error);
+                        console.warn('Error during incremental file explorer update:', error);
                     }
-                }, 1000); // 1 second debounce
+                }, 500);
             };
 
-            // Watch for file changes, additions, and deletions
-            watcher.onDidChange(debouncedRefresh);
-            watcher.onDidCreate(debouncedRefresh);
-            watcher.onDidDelete(debouncedRefresh);
+            watcher.onDidCreate((uri: vscode.Uri) => {
+                debouncedEvents.push({ type: 'create', uri });
+                processEvents();
+            });
+            watcher.onDidDelete((uri: vscode.Uri) => {
+                debouncedEvents.push({ type: 'delete', uri });
+                processEvents();
+            });
+            watcher.onDidChange((_uri: vscode.Uri) => {
+                // Content changes don't affect tree structure - no action needed
+            });
 
             this._fileWatchers.push(watcher);
         }
@@ -2327,6 +2644,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
         if (this._cancellationToken) {
             this._cancellationToken.dispose();
         }
+        setExplorerRefreshInProgress(vscode, false);
     }
 }
 
@@ -2357,6 +2675,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     public readonly fileExplorerRoot: FileExplorerRootItem;
     private _autoPlotConfigs: AutoPlotConfig[] = [];
     private _gridSettingsMap: Map<string, GridSettings> = new Map(); // Maps filename to grid settings
+    private _configWatchers: vscode.FileSystemWatcher[] = [];
 
     constructor() {
         this.settingsRoot = new SettingsRootItem();
@@ -2517,12 +2836,83 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         // Initialize file explorer (this will also set up file watchers if enabled)
         await this.fileExplorerRoot.initializeExplorer(vscode);
         
-        // Apply auto-plot configurations to all discovered files
-        this.applyAutoPlotConfigsToAllFiles(vscode);
+        // Sync metadata (saved plots, grid settings, auto-configs) onto file nodes
+        this.syncFileMetadata(vscode);
+
+        // Set up config file watchers
+        this.setupConfigWatchers(vscode);
 
         this.applyOverlayAutoConfigs();
         
         this._onDidChangeTreeData.fire();
+    }
+
+    /**
+     * Re-syncs metadata (saved plots, grid settings, auto-configs) onto file nodes
+     * in the file explorer. Called after any tree rebuild to restore associations
+     * without losing data from savedPlotsRoot or _gridSettingsMap.
+     */
+    syncFileMetadata(vscode: any = require('vscode')): void {
+        for (const [filePath, fileItem] of this.fileExplorerRoot.getFileItemMap()) {
+            // Re-attach saved plots from the canonical savedPlotsRoot store
+            const savedPlots = this.savedPlotsRoot.getSavedPlotsForFile(filePath);
+            for (const plotItem of savedPlots) {
+                if (plotItem.settings && 'x' in plotItem.settings && 'y' in plotItem.settings) {
+                    const plotSettings = plotItem.settings as PlotSettings;
+                    // Check if already exists on the file node (addSavedPlot deduplicates)
+                    const exists = fileItem.children.find(c => c.settings?.json === plotSettings.json);
+                    if (!exists) {
+                        const newPlotItem = new PlotTreeItem(plotSettings.title, filePath, plotSettings, TreeIdScope.Explorer);
+                        fileItem.addChild(newPlotItem);
+                    }
+                }
+            }
+
+            // Re-attach grid settings
+            const gridSettings = this._gridSettingsMap.get(filePath);
+            if (gridSettings) {
+                const exists = fileItem.children.find(c => c.settings?.json === gridSettings.json);
+                if (!exists) {
+                    const gridItem = new PlotTreeItem(gridSettings.title || 'Grid Settings', filePath, gridSettings, TreeIdScope.Explorer);
+                    fileItem.addChild(gridItem);
+                }
+            }
+        }
+
+        // Apply auto-plot configs to all files
+        this.applyAutoPlotConfigsToAllFiles(vscode);
+    }
+
+    /**
+     * Watches .vscode/vsplotter.json files for changes and reloads configs per-workspace
+     */
+    private setupConfigWatchers(vscode: any): void {
+        // Dispose existing config watchers
+        for (const w of this._configWatchers) { w.dispose(); }
+        this._configWatchers = [];
+
+        const workspaceFolders = vscode.workspace.workspaceFolders;
+        if (!workspaceFolders) { return; }
+
+        for (const folder of workspaceFolders) {
+            try {
+                const pattern = new vscode.RelativePattern(folder, '.vscode/vsplotter.json');
+                const watcher = vscode.workspace.createFileSystemWatcher(pattern);
+
+                const reloadConfig = async () => {
+                    await this.loadAutoPlotConfigs(vscode);
+                    this.syncFileMetadata(vscode);
+                    this._onDidChangeTreeData.fire();
+                };
+
+                watcher.onDidChange(reloadConfig);
+                watcher.onDidCreate(reloadConfig);
+                watcher.onDidDelete(reloadConfig);
+                this._configWatchers.push(watcher);
+            } catch (error) {
+                console.warn('Failed to create config watcher for', folder.uri.fsPath, error);
+            }
+        }
     }
 
     /**
@@ -2566,6 +2956,9 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
      * @returns The tree item or a promise that resolves to the tree item.
      */
     getTreeItem(element: PlotTreeItem): vscode.TreeItem | Thenable<vscode.TreeItem> {
+        if (element.settings && 'x' in element.settings && 'y' in element.settings) {
+            applyPlotTreeSubplotPresentation(element, element.settings as PlotSettings);
+        }
         return element;
     }
 
@@ -2597,7 +2990,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         if (settings && PlotSettings.isOverlayTemplate(settings)) {
             let templateNode = this.settingsRoot.findOverlayTemplateItem(settings);
             if (!templateNode) {
-                templateNode = new PlotTreeItem(settings.title, undefined, settings);
+                templateNode = new PlotTreeItem(settings.title, undefined, settings, TreeIdScope.Settings);
                 this.settingsRoot.addOverlayTemplateItem(templateNode);
                 this._onDidChangeTreeData.fire();
             }
@@ -2609,7 +3002,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
         // Add a node for the settings
         if (settings && !settingsNode) {
-            settingsNode = new PlotTreeItem(settings.title, undefined, settings);
+            settingsNode = new PlotTreeItem(settings.title, undefined, settings, TreeIdScope.Settings);
             this.settingsRoot.addChild(settingsNode);
             changed = true;
         }
@@ -2641,7 +3034,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         let settingsNode = this.settingsRoot.findOverlayTemplateItem(settings);
         let changed = false;
         if (!settingsNode) {
-            settingsNode = new PlotTreeItem(template.title, undefined, template);
+            settingsNode = new PlotTreeItem(template.title, undefined, template, TreeIdScope.Settings);
             this.settingsRoot.addOverlayTemplateItem(settingsNode);
             changed = true;
         }
@@ -2664,7 +3057,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         let settingsNode = this.settingsRoot.findOverlayTemplateItem(settings);
         let changed = false;
         if (!settingsNode) {
-            settingsNode = new PlotTreeItem(template.title, undefined, template);
+            settingsNode = new PlotTreeItem(template.title, undefined, template, TreeIdScope.Settings);
             this.settingsRoot.addOverlayTemplateItem(settingsNode);
             changed = true;
         }
@@ -2693,7 +3086,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
         // Add a node for the grid settings
         if (settings && !settingsNode) {
-            const gridNode = new PlotTreeItem(settings.title || 'Grid Settings', undefined, settings);
+            const gridNode = new PlotTreeItem(settings.title || 'Grid Settings', undefined, settings, TreeIdScope.GridSettings);
             gridNode.contextValue = 'gridSettings';
             gridNode.tooltip = settings.tooltip;
             gridNode.command = {
@@ -2722,6 +3115,84 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
      */
     getGridSettings(filename: string): GridSettings | undefined {
         return this._gridSettingsMap.get(filename);
+    }
+
+    /**
+     * Collects grid presets from auto-config: global (`""`) entries first, then file-pattern matches.
+     */
+    collectAutoConfigGridSettings(filePath: string): GridSettings[] {
+        const results: GridSettings[] = [];
+        const appendGridSettings = (settingsArray: AutoConfigSettings[]) => {
+            for (const object of settingsArray) {
+                const objAny = object as any;
+                if (GridSettings.isValid(objAny)) {
+                    results.push(new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title));
+                }
+            }
+        };
+
+        for (const config of this._autoPlotConfigs) {
+            for (const [pattern, settingsArray] of Object.entries(config)) {
+                if (pattern === VS_OVERLAYS_CONFIG_KEY) {
+                    continue;
+                }
+                if (pattern === '') {
+                    appendGridSettings(settingsArray);
+                }
+            }
+        }
+
+        if (filePath) {
+            for (const config of this._autoPlotConfigs) {
+                for (const [pattern, settingsArray] of Object.entries(config)) {
+                    if (pattern === '' || pattern === VS_OVERLAYS_CONFIG_KEY) {
+                        continue;
+                    }
+                    try {
+                        const regex = new RegExp(pattern);
+                        if (regex.test(filePath)) {
+                            appendGridSettings(settingsArray);
+                        }
+                    } catch (error) {
+                        console.warn(`Invalid regex pattern "${pattern}":`, error);
+                    }
+                }
+            }
+        }
+
+        return results;
+    }
+
+    /**
+     * Resolves effective grid options for a file: workspace defaults → global auto-config → file-pattern auto-config → explicit preset.
+     */
+    resolveEffectiveGridSettings(
+        filePath: string,
+        userSettings: UserSettings,
+        explicit?: GridSettings
+    ): ResolvedGridSettings {
+        let gridOptions: GridOptions = { ...userSettings.gridOptions };
+        let userOptions: GridUserOptions = { ...userSettings.gridUserOptions };
+        let title: string | undefined;
+
+        for (const gridSettings of this.collectAutoConfigGridSettings(filePath)) {
+            if (gridSettings.gridOptions) {
+                gridOptions = { ...gridOptions, ...gridSettings.gridOptions };
+            }
+            userOptions = mergeGridUserOptions(userOptions, gridSettings.userOptions);
+        }
+
+        if (explicit) {
+            if (explicit.gridOptions) {
+                gridOptions = { ...gridOptions, ...explicit.gridOptions };
+            }
+            userOptions = mergeGridUserOptions(userOptions, explicit.userOptions);
+            if (explicit.title) {
+                title = explicit.title;
+            }
+        }
+
+        return { gridOptions, userOptions, title };
     }
 
     /**
@@ -2931,6 +3402,8 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
      */
     dispose(): void {
         this.fileExplorerRoot.dispose();
+        for (const w of this._configWatchers) { w.dispose(); }
+        this._configWatchers = [];
     }
 };
 
@@ -3190,6 +3663,9 @@ export interface CombinedFilterModel {
 
 export type AGGridFilterModel = TextFilterModel | NumberFilterModel | DateFilterModel | SetFilterModel | CombinedFilterModel;
 
+/** Per-column type overrides: exact header names or regex patterns (when the key is not an exact header). */
+export type ColumnTypeOverrides = { [patternOrName: string]: 'number' | 'text' };
+
 // Define the type for GridUserOptions
 export interface GridUserOptions {
     enableColumnQuickFilter: boolean; // Enable column quick filter
@@ -3204,11 +3680,151 @@ export interface GridUserOptions {
     columnFilters?: {                 // AG Grid filter model to apply per-column filters
         [columnName: string]: AGGridFilterModel;
     };
+    /** Override inferred column types (exact names or regex keys). Merged global → file-pattern → explicit grid preset. */
+    columnTypes?: ColumnTypeOverrides;
     styles?: {                        // Optional custom CSS styles for cell classes
         [className: string]: {
             [cssProperty: string]: string;
         };
     };
+}
+
+export interface ResolvedGridSettings {
+    gridOptions: GridOptions;
+    userOptions: GridUserOptions;
+    title?: string;
+}
+
+/**
+ * Merges grid user options. Later layers override scalars; `columnTypes` keys accumulate (later wins per key).
+ */
+export function mergeGridUserOptions(
+    base: GridUserOptions,
+    ...overlays: (Partial<GridUserOptions> | undefined)[]
+): GridUserOptions {
+    let result: GridUserOptions = { ...base };
+    let columnTypes: ColumnTypeOverrides | undefined = base.columnTypes
+        ? { ...base.columnTypes }
+        : undefined;
+
+    for (const overlay of overlays) {
+        if (!overlay) {
+            continue;
+        }
+        const { columnTypes: overlayColumnTypes, ...rest } = overlay;
+        result = { ...result, ...rest };
+        if (overlayColumnTypes && Object.keys(overlayColumnTypes).length > 0) {
+            columnTypes = { ...(columnTypes ?? {}), ...overlayColumnTypes };
+        }
+    }
+
+    if (columnTypes && Object.keys(columnTypes).length > 0) {
+        result.columnTypes = columnTypes;
+    } else {
+        delete result.columnTypes;
+    }
+    return result;
+}
+
+/**
+ * True when a columnTypes key is intended as a RegExp pattern (not a literal column name).
+ * Plain names with dots (e.g. `C1.234`, `Adj Close`) stay literal-only so `.` is not treated as "any character".
+ */
+export function isColumnTypeRegexKey(key: string): boolean {
+    return /[\\^$*+?[\]{}|]/.test(key) || key.includes('.*') || key.startsWith('^') || key.endsWith('$');
+}
+
+/**
+ * Applies column type overrides on top of inferred types.
+ * Keys that match a header exactly win; remaining keys that {@link isColumnTypeRegexKey} are compiled as RegExp (first match per column wins).
+ */
+export function applyColumnTypeOverrides(
+    headers: string[],
+    inferred: { [key: string]: 'number' | 'text' | 'datetime' },
+    overrides: ColumnTypeOverrides
+): { [key: string]: 'number' | 'text' | 'datetime' } {
+    const result = { ...inferred };
+    if (!overrides || Object.keys(overrides).length === 0) {
+        return result;
+    }
+
+    const headerSet = new Set(headers);
+    const regexRules: { pattern: RegExp; type: 'number' | 'text' }[] = [];
+
+    for (const [key, type] of Object.entries(overrides)) {
+        if (headerSet.has(key)) {
+            result[key] = type;
+        } else if (isColumnTypeRegexKey(key)) {
+            try {
+                regexRules.push({ pattern: new RegExp(key), type });
+            } catch {
+                // Ignore invalid regex patterns
+            }
+        }
+    }
+
+    for (const header of headers) {
+        if (header === ROW_NUM_NAME) {
+            continue;
+        }
+        for (const { pattern, type } of regexRules) {
+            if (pattern.test(header)) {
+                result[header] = type;
+                break;
+            }
+        }
+    }
+
+    return result;
+}
+
+/**
+ * Applies merged column type overrides to parsed grid data and optionally coerces cell values.
+ */
+export function applyColumnTypesToPlotFileData(
+    data: PlotFileData,
+    overrides: ColumnTypeOverrides | undefined,
+    convertNumeric: boolean = true
+): PlotFileData {
+    if (!overrides || Object.keys(overrides).length === 0) {
+        return data;
+    }
+
+    const previous = data.columnTypes ?? {};
+    const merged = applyColumnTypeOverrides(data.headers, previous, overrides);
+    data.columnTypes = merged;
+
+    if (!convertNumeric) {
+        return data;
+    }
+
+    for (const header of data.headers) {
+        if (header === ROW_NUM_NAME) {
+            continue;
+        }
+        const newType = merged[header];
+        const oldType = previous[header];
+        if (newType === oldType) {
+            continue;
+        }
+
+        for (const row of data.rowData) {
+            const value = row[header];
+            if (newType === 'number') {
+                if (value === '' || value === null || value === undefined) {
+                    continue;
+                }
+                const num = typeof value === 'number' ? value : Number(value);
+                row[header] = isNaN(num) ? value : num;
+            } else if (newType === 'text') {
+                if (value !== null && value !== undefined) {
+                    row[header] = String(value);
+                }
+            }
+        }
+    }
+
+    return data;
 }
 
 export type GridInfo = {
@@ -3247,6 +3863,14 @@ export class UserSettings {
      * When overlay plot JSON omits `overlayAlignMode`, use this alignment ({@link OVERLAY_ALIGN_INTERPOLATE} or {@link OVERLAY_ALIGN_INDEX}).
      */
     public readonly defaultOverlayAlignMode: OverlayAlignMode;
+    /** When false, datetime columns are not auto-detected; per-plot xColumnType: datetime still applies. */
+    public readonly datetimeColumnsEnabled: boolean;
+    /** Master switch for automatic plot/grid refresh when watched files change on disk. */
+    public readonly liveRefreshEnabled: boolean;
+    public readonly liveRefreshThrottleMs: number;
+    public readonly liveRefreshRefreshGrids: boolean;
+    /** Skip live refresh when file size exceeds this (MB); 0 = no limit. */
+    public readonly liveRefreshMaxFileSizeMb: number;
 
     /**
      * Constructs a UserSettings instance, retrieving configuration values from the VS Code workspace settings.
@@ -3298,6 +3922,7 @@ export class UserSettings {
             visibleColumns: this.getConfigurationValue(vscode, 'gridUserOptions.visibleColumns', undefined),
             includeHiddenColumns: this.getConfigurationValue(vscode, 'gridUserOptions.includeHiddenColumns', false),
             columnFilters: this.getConfigurationValue(vscode, 'gridUserOptions.columnFilters', undefined),
+            columnTypes: this.getConfigurationValue(vscode, 'gridUserOptions.columnTypes', undefined),
             styles: this.getConfigurationValue(vscode, 'gridUserOptions.styles', DEFAULT_GRID_STYLES)
         };
         this.retainPlotContextWhenHidden = this.getConfigurationValue(vscode, 'retainPlotContextWhenHidden', true);
@@ -3315,6 +3940,11 @@ export class UserSettings {
         const oaRaw = this.getConfigurationValue(vscode, 'defaultOverlayAlignMode', OVERLAY_ALIGN_INTERPOLATE);
         this.defaultOverlayAlignMode =
             oaRaw === OVERLAY_ALIGN_INDEX ? OVERLAY_ALIGN_INDEX : OVERLAY_ALIGN_INTERPOLATE;
+        this.datetimeColumnsEnabled = this.getConfigurationValue(vscode, 'datetimeColumns.enabled', true);
+        this.liveRefreshEnabled = this.getConfigurationValue(vscode, 'liveRefresh.enabled', true);
+        this.liveRefreshThrottleMs = this.getConfigurationValue(vscode, 'liveRefresh.throttleMs', 500);
+        this.liveRefreshRefreshGrids = this.getConfigurationValue(vscode, 'liveRefresh.refreshGrids', true);
+        this.liveRefreshMaxFileSizeMb = this.getConfigurationValue(vscode, 'liveRefresh.maxFileSizeMb', 50);
     }
 
     /**
@@ -3534,7 +4164,14 @@ function mergeSavedGroupedSubplotAxesOntoComputed(
             return ax;
         }
         let out = applySideFromPick({ ...ax }, pick);
-        if (typeof pick.label === 'string' && pick.label.trim().length > 0) {
+        // Parent full-chart numeric axis label lists every Y column; do not apply it to each panel.
+        const skipCombinedNumericLabel =
+            typeof pick.scale === 'string' && pick.scale === 'numeric';
+        if (
+            typeof pick.label === 'string' &&
+            pick.label.trim().length > 0 &&
+            !skipCombinedNumericLabel
+        ) {
             out = { ...out, label: pick.label.trim() } as uPlot.Axis;
         }
         return out;
@@ -3582,11 +4219,15 @@ function fullChartAxisForYColumn(
  */
 export function toPlotOptions(
     settings: PlotSettings,
-    enumLabels?: EnumMap
+    enumLabels?: EnumMap,
+    plotAxisOptions?: { xIsDatetime?: boolean }
 ): uPlot.Options {
 
     const userSettings : UserSettings = new UserSettings();
     const pfx = settings.plotComputedColumnPrefix;
+    const xIsDatetime = plotAxisOptions?.xIsDatetime === true;
+    const userXTime = settings.opts?.scales?.x?.time;
+    const xTimeScale = userXTime === true || (xIsDatetime && userXTime !== false);
 
     // Identify which y-axes are enumerated and which are numeric
     const enumeratedAxes = new Set(enumLabels ? Object.keys(enumLabels) : []);
@@ -3654,7 +4295,7 @@ export function toPlotOptions(
 
     // Build scales
     let scales: ScalesConfig = {
-        x: { time: false },
+        x: { time: xTimeScale },
         numeric: { auto: true } as uPlot.Scale  // Shared scale for numeric data
     };
 
@@ -4689,7 +5330,7 @@ export function parseGridSettingsFile(filename: string): Promise<GridSettingsFil
  * @returns An EnumeratedData object with parsed and potentially enumerated data
  */
 export function processFileData(fileData: PlotFileData, settings: PlotSettings,
-    generateEnumLabels: boolean = true): EnumeratedData {
+    generateEnumLabels: boolean = true, datetimeColumnsEnabled: boolean = true): EnumeratedData {
     const result: EnumeratedData = { data: {}, labels: {} };
     const keys = collectKeysForProcessFileData(settings, fileData.headers);
 
@@ -4701,7 +5342,45 @@ export function processFileData(fileData: PlotFileData, settings: PlotSettings,
                 result.data[key] = new Array(values.length).fill(null);
                 return;
             }
+
+            const isXColumn = key === settings.x && settings.x !== ROW_NUM_NAME;
+            const xMode: ResolvedXColumnMode | null = isXColumn
+                ? resolveXColumnMode(settings, datetimeColumnsEnabled, values)
+                : null;
+
+            if (isXColumn && xMode === 'datetime') {
+                result.data[key] = parseDatetimeSeries(values, settings.datetimeFormat);
+                if (fileData.columnTypes) {
+                    fileData.columnTypes[key] = 'datetime';
+                }
+                return;
+            }
+
             const firstValue = values[0];
+
+            if (isXColumn && xMode === 'number') {
+                result.data[key] = values.map(v => {
+                    const num = typeof v === 'number' ? v : Number(v);
+                    return (isNaN(num) || v === '' || v === null || v === undefined) ? null : num;
+                });
+                return;
+            }
+
+            if (isXColumn && xMode === 'text') {
+                if (generateEnumLabels) {
+                    const enumLabels = [...new Set(values)].sort();
+                    result.data[key] = values
+                        .filter(v => v !== null)
+                        .map(v => enumLabels.indexOf(v as string));
+                    result.labels[key] = enumLabels
+                        .filter(label => typeof label === 'string')
+                        .map(label => label as string);
+                } else {
+                    result.data[key] = new Array(values.length).fill(0);
+                    console.warn(`Skipping string data in column ${key}, enumerations not enabled`);
+                }
+                return;
+            }
             
             // Check if data is already numeric (optimized for pre-converted data)
             if (typeof firstValue === 'number') {
@@ -4803,6 +5482,8 @@ export function generateSubplotConfigs(
             } as uPlot.Axis;
             const fullYAxis = fullChartAxisForYColumn(options, settings, index, enumLabels);
             const mergedYAxis = mergeAxisOntoDefault(defaultYAxis, fullYAxis);
+            // Parent opts.axes for numeric Y is one combined ruler for the full chart; keep this panel's label.
+            mergedYAxis.label = yLabel;
             mergedYAxis.scale = 'y';
 
             const baseSubScales: ScalesConfig = {
@@ -5408,9 +6089,19 @@ export async function createOverlayPlotInfo(
             undefined,
             undefined,
             settings.plotComputedColumns,
-            settings.plotComputedColumnPrefix
+            settings.plotComputedColumnPrefix,
+            undefined,
+            false,
+            settings.xColumnType,
+            settings.datetimeFormat,
+            settings.datetimeTimezone
         );
-        const enumData = processFileData(fileData, perFileSettings, userSettings.enumerateStrings);
+        const enumData = processFileData(
+            fileData,
+            perFileSettings,
+            userSettings.enumerateStrings,
+            userSettings.datetimeColumnsEnabled
+        );
         evaluateAndMergePlotComputedColumns(enumData, fileData, perFileSettings);
         const xData = (enumData.data[xColumn] ?? []) as (number | null)[];
         const yMap = new Map<string, (number | null)[]>();
@@ -5419,6 +6110,13 @@ export async function createOverlayPlotInfo(
             yMap.set(yCol, (enumData.data[yCol] ?? []) as (number | null)[]);
         }
         allSeriesData.push({ name: basename, x: xData, y: yMap });
+    }
+
+    let xIsDatetime = false;
+    if (xColumn !== ROW_NUM_NAME && allSeriesData.length > 0) {
+        const probeX = allSeriesData[0].x;
+        xIsDatetime =
+            resolveXColumnMode(settings, userSettings.datetimeColumnsEnabled, probeX) === 'datetime';
     }
 
     const alignMode = resolveOverlayAlignMode(settings, userSettings.defaultOverlayAlignMode);
@@ -5442,6 +6140,10 @@ export async function createOverlayPlotInfo(
         const idx = buildOverlayIndexAligned(settings, allSeriesData, yColumns, pfx, overlayFiles);
         plotData = idx.plotData;
         mergedYSeries = idx.mergedYSeries;
+    }
+
+    if (xIsDatetime) {
+        plotData = sortAlignedDataByX(plotData);
     }
 
     validateData(overlayFiles[0] ?? 'overlay', plotData);
@@ -5473,8 +6175,11 @@ export async function createOverlayPlotInfo(
         }
     ] as uPlot.Axis[];
 
+    const userXTime = settings.opts?.scales?.x?.time;
+    const xTimeScale = userXTime === true || (xIsDatetime && userXTime !== false);
+
     const baseScales: ScalesConfig = {
-        x: { time: false },
+        x: { time: xTimeScale },
         y: { auto: true } as uPlot.Scale
     };
     const opts: uPlot.Options = {
@@ -5504,7 +6209,11 @@ export async function createOverlayPlotInfo(
         overlayFiles,
         settings.plotComputedColumns,
         settings.plotComputedColumnPrefix,
-        settings.overlayAlignMode
+        settings.overlayAlignMode,
+        false,
+        settings.xColumnType,
+        settings.datetimeFormat,
+        settings.datetimeTimezone
     );
 
     return {
@@ -5514,7 +6223,9 @@ export async function createOverlayPlotInfo(
         filenames: [...overlayFiles],
         rowCount: plotData[0]?.length ?? 0,
         subplots: subplotConfigs,
-        subplotLayout: subplotConfigs && subplotLayout !== 'none' ? subplotLayout : undefined
+        subplotLayout: subplotConfigs && subplotLayout !== 'none' ? subplotLayout : undefined,
+        xIsDatetime: xIsDatetime || undefined,
+        datetimeTimezone: xIsDatetime ? settings.datetimeTimezone : undefined
     };
 }
 
@@ -5564,7 +6275,20 @@ export async function createPlotInfo(
         columnsToInclude: physicalColumns
     });
 
-    const enumData: EnumeratedData = processFileData(fileData, settings, generateEnumLabels);
+    const userSettings = new UserSettings();
+    let xIsDatetime = false;
+    if (settings.x !== ROW_NUM_NAME) {
+        const xValues = fileData.rowData.map(row => row[settings.x]);
+        xIsDatetime =
+            resolveXColumnMode(settings, userSettings.datetimeColumnsEnabled, xValues) === 'datetime';
+    }
+
+    const enumData: EnumeratedData = processFileData(
+        fileData,
+        settings,
+        generateEnumLabels,
+        userSettings.datetimeColumnsEnabled
+    );
     hydrateGridDerivedColumnsIfMissing(enumData, fileData, settings);
     evaluateAndMergePlotComputedColumns(enumData, fileData, settings);
 
@@ -5574,7 +6298,7 @@ export async function createPlotInfo(
 
     // Generate plot options with enum information
     const enumLabelsOrUndefined = (Object.keys(enumLabels).length > 0) ? enumLabels : undefined;
-    const options: uPlot.Options = toPlotOptions(settings, enumLabelsOrUndefined);
+    const options: uPlot.Options = toPlotOptions(settings, enumLabelsOrUndefined, { xIsDatetime });
 
     const xArr = (enumData.data[settings.x] ?? []) as PlotSeries;
     let plotData: uPlot.AlignedData = [
@@ -5582,6 +6306,9 @@ export async function createPlotInfo(
         ...settings.y.map(col => (enumData.data[col] ?? []) as number[])
     ];
     plotData = trimLeadingRowWhenXAxisIsDelta(plotData, chartXUsesDeltaTrim(settings));
+    if (xIsDatetime) {
+        plotData = sortAlignedDataByX(plotData);
+    }
 
     // Pre-calculate enum axis configurations
     const enumAxisConfigs: EnumAxisConfig[] = [];
@@ -5599,7 +6326,6 @@ export async function createPlotInfo(
 
     // Generate subplot configurations if enabled
     // Check settings.subplots first, then fall back to userSettings.openInSubPlots
-    const userSettings = new UserSettings();
     const subplotLayout = settings.subplots !== undefined 
         ? settings.subplots 
         : userSettings.openInSubPlots;
@@ -5620,7 +6346,9 @@ export async function createPlotInfo(
         rowCount: plotData[0]?.length || 0,
         enumAxisConfigs: enumAxisConfigs.length > 0 ? enumAxisConfigs : undefined,
         subplots: subplotConfigs,
-        subplotLayout: subplotLayout !== 'none' ? subplotLayout : undefined
+        subplotLayout: subplotLayout !== 'none' ? subplotLayout : undefined,
+        xIsDatetime: xIsDatetime || undefined,
+        datetimeTimezone: xIsDatetime ? settings.datetimeTimezone : undefined
     };
 
     if (!skipTreeAdd) {
