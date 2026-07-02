@@ -4,7 +4,7 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
-## [Unreleased]
+## [1.9.0] - 2026-07-02
 
 ### Added
 - **Live plot refresh**: Open charts reload from disk via toolbar **Refresh** or **VSPlotter: Refresh Plot**. **`vsplotter.liveRefresh.enabled`** (default on) watches data files and throttles automatic plot/grid updates (`liveRefresh.throttleMs`, `liveRefresh.refreshGrids`, `liveRefresh.maxFileSizeMb`). Chart and grid toolbar **Live** toggles override per panel; grid-linked charts replot when the source grid reloads; overlay plots refresh when any overlay file changes.
