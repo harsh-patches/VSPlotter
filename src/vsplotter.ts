@@ -3055,6 +3055,84 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     }
 
     /**
+     * Collects grid presets from auto-config: global (`""`) entries first, then file-pattern matches.
+     */
+    collectAutoConfigGridSettings(filePath: string): GridSettings[] {
+        const results: GridSettings[] = [];
+        const appendGridSettings = (settingsArray: AutoConfigSettings[]) => {
+            for (const object of settingsArray) {
+                const objAny = object as any;
+                if (GridSettings.isValid(objAny)) {
+                    results.push(new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title));
+                }
+            }
+        };
+
+        for (const config of this._autoPlotConfigs) {
+            for (const [pattern, settingsArray] of Object.entries(config)) {
+                if (pattern === VS_OVERLAYS_CONFIG_KEY) {
+                    continue;
+                }
+                if (pattern === '') {
+                    appendGridSettings(settingsArray);
+                }
+            }
+        }
+
+        if (filePath) {
+            for (const config of this._autoPlotConfigs) {
+                for (const [pattern, settingsArray] of Object.entries(config)) {
+                    if (pattern === '' || pattern === VS_OVERLAYS_CONFIG_KEY) {
+                        continue;
+                    }
+                    try {
+                        const regex = new RegExp(pattern);
+                        if (regex.test(filePath)) {
+                            appendGridSettings(settingsArray);
+                        }
+                    } catch (error) {
+                        console.warn(`Invalid regex pattern "${pattern}":`, error);
+                    }
+                }
+            }
+        }
+
+        return results;
+    }
+
+    /**
+     * Resolves effective grid options for a file: workspace defaults → global auto-config → file-pattern auto-config → explicit preset.
+     */
+    resolveEffectiveGridSettings(
+        filePath: string,
+        userSettings: UserSettings,
+        explicit?: GridSettings
+    ): ResolvedGridSettings {
+        let gridOptions: GridOptions = { ...userSettings.gridOptions };
+        let userOptions: GridUserOptions = { ...userSettings.gridUserOptions };
+        let title: string | undefined;
+
+        for (const gridSettings of this.collectAutoConfigGridSettings(filePath)) {
+            if (gridSettings.gridOptions) {
+                gridOptions = { ...gridOptions, ...gridSettings.gridOptions };
+            }
+            userOptions = mergeGridUserOptions(userOptions, gridSettings.userOptions);
+        }
+
+        if (explicit) {
+            if (explicit.gridOptions) {
+                gridOptions = { ...gridOptions, ...explicit.gridOptions };
+            }
+            userOptions = mergeGridUserOptions(userOptions, explicit.userOptions);
+            if (explicit.title) {
+                title = explicit.title;
+            }
+        }
+
+        return { gridOptions, userOptions, title };
+    }
+
+    /**
      * Adds a plot configuration to the auto-plot configs for easy saving to JSON files.
      * @param filename - The full path of the file associated with the plot.
      * @param settings - The PlotSettings for the plot.
@@ -3522,6 +3600,9 @@ export interface CombinedFilterModel {
 
 export type AGGridFilterModel = TextFilterModel | NumberFilterModel | DateFilterModel | SetFilterModel | CombinedFilterModel;
 
+/** Per-column type overrides: exact header names or regex patterns (when the key is not an exact header). */
+export type ColumnTypeOverrides = { [patternOrName: string]: 'number' | 'text' };
+
 // Define the type for GridUserOptions
 export interface GridUserOptions {
     enableColumnQuickFilter: boolean; // Enable column quick filter
@@ -3536,11 +3617,151 @@ export interface GridUserOptions {
     columnFilters?: {                 // AG Grid filter model to apply per-column filters
         [columnName: string]: AGGridFilterModel;
     };
+    /** Override inferred column types (exact names or regex keys). Merged global → file-pattern → explicit grid preset. */
+    columnTypes?: ColumnTypeOverrides;
     styles?: {                        // Optional custom CSS styles for cell classes
         [className: string]: {
             [cssProperty: string]: string;
         };
     };
+}
+
+export interface ResolvedGridSettings {
+    gridOptions: GridOptions;
+    userOptions: GridUserOptions;
+    title?: string;
+}
+
+/**
+ * Merges grid user options. Later layers override scalars; `columnTypes` keys accumulate (later wins per key).
+ */
+export function mergeGridUserOptions(
+    base: GridUserOptions,
+    ...overlays: (Partial<GridUserOptions> | undefined)[]
+): GridUserOptions {
+    let result: GridUserOptions = { ...base };
+    let columnTypes: ColumnTypeOverrides | undefined = base.columnTypes
+        ? { ...base.columnTypes }
+        : undefined;
+
+    for (const overlay of overlays) {
+        if (!overlay) {
+            continue;
+        }
+        const { columnTypes: overlayColumnTypes, ...rest } = overlay;
+        result = { ...result, ...rest };
+        if (overlayColumnTypes && Object.keys(overlayColumnTypes).length > 0) {
+            columnTypes = { ...(columnTypes ?? {}), ...overlayColumnTypes };
+        }
+    }
+
+    if (columnTypes && Object.keys(columnTypes).length > 0) {
+        result.columnTypes = columnTypes;
+    } else {
+        delete result.columnTypes;
+    }
+    return result;
+}
+
+/**
+ * True when a columnTypes key is intended as a RegExp pattern (not a literal column name).
+ * Plain names with dots (e.g. `C1.234`, `Adj Close`) stay literal-only so `.` is not treated as "any character".
+ */
+export function isColumnTypeRegexKey(key: string): boolean {
+    return /[\\^$*+?[\]{}|]/.test(key) || key.includes('.*') || key.startsWith('^') || key.endsWith('$');
+}
+
+/**
+ * Applies column type overrides on top of inferred types.
+ * Keys that match a header exactly win; remaining keys that {@link isColumnTypeRegexKey} are compiled as RegExp (first match per column wins).
+ */
+export function applyColumnTypeOverrides(
+    headers: string[],
+    inferred: { [key: string]: 'number' | 'text' },
+    overrides: ColumnTypeOverrides
+): { [key: string]: 'number' | 'text' } {
+    const result = { ...inferred };
+    if (!overrides || Object.keys(overrides).length === 0) {
+        return result;
+    }
+
+    const headerSet = new Set(headers);
+    const regexRules: { pattern: RegExp; type: 'number' | 'text' }[] = [];
+
+    for (const [key, type] of Object.entries(overrides)) {
+        if (headerSet.has(key)) {
+            result[key] = type;
+        } else if (isColumnTypeRegexKey(key)) {
+            try {
+                regexRules.push({ pattern: new RegExp(key), type });
+            } catch {
+                // Ignore invalid regex patterns
+            }
+        }
+    }
+
+    for (const header of headers) {
+        if (header === ROW_NUM_NAME) {
+            continue;
+        }
+        for (const { pattern, type } of regexRules) {
+            if (pattern.test(header)) {
+                result[header] = type;
+                break;
+            }
+        }
+    }
+
+    return result;
+}
+
+/**
+ * Applies merged column type overrides to parsed grid data and optionally coerces cell values.
+ */
+export function applyColumnTypesToPlotFileData(
+    data: PlotFileData,
+    overrides: ColumnTypeOverrides | undefined,
+    convertNumeric: boolean = true
+): PlotFileData {
+    if (!overrides || Object.keys(overrides).length === 0) {
+        return data;
+    }
+
+    const previous = data.columnTypes ?? {};
+    const merged = applyColumnTypeOverrides(data.headers, previous, overrides);
+    data.columnTypes = merged;
+
+    if (!convertNumeric) {
+        return data;
+    }
+
+    for (const header of data.headers) {
+        if (header === ROW_NUM_NAME) {
+            continue;
+        }
+        const newType = merged[header];
+        const oldType = previous[header];
+        if (newType === oldType) {
+            continue;
+        }
+
+        for (const row of data.rowData) {
+            const value = row[header];
+            if (newType === 'number') {
+                if (value === '' || value === null || value === undefined) {
+                    continue;
+                }
+                const num = typeof value === 'number' ? value : Number(value);
+                row[header] = isNaN(num) ? value : num;
+            } else if (newType === 'text') {
+                if (value !== null && value !== undefined) {
+                    row[header] = String(value);
+                }
+            }
+        }
+    }
+
+    return data;
 }
 
 export type GridInfo = {
@@ -3630,6 +3851,7 @@ export class UserSettings {
             visibleColumns: this.getConfigurationValue(vscode, 'gridUserOptions.visibleColumns', undefined),
             includeHiddenColumns: this.getConfigurationValue(vscode, 'gridUserOptions.includeHiddenColumns', false),
             columnFilters: this.getConfigurationValue(vscode, 'gridUserOptions.columnFilters', undefined),
+            columnTypes: this.getConfigurationValue(vscode, 'gridUserOptions.columnTypes', undefined),
             styles: this.getConfigurationValue(vscode, 'gridUserOptions.styles', DEFAULT_GRID_STYLES)
         };
         this.retainPlotContextWhenHidden = this.getConfigurationValue(vscode, 'retainPlotContextWhenHidden', true);

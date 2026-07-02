@@ -4500,6 +4500,129 @@ suite('VSPlotter Test Suite', () => {
         });
     });
 
+    suite('Grid column type overrides', () => {
+        test('applyColumnTypeOverrides should apply exact and regex keys', () => {
+            const headers = ['ID', 'Temperature', 'UserID', 'Sin(x)'];
+            const inferred = { ID: 'number', Temperature: 'text', UserID: 'number', 'Sin(x)': 'number' } as const;
+            const overrides: vsplotter.ColumnTypeOverrides = {
+                ID: 'text',
+                '^.*Temp.*$': 'number',
+                'Sin(x)': 'text'
+            };
+
+            const result = vsplotter.applyColumnTypeOverrides(headers, { ...inferred }, overrides);
+
+            assert.strictEqual(result.ID, 'text');
+            assert.strictEqual(result.Temperature, 'number');
+            assert.strictEqual(result['Sin(x)'], 'text');
+            assert.strictEqual(result.UserID, 'number');
+        });
+
+        test('mergeGridUserOptions should merge columnTypes with later keys winning', () => {
+            const base: vsplotter.GridUserOptions = {
+                enableColumnQuickFilter: false,
+                enableAutofitOnLoad: true,
+                columnTypes: { ID: 'number', Value: 'text' }
+            };
+            const merged = vsplotter.mergeGridUserOptions(base, {
+                columnTypes: { ID: 'text', '.*Score.*': 'number' }
+            });
+
+            assert.strictEqual(merged.columnTypes?.ID, 'text');
+            assert.strictEqual(merged.columnTypes?.Value, 'text');
+            assert.strictEqual(merged.columnTypes?.['.*Score.*'], 'number');
+        });
+
+        test('applyColumnTypesToPlotFileData should coerce values after override', () => {
+            const data: vsplotter.PlotFileData = {
+                headers: ['ID', 'Value'],
+                rowData: [
+                    { ID: 123, Value: '4.5' },
+                    { ID: 456, Value: '7' }
+                ],
+                columnTypes: { ID: 'number', Value: 'text' }
+            };
+
+            vsplotter.applyColumnTypesToPlotFileData(data, { ID: 'text', Value: 'number' }, true);
+
+            assert.strictEqual(data.columnTypes?.ID, 'text');
+            assert.strictEqual(data.columnTypes?.Value, 'number');
+            assert.strictEqual(data.rowData[0].ID, '123');
+            assert.strictEqual(data.rowData[0].Value, 4.5);
+            assert.strictEqual(data.rowData[1].Value, 7);
+        });
+
+        test('applyColumnTypeOverrides should not treat dotted literal keys as regex', () => {
+            const headers = ['High', 'Low', 'Close'];
+            const inferred: { [key: string]: 'number' | 'text' } = { High: 'text', Low: 'text', Close: 'text' };
+            const overrides: vsplotter.ColumnTypeOverrides = {
+                'Hig.h': 'number',
+                'Lo.w': 'number'
+            };
+
+            const result = vsplotter.applyColumnTypeOverrides(headers, { ...inferred }, overrides);
+
+            assert.strictEqual(result.High, 'text');
+            assert.strictEqual(result.Low, 'text');
+            assert.strictEqual(result.Close, 'text');
+        });
+
+        test('isColumnTypeRegexKey should detect regex vs literal keys', () => {
+            assert.strictEqual(vsplotter.isColumnTypeRegexKey('^EnumTest.*'), true);
+            assert.strictEqual(vsplotter.isColumnTypeRegexKey('C1.234'), false);
+            assert.strictEqual(vsplotter.isColumnTypeRegexKey('Hig.h'), false);
+            assert.strictEqual(vsplotter.isColumnTypeRegexKey('Adj Close'), false);
+        });
+
+        test('resolveEffectiveGridSettings should not use auto-config preset titles', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            (provider as any)._autoPlotConfigs = [
+                {
+                    '': [{
+                        userOptions: {
+                            enableColumnQuickFilter: true,
+                            enableAutofitOnLoad: false,
+                            columnTypes: { ID: 'text' }
+                        }
+                    }],
+                    '.*sensor.*\\.csv$': [{
+                        userOptions: {
+                            enableAutofitOnLoad: true,
+                            columnTypes: { Value: 'number' }
+                        },
+                        title: 'Sensor grid'
+                    }]
+                }
+            ];
+
+            const userSettings = new vsplotter.UserSettings({
+                workspace: {
+                    getConfiguration: () => ({
+                        get: (key: string, defaultValue: unknown) => defaultValue
+                    })
+                }
+            });
+
+            const explicit = new vsplotter.GridSettings(undefined, {
+                enableColumnQuickFilter: false,
+                enableAutofitOnLoad: true,
+                columnTypes: { Value: 'text' }
+            });
+
+            const resolved = provider.resolveEffectiveGridSettings(
+                '/data/sensor_log.csv',
+                userSettings,
+                explicit
+            );
+
+            assert.strictEqual(resolved.userOptions.enableColumnQuickFilter, false);
+            assert.strictEqual(resolved.userOptions.enableAutofitOnLoad, true);
+            assert.strictEqual(resolved.userOptions.columnTypes?.ID, 'text');
+            assert.strictEqual(resolved.userOptions.columnTypes?.Value, 'text');
+            assert.strictEqual(resolved.title, 'Grid Settings');
+        });
+    });
+
     // Tests for GridSettingsRootItem
     suite('GridSettingsRootItem Tests', () => {
         test('GridSettingsRootItem should be created with correct properties', () => {

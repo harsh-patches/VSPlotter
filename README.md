@@ -144,6 +144,35 @@ VSPlotter now supports auto-plot configurations that can be saved and loaded fro
 3. Export configurations to share with team members
 4. Import configurations from other projects
 5. **Multi-file overlays**: use the reserved top-level key `"__overlays__"` with an array of plot objects that include `"overlayFiles"` (two or more absolute paths), plus `"x"`, `"y"`, and optional `"opts"`. On load, entries appear under **Saved Plots → Overlays** and **Saved Plot Settings → Overlays** (templates without concrete paths).
+6. **Grid presets**: grid entries in the same JSON file can set `userOptions` (filters, visible columns, **`columnTypes`**, etc.). Use `""` for global presets and a regex file path for per-pattern defaults. When you open a grid from a file, matching presets merge automatically (workspace `vsplotter.gridUserOptions` → global `""` → file pattern → explicit saved grid entry).
+
+### Grid column types
+
+First-row inference can mis-classify IDs, timestamps, or mixed columns. Override types in a grid preset:
+
+```json
+{
+  "": [{
+    "title": "Global grid defaults",
+    "userOptions": {
+      "columnTypes": {
+        "^ID$": "text",
+        ".*Temp.*": "number"
+      }
+    }
+  }],
+  ".*sensor.*\\.csv$": [{
+    "userOptions": {
+      "columnTypes": {
+        "Timestamp": "text",
+        "Value": "number"
+      }
+    }
+  }]
+}
+```
+
+Keys that match a header exactly apply literally; other keys are treated as JavaScript regex patterns. The same `columnTypes` object is available as the workspace setting `vsplotter.gridUserOptions.columnTypes`.
 
 
 ## Subplot Groups

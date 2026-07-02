@@ -11,6 +11,7 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, cre
          analyzePlotComputedExprForBridge,
          OVERLAY_ALIGN_INDEX, OVERLAY_ALIGN_INTERPOLATE, resolveOverlayAlignMode,
          plotSettingsSupportSubplotLayout, plotSettingsWithSubplotLayout, SUBPLOT_LAYOUT_QUICK_PICK_OPTIONS,
+         applyColumnTypesToPlotFileData,
          type OverlayAlignMode,
          type PlotComputedColumnDef } from './vsplotter';
 import * as fs from 'fs';
@@ -998,9 +999,6 @@ export async function activate(context: vscode.ExtensionContext) {
         // Load user settings to merge with custom settings
         const userSettings = new UserSettings();
         
-        // Merge custom settings with global defaults BEFORE parsing
-        const gridUserOptions = settings?.userOptions || userSettings.gridUserOptions;
-
         // Process each selected file
         let successCount = 0;
         let errorCount = 0;
@@ -1009,6 +1007,12 @@ export async function activate(context: vscode.ExtensionContext) {
         for (const item of selectedItems) {
             try {
                 const uri = vscode.Uri.file(item.filename);
+                const resolved = plotTreeDataProvider.resolveEffectiveGridSettings(
+                    uri.fsPath,
+                    userSettings,
+                    settings
+                );
+                const gridUserOptions = resolved.userOptions;
                 
                 // Parse headers first to determine visible columns
                 const headers = await parseCSVHeadersOnly(uri.fsPath);
@@ -1026,7 +1030,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 }
                 
                 // Parse the full file with progress reporting
-                const fileData: PlotFileData = await parseFile(uri.fsPath, {
+                let fileData: PlotFileData = await parseFile(uri.fsPath, {
                     onProgress: (progress: ParseProgress) => {
                         vscode.window.setStatusBarMessage(
                             `Parsing ${path.basename(uri.fsPath)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,
@@ -1036,8 +1040,14 @@ export async function activate(context: vscode.ExtensionContext) {
                     convertNumericColumns: true,
                     columnsToInclude: columnsToInclude
                 });
+
+                applyColumnTypesToPlotFileData(fileData, gridUserOptions.columnTypes, true);
+
+                const effectiveGridSettings = settings
+                    ? new GridSettings(resolved.gridOptions, gridUserOptions, settings.title)
+                    : undefined;
                 
-                createAGGrid(uri, settings, fileData);
+                createAGGrid(uri, effectiveGridSettings, fileData);
                 successCount++;
             } catch (error) {
                 const errorMsg = `Error parsing ${path.basename(item.filename)}: ${error}`;
@@ -1111,10 +1121,13 @@ export async function activate(context: vscode.ExtensionContext) {
         
         // Load user settings first to merge with custom settings
         const userSettings = new UserSettings();
-        
-        // Merge custom settings with global defaults BEFORE parsing
-        const gridOptions = gridSettings?.gridOptions || userSettings.gridOptions;
-        const gridUserOptions = gridSettings?.userOptions || userSettings.gridUserOptions;
+        const resolved = plotTreeDataProvider.resolveEffectiveGridSettings(
+            filePath.length > 1 ? filePath : '',
+            userSettings,
+            gridSettings
+        );
+        const gridOptions = resolved.gridOptions;
+        const gridUserOptions = resolved.userOptions;
 
         // Add grid settings to tree if provided
         if (gridSettings) {
@@ -1154,12 +1167,15 @@ export async function activate(context: vscode.ExtensionContext) {
             columnsToInclude: columnsToInclude  // Only parse visible columns if specified
         }) : undefined;
 
+        if (fileData) {
+            applyColumnTypesToPlotFileData(fileData, gridUserOptions.columnTypes, true);
+        }
+
         if (fileData) { 
             // Create a webview panel with the file data
             
-            // Use custom title if provided in grid settings
-            const customTitle = gridSettings?.title;
-            const panelTitle = customTitle || ((filePath.length > 1) ? path.basename(filePath) : "New Grid Table");
+            // Tab title: explicit saved grid preset only — auto-config merges options silently (keeps filename)
+            const panelTitle = gridSettings?.title || ((filePath.length > 1) ? path.basename(filePath) : "New Grid Table");
             
             const panel = vscode.window.createWebviewPanel(
                 'AGGrid',

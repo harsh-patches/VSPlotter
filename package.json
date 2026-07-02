@@ -577,6 +577,15 @@
           "default": null,
           "description": "AG Grid filter model to apply per-column filters. Keys are column names, values are filter definitions. Example: {\"Status\": {\"filterType\": \"text\", \"type\": \"contains\", \"filter\": \"Pass\"}, \"Score\": {\"filterType\": \"number\", \"type\": \"greaterThan\", \"filter\": 90}}"
         },
+        "vsplotter.gridUserOptions.columnTypes": {
+          "type": "object",
+          "default": null,
+          "description": "Default column type overrides for grids. Keys are exact column names or regex patterns (when not an exact header). Values are \"number\" or \"text\". Also supported in .vscode/vsplotter.json grid presets (global \"\" and file-pattern keys); file-specific presets override globals when opening a grid.",
+          "additionalProperties": {
+            "type": "string",
+            "enum": ["number", "text"]
+          }
+        },
         "vsplotter.gridUserOptions.styles": {
           "type": "object",
           "default": {

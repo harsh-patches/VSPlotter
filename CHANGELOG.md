@@ -7,6 +7,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ## [Unreleased]
 
 ### Added
+- **Grid column type overrides**: `userOptions.columnTypes` in `.vscode/vsplotter.json` grid presets (and workspace setting `vsplotter.gridUserOptions.columnTypes`) overrides inferred number/text types after parse. Keys are exact column names or regex patterns (regex only when the key is not an exact header and contains metacharacters like `^` or `.*` — plain names with dots such as `C1.234` stay literal). Merge order is workspace defaults → global `""` presets → file-pattern presets → explicit saved grid. Auto-config presets merge options silently; the grid tab title stays the filename unless you open an explicit saved grid entry. Opening a grid from a file now auto-applies matching grid presets (filters, visibility, column types, etc.), not only when clicking a saved grid tree entry.
 - **Plots sidebar — subplot layout**: Saved plot nodes with 2+ Y columns show the current layout as a description and a layout-specific icon (single-file plots). Use the inline **Subplot layout** submenu (horizontal, vertical, grid, none, or workspace default) to update `subplots` in saved JSON—the same field as **Edit Plot Settings** and the chart **Settings → Layout** tab.
 
 ### Fixed
