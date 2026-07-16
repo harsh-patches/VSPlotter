@@ -1,10 +1,27 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "VSPlotter Auto-Configuration",
-  "description": "Configuration file for automatically applying plot and grid settings to files based on patterns. Use the reserved key \"__overlays__\" for an array of PlotSettings objects that include \"overlayFiles\" (multi-file overlays).",
+  "description": "Configuration file for automatically applying plot and grid settings to files based on patterns. Reserved keys: \"__overlays__\" (array of multi-file overlay PlotSettings with overlayFiles) and \"__dashboards__\" (map of dashboard name → DashboardDef).",
   "type": "object",
+  "properties": {
+    "__overlays__": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Multi-file overlay plot entries (Saved Plots → Overlays). Each item is a PlotSettings object with overlayFiles (2+ absolute paths).",
+      "items": {
+        "$ref": "#/definitions/PlotSettings"
+      }
+    },
+    "__dashboards__": {
+      "type": "object",
+      "description": "Map of dashboard display name → definition. Each entry must declare at least one of widgets, html, or hook (precedence: hook > html > widgets).",
+      "additionalProperties": {
+        "$ref": "#/definitions/DashboardDef"
+      }
+    }
+  },
   "patternProperties": {
-    "^.*$": {
+    "^(?!__(?:overlays|dashboards)__$).*$": {
       "type": "array",
       "items": {
         "oneOf": [
@@ -820,6 +837,298 @@
         }
       },
       "additionalProperties": true
+    },
+    "WidgetSpan": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4,
+      "description": "Grid column span for layout: \"grid\" (clamped to 1–4 at render time)"
+    },
+    "SigmaBounds": {
+      "type": "object",
+      "description": "Shade a ±k·σ band around a column (defaults k=2, column=first Y). mode control = horizontal μ±kσ; series = tube y±kσ following the column.",
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "type": "string",
+          "description": "Column for the band (defaults to first Y series)"
+        },
+        "k": {
+          "type": "number",
+          "minimum": 0,
+          "default": 2,
+          "description": "Number of standard deviations (mean ± k·σ for control; half-width k·σ for series)"
+        },
+        "scale": {
+          "type": "string",
+          "description": "Optional uPlot scale key for the band (defaults to numeric for non-enum Y; overlays/subplots may use y)"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["control", "series"],
+          "default": "control",
+          "description": "control = horizontal process-control band (default); series = curve-following y±kσ tube"
+        }
+      }
+    },
+    "EventPoint": {
+      "type": "object",
+      "description": "Detected event point or interval (literal annotations array, or shape returned by expression helpers).",
+      "required": ["index", "x", "kind"],
+      "additionalProperties": true,
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "kind": { "type": "string" },
+        "from": {},
+        "to": {},
+        "endIndex": { "type": "integer", "minimum": 0 },
+        "xEnd": { "type": "number" },
+        "width": { "type": "number" },
+        "area": { "type": "number" }
+      }
+    },
+    "MarkdownWidget": {
+      "type": "object",
+      "description": "Markdown block; supports {{file.*}} / {{data.*}} tokens.",
+      "required": ["type", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "markdown" },
+        "text": {
+          "type": "string",
+          "description": "Markdown source (headings, paragraphs, `code`)"
+        },
+        "span": { "$ref": "#/definitions/WidgetSpan" }
+      }
+    },
+    "StatWidget": {
+      "type": "object",
+      "description": "Scalar metric card from a sandboxed expression.",
+      "required": ["type", "label", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "stat" },
+        "label": { "type": "string", "description": "Card title" },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Expression returning a scalar (e.g. max(col('Temp')))"
+        },
+        "format": {
+          "type": "string",
+          "description": "Decimal places when the result is a number (\"0\", \"1\", \"2\", …)"
+        },
+        "span": { "$ref": "#/definitions/WidgetSpan" }
+      }
+    },
+    "CheckWidget": {
+      "type": "object",
+      "description": "Pass/fail gate: value is a boolean expression (truthy → PASS).",
+      "required": ["type", "label", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "check" },
+        "label": { "type": "string", "description": "Gate name" },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Boolean expression (truthy = PASS, falsy = FAIL)"
+        },
+        "detail": {
+          "type": "string",
+          "description": "Optional expression shown as supporting text (often the measured value)"
+        },
+        "format": {
+          "type": "string",
+          "description": "Decimal places when detail resolves to a number"
+        },
+        "span": { "$ref": "#/definitions/WidgetSpan" }
+      }
+    },
+    "EventsWidget": {
+      "type": "object",
+      "description": "Event table from an expression returning EventPoint[].",
+      "required": ["type", "title", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "events" },
+        "title": { "type": "string", "description": "Table heading" },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Expression returning EventPoint[] (e.g. transitions(col('State')))"
+        },
+        "span": { "$ref": "#/definitions/WidgetSpan" }
+      }
+    },
+    "PlotWidget": {
+      "type": "object",
+      "description": "Interactive chart. Mirrors PlotSettings fields plus annotations / sigmaBounds; type and span are dashboard-only.",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "plot" },
+        "span": { "$ref": "#/definitions/WidgetSpan" },
+        "title": { "type": "string", "description": "Chart title" },
+        "x": {
+          "type": "string",
+          "description": "X column (falls back to dashboard x, then row index)"
+        },
+        "y": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Y column names"
+        },
+        "opts": {
+          "$ref": "#/definitions/PlotSettings/properties/opts"
+        },
+        "subplots": {
+          "type": "string",
+          "enum": ["none", "vertical", "horizontal", "grid"],
+          "default": "none"
+        },
+        "subplotGroups": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        },
+        "plotComputedColumns": {
+          "$ref": "#/definitions/PlotSettings/properties/plotComputedColumns"
+        },
+        "plotComputedColumnPrefix": {
+          "type": "string",
+          "minLength": 1
+        },
+        "overlayAlignMode": {
+          "type": "string",
+          "enum": ["index", "interpolate"],
+          "description": "Aggregate / overlay plots: interpolate vs index alignment"
+        },
+        "xColumnType": {
+          "type": "string",
+          "enum": ["auto", "datetime", "text", "number"],
+          "default": "auto"
+        },
+        "datetimeTimezone": {
+          "type": "string",
+          "enum": ["utc", "local"],
+          "default": "utc"
+        },
+        "annotations": {
+          "description": "Expression returning EventPoint[], or a literal event array (vertical markers / shaded bands)",
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            {
+              "type": "array",
+              "items": { "$ref": "#/definitions/EventPoint" }
+            }
+          ]
+        },
+        "sigmaBounds": {
+          "description": "Shade ±k·σ around a column (HTML: sigma / sigma-column / sigma-mode attributes)",
+          "oneOf": [
+            { "$ref": "#/definitions/SigmaBounds" },
+            {
+              "type": "array",
+              "items": { "$ref": "#/definitions/SigmaBounds" },
+              "minItems": 1
+            }
+          ]
+        }
+      }
+    },
+    "GridWidget": {
+      "type": "object",
+      "description": "Embedded AG Grid; body mirrors GridSettings.",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "grid" },
+        "span": { "$ref": "#/definitions/WidgetSpan" },
+        "title": { "type": "string", "description": "Optional grid title" },
+        "gridOptions": {
+          "$ref": "#/definitions/GridSettings/properties/gridOptions"
+        },
+        "userOptions": {
+          "$ref": "#/definitions/GridUserOptions"
+        }
+      }
+    },
+    "DashboardWidget": {
+      "description": "One dashboard panel widget",
+      "oneOf": [
+        { "$ref": "#/definitions/MarkdownWidget" },
+        { "$ref": "#/definitions/StatWidget" },
+        { "$ref": "#/definitions/CheckWidget" },
+        { "$ref": "#/definitions/EventsWidget" },
+        { "$ref": "#/definitions/PlotWidget" },
+        { "$ref": "#/definitions/GridWidget" }
+      ]
+    },
+    "DashboardDef": {
+      "type": "object",
+      "description": "Dashboard definition (map key is the display name). Must declare at least one of widgets, html, or hook.",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Optional panel title; defaults to the map key"
+        },
+        "match": {
+          "type": "string",
+          "description": "Regex tested against workspace file paths (/ separators)"
+        },
+        "glob": {
+          "type": "string",
+          "description": "VS Code file-search glob (alternative to match)"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["per-file", "aggregate", "both"],
+          "default": "per-file",
+          "description": "per-file: file switcher; aggregate: overlay plots + summary table; both: aggregate then per-file"
+        },
+        "layout": {
+          "type": "string",
+          "enum": ["grid", "rows", "columns"],
+          "default": "grid",
+          "description": "Widget layout (mainly affects JSON widgets)"
+        },
+        "columns": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Column count for layout: \"grid\""
+        },
+        "x": {
+          "type": "string",
+          "description": "Default X series for event detectors (crossings, transitions, …); falls back to row index"
+        },
+        "widgets": {
+          "type": "array",
+          "minItems": 1,
+          "description": "JSON widget list (Layer 1). Ignored when html or hook is set (hook > html > widgets).",
+          "items": { "$ref": "#/definitions/DashboardWidget" }
+        },
+        "html": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path to an HTML fragment template (Layer 2), relative to workspace root unless absolute"
+        },
+        "hook": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path to a default-export JS module (Layer 3), relative to workspace root unless absolute"
+        }
+      },
+      "anyOf": [
+        { "required": ["widgets"] },
+        { "required": ["html"] },
+        { "required": ["hook"] }
+      ]
     }
   },
   "examples": [
@@ -1002,7 +1311,71 @@
             }
           }
         }
-      ]
+      ],
+      "__dashboards__": {
+        "Runs (HTML report)": {
+          "title": "Runs — HTML template",
+          "match": ".*runs/run_.*\\.csv$",
+          "mode": "per-file",
+          "x": "Time",
+          "html": ".vscode/dashboards/report.html"
+        },
+        "Run Summary": {
+          "match": ".*runs/run_.*\\.csv$",
+          "mode": "per-file",
+          "layout": "grid",
+          "columns": 4,
+          "x": "Time",
+          "widgets": [
+            {
+              "type": "markdown",
+              "span": 4,
+              "text": "# {{file.basename}} ({{data.rowCount}} rows)"
+            },
+            {
+              "type": "stat",
+              "label": "Peak Temp",
+              "value": "max(col('Temp'))",
+              "format": "1"
+            },
+            {
+              "type": "check",
+              "label": "Peak ≤ 125°",
+              "value": "max(col('Temp')) <= 125",
+              "detail": "max(col('Temp'))",
+              "format": "1"
+            },
+            {
+              "type": "plot",
+              "span": 4,
+              "x": "Time",
+              "y": ["Temp", "Pressure"],
+              "annotations": "crossings(col('Temp'), 100)",
+              "sigmaBounds": { "column": "Temp", "k": 2 }
+            },
+            {
+              "type": "events",
+              "span": 4,
+              "title": "State transitions",
+              "value": "transitions(col('State'))"
+            },
+            {
+              "type": "grid",
+              "span": 4,
+              "title": "Data",
+              "userOptions": {
+                "visibleColumns": ["Time", "Temp", "Pressure", "State"]
+              }
+            }
+          ]
+        },
+        "Runs (JS hook)": {
+          "match": ".*runs/run_.*\\.csv$",
+          "mode": "per-file",
+          "x": "Time",
+          "hook": ".vscode/dashboards/summary.vsplotter.js"
+        }
+      }
     }
   ]
 }

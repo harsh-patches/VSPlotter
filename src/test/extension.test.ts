@@ -4635,6 +4635,57 @@ suite('VSPlotter Test Suite', () => {
         });
     });
 
+    suite('Dashboards tree Tests', () => {
+        test('DashboardsRootItem should be created with correct properties', () => {
+            const root = new vsplotter.DashboardsRootItem();
+            assert.strictEqual(root.label, 'Dashboards');
+            assert.strictEqual(root.contextValue, 'dashboardsRootItem');
+            assert.ok(root.tooltip);
+            assert.ok(root.iconPath);
+        });
+
+        test('createDashboardTreeItem should wire openDashboard command', () => {
+            const def = {
+                name: 'Run Summary',
+                title: 'Runs',
+                mode: 'per-file' as const,
+                match: '.*run_.*\\.csv$',
+                widgets: [{ type: 'markdown' as const, text: '# hi' }]
+            };
+            const item = vsplotter.createDashboardTreeItem(def);
+            assert.strictEqual(item.label, 'Runs');
+            assert.strictEqual(item.contextValue, 'dashboard');
+            assert.strictEqual(item.dashboardDef, def);
+            assert.strictEqual(item.collapsibleState, vscode.TreeItemCollapsibleState.None);
+            assert.strictEqual(item.command?.command, 'vsplotter.openDashboard');
+            assert.deepStrictEqual(item.command?.arguments, [item]);
+            assert.strictEqual(item.id, 'dashboards::Run Summary');
+        });
+
+        test('getChildren omits Dashboards root when empty and includes it when populated', async () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            let roots = await provider.getChildren();
+            assert.strictEqual(roots!.length, 4);
+            assert.ok(!roots!.some(r => r.contextValue === 'dashboardsRootItem'));
+
+            (provider as any)._dashboards = [{
+                name: 'Signal',
+                mode: 'per-file',
+                match: '.*signal.*\\.csv$',
+                widgets: [{ type: 'stat', label: 'N', value: 'count(col(\'x\'))' }]
+            }];
+            (provider as any).buildDashboardsRoot();
+
+            roots = await provider.getChildren();
+            assert.strictEqual(roots!.length, 5);
+            assert.strictEqual(roots![4].label, 'Dashboards');
+            assert.strictEqual(roots![4].contextValue, 'dashboardsRootItem');
+            assert.strictEqual(roots![4].children.length, 1);
+            assert.strictEqual(roots![4].children[0].contextValue, 'dashboard');
+            assert.strictEqual(roots![4].children[0].dashboardDef?.name, 'Signal');
+        });
+    });
+
     // Tests for PlotTreeDataProvider with GridSettings
     suite('PlotTreeDataProvider with GridSettings Tests', () => {
         let provider: vsplotter.PlotTreeDataProvider;

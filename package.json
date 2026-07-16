@@ -2,7 +2,7 @@
   "name": "vsplotter",
   "displayName": "VS Plotter",
   "description": "Lightweight, high-performance CSV Plotting extension for Visual Studio Code",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "publisher": "RafaelArvelo",
   "engines": {
     "vscode": "^1.60.0"
@@ -29,6 +29,16 @@
         "command": "vsplotter.showSampleChart",
         "title": "VSPlotter: Show Sample Plot",
         "icon": "$(chart)"
+      },
+      {
+        "command": "vsplotter.openDashboard",
+        "title": "VSPlotter: Open Dashboard",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "vsplotter.showSampleDashboard",
+        "title": "VSPlotter: Show Sample Dashboard",
+        "icon": "$(preview)"
       },
       {
         "command": "vsplotter.createChart",
@@ -175,6 +185,10 @@
             "key": "ctrl+alt+d"
         },
         {
+            "command": "vsplotter.openDashboard",
+            "key": "ctrl+alt+b"
+        },
+        {
             "command": "vsplotter.refreshExplorer",
             "key": "ctrl+alt+r"
         },
@@ -206,6 +220,19 @@
               "command": "vsplotter.createAGGrid",
               "when": "resourceExtname == .csv || resourceExtname == .json",
               "group": "navigation"
+          },
+          {
+              "command": "vsplotter.openDashboard",
+              "when": "explorerResourceIsFolder",
+              "group": "navigation"
+          }
+      ],
+      "commandPalette": [
+          {
+              "command": "vsplotter.openDashboard"
+          },
+          {
+              "command": "vsplotter.showSampleDashboard"
           }
       ],
       "editor/title/context": [
@@ -234,6 +261,11 @@
         {
           "command": "vsplotter.createAGGrid",
           "when": "view == vsplotterPlots && (viewItem == file || viewItem == savedPlotFile)",
+          "group": "inline"
+        },
+        {
+          "command": "vsplotter.openDashboard",
+          "when": "view == vsplotterPlots && viewItem == dashboard",
           "group": "inline"
         },
         {
@@ -322,6 +354,12 @@
           "when": "view == vsplotterPlots",
           "group": "navigation",
           "order": 2
+        },
+        {
+          "command": "vsplotter.openDashboard",
+          "when": "view == vsplotterPlots",
+          "group": "navigation",
+          "order": 2.5
         },
         {
           "command": "vsplotter.saveConfigToFile",
@@ -514,12 +552,12 @@
         },
         "vsplotter.gridOptions.pagination": {
           "type": "boolean",
-          "default": true,
+          "default": false,
           "description": "Enable pagination for the grid"
         },
         "vsplotter.gridOptions.paginationPageSize": {
           "type": "number",
-          "default": 100,
+          "default": 100000,
           "description": "Number of rows per page in the grid"
         },
         "vsplotter.gridOptions.rowBuffer": {

@@ -1,0 +1,123 @@
+<!--
+  VSPlotter dashboard HTML template (Layer 2).
+
+  This is an HTML *fragment* injected into the dashboard webview. Author free-form
+  markup/CSS and drop in <vsp-*> custom tags that hydrate into dashboard widgets:
+    <vsp-stat   label="…" expr="…" format="…">
+    <vsp-plot   x="…" y="A,B" annotations="…" title="…" sigma="…" sigma-column="…" sigma-mode="…">
+    <vsp-events title="…" expr="…">
+    <vsp-check  label="…" expr="<boolean>" detail="…" format="…">
+    <vsp-grid   visible="A,B,C">
+    <vsp-markdown text="…">
+  Value-only {{file.*}} / {{data.*}} tokens are interpolated before hydration.
+  Full guide: docs/html-dashboards.md
+-->
+<style>
+  .report-header {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    border-bottom: 2px solid #4FC1FF;
+    padding-bottom: 8px;
+    margin-bottom: 16px;
+  }
+  .report-header h1 { margin: 0; font-size: 20px; }
+  .report-header .sub { color: #999; font-size: 12px; }
+  .report-section { margin: 22px 0; }
+  .report-section > h2 {
+    font-size: 15px;
+    margin: 0 0 4px 0;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--vscode-panel-border, #454545);
+  }
+  .report-section .lead { color: #aaa; font-size: 12px; margin: 4px 0 12px 0; }
+  .stat-row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .stat-row vsp-stat { flex: 1 1 160px; }
+  .report-block { margin-top: 12px; }
+  .check-row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .check-row vsp-check { flex: 1 1 240px; display: flex; }
+  .check-row vsp-check .dash-widget { flex: 1; }
+  .check-overall { margin-bottom: 12px; }
+  .check-overall vsp-check .dash-widget { padding: 14px 16px; }
+  .check-overall .check-label { font-size: 14px; }
+</style>
+
+<div class="report-header">
+  <h1>Run Report</h1>
+  <span class="sub">{{file.basename}} · {{data.rowCount}} rows</span>
+</div>
+
+<section class="report-section">
+  <h2>1. Executive summary</h2>
+  <p class="lead">Headline metrics computed from <code>{{file.basename}}</code>. Counts use arbitrary
+  conditions (e.g. samples above a threshold) alongside crossing/transition detectors.</p>
+  <div class="stat-row">
+    <vsp-stat label="Peak Temp" expr="max(col('Temp'))" format="1"></vsp-stat>
+    <vsp-stat label="Min Temp" expr="min(col('Temp'))" format="1"></vsp-stat>
+    <vsp-stat label="100° crossings" expr="crossings(col('Temp'), 100).length"></vsp-stat>
+    <vsp-stat label="Samples above 110°" expr="countWhere(col('Temp'), v => v > 110)"></vsp-stat>
+    <vsp-stat label="Episodes above 100°" expr="regions(col('Temp'), v => v > 100).length"></vsp-stat>
+    <vsp-stat label="State transitions" expr="transitions(col('State')).length"></vsp-stat>
+  </div>
+</section>
+
+<section class="report-section">
+  <h2>2. Acceptance checks</h2>
+  <p class="lead">Pass/fail gates derived from arbitrary boolean expressions. Each check turns green on
+  <code>PASS</code> and red on <code>FAIL</code>; the <code>detail</code> attribute surfaces the measured value.</p>
+  <div class="check-overall">
+    <vsp-check
+      label="Overall acceptance (all gates pass)"
+      expr="max(col('Temp')) <= 125 && crossings(col('Temp'), 100).length <= 5 && max(col('Pressure')) < 3.0 && col('State')[data.rowCount - 1] === 'COOLDOWN'"
+      detail="'Evaluated against ' + data.rowCount + ' samples'"></vsp-check>
+  </div>
+  <div class="check-row">
+    <vsp-check label="Peak temp ≤ 125°"
+      expr="max(col('Temp')) <= 125"
+      detail="max(col('Temp'))" format="1"></vsp-check>
+    <vsp-check label="Thermal cycling ≤ 5 crossings of 100°"
+      expr="crossings(col('Temp'), 100).length <= 5"
+      detail="crossings(col('Temp'), 100).length + ' crossings'"></vsp-check>
+    <vsp-check label="Pressure stays below 3.0"
+      expr="max(col('Pressure')) < 3.0"
+      detail="max(col('Pressure'))" format="2"></vsp-check>
+    <vsp-check label="Reaches RUN state"
+      expr="countWhere(col('State'), v => v === 'RUN') > 0"
+      detail="countWhere(col('State'), v => v === 'RUN') + ' samples in RUN'"></vsp-check>
+    <vsp-check label="Ends in COOLDOWN"
+      expr="col('State')[data.rowCount - 1] === 'COOLDOWN'"
+      detail="'final state: ' + col('State')[data.rowCount - 1]"></vsp-check>
+  </div>
+</section>
+
+<section class="report-section">
+  <h2>3. Temperature &amp; pressure profile</h2>
+  <p class="lead">Vertical markers flag every crossing of the 100° threshold.</p>
+  <div class="report-block">
+    <vsp-plot x="Time" y="Temp,Pressure" annotations="crossings(col('Temp'), 100)" title="Temperature &amp; Pressure"></vsp-plot>
+  </div>
+</section>
+
+<section class="report-section">
+  <h2>4. Process control (±2σ)</h2>
+  <p class="lead">Temperature with its mean and ±2 standard-deviation control band shaded.</p>
+  <div class="report-block">
+    <vsp-plot x="Time" y="Temp" sigma="2" sigma-column="Temp" title="Temp with ±2σ band"></vsp-plot>
+  </div>
+</section>
+
+<section class="report-section">
+  <h2>5. State event log</h2>
+  <p class="lead">Every transition of the categorical <code>State</code> signal.</p>
+  <div class="report-block">
+    <vsp-events title="State transitions" expr="transitions(col('State'))"></vsp-events>
+  </div>
+</section>
+
+<section class="report-section">
+  <h2>6. Raw data</h2>
+  <p class="lead">The underlying rows behind this report.</p>
+  <div class="report-block">
+    <vsp-grid visible="Time,Temp,Pressure,State"></vsp-grid>
+  </div>
+</section>

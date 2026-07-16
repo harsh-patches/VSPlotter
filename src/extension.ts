@@ -16,8 +16,14 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, cre
          type PlotComputedColumnDef,
          type XColumnType,
          type DatetimeTimezone } from './vsplotter';
-import { OpenPanelRegistry, type ChartPanelState, type RegisteredChart, type RegisteredGrid, normalizePanelFilePath } from './panelRegistry';
+import { OpenPanelRegistry, type ChartPanelState, type RegisteredChart, type RegisteredGrid, type RegisteredDashboard, normalizePanelFilePath } from './panelRegistry';
 import { LiveRefreshService } from './liveRefresh';
+import {
+    type DashboardDef,
+    type PlotWidget,
+    type GridWidget,
+    parseDashboards,
+} from './dashboard';
 import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
 
@@ -495,6 +501,7 @@ export async function activate(context: vscode.ExtensionContext) {
         const userSettings = new UserSettings();
         const seenCharts = new Set<vscode.WebviewPanel>();
         const seenGrids = new Set<vscode.WebviewPanel>();
+        const seenDashboards = new Set<vscode.WebviewPanel>();
         for (const rawPath of paths) {
             const key = normalizePanelFilePath(rawPath);
             if (userSettings.liveRefreshRefreshGrids) {
@@ -527,12 +534,371 @@ export async function activate(context: vscode.ExtensionContext) {
                 seenCharts.add(chartEntry.panel);
                 void scheduleChartReload(chartEntry);
             }
+            for (const dashEntry of panelRegistry.getDashboardsForFile(key)) {
+                if (
+                    seenDashboards.has(dashEntry.panel) ||
+                    !panelRegistry.isDashboardLiveRefreshEnabled(dashEntry, userSettings.liveRefreshEnabled)
+                ) {
+                    continue;
+                }
+                seenDashboards.add(dashEntry.panel);
+                try {
+                    await dashEntry.reload?.();
+                } catch (err) {
+                    console.warn('Live dashboard refresh failed:', err);
+                }
+            }
         }
     }
 
     const liveRefreshService = new LiveRefreshService(panelRegistry, handleLiveRefreshPaths);
     context.subscriptions.push(liveRefreshService);
     liveRefreshService.syncWatchers();
+
+    // ============================================
+    //                 DASHBOARDS
+    // ============================================
+
+    async function readDashboardTable(
+        file: string
+    ): Promise<{ headers: string[]; rows: Record<string, string | number | null>[] }> {
+        const fileData = await parseFile(file, { convertNumericColumns: true });
+        return { headers: fileData.headers, rows: fileData.rowData as Record<string, string | number | null>[] };
+    }
+
+    function dashboardPlotSettings(widget: PlotWidget, overlayFiles?: string[]): PlotSettings {
+        return PlotSettings.fromJSON({
+            x: widget.x && widget.x.length ? widget.x : ROW_NUM_NAME,
+            y: Array.isArray(widget.y) ? widget.y : [],
+            opts: widget.opts as uPlot.Options | undefined,
+            subplots: widget.subplots as SubplotLayout | undefined,
+            subplotGroups: widget.subplotGroups,
+            overlayFiles: overlayFiles && overlayFiles.length >= 2 ? overlayFiles : undefined,
+            plotComputedColumns: widget.plotComputedColumns as Record<string, PlotComputedColumnDef> | undefined,
+            plotComputedColumnPrefix: widget.plotComputedColumnPrefix,
+            overlayAlignMode: widget.overlayAlignMode as OverlayAlignMode | undefined,
+            xColumnType: widget.xColumnType as XColumnType | undefined,
+            datetimeTimezone: widget.datetimeTimezone as DatetimeTimezone | undefined
+        });
+    }
+
+    function serializePlotInfo(info: PlotInfo) {
+        return {
+            data: info.data,
+            opts: info.opts,
+            subplots: info.subplots,
+            enumAxisConfigs: info.enumAxisConfigs,
+            xIsDatetime: info.xIsDatetime
+        };
+    }
+
+    async function buildDashboardPlot(file: string, widget: PlotWidget) {
+        const settings = dashboardPlotSettings(widget);
+        const info = await createPlotInfo(
+            file,
+            settings,
+            new UserSettings().enumerateStrings,
+            undefined,
+            undefined,
+            true
+        );
+        return serializePlotInfo(info);
+    }
+
+    async function buildDashboardOverlayPlot(files: string[], widget: PlotWidget) {
+        if (files.length < 2) {
+            return buildDashboardPlot(files[0], widget);
+        }
+        const settings = dashboardPlotSettings(widget, files);
+        const info = await createOverlayPlotInfo(settings);
+        return serializePlotInfo(info);
+    }
+
+    async function buildDashboardGrid(file: string, widget: GridWidget) {
+        const userSettings = new UserSettings();
+        const gridSettings = new GridSettings(
+            widget.gridOptions as never,
+            widget.userOptions as never,
+            widget.title
+        );
+        const resolved = plotTreeDataProvider.resolveEffectiveGridSettings(file, userSettings, gridSettings);
+        const fileData = await parseFile(file, { convertNumericColumns: true });
+        applyColumnTypesToPlotFileData(fileData, resolved.userOptions.columnTypes, true);
+        return {
+            data: fileData,
+            gridOptions: resolved.gridOptions,
+            userOptions: resolved.userOptions,
+            filename: file,
+            rowCount: fileData.rowData.length
+        };
+    }
+
+    async function handleDashboardRequest(
+        panel: vscode.WebviewPanel,
+        message: { requestId?: string; kind?: string; file?: string; files?: string[]; widget?: unknown }
+    ): Promise<void> {
+        const requestId = message.requestId;
+        try {
+            let result: unknown;
+            switch (message.kind) {
+                case 'table':
+                    result = await readDashboardTable(message.file as string);
+                    break;
+                case 'plot':
+                    result = await buildDashboardPlot(message.file as string, message.widget as PlotWidget);
+                    break;
+                case 'overlayPlot':
+                    result = await buildDashboardOverlayPlot(message.files as string[], message.widget as PlotWidget);
+                    break;
+                case 'grid':
+                    result = await buildDashboardGrid(message.file as string, message.widget as GridWidget);
+                    break;
+                default:
+                    throw new Error('Unknown dashboard request: ' + message.kind);
+            }
+            panel.webview.postMessage({ command: 'dashResponse', requestId, ok: true, result });
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            panel.webview.postMessage({ command: 'dashResponse', requestId, ok: false, error: msg });
+        }
+    }
+
+    function readDashboardTemplate(relOrAbs: string, baseDir: string): string | undefined {
+        try {
+            const p = path.isAbsolute(relOrAbs) ? relOrAbs : path.join(baseDir, relOrAbs);
+            return fs.readFileSync(p, 'utf-8');
+        } catch (err) {
+            console.warn('Dashboard template not found:', relOrAbs, err);
+            return undefined;
+        }
+    }
+
+    function buildDashboardPayload(def: DashboardDef, files: string[], baseDir: string) {
+        const userSettings = new UserSettings();
+        return {
+            name: def.name,
+            title: def.title || def.name,
+            mode: def.mode || 'per-file',
+            layout: def.layout || 'grid',
+            columns: def.columns,
+            x: def.x,
+            files,
+            widgets: def.widgets,
+            html: def.html ? readDashboardTemplate(def.html, baseDir) : undefined,
+            hook: def.hook ? readDashboardTemplate(def.hook, baseDir) : undefined,
+            liveRefreshEnabled: userSettings.liveRefreshEnabled
+        };
+    }
+
+    async function handleDashboardOpenInGrid(message: { file?: unknown; files?: unknown }): Promise<void> {
+        const openOne = (fp: string) =>
+            vscode.commands.executeCommand('vsplotter.createAGGrid', vscode.Uri.file(fp));
+
+        if (typeof message.file === 'string') {
+            await openOne(message.file);
+            return;
+        }
+        if (!Array.isArray(message.files) || message.files.length === 0) {
+            return;
+        }
+        const files = message.files.filter((f): f is string => typeof f === 'string');
+        if (files.length === 1) {
+            await openOne(files[0]);
+            return;
+        }
+        const items = files.map(f => ({ label: path.basename(f), description: f, file: f }));
+        const picked = await vscode.window.showQuickPick(items, {
+            placeHolder: 'Select one or more files to open in a grid table',
+            canPickMany: true,
+            matchOnDescription: true
+        });
+        if (!picked || picked.length === 0) {
+            return;
+        }
+        for (const p of picked) {
+            await openOne(p.file);
+        }
+    }
+
+    function openDashboardPanel(def: DashboardDef, files: string[], baseDir: string): void {
+        const userSettings = new UserSettings();
+        const panel = vscode.window.createWebviewPanel(
+            'vsplotterDashboard',
+            def.title || def.name,
+            vscode.ViewColumn.One,
+            {
+                enableScripts: true,
+                localResourceRoots: [vscode.Uri.file(path.join(context.extensionPath, 'media'))],
+                retainContextWhenHidden: userSettings.retainPlotContextWhenHidden
+            }
+        );
+        panel.iconPath = {
+            light: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-graph-light.svg')),
+            dark: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-graph-dark.svg'))
+        };
+        const mediaUri = panel.webview
+            .asWebviewUri(vscode.Uri.file(path.join(context.extensionPath, 'media')))
+            .toString();
+
+        const postPayload = () => {
+            panel.webview.postMessage({
+                command: 'createDashboard',
+                data: buildDashboardPayload(def, files, baseDir)
+            });
+        };
+
+        const entry: RegisteredDashboard = { panel, files, reload: postPayload };
+        panelRegistry.registerDashboard(entry);
+        liveRefreshService.onConfigurationOrPanelsChanged();
+        panel.onDidDispose(() => liveRefreshService.onConfigurationOrPanelsChanged());
+
+        panel.webview.onDidReceiveMessage(async message => {
+            if (message.command === 'initComplete') {
+                postPayload();
+                return;
+            }
+            if (message.command === 'dashRequest') {
+                await handleDashboardRequest(panel, message);
+                return;
+            }
+            if (message.command === 'openInGrid') {
+                await handleDashboardOpenInGrid(message);
+                return;
+            }
+        });
+
+        const htmlFilePath = path.join(context.extensionPath, 'media', 'dashboard.html');
+        panel.webview.html = getWebviewContentFromFile(mediaUri, htmlFilePath);
+    }
+
+    async function selectDashboardFiles(def: DashboardDef, folderFilter?: string): Promise<string[]> {
+        let files: string[] = [];
+        if (def.glob) {
+            const uris = await vscode.workspace.findFiles(def.glob);
+            files = uris.map(u => u.fsPath);
+        } else if (def.match) {
+            const all = await getWorkspaceFilenames();
+            const re = new RegExp(def.match);
+            files = all.filter(f => re.test(f.replace(/\\/g, '/')));
+        }
+        if (folderFilter) {
+            const norm = normalizePanelFilePath(folderFilter);
+            files = files.filter(f => normalizePanelFilePath(f).startsWith(norm));
+        }
+        return files.sort();
+    }
+
+    function listDashboardSampleFiles(dir: string): string[] {
+        const out: string[] = [];
+        const walk = (d: string) => {
+            for (const name of fs.readdirSync(d)) {
+                const p = path.join(d, name);
+                const st = fs.statSync(p);
+                if (st.isDirectory()) {
+                    walk(p);
+                } else if (/\.(csv|tsv)$/i.test(name)) {
+                    out.push(p);
+                }
+            }
+        };
+        walk(dir);
+        return out.sort();
+    }
+
+    function resolveDashboardSampleFiles(def: DashboardDef, dataDir: string): string[] {
+        const all = listDashboardSampleFiles(dataDir);
+        if (def.match) {
+            const re = new RegExp(def.match);
+            return all.filter(f => re.test(f.replace(/\\/g, '/')));
+        }
+        const sample = path.join(dataDir, 'sampledata.csv');
+        return fs.existsSync(sample) ? [sample] : all.slice(0, 1);
+    }
+
+    async function pickDashboard(defs: DashboardDef[], placeHolder: string): Promise<DashboardDef | undefined> {
+        const items = defs.map(d => ({
+            label: d.name,
+            description: `${d.mode || 'per-file'}${d.html ? ' · html' : ''}${d.hook ? ' · hook' : ''}`,
+            def: d
+        }));
+        const pick = await vscode.window.showQuickPick(items, { placeHolder });
+        return pick?.def;
+    }
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.openDashboard', async (arg?: vscode.Uri | PlotTreeItem) => {
+            const defs = plotTreeDataProvider.getDashboards();
+            if (defs.length === 0) {
+                vscode.window.showInformationMessage(
+                    'No dashboards defined. Add a "__dashboards__" section to .vscode/vsplotter.json (or run "Show Sample Dashboard").'
+                );
+                return;
+            }
+
+            const treeItem = arg && (arg as PlotTreeItem).dashboardDef
+                ? (arg as PlotTreeItem)
+                : undefined;
+            let def: DashboardDef | undefined = treeItem?.dashboardDef;
+            if (!def) {
+                def = await pickDashboard(defs, 'Select a dashboard');
+            }
+            if (!def) {
+                return;
+            }
+
+            const folderFilter =
+                !treeItem && arg && typeof (arg as vscode.Uri).fsPath === 'string'
+                    ? (arg as vscode.Uri).fsPath
+                    : undefined;
+            let files = await selectDashboardFiles(def, folderFilter);
+            if (files.length === 0) {
+                const picked = await vscode.window.showOpenDialog({
+                    canSelectMany: true,
+                    openLabel: 'Open in dashboard',
+                    filters: { Data: ['csv', 'tsv', 'json'] }
+                });
+                if (!picked || picked.length === 0) {
+                    vscode.window.showWarningMessage('No files matched this dashboard.');
+                    return;
+                }
+                files = picked.map(u => u.fsPath);
+            }
+            const baseDir = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || context.extensionPath;
+            openDashboardPanel(def, files, baseDir);
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.showSampleDashboard', async () => {
+            const baseDir = path.join(context.extensionPath, 'media', 'data', 'dashboards');
+            const dataDir = path.join(context.extensionPath, 'media', 'data');
+            const cfgPath = path.join(baseDir, 'vsplotter.dashboards.example.json');
+            let defs: DashboardDef[] = [];
+            try {
+                const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+                defs = parseDashboards(raw.__dashboards__ || raw);
+            } catch (err) {
+                vscode.window.showErrorMessage(
+                    'Could not load sample dashboards: ' + (err instanceof Error ? err.message : String(err))
+                );
+                return;
+            }
+            if (defs.length === 0) {
+                vscode.window.showErrorMessage('No sample dashboards found.');
+                return;
+            }
+            const def = await pickDashboard(defs, 'Select a sample dashboard');
+            if (!def) {
+                return;
+            }
+            const files = resolveDashboardSampleFiles(def, dataDir);
+            if (files.length === 0) {
+                vscode.window.showWarningMessage('No sample files matched this dashboard.');
+                return;
+            }
+            openDashboardPanel(def, files, baseDir);
+        })
+    );
 
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.showSampleChart', async () => {
@@ -3117,12 +3483,19 @@ export async function activate(context: vscode.ExtensionContext) {
     );
 }
 
-export function getWebviewContentFromFile(mediaUri: string, htmlFilePath: string) {
+export function getWebviewContentFromFile(
+    mediaUri: string,
+    htmlFilePath: string,
+    extraVars: Record<string, string | number> = {}
+) {
     const filePath = path.resolve(htmlFilePath);
     let html = fs.readFileSync(filePath, { encoding: 'utf-8' });
 
-    // Replace the placeholder with the actual media URI
+    // Replace the media URI placeholder, then any extra value-only {{key}} tokens.
     html = html.replace(/{{MEDIA_URI}}/g, mediaUri);
+    for (const [key, value] of Object.entries(extraVars)) {
+        html = html.replace(new RegExp('{{\\s*' + key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*}}', 'g'), String(value));
+    }
 
     return html;
 }

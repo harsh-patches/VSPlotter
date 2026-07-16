@@ -40,6 +40,8 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - `VSPlotter: Create Plot from file`: Creates a plot from the selected CSV file
 - `VSPlotter: Create Grid Table from file`: Creates a grid table from the selected CSV file
 - `VSPlotter: Overlay Plot from Multiple Files`: Select multiple files and overlay their data on a single chart for comparison
+- `VSPlotter: Open Dashboard`: Open a dashboard defined under `__dashboards__` in `.vscode/vsplotter.json` (also listed under **Dashboards** in the Plots tree when defined, on the Plots view title bar, and a folder's right-click menu)
+- `VSPlotter: Show Sample Dashboard`: Open a bundled example dashboard (JSON, HTML template, and JS hook variants) against sample data
 - `VSPlotter: Save Auto-Plot Configuration` - Export current configurations to a JSON file
 - `VSPlotter: Load Auto-Plot Configuration` - Import configurations from a JSON file
 - `VSPlotter: Open Settings` - Quick access to VSPlotter configuration
@@ -56,6 +58,7 @@ All shortcuts use `Ctrl+Alt` (`⌃⌥` on Mac) to avoid conflicts with VS Code d
 | `Ctrl+Alt+O` | Overlay Plot from Multiple Files | Any |
 | `Ctrl+Alt+D` | Show Sample Chart | Any |
 | `Ctrl+Alt+T` | Show Sample Grid Table | Any |
+| `Ctrl+Alt+B` | Open Dashboard | Any |
 | `Ctrl+Alt+R` | Refresh File Explorer | Any |
 
 ## Performance
@@ -197,6 +200,125 @@ When using subplot layouts (`vertical`, `horizontal`, or `grid`) on a **single-f
 This produces 2 subplots instead of 4 — each panel renders its columns overlaid like a `subplots: "none"` plot. Colors are assigned continuously across all groups. Columns not assigned to any group automatically go into a catch-all panel.
 
 You can also configure groups interactively via `Edit Plot Settings` → `Subplot Groups`, or set **Subplot layout** from the **VSPlotter Plots** sidebar (inline submenu on each saved plot with 2+ Y columns; updates the same `subplots` JSON field as the settings dialog).
+
+## Dashboards
+
+Dashboards compose the existing plot and grid primitives into a single customizable panel that can summarize **one or many** CSV files — a report of the "interesting" data points with interactive plots. When defined, they appear under a **Dashboards** section in the **VSPlotter Plots** tree (one-click open). You can also open one with **VSPlotter: Open Dashboard** (`Ctrl+Alt+B`), the button on the **VSPlotter Plots** title bar, or by right-clicking a folder in the Explorer. Try the bundled examples first with **VSPlotter: Show Sample Dashboard**.
+
+Define dashboards under the reserved **`__dashboards__`** key in `.vscode/vsplotter.json`. The value is a map of dashboard name → definition:
+
+```json
+{
+  "__dashboards__": {
+    "Run Summary": {
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "per-file",
+      "layout": "grid",
+      "columns": 4,
+      "x": "Time",
+      "widgets": [
+        { "type": "markdown", "span": 4, "text": "# {{file.basename}} ({{data.rowCount}} rows)" },
+        { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
+        { "type": "stat", "label": "First 100° (t)", "value": "firstCross(col('Temp'), 100)?.x", "format": "1" },
+        { "type": "stat", "label": "Crossings", "value": "crossings(col('Temp'), 100).length" },
+        { "type": "plot", "span": 4, "x": "Time", "y": ["Temp", "Pressure"],
+          "annotations": "crossings(col('Temp'), 100)" },
+        { "type": "events", "span": 4, "title": "State transitions", "value": "transitions(col('State'))" }
+      ]
+    }
+  }
+}
+```
+
+### Selecting files
+
+- **`match`**: a regular expression tested against workspace file paths (use `/` separators).
+- **`glob`**: an alternative glob passed to VS Code's file search.
+- If neither matches (or you right-click a folder), VSPlotter prompts you to pick files. Right-clicking a folder restricts a `match`/`glob` dashboard to files under that folder.
+
+### Folder modes (`mode`)
+
+- **`per-file`** (default): one section at a time with a **File** switcher in the toolbar.
+- **`aggregate`**: `plot` widgets overlay all files; `stat`/`events`/`check` widgets collapse into a one-row-per-file **summary table** (events show their count, checks show PASS/FAIL).
+- **`both`**: the aggregate section on top, plus the per-file switcher below.
+
+### Widget types
+
+| Type | Fields | Description |
+|---|---|---|
+| `markdown` | `text` | Headings/paragraphs; supports `{{file.*}}` / `{{data.*}}` value tokens. |
+| `stat` | `label`, `value`, `format?` | Evaluates a scalar expression; `format` is a decimal count. |
+| `check` | `label`, `value`, `detail?`, `format?` | Evaluates a **boolean** expression into a green **PASS** / red **FAIL** badge; `detail` is an optional expression shown as supporting text (e.g. the measured value). |
+| `events` | `title`, `value` | Expression returning event points, rendered as a table. |
+| `plot` | `x`, `y`, `annotations?`, `sigmaBounds?`, plus the usual `PlotSettings` fields | A chart; `annotations` overlays detected events (vertical lines / shaded bands), and `sigmaBounds` shades a ±k·σ band (`mode: "control"` horizontal μ±kσ, or `mode: "series"` tube following y±kσ). |
+| `grid` | `gridOptions?`, `userOptions?` | An AG Grid table (same options as saved grids). |
+
+All widgets accept an optional **`span`** (1–4) for grid layout.
+
+A `File: <path>` bar under the toolbar shows the current source file (it follows the **File** switcher, or shows the folder + file count in aggregate mode). The toolbar **Open in Grid** button opens that file in a full AG Grid table; for an aggregate dashboard it opens a multi-select quick pick so you can choose which files to open.
+
+#### Pass/fail checks
+
+Use `check` widgets to turn arbitrary boolean expressions into acceptance gates:
+
+```json
+{ "type": "check", "label": "Peak temp ≤ 125°",
+  "value": "max(col('Temp')) <= 125", "detail": "max(col('Temp'))", "format": "1" }
+```
+
+#### ±σ bands
+
+Add a `sigmaBounds` object to any `plot` widget (default `k = 2`). Omit `mode` (or use `"control"`) for a horizontal process-control band; use `"series"` for a tube that follows the column at y ± k·σ (global population σ):
+
+```json
+{ "type": "plot", "x": "Time", "y": ["Temp"],
+  "sigmaBounds": { "column": "Temp", "k": 2 } }
+
+{ "type": "plot", "x": "X", "y": ["Sin(x)"],
+  "sigmaBounds": { "column": "Sin(x)", "k": 2, "mode": "series" } }
+```
+
+### Expressions & the analysis library
+
+`stat`, `check`, `events`, and `annotations` are JavaScript expressions evaluated in the webview sandbox (the same trust boundary as computed columns — only the extension host reads disk). Available in scope:
+
+- **`col(name)`** / **`x(name)`** — a column's values (numbers, or raw strings for categorical columns).
+- **`file`** (`{ path, basename, dir }`), **`data`** (`{ rowCount, headers }`).
+- **Scalars**: `min`, `max`, `mean`, `median`, `std`, `sum`, `count`.
+- **Event detectors** (bound to the dashboard's `x` column, falling back to the row index):
+  - `crossings(series, level, dir?)`, `firstCross(...)`, `lastCross(...)` — threshold crossings (`dir` = `rising` | `falling` | `both`), returning points with an interpolated `.x`.
+  - `transitions(series)` — one event per `A → B` change (`from`/`to`), including enum/string columns.
+  - `pulses(series, level)` — above-threshold intervals with `width`/`area`.
+  - `peaks(series, opts?)`, `plateaus(series, tol)`, `outliers(series, kSigma?)`, `dwell(series, value)`.
+  - `countWhere(series, predicate)` — count samples meeting an arbitrary condition, e.g. `countWhere(col('Temp'), v => v > 110)` or `countWhere(col('State'), v => v === 'RUN')`.
+  - `regions(series, predicate)` — one event per contiguous episode where the condition holds; `regions(col('Temp'), v => v > 100).length` is the episode count.
+
+### HTML templates (`html`)
+
+Point a dashboard at an HTML **fragment** for full layout control. Author normal markup/CSS and drop in `<vsp-*>` tags that hydrate into widgets. Paths are resolved from the workspace root:
+
+```json
+{ "html": ".vscode/dashboards/report.html", "mode": "per-file", "x": "Time" }
+```
+
+```html
+<vsp-stat  label="Peak Temp" expr="max(col('Temp'))" format="1"></vsp-stat>
+<vsp-stat  label="Samples > 110°" expr="countWhere(col('Temp'), v => v > 110)"></vsp-stat>
+<vsp-plot  x="Time" y="Temp,Pressure" annotations="crossings(col('Temp'), 100)"></vsp-plot>
+<vsp-plot  x="Time" y="Temp" sigma="2" sigma-column="Temp"></vsp-plot>
+<vsp-plot  x="X" y="Sin(x)" sigma="2" sigma-column="Sin(x)" sigma-mode="series"></vsp-plot>
+<vsp-check label="Peak temp ≤ 125°" expr="max(col('Temp')) <= 125" detail="max(col('Temp'))" format="1"></vsp-check>
+<vsp-events title="State transitions" expr="transitions(col('State'))"></vsp-events>
+<vsp-grid  visible="Time,Temp,Pressure,State"></vsp-grid>
+```
+
+Wrap tags in `<section>` / headings / CSS to make the panel read like a deliverable — see the bundled [`media/data/dashboards/report.html`](media/data/dashboards/report.html).
+
+**Full guide** (HTML-first, plus JSON widgets and JS hooks — shared config, tag/widget reference, expression language, layout patterns, and copy-paste examples): **[docs/html-dashboards.md](docs/html-dashboards.md)** — also readable on GitLab once published.
+
+### JS hooks (`hook`)
+
+For programmatic dashboards, point at a module that default-exports `async ({ files, api, ui }) => { … }`. Use `api.load(path)` (the one privileged call that reads disk via the host), `api.stats` / `api.events`, and `ui.stat` / `ui.check` / `ui.plot` / `ui.events` / `ui.markdown` to build the view. See `media/data/dashboards/summary.vsplotter.js` for a working example — and the **JS hooks** section in **[docs/html-dashboards.md](docs/html-dashboards.md)** for the full `api` / `ui` reference.
 
 ## Chart Export
 

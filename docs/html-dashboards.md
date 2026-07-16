@@ -1,0 +1,934 @@
+# Dashboards
+
+A complete guide to authoring **VSPlotter dashboards** — customizable panels that summarize one or many CSV files with stats, pass/fail checks, annotated plots, event tables, and grids.
+
+This guide prioritizes **HTML templates** (the richest layout control). It also covers **JSON widgets** and **JS hooks**, which share the same config key, file matching, modes, expression sandbox, and live refresh.
+
+> **Try it first:** run **VSPlotter: Show Sample Dashboard** and pick **Runs (HTML report)**. That opens the bundled [`media/data/dashboards/report.html`](../media/data/dashboards/report.html) against sample run CSVs. The same picker also has JSON and JS hook examples.
+
+---
+
+## Choosing an authoring layer
+
+| Layer | Config field | Best for |
+|---|---|---|
+| **HTML template** | `html: "…"` | Document-style reports, custom layout/branding, CSS-driven cards |
+| **JSON widgets** | `widgets: […]` | Quick grid layouts without custom CSS; strongest **aggregate** mode |
+| **JS hook** | `hook: "…"` | Programmatic multi-file loops and custom logic |
+
+**Precedence** when more than one is set: **`hook` > `html` > `widgets`**.
+
+Use **HTML** when you want the dashboard to **read like a deliverable** — numbered sections, lead paragraphs, CSS-driven card rows. Expressions, analysis helpers, and live refresh work the same as in JSON dashboards.
+
+```mermaid
+flowchart LR
+  config[".vscode/vsplotter.json<br/>__dashboards__"] --> tree["Plots tree · Dashboards"]
+  config --> open["Open Dashboard"]
+  tree --> host["Host loads CSVs + template/hook"]
+  open --> host
+  host --> webview["Dashboard webview"]
+  webview --> html["HTML &lt;vsp-*&gt;"]
+  webview --> json["JSON widgets"]
+  webview --> hook["JS hook ui.*"]
+  html --> render["Same renderers + analysis sandbox"]
+  json --> render
+  hook --> render
+```
+
+---
+
+## Quick start (HTML)
+
+### 1. Create a template fragment
+
+Save a file next to your workspace (paths are resolved from the **workspace root** unless absolute). No `<html>` / `<body>` wrapper — the fragment is injected into the dashboard webview.
+
+```html
+<!-- .vscode/dashboards/hello.html -->
+<style>
+  .hello-header { border-bottom: 2px solid #4FC1FF; padding-bottom: 8px; margin-bottom: 16px; }
+  .hello-header h1 { margin: 0; font-size: 20px; }
+  .hello-header .sub { color: #999; font-size: 12px; }
+  .stat-row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .stat-row vsp-stat { flex: 1 1 160px; }
+</style>
+
+<div class="hello-header">
+  <h1>Hello dashboard</h1>
+  <span class="sub">{{file.basename}} · {{data.rowCount}} rows</span>
+</div>
+
+<div class="stat-row">
+  <vsp-stat label="Peak Temp" expr="max(col('Temp'))" format="1"></vsp-stat>
+  <vsp-stat label="100° crossings" expr="crossings(col('Temp'), 100).length"></vsp-stat>
+</div>
+
+<vsp-plot x="Time" y="Temp,Pressure" annotations="crossings(col('Temp'), 100)"
+  title="Temperature &amp; Pressure"></vsp-plot>
+```
+
+### 2. Register it in `.vscode/vsplotter.json`
+
+```json
+{
+  "__dashboards__": {
+    "Hello HTML": {
+      "title": "Hello HTML report",
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "per-file",
+      "x": "Time",
+      "html": ".vscode/dashboards/hello.html"
+    }
+  }
+}
+```
+
+### 3. Open it
+
+- Click a dashboard under the **Dashboards** section in the **VSPlotter Plots** tree (shown when any are defined), or
+- **VSPlotter: Open Dashboard** (`Ctrl+Alt+B` / `⌃⌥B`), or
+- Plots view title-bar dashboard button, or
+- Right-click a folder → **Open Dashboard** (scopes `match`/`glob` to that folder)
+
+Use the toolbar **File** switcher in `per-file` mode, **Open in Grid** for the full table, and live refresh when source CSVs change (honors `vsplotter.liveRefresh.enabled`).
+
+---
+
+## Shared configuration
+
+Every dashboard — HTML, JSON, or JS — lives under the reserved **`__dashboards__`** key in `.vscode/vsplotter.json`. There is no auto-discovery of `*.html` / `*.vsplotter.js` files; each must be registered. The workspace JSON schema ([`schemas/vsplotter.json`](../schemas/vsplotter.json)) validates this map (and the reserved `__overlays__` array) separately from file-pattern plot/grid presets.
+
+```json
+{
+  "__dashboards__": {
+    "My Report": {
+      "title": "Optional panel title",
+      "match": ".*data/run_.*\\.csv$",
+      "glob": "**/runs/*.csv",
+      "mode": "per-file",
+      "layout": "grid",
+      "columns": 4,
+      "x": "Time",
+      "html": ".vscode/dashboards/report.html"
+    }
+  }
+}
+```
+
+| Field | Required | Notes |
+|---|---|---|
+| `html` \| `widgets` \| `hook` | **one of** | Authoring layer. Prefer a single layer per dashboard. |
+| `x` | recommended | Default X series for event detectors (`crossings`, `transitions`, …). Falls back to row index. |
+| `match` | optional | Regex against workspace paths (`/` separators). |
+| `glob` | optional | VS Code file-search glob (alternative to `match`). |
+| `mode` | optional | `per-file` (default), `aggregate`, or `both`. |
+| `layout` | optional | `grid` (default), `rows`, or `columns` — mainly affects JSON widget layout. |
+| `columns` | optional | Column count for `layout: "grid"` (JSON); integer ≥ 1. |
+| `title` | optional | Display title; the map key is the dashboard name. |
+
+If neither `match` nor `glob` finds files, VSPlotter prompts you to pick them. Right-clicking a folder restricts a `match`/`glob` dashboard to files under that folder.
+
+**Path tip:** put templates and hooks under `.vscode/dashboards/` and reference them as `.vscode/dashboards/report.html` so they travel with the project.
+
+### Folder modes (`mode`)
+
+| Mode | Behavior |
+|---|---|
+| **`per-file`** (default) | One section at a time with a **File** switcher in the toolbar. HTML templates shine here. |
+| **`aggregate`** | `plot` widgets overlay all files; `stat` / `events` / `check` collapse into a one-row-per-file **summary table**. Strongest with JSON widgets. |
+| **`both`** | Aggregate section on top, plus the per-file switcher below. |
+
+### Toolbar & live refresh
+
+- A **`File: <path>`** bar shows the current source file (or folder + file count in aggregate mode).
+- **Open in Grid** opens that file in a full AG Grid table; for aggregate dashboards it opens a multi-select quick pick.
+- With `vsplotter.liveRefresh.enabled`, open dashboards reload when any source file changes.
+
+### Sample dashboards
+
+**VSPlotter: Show Sample Dashboard** loads bundled defs from [`media/data/dashboards/vsplotter.dashboards.example.json`](../media/data/dashboards/vsplotter.dashboards.example.json) (no workspace config required):
+
+| Sample | Layer |
+|---|---|
+| Signal Summary | JSON (single file) |
+| Runs (per file / aggregate / both) | JSON |
+| Runs (HTML report) | HTML → [`report.html`](../media/data/dashboards/report.html) |
+| Runs (JS hook) | JS → [`summary.vsplotter.js`](../media/data/dashboards/summary.vsplotter.js) |
+
+---
+
+## HTML templates
+
+Point a dashboard at an HTML **fragment** for full layout control. Author normal markup/CSS and drop in `<vsp-*>` tags that hydrate into the same widgets as JSON.
+
+```json
+{ "html": ".vscode/dashboards/report.html", "mode": "per-file", "x": "Time" }
+```
+
+### Fragments, not full documents
+
+The file is an HTML **fragment**: `<style>`, headings, `<section>`s, and `<vsp-*>` tags. Do not include `<html>`, `<head>`, or `<body>` — those belong to the host webview (`media/dashboard.html`).
+
+### Value tokens (`{{…}}`)
+
+Before hydration, value-only tokens are interpolated into the markup:
+
+| Token | Example |
+|---|---|
+| `{{file.path}}` | Absolute path of the current file |
+| `{{file.basename}}` | `run_001.csv` |
+| `{{file.dir}}` | Parent directory |
+| `{{data.rowCount}}` | Number of rows |
+| `{{data.headers}}` | Comma-separated header list |
+
+```html
+<span class="sub">{{file.basename}} · {{data.rowCount}} rows</span>
+```
+
+Tokens are for **static text**. Computed values belong in `expr` attributes on widgets.
+
+### Custom CSS
+
+Author any CSS in a `<style>` block. Tags render as custom elements; style them directly:
+
+```css
+.stat-row { display: flex; gap: 12px; flex-wrap: wrap; }
+.stat-row vsp-stat { flex: 1 1 160px; }
+
+.check-row { display: flex; gap: 12px; flex-wrap: wrap; }
+.check-row vsp-check { flex: 1 1 240px; display: flex; }
+.check-row vsp-check .dash-widget { flex: 1; }
+```
+
+Prefer VS Code theme variables when you want the report to match the editor:
+
+```css
+.report-section > h2 {
+  border-bottom: 1px solid var(--vscode-panel-border, #454545);
+}
+```
+
+### Self-closing vs paired tags
+
+Use either form — both work:
+
+```html
+<vsp-stat label="Peak" expr="max(col('Temp'))"></vsp-stat>
+```
+
+### Widget tag reference
+
+All expression attributes accept either `expr` or `value` (same meaning). Expressions are sandboxed JavaScript evaluated in the webview — the same trust model as computed columns (only the extension host reads disk). See [Expression language](#expression-language) for helpers.
+
+#### `<vsp-stat>` — scalar metric card
+
+| Attribute | Required | Description |
+|---|---|---|
+| `label` | yes | Card title |
+| `expr` / `value` | yes | Expression returning a scalar |
+| `format` | no | Decimal places when the result is a number (`"0"`, `"1"`, `"2"`, …) |
+
+```html
+<vsp-stat label="Peak Temp" expr="max(col('Temp'))" format="1"></vsp-stat>
+<vsp-stat label="Samples above 110°" expr="countWhere(col('Temp'), v => v > 110)"></vsp-stat>
+<vsp-stat label="Episodes above 100°" expr="regions(col('Temp'), v => v > 100).length"></vsp-stat>
+```
+
+#### `<vsp-check>` — PASS / FAIL gate
+
+| Attribute | Required | Description |
+|---|---|---|
+| `label` | yes | Gate name |
+| `expr` / `value` | yes | **Boolean** expression (truthy → green PASS, falsy → red FAIL) |
+| `detail` | no | Expression shown as supporting text (often the measured value or a string) |
+| `format` | no | Decimal places when `detail` resolves to a number |
+
+```html
+<vsp-check
+  label="Peak temp ≤ 125°"
+  expr="max(col('Temp')) <= 125"
+  detail="max(col('Temp'))"
+  format="1"></vsp-check>
+
+<vsp-check
+  label="Ends in COOLDOWN"
+  expr="col('State')[data.rowCount - 1] === 'COOLDOWN'"
+  detail="'final state: ' + col('State')[data.rowCount - 1]"></vsp-check>
+```
+
+Combine gates into an overall acceptance check:
+
+```html
+<vsp-check
+  label="Overall acceptance (all gates pass)"
+  expr="max(col('Temp')) <= 125
+     && crossings(col('Temp'), 100).length <= 5
+     && max(col('Pressure')) < 3.0
+     && col('State')[data.rowCount - 1] === 'COOLDOWN'"
+  detail="'Evaluated against ' + data.rowCount + ' samples'"></vsp-check>
+```
+
+#### `<vsp-plot>` — interactive chart
+
+| Attribute | Required | Description |
+|---|---|---|
+| `x` | recommended | X column name |
+| `y` | yes | Comma-separated Y columns (`"Temp,Pressure"`) |
+| `title` | no | Chart title |
+| `annotations` | no | Expression returning event points (vertical markers / shaded bands) |
+| `sigma` | no | Shade a ± *k*·σ band (`"2"` → ±2σ) |
+| `sigma-column` | no | Column for the band (defaults to first Y) |
+| `sigma-mode` | no | `control` (default): horizontal μ±kσ; `series`: tube following y±kσ |
+
+```html
+<!-- Annotated crossings -->
+<vsp-plot
+  x="Time"
+  y="Temp,Pressure"
+  annotations="crossings(col('Temp'), 100)"
+  title="Temperature &amp; Pressure"></vsp-plot>
+
+<!-- Process-control band (horizontal μ ± 2σ) -->
+<vsp-plot
+  x="Time"
+  y="Temp"
+  sigma="2"
+  sigma-column="Temp"
+  title="Temp with ±2σ band"></vsp-plot>
+
+<!-- Curve-following tube (y ± 2σ) -->
+<vsp-plot
+  x="X"
+  y="Sin(x)"
+  sigma="2"
+  sigma-column="Sin(x)"
+  sigma-mode="series"
+  title="Sin(x) with ±2σ series band"></vsp-plot>
+```
+
+Point events draw as vertical lines; interval events (`pulses`, `plateaus`, `regions`) draw as shaded bands.
+
+#### `<vsp-events>` — event table
+
+| Attribute | Required | Description |
+|---|---|---|
+| `title` | no | Table heading (default `Events`) |
+| `expr` / `value` | yes | Expression returning an array of event points |
+
+```html
+<vsp-events title="State transitions" expr="transitions(col('State'))"></vsp-events>
+<vsp-events title="Temp pulses above 100" expr="pulses(col('Temp'), 100)"></vsp-events>
+```
+
+Transition events show `# / x / from / to`. Other kinds show `# / x / kind / y`.
+
+#### `<vsp-grid>` — embedded data table
+
+| Attribute | Required | Description |
+|---|---|---|
+| `visible` | no | Comma-separated columns to show |
+
+```html
+<vsp-grid visible="Time,Temp,Pressure,State"></vsp-grid>
+```
+
+Omit `visible` to show all columns. For a full-window AG Grid, use the toolbar **Open in Grid** button instead.
+
+#### `<vsp-markdown>` — markdown block
+
+| Attribute | Required | Description |
+|---|---|---|
+| `text` | no | Markdown source (or put text as the element’s content) |
+
+Supports headings (`#` / `##` / `###`), paragraphs, and `` `code` ``. Tokens like `{{file.basename}}` are interpolated.
+
+```html
+<vsp-markdown text="# Run report — `{{file.basename}}`
+**Rows:** {{data.rowCount}}"></vsp-markdown>
+```
+
+For richer typography, prefer ordinary HTML (`<h2>`, `<p class="lead">`) around widgets — that is what [`report.html`](../media/data/dashboards/report.html) does.
+
+### Layout patterns
+
+#### Metric row
+
+```html
+<style>
+  .stat-row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .stat-row vsp-stat { flex: 1 1 160px; }
+</style>
+<div class="stat-row">
+  <vsp-stat label="Peak Temp" expr="max(col('Temp'))" format="1"></vsp-stat>
+  <vsp-stat label="Min Temp" expr="min(col('Temp'))" format="1"></vsp-stat>
+  <vsp-stat label="Crossings" expr="crossings(col('Temp'), 100).length"></vsp-stat>
+</div>
+```
+
+#### Check grid with an overall gate
+
+```html
+<style>
+  .check-overall { margin-bottom: 12px; }
+  .check-overall vsp-check .dash-widget { padding: 14px 16px; }
+  .check-row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .check-row vsp-check { flex: 1 1 240px; display: flex; }
+  .check-row vsp-check .dash-widget { flex: 1; }
+</style>
+
+<div class="check-overall">
+  <vsp-check label="Overall acceptance"
+    expr="max(col('Temp')) <= 125 && crossings(col('Temp'), 100).length <= 5"
+    detail="'Evaluated against ' + data.rowCount + ' samples'"></vsp-check>
+</div>
+<div class="check-row">
+  <vsp-check label="Peak ≤ 125°" expr="max(col('Temp')) <= 125"
+    detail="max(col('Temp'))" format="1"></vsp-check>
+  <vsp-check label="≤ 5 crossings" expr="crossings(col('Temp'), 100).length <= 5"
+    detail="crossings(col('Temp'), 100).length + ' crossings'"></vsp-check>
+</div>
+```
+
+#### Numbered report sections
+
+```html
+<style>
+  .report-section { margin: 22px 0; }
+  .report-section > h2 {
+    font-size: 15px; margin: 0 0 4px 0; padding-bottom: 4px;
+    border-bottom: 1px solid var(--vscode-panel-border, #454545);
+  }
+  .report-section .lead { color: #aaa; font-size: 12px; margin: 4px 0 12px 0; }
+  .report-block { margin-top: 12px; }
+</style>
+
+<section class="report-section">
+  <h2>1. Executive summary</h2>
+  <p class="lead">Headline metrics from <code>{{file.basename}}</code>.</p>
+  <!-- widgets… -->
+</section>
+```
+
+### Complete HTML examples
+
+#### Minimal one-pager
+
+Copy into `.vscode/dashboards/minimal.html` and point a dashboard’s `html` at it.
+
+```html
+<style>
+  h1 { font-size: 18px; margin: 0 0 12px 0; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+  .row vsp-stat { flex: 1 1 140px; }
+</style>
+
+<h1>{{file.basename}}</h1>
+<div class="row">
+  <vsp-stat label="Rows" expr="data.rowCount"></vsp-stat>
+  <vsp-stat label="Peak Temp" expr="max(col('Temp'))" format="1"></vsp-stat>
+  <vsp-stat label="Mean Pressure" expr="mean(col('Pressure'))" format="2"></vsp-stat>
+</div>
+<vsp-plot x="Time" y="Temp" title="Temperature"></vsp-plot>
+```
+
+```json
+{
+  "__dashboards__": {
+    "Minimal": {
+      "mode": "per-file",
+      "x": "Time",
+      "html": ".vscode/dashboards/minimal.html"
+    }
+  }
+}
+```
+
+#### Acceptance / run report (full)
+
+This mirrors the bundled sample. Columns assumed: `Time`, `Temp`, `Pressure`, `State` (see `media/data/dashboards/runs/`).
+
+```html
+<!--
+  VSPlotter dashboard HTML template.
+  Tags: vsp-stat | vsp-plot | vsp-events | vsp-check | vsp-grid | vsp-markdown
+  Tokens: {{file.*}} / {{data.*}}
+-->
+<style>
+  .report-header {
+    display: flex; align-items: baseline; gap: 12px;
+    border-bottom: 2px solid #4FC1FF; padding-bottom: 8px; margin-bottom: 16px;
+  }
+  .report-header h1 { margin: 0; font-size: 20px; }
+  .report-header .sub { color: #999; font-size: 12px; }
+  .report-section { margin: 22px 0; }
+  .report-section > h2 {
+    font-size: 15px; margin: 0 0 4px 0; padding-bottom: 4px;
+    border-bottom: 1px solid var(--vscode-panel-border, #454545);
+  }
+  .report-section .lead { color: #aaa; font-size: 12px; margin: 4px 0 12px 0; }
+  .stat-row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .stat-row vsp-stat { flex: 1 1 160px; }
+  .report-block { margin-top: 12px; }
+  .check-row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .check-row vsp-check { flex: 1 1 240px; display: flex; }
+  .check-row vsp-check .dash-widget { flex: 1; }
+  .check-overall { margin-bottom: 12px; }
+  .check-overall vsp-check .dash-widget { padding: 14px 16px; }
+</style>
+
+<div class="report-header">
+  <h1>Run Report</h1>
+  <span class="sub">{{file.basename}} · {{data.rowCount}} rows</span>
+</div>
+
+<section class="report-section">
+  <h2>1. Executive summary</h2>
+  <p class="lead">Headline metrics from <code>{{file.basename}}</code>.</p>
+  <div class="stat-row">
+    <vsp-stat label="Peak Temp" expr="max(col('Temp'))" format="1"></vsp-stat>
+    <vsp-stat label="Min Temp" expr="min(col('Temp'))" format="1"></vsp-stat>
+    <vsp-stat label="100° crossings" expr="crossings(col('Temp'), 100).length"></vsp-stat>
+    <vsp-stat label="Samples above 110°" expr="countWhere(col('Temp'), v => v > 110)"></vsp-stat>
+    <vsp-stat label="Episodes above 100°" expr="regions(col('Temp'), v => v > 100).length"></vsp-stat>
+    <vsp-stat label="State transitions" expr="transitions(col('State')).length"></vsp-stat>
+  </div>
+</section>
+
+<section class="report-section">
+  <h2>2. Acceptance checks</h2>
+  <p class="lead">Green <code>PASS</code> / red <code>FAIL</code>; <code>detail</code> shows the measured value.</p>
+  <div class="check-overall">
+    <vsp-check
+      label="Overall acceptance (all gates pass)"
+      expr="max(col('Temp')) <= 125 && crossings(col('Temp'), 100).length <= 5 && max(col('Pressure')) < 3.0 && col('State')[data.rowCount - 1] === 'COOLDOWN'"
+      detail="'Evaluated against ' + data.rowCount + ' samples'"></vsp-check>
+  </div>
+  <div class="check-row">
+    <vsp-check label="Peak temp ≤ 125°"
+      expr="max(col('Temp')) <= 125" detail="max(col('Temp'))" format="1"></vsp-check>
+    <vsp-check label="Thermal cycling ≤ 5 crossings of 100°"
+      expr="crossings(col('Temp'), 100).length <= 5"
+      detail="crossings(col('Temp'), 100).length + ' crossings'"></vsp-check>
+    <vsp-check label="Pressure stays below 3.0"
+      expr="max(col('Pressure')) < 3.0" detail="max(col('Pressure'))" format="2"></vsp-check>
+    <vsp-check label="Reaches RUN state"
+      expr="countWhere(col('State'), v => v === 'RUN') > 0"
+      detail="countWhere(col('State'), v => v === 'RUN') + ' samples in RUN'"></vsp-check>
+    <vsp-check label="Ends in COOLDOWN"
+      expr="col('State')[data.rowCount - 1] === 'COOLDOWN'"
+      detail="'final state: ' + col('State')[data.rowCount - 1]"></vsp-check>
+  </div>
+</section>
+
+<section class="report-section">
+  <h2>3. Temperature &amp; pressure profile</h2>
+  <p class="lead">Vertical markers flag every crossing of the 100° threshold.</p>
+  <div class="report-block">
+    <vsp-plot x="Time" y="Temp,Pressure" annotations="crossings(col('Temp'), 100)"
+      title="Temperature &amp; Pressure"></vsp-plot>
+  </div>
+</section>
+
+<section class="report-section">
+  <h2>4. Process control (±2σ)</h2>
+  <p class="lead">Mean and ±2 standard-deviation control band.</p>
+  <div class="report-block">
+    <vsp-plot x="Time" y="Temp" sigma="2" sigma-column="Temp"
+      title="Temp with ±2σ band"></vsp-plot>
+  </div>
+</section>
+
+<section class="report-section">
+  <h2>5. State event log</h2>
+  <p class="lead">Every transition of the categorical <code>State</code> signal.</p>
+  <div class="report-block">
+    <vsp-events title="State transitions" expr="transitions(col('State'))"></vsp-events>
+  </div>
+</section>
+
+<section class="report-section">
+  <h2>6. Raw data</h2>
+  <p class="lead">Underlying rows for this report.</p>
+  <div class="report-block">
+    <vsp-grid visible="Time,Temp,Pressure,State"></vsp-grid>
+  </div>
+</section>
+```
+
+Register it:
+
+```json
+{
+  "__dashboards__": {
+    "Runs (HTML report)": {
+      "title": "Runs — HTML template",
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "per-file",
+      "x": "Time",
+      "html": ".vscode/dashboards/report.html"
+    }
+  }
+}
+```
+
+The same file ships in-repo as [`media/data/dashboards/report.html`](../media/data/dashboards/report.html) and is wired from [`vsplotter.dashboards.example.json`](../media/data/dashboards/vsplotter.dashboards.example.json).
+
+#### Signal / lab notebook style (different columns)
+
+For CSV headers like `X`, `Sin(x)`, `Cos(x)`, `EnumTest` (bundled `sampledata.csv`):
+
+```html
+<style>
+  .hdr { border-bottom: 2px solid #4FC1FF; padding-bottom: 8px; margin-bottom: 16px; }
+  .hdr h1 { margin: 0; font-size: 20px; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; margin: 12px 0; }
+  .row vsp-stat, .row vsp-check { flex: 1 1 180px; }
+</style>
+
+<div class="hdr">
+  <h1>Signal summary</h1>
+  <span>{{file.basename}} · {{data.rowCount}} rows</span>
+</div>
+
+<div class="row">
+  <vsp-stat label="Max Sin(x)" expr="max(col('Sin(x)'))" format="3"></vsp-stat>
+  <vsp-stat label="First zero (X)" expr="firstCross(col('Sin(x)'), 0)?.x" format="3"></vsp-stat>
+  <vsp-stat label="Enum transitions" expr="transitions(col('EnumTest')).length"></vsp-stat>
+  <vsp-stat label="Sin(x) ≥ 0.5" expr="countWhere(col('Sin(x)'), v => v >= 0.5)"></vsp-stat>
+</div>
+
+<div class="row">
+  <vsp-check label="Sin(x) within ±1.01"
+    expr="max(col('Sin(x)')) <= 1.01 && min(col('Sin(x)')) >= -1.01"
+    detail="max(col('Sin(x)'))" format="3"></vsp-check>
+  <vsp-check label="Crosses zero"
+    expr="crossings(col('Sin(x)'), 0).length > 0"
+    detail="crossings(col('Sin(x)'), 0).length + ' crossings'"></vsp-check>
+</div>
+
+<vsp-plot x="X" y="Sin(x),Cos(x)" annotations="crossings(col('Sin(x)'), 0)"
+  title="Sin(x) / Cos(x)"></vsp-plot>
+<vsp-plot x="X" y="Sin(x)" sigma="2" sigma-column="Sin(x)" sigma-mode="series"
+  title="Sin(x) ±2σ series band"></vsp-plot>
+<vsp-events title="EnumTest transitions" expr="transitions(col('EnumTest'))"></vsp-events>
+```
+
+```json
+{
+  "__dashboards__": {
+    "Signal HTML": {
+      "mode": "per-file",
+      "x": "X",
+      "html": ".vscode/dashboards/signal.html"
+    }
+  }
+}
+```
+
+---
+
+## JSON widgets
+
+Use `widgets: […]` when you want a fast grid layout without writing HTML. The same [expression language](#expression-language) powers `stat`, `check`, `events`, and plot `annotations`.
+
+```json
+{
+  "__dashboards__": {
+    "Run Summary": {
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "per-file",
+      "layout": "grid",
+      "columns": 4,
+      "x": "Time",
+      "widgets": [
+        { "type": "markdown", "span": 4, "text": "# {{file.basename}} ({{data.rowCount}} rows)" },
+        { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
+        { "type": "stat", "label": "First 100° (t)", "value": "firstCross(col('Temp'), 100)?.x", "format": "1" },
+        { "type": "check", "label": "Peak ≤ 125°", "value": "max(col('Temp')) <= 125",
+          "detail": "max(col('Temp'))", "format": "1" },
+        { "type": "plot", "span": 4, "x": "Time", "y": ["Temp", "Pressure"],
+          "annotations": "crossings(col('Temp'), 100)" },
+        { "type": "events", "span": 4, "title": "State transitions", "value": "transitions(col('State'))" }
+      ]
+    }
+  }
+}
+```
+
+### Widget types
+
+| Type | Fields | Description |
+|---|---|---|
+| `markdown` | `text`, `span?` | Headings/paragraphs; supports `{{file.*}}` / `{{data.*}}` tokens. |
+| `stat` | `label`, `value`, `format?`, `span?` | Scalar expression; `format` is a decimal count. |
+| `check` | `label`, `value`, `detail?`, `format?`, `span?` | Boolean expression → green **PASS** / red **FAIL**; `detail` is supporting text. |
+| `events` | `title`, `value`, `span?` | Expression returning event points, rendered as a table. (`title` is required in JSON.) |
+| `plot` | `x?`, `y?`, `annotations?`, `sigmaBounds?`, `span?`, plus plot fields (`opts`, `subplots`, `overlayAlignMode`, `xColumnType`, …) | Chart; `annotations` overlay events; `sigmaBounds` is `{ column?, k?, scale?, mode? }` (`mode`: `control` \| `series`) or an array of those. |
+| `grid` | `title?`, `gridOptions?`, `userOptions?`, `span?` | Embedded AG Grid (same options as saved grids). |
+
+All widgets accept optional **`span`** (integer 1–4) for grid layout. Use `layout` / `columns` on the dashboard def to control the overall grid.
+
+### HTML ↔ JSON mapping
+
+| HTML tag | JSON widget | Notes |
+|---|---|---|
+| `<vsp-stat>` | `{ "type": "stat", … }` | `expr` ↔ `value` |
+| `<vsp-check>` | `{ "type": "check", … }` | same |
+| `<vsp-events>` | `{ "type": "events", … }` | same |
+| `<vsp-plot y="A,B">` | `{ "type": "plot", "y": ["A","B"] }` | HTML uses comma-separated `y`; JSON uses an array |
+| `<vsp-plot sigma="2" sigma-column="Temp">` | `"sigmaBounds": { "column": "Temp", "k": 2 }` | omit `mode` / `sigma-mode` → horizontal control band |
+| `<vsp-plot sigma="2" sigma-mode="series">` | `"sigmaBounds": { "k": 2, "mode": "series" }` | curve-following y±kσ tube |
+| `<vsp-grid visible="A,B">` | `"userOptions": { "visibleColumns": ["A","B"] }` | |
+| `<vsp-markdown>` | `{ "type": "markdown", "text": "…" }` | Prefer real HTML around widgets for richer reports |
+
+### Aggregate-friendly JSON
+
+In `mode: "aggregate"`, plot widgets overlay all matched files; stats/checks/events become summary-table columns:
+
+```json
+{
+  "title": "Runs — aggregate",
+  "match": ".*runs/run_.*\\.csv$",
+  "mode": "aggregate",
+  "layout": "grid",
+  "columns": 2,
+  "x": "Time",
+  "widgets": [
+    { "type": "markdown", "span": 2,
+      "text": "# Runs — folder summary\nOverlaid temperature across all runs." },
+    { "type": "plot", "span": 2, "title": "Temp overlay",
+      "x": "Time", "y": ["Temp"], "overlayAlignMode": "interpolate" },
+    { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
+    { "type": "check", "label": "Peak ≤ 125°", "value": "max(col('Temp')) <= 125" },
+    { "type": "events", "title": "100° crossings", "value": "crossings(col('Temp'), 100)" }
+  ]
+}
+```
+
+See the bundled **Runs (per file)**, **Runs (aggregate)**, and **Runs (both)** entries in [`vsplotter.dashboards.example.json`](../media/data/dashboards/vsplotter.dashboards.example.json).
+
+### When to prefer JSON over HTML
+
+- You want **`aggregate` / `both`** summary tables without custom CSS.
+- Layout is a simple card grid (`span` + `columns`).
+- You are iterating quickly in one JSON file with no separate HTML asset.
+
+For deliverable-style reports, switch to [HTML templates](#html-templates).
+
+---
+
+## JS hooks
+
+For programmatic dashboards, point `hook` at a module that **default-exports** an async builder:
+
+```json
+{
+  "__dashboards__": {
+    "Runs (JS hook)": {
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "per-file",
+      "x": "Time",
+      "hook": ".vscode/dashboards/summary.vsplotter.js"
+    }
+  }
+}
+```
+
+Naming `*.vsplotter.js` is a convention only — any `.js` path works. There is no `fs` / `require` / `vscode` in the module; the only disk access is `api.load` (host-mediated, workspace-scoped).
+
+### Module shape
+
+```js
+export default async function ({ files, api, ui }) {
+  // build the view with ui.* and api.*
+}
+```
+
+The host strips `export default` and evaluates the module in the webview sandbox.
+
+### `api` — data & analysis
+
+| Member | Role |
+|---|---|
+| `api.load(path)` | Privileged read → `{ path, headers, rows, col(name) }` |
+| `api.files` | Same file list as `files` |
+| `api.stats` | `{ min, max, mean, median, std, sum, count }` — take a **raw series** (`t.col('Temp')`) |
+| `api.events` | Detectors with **full `(x, y, …)` signatures** (unlike expression helpers) |
+| `api.analysis` | Full analysis mirror (`countWhere`, `regions`, and everything else) |
+
+**Important arity difference:** expression helpers bind X from the dashboard’s `x` field (`crossings(col('Temp'), 100)`). Hook `api.events` expects explicit X and Y series:
+
+```js
+const t = await api.load(files[0]);
+const n = api.events.crossings(t.col('Time'), t.col('Temp'), 100).length;
+```
+
+`api.events` exposes: `crossings`, `firstCross`, `lastCross`, `transitions`, `pulses`, `peaks`, `plateaus`, `outliers`, `dwell`. For `countWhere` / `regions`, use `api.analysis`:
+
+```js
+api.analysis.countWhere(t.col('Temp'), v => v > 110);
+api.analysis.regions(t.col('Time'), t.col('Temp'), v => v > 100);
+```
+
+### `ui` — builders (computed values, not expressions)
+
+Unlike HTML/JSON, hook UI helpers take **already-computed** values:
+
+| Builder | Signature | Notes |
+|---|---|---|
+| `ui.markdown(text)` | string | Simple markdown |
+| `ui.stat(label, value, format?)` | value already computed | |
+| `ui.check(label, pass, detail?)` | boolean `pass`, not an expr | |
+| `ui.events(title, eventPoints[])` | array of points | |
+| `ui.plot({ x, y, annotations?, title?, file? })` | `y` is a string array; `annotations` may still be an **expression string**; `file` defaults to last `api.load` | |
+
+### Complete hook example
+
+This mirrors the bundled [`summary.vsplotter.js`](../media/data/dashboards/summary.vsplotter.js):
+
+```js
+/*
+ * VSPlotter dashboard JS hook.
+ * api.load is the only call that reaches disk (via the host).
+ */
+export default async function ({ files, api, ui }) {
+  ui.markdown('# Folder summary (JS hook)\nComputed across ' + files.length + ' runs.');
+
+  for (const f of files) {
+    const t = await api.load(f);
+    const temp = t.col('Temp');
+    const time = t.col('Time');
+    const peak = api.stats.max(temp);
+    const nCross = api.events.crossings(time, temp, 100).length;
+    const base = f.split(/[\\/]/).pop();
+    ui.stat(base, peak.toFixed(1) + '°  ·  ' + nCross + ' crossings');
+    ui.check(base + ' — ≤ 5 crossings of 100°', nCross <= 5, nCross + ' crossings');
+  }
+
+  const first = await api.load(files[0]);
+  ui.plot({
+    x: 'Time',
+    y: ['Temp', 'Pressure'],
+    annotations: "crossings(col('Temp'), 100)",
+    title: 'First run — Temp / Pressure'
+  });
+  ui.events(
+    'First run — state transitions',
+    api.events.transitions(first.col('Time'), first.col('State'))
+  );
+}
+```
+
+### When to prefer a hook
+
+- Multi-file loops with custom aggregation (per-file cards, ranked lists, custom tables).
+- Logic that is awkward as a single expression string.
+- You want imperative control while still using `ui.plot` / `ui.check` for the final UI.
+
+For a polished per-file report layout, prefer [HTML](#html-templates). For a quick aggregate summary table, prefer [JSON](#json-widgets).
+
+---
+
+## Expression language
+
+Expressions are JavaScript evaluated with a fixed sandbox context. Used by **HTML** `expr`/`value` attributes and **JSON** `value` / `annotations` fields. The dashboard’s `x` field binds event detectors to that column (else row index).
+
+### Context
+
+| Name | Meaning |
+|---|---|
+| `col('Name')` | Column values (numbers, or raw strings for categoricals) |
+| `x('Name')` | Alias of `col` |
+| `file` | `{ path, basename, dir }` |
+| `data` | `{ rowCount, headers }` |
+| `Math` | Standard `Math` object |
+
+Scalars and detectors are available both as top-level names and under `stats.*` / `events.*`.
+
+### Scalars
+
+`min`, `max`, `mean`, `median`, `std`, `sum`, `count` — each takes a series from `col(…)`.
+
+```html
+<vsp-stat label="Mean Pressure" expr="mean(col('Pressure'))" format="2"></vsp-stat>
+<vsp-stat label="Temp std" expr="std(col('Temp'))" format="2"></vsp-stat>
+```
+
+### Event detectors
+
+| Helper | Returns | Typical use |
+|---|---|---|
+| `crossings(series, level, dir?)` | points | Threshold crossings; `dir` = `'rising'` \| `'falling'` \| `'both'` |
+| `firstCross(...)` / `lastCross(...)` | one point or `null` | First/last crossing time via `?.x` |
+| `transitions(series)` | points with `from`/`to` | Enum / state changes |
+| `pulses(series, level)` | intervals (`width`, `area`) | Above-threshold episodes |
+| `peaks(series, opts?)` | points | Local maxima |
+| `plateaus(series, tol)` | intervals | Flat regions |
+| `outliers(series, kSigma?)` | points | σ outliers (default 3) |
+| `dwell(series, value)` | number | Samples equal to `value` |
+| `countWhere(series, predicate)` | number | Arbitrary sample counts |
+| `regions(series, predicate)` | intervals | Contiguous episodes; `.length` = episode count |
+
+```html
+<!-- Snippets -->
+<vsp-stat label="First 100° (t)" expr="firstCross(col('Temp'), 100)?.x" format="1"></vsp-stat>
+<vsp-stat label="Rising only" expr="crossings(col('Temp'), 100, 'rising').length"></vsp-stat>
+<vsp-stat label="In RUN" expr="countWhere(col('State'), v => v === 'RUN')"></vsp-stat>
+<vsp-stat label="Hot episodes" expr="regions(col('Temp'), v => v > 100).length"></vsp-stat>
+```
+
+### Indexing rows and combining checks
+
+```html
+<!-- Last row of a categorical column -->
+<vsp-check
+  label="Ends in COOLDOWN"
+  expr="col('State')[data.rowCount - 1] === 'COOLDOWN'"
+  detail="'final state: ' + col('State')[data.rowCount - 1]"></vsp-check>
+
+<!-- Compound boolean -->
+<vsp-check
+  label="Temp &amp; pressure OK"
+  expr="max(col('Temp')) <= 125 && max(col('Pressure')) < 3.0"
+  detail="max(col('Temp'))" format="1"></vsp-check>
+```
+
+`detail` is itself an expression: return a number (optionally `format`ed) or build a string with `+`.
+
+---
+
+## Tips & troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| Blank / “template not found” | `html` / `hook` path wrong relative to workspace root — check spelling and folders |
+| Stats show `err: …` | Typo in column name inside `col('…')`, or bad expression syntax |
+| Crossings at wrong X | Set dashboard `"x": "Time"` (or your time column) so detectors bind to it |
+| Plot empty | HTML `y` must be comma-separated **exact** headers; JSON `y` must be a string array |
+| Checks always FAIL | `expr`/`value` must be boolean — use `<=`, `===`, `&&`, not a bare number |
+| Tokens left as `{{file.basename}}` | Only the listed keys are substituted; typos leave the placeholder |
+| Hook `crossings` wrong arity | Pass `(xSeries, ySeries, level)` — not the expression-style single series |
+| Want multi-file overlay / summary table | Prefer JSON `mode: "aggregate"`; HTML is strongest for per-file reports |
+| Want custom multi-file cards | Prefer a JS `hook` with a `for` loop over `files` |
+
+**Escaping in HTML:** write `&amp;` for `&` in titles/text (`Temperature &amp; Pressure`). Inside attribute expressions, normal JS is fine (`&&`, `===`).
+
+**Live refresh:** with `vsplotter.liveRefresh.enabled`, open dashboards reload when any source file changes.
+
+**Security:** expressions and hooks run in the webview sandbox. There is no `fs` / `require` / `vscode` from templates or hooks — only the host loads CSV bytes (and template/hook source).
+
+**Auto-plot vs dashboards:** pattern → plot/grid presets and `__overlays__` live in the same `.vscode/vsplotter.json` but are a separate feature from `__dashboards__`. Saving auto-plot config is array-oriented and not the primary way to manage dashboard maps.
+
+---
+
+## Related
+
+- [README — Dashboards](../README.md#dashboards) — overview and commands
+- JSON schema: [`schemas/vsplotter.json`](../schemas/vsplotter.json) (`__dashboards__`, widgets, `__overlays__`)
+- Bundled HTML sample: [`media/data/dashboards/report.html`](../media/data/dashboards/report.html)
+- Bundled JS hook: [`media/data/dashboards/summary.vsplotter.js`](../media/data/dashboards/summary.vsplotter.js)
+- Example config: [`media/data/dashboards/vsplotter.dashboards.example.json`](../media/data/dashboards/vsplotter.dashboards.example.json)
+- Workspace sample (plots + dashboards): [`data/.vscode/vsplotter.json`](../data/.vscode/vsplotter.json)
+- Analysis library source: [`src/analysis.ts`](../src/analysis.ts)
+
+Online (repository): [docs/html-dashboards.md](https://gitlab.com/rafyarvelo/vsplotter/-/blob/main/docs/html-dashboards.md) on GitLab once this file is on the default branch.

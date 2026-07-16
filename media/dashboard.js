@@ -1,0 +1,1127 @@
+/*
+ * VSPlotter dashboard webview runtime.
+ *
+ * Renders dashboards from a small payload posted by the extension host and pulls plot/grid/table
+ * data on demand over an RPC (dashRequest/dashResponse). Untrusted expressions (stat/events/
+ * annotations) and JS hooks run here in a `new Function` sandbox against a curated context; only
+ * the host touches disk.
+ */
+(function () {
+    'use strict';
+
+    const A = window.VSPlotterAnalysis;
+    const vscode = acquireVsCodeApi();
+
+    let payload = null;
+    let reqSeq = 0;
+    const pending = {};
+    const tableCache = {};
+
+    const rootEl = document.getElementById('dashboard-root');
+    const titleEl = document.getElementById('dash-title');
+    const infoEl = document.getElementById('dash-info');
+    const fileInfoTextEl = document.getElementById('file-path-text');
+    const switcherWrap = document.getElementById('file-switcher-wrap');
+    const switcherEl = document.getElementById('file-switcher');
+    const openGridBtn = document.getElementById('open-grid-btn');
+
+    let currentFile = null;
+
+    function setFileInfoText(text) {
+        if (fileInfoTextEl) {
+            fileInfoTextEl.textContent = text || '—';
+            fileInfoTextEl.title = text || '';
+        }
+    }
+
+    function setCurrentFile(f) {
+        currentFile = f;
+        if (f) {
+            setFileInfoText(f);
+        }
+    }
+
+    // Header "Open in Grid": open the current file directly, but for an aggregate
+    // dashboard (no single "current" file) ask the host to show a multi-select picker.
+    function handleOpenInGrid() {
+        const files = (payload && payload.files) || [];
+        const mode = (payload && payload.mode) || 'per-file';
+        if (mode === 'aggregate' && files.length > 1) {
+            vscode.postMessage({ command: 'openInGrid', files: files });
+        } else if (currentFile) {
+            vscode.postMessage({ command: 'openInGrid', file: currentFile });
+        } else if (files.length) {
+            vscode.postMessage({ command: 'openInGrid', file: files[0] });
+        }
+    }
+
+    if (openGridBtn) {
+        openGridBtn.addEventListener('click', handleOpenInGrid);
+    }
+
+    // ---- RPC ----------------------------------------------------------------
+    function request(kind, args) {
+        return new Promise((resolve, reject) => {
+            const requestId = 'r' + ++reqSeq;
+            pending[requestId] = { resolve, reject };
+            vscode.postMessage(Object.assign({ command: 'dashRequest', requestId, kind }, args));
+        });
+    }
+
+    window.addEventListener('message', event => {
+        const m = event.data;
+        if (!m) {
+            return;
+        }
+        if (m.command === 'dashResponse') {
+            const p = pending[m.requestId];
+            if (p) {
+                delete pending[m.requestId];
+                if (m.ok) {
+                    p.resolve(m.result);
+                } else {
+                    p.reject(new Error(m.error || 'request failed'));
+                }
+            }
+            return;
+        }
+        if (m.command === 'createDashboard') {
+            payload = m.data;
+            renderDashboard().catch(err => showFatal(err));
+        }
+    });
+
+    // ---- helpers ------------------------------------------------------------
+    function el(tag, cls, text) {
+        const e = document.createElement(tag);
+        if (cls) {
+            e.className = cls;
+        }
+        if (text != null) {
+            e.textContent = text;
+        }
+        return e;
+    }
+
+    function basenameOf(p) {
+        const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+        return i >= 0 ? p.slice(i + 1) : p;
+    }
+    function dirOf(p) {
+        const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+        return i >= 0 ? p.slice(0, i) : '';
+    }
+
+    function toNum(v) {
+        if (typeof v === 'number') {
+            return v;
+        }
+        if (v == null || v === '') {
+            return null;
+        }
+        const n = Number(v);
+        return Number.isFinite(n) ? n : null;
+    }
+
+    function showFatal(err) {
+        rootEl.innerHTML = '';
+        const box = el('div', 'dash-error', 'Dashboard error: ' + (err && err.message ? err.message : String(err)));
+        rootEl.appendChild(box);
+    }
+
+    async function getTable(file) {
+        if (tableCache[file]) {
+            return tableCache[file];
+        }
+        const t = await request('table', { file });
+        const cols = {};
+        for (const h of t.headers) {
+            cols[h] = t.rows.map(r => r[h]);
+        }
+        const cached = { file, headers: t.headers, rows: t.rows, cols };
+        tableCache[file] = cached;
+        return cached;
+    }
+
+    // ---- sandbox context ----------------------------------------------------
+    function buildCtx(table) {
+        const defaultXName = payload.x;
+        const defaultX = defaultXName && table.cols[defaultXName]
+            ? table.cols[defaultXName].map(toNum)
+            : null;
+        const col = name => (table.cols[name] ? table.cols[name] : []);
+        const stats = { min: A.min, max: A.max, mean: A.mean, median: A.median, std: A.std, sum: A.sum, count: A.count };
+        const events = {
+            crossings: (y, level, dir) => A.crossings(defaultX, y, level, dir),
+            firstCross: (y, level, dir) => A.firstCross(defaultX, y, level, dir),
+            lastCross: (y, level, dir) => A.lastCross(defaultX, y, level, dir),
+            transitions: y => A.transitions(defaultX, y),
+            pulses: (y, level) => A.pulses(defaultX, y, level),
+            peaks: (y, opts) => A.peaks(defaultX, y, opts),
+            plateaus: (y, tol) => A.plateaus(defaultX, y, tol),
+            outliers: (y, k) => A.outliers(defaultX, y, k),
+            dwell: (y, value) => A.dwell(defaultX, y, value),
+            countWhere: (y, pred) => A.countWhere(y, pred),
+            regions: (y, pred) => A.regions(defaultX, y, pred)
+        };
+        const ctx = {
+            col: col,
+            x: col,
+            file: { path: table.file, basename: basenameOf(table.file), dir: dirOf(table.file) },
+            data: { rowCount: table.rows.length, headers: table.headers },
+            stats: stats,
+            events: events,
+            Math: Math
+        };
+        Object.assign(ctx, stats, events);
+        return ctx;
+    }
+
+    function evalExpr(expr, ctx) {
+        // eslint-disable-next-line no-new-func
+        const fn = new Function('__ctx', 'with (__ctx) { return (' + expr + '); }');
+        return fn(ctx);
+    }
+
+    function templateVars(table) {
+        return {
+            'file.path': table.file,
+            'file.basename': basenameOf(table.file),
+            'file.dir': dirOf(table.file),
+            'data.rowCount': table.rows.length,
+            'data.headers': table.headers.join(', ')
+        };
+    }
+
+    function interpolate(text, vars) {
+        return text.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (match, key) => {
+            const v = vars[key];
+            return v === undefined || v === null ? match : String(v);
+        });
+    }
+
+    // ---- widget renderers ---------------------------------------------------
+    function formatValue(v, format) {
+        if (v == null) {
+            return '—';
+        }
+        if (typeof v === 'object') {
+            try {
+                return JSON.stringify(v);
+            } catch (e) {
+                return String(v);
+            }
+        }
+        if (typeof v === 'number') {
+            if (!Number.isFinite(v)) {
+                return String(v);
+            }
+            if (format != null && /^\d+$/.test(String(format))) {
+                return v.toFixed(parseInt(format, 10));
+            }
+            if (Number.isInteger(v)) {
+                return String(v);
+            }
+            return String(Math.round(v * 1e4) / 1e4);
+        }
+        return String(v);
+    }
+
+    function tinyMarkdown(text) {
+        const wrap = el('div', 'markdown-body');
+        const lines = text.split(/\r?\n/);
+        for (const line of lines) {
+            const t = line.trim();
+            if (!t) {
+                continue;
+            }
+            let node;
+            if (t.startsWith('### ')) {
+                node = el('h3', null, t.slice(4));
+            } else if (t.startsWith('## ')) {
+                node = el('h2', null, t.slice(3));
+            } else if (t.startsWith('# ')) {
+                node = el('h1', null, t.slice(2));
+            } else {
+                node = el('p');
+                node.innerHTML = escapeHtml(t).replace(/`([^`]+)`/g, '<code>$1</code>');
+            }
+            wrap.appendChild(node);
+        }
+        return wrap;
+    }
+
+    function escapeHtml(s) {
+        return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    }
+
+    function widgetShell(widget, titleText) {
+        const w = el('div', 'dash-widget');
+        const span = widget && widget.span ? Math.min(4, Math.max(1, widget.span)) : 1;
+        if (span > 1) {
+            w.classList.add('span-' + span);
+        }
+        if (titleText) {
+            w.appendChild(el('div', 'widget-title', titleText));
+        }
+        return w;
+    }
+
+    function renderStat(widget, ctx) {
+        const w = widgetShell(widget);
+        const card = el('div', 'stat-card');
+        card.appendChild(el('div', 'stat-label', widget.label));
+        let valEl;
+        try {
+            const v = evalExpr(widget.value, ctx);
+            valEl = el('div', 'stat-value', formatValue(v, widget.format));
+        } catch (e) {
+            valEl = el('div', 'stat-value error', 'err: ' + e.message);
+        }
+        card.appendChild(valEl);
+        w.appendChild(card);
+        return w;
+    }
+
+    function evalCheck(widget, ctx) {
+        const out = { state: 'fail', detail: null };
+        try {
+            out.state = evalExpr(widget.value, ctx) ? 'pass' : 'fail';
+        } catch (e) {
+            out.state = 'err';
+        }
+        if (widget.detail) {
+            try {
+                out.detail = formatValue(evalExpr(widget.detail, ctx), widget.format);
+            } catch (e) {
+                out.detail = 'err: ' + e.message;
+            }
+        }
+        return out;
+    }
+
+    function checkBadgeLabel(state) {
+        return state === 'pass' ? 'PASS' : (state === 'err' ? 'ERROR' : 'FAIL');
+    }
+
+    function renderCheck(widget, ctx) {
+        const w = widgetShell(widget);
+        const res = evalCheck(widget, ctx);
+        w.classList.add('check-' + res.state);
+        const card = el('div', 'check-card');
+        const head = el('div', 'check-head');
+        head.appendChild(el('div', 'check-label', widget.label));
+        head.appendChild(el('span', 'check-badge badge-' + res.state, checkBadgeLabel(res.state)));
+        card.appendChild(head);
+        if (res.detail != null) {
+            card.appendChild(el('div', 'check-detail', res.detail));
+        }
+        w.appendChild(card);
+        return w;
+    }
+
+    function renderEventsTable(events) {
+        const scroll = el('div', 'events-scroll');
+        const table = el('table', 'dash-table');
+        const thead = el('thead');
+        const isTransition = events.length > 0 && events[0] && events[0].kind === 'transition';
+        const cols = isTransition ? ['#', 'x', 'from', 'to'] : ['#', 'x', 'kind', 'y'];
+        const htr = el('tr');
+        for (const c of cols) {
+            htr.appendChild(el('th', null, c));
+        }
+        thead.appendChild(htr);
+        table.appendChild(thead);
+        const tbody = el('tbody');
+        events.forEach((ev, i) => {
+            const tr = el('tr');
+            if (isTransition) {
+                tr.appendChild(el('td', null, String(i + 1)));
+                tr.appendChild(el('td', null, formatValue(ev.x)));
+                tr.appendChild(el('td', null, String(ev.from)));
+                tr.appendChild(el('td', null, String(ev.to)));
+            } else {
+                tr.appendChild(el('td', null, String(i + 1)));
+                tr.appendChild(el('td', null, formatValue(ev.x)));
+                tr.appendChild(el('td', null, ev.kind || ''));
+                tr.appendChild(el('td', null, formatValue(ev.y)));
+            }
+            tbody.appendChild(tr);
+        });
+        table.appendChild(tbody);
+        scroll.appendChild(table);
+        return scroll;
+    }
+
+    function renderEvents(widget, ctx) {
+        const w = widgetShell(widget, widget.title);
+        try {
+            const evs = evalExpr(widget.value, ctx) || [];
+            if (!Array.isArray(evs)) {
+                w.appendChild(el('div', 'dash-error', 'events expression did not return an array'));
+            } else if (evs.length === 0) {
+                w.appendChild(el('div', 'stat-label', 'No events'));
+            } else {
+                w.appendChild(renderEventsTable(evs));
+            }
+        } catch (e) {
+            w.appendChild(el('div', 'dash-error', 'err: ' + e.message));
+        }
+        return w;
+    }
+
+    function annotationPlugin(events) {
+        return {
+            hooks: {
+                draw: u => {
+                    if (!events || !events.length) {
+                        return;
+                    }
+                    const c = u.ctx;
+                    c.save();
+                    for (const ev of events) {
+                        if (!ev || typeof ev.x !== 'number') {
+                            continue;
+                        }
+                        const left = u.valToPos(ev.x, 'x', true);
+                        if (typeof ev.xEnd === 'number') {
+                            const right = u.valToPos(ev.xEnd, 'x', true);
+                            c.fillStyle = 'rgba(79,193,255,0.12)';
+                            c.fillRect(Math.min(left, right), u.bbox.top, Math.abs(right - left), u.bbox.height);
+                        } else {
+                            c.strokeStyle = ev.kind === 'falling' ? 'rgba(241,76,76,0.85)' : 'rgba(79,193,255,0.85)';
+                            c.lineWidth = Math.round(devicePixelRatio || 1);
+                            c.beginPath();
+                            c.moveTo(left, u.bbox.top);
+                            c.lineTo(left, u.bbox.top + u.bbox.height);
+                            c.stroke();
+                        }
+                    }
+                    c.restore();
+                }
+            }
+        };
+    }
+
+    function resolveSigmaScaleKey(u, preferred) {
+        // Single-chart / grouped layouts use shared scale "numeric"; overlays/subplots use "y".
+        const candidates = [preferred, 'numeric', 'y'];
+        for (let i = 0; i < candidates.length; i++) {
+            const key = candidates[i];
+            if (key && u.scales[key]) {
+                return key;
+            }
+        }
+        return null;
+    }
+
+    function drawControlSigmaBand(u, band, scaleKey) {
+        const c = u.ctx;
+        const yUpper = u.valToPos(band.upper, scaleKey, true);
+        const yLower = u.valToPos(band.lower, scaleKey, true);
+        const yMid = u.valToPos(band.center, scaleKey, true);
+        const left = u.bbox.left;
+        const w = u.bbox.width;
+        c.save();
+        c.fillStyle = 'rgba(79,193,255,0.10)';
+        c.fillRect(left, Math.min(yUpper, yLower), w, Math.abs(yLower - yUpper));
+        c.lineWidth = Math.round(devicePixelRatio || 1);
+        c.strokeStyle = 'rgba(79,193,255,0.55)';
+        c.setLineDash([4, 3]);
+        for (const yy of [yUpper, yLower]) {
+            c.beginPath();
+            c.moveTo(left, yy);
+            c.lineTo(left + w, yy);
+            c.stroke();
+        }
+        c.setLineDash([]);
+        c.strokeStyle = 'rgba(79,193,255,0.85)';
+        c.beginPath();
+        c.moveTo(left, yMid);
+        c.lineTo(left + w, yMid);
+        c.stroke();
+        c.restore();
+    }
+
+    function drawSeriesSigmaBand(u, band, scaleKey) {
+        const vals = band.values;
+        const half = band.half;
+        const xs = u.data[0];
+        if (!vals || !xs || !Number.isFinite(half)) {
+            return;
+        }
+        const n = Math.min(vals.length, xs.length);
+        const c = u.ctx;
+        const lineW = Math.round(devicePixelRatio || 1);
+        c.save();
+        c.fillStyle = 'rgba(79,193,255,0.10)';
+        c.strokeStyle = 'rgba(79,193,255,0.55)';
+        c.lineWidth = lineW;
+        c.setLineDash([4, 3]);
+
+        let segStart = -1;
+        const flushSeg = endExcl => {
+            if (segStart < 0 || endExcl - segStart < 1) {
+                return;
+            }
+            // Fill polygon: upper path forward, lower path back.
+            c.beginPath();
+            for (let i = segStart; i < endExcl; i++) {
+                const px = u.valToPos(xs[i], 'x', true);
+                const py = u.valToPos(vals[i] + half, scaleKey, true);
+                if (i === segStart) {
+                    c.moveTo(px, py);
+                } else {
+                    c.lineTo(px, py);
+                }
+            }
+            for (let i = endExcl - 1; i >= segStart; i--) {
+                const px = u.valToPos(xs[i], 'x', true);
+                const py = u.valToPos(vals[i] - half, scaleKey, true);
+                c.lineTo(px, py);
+            }
+            c.closePath();
+            c.fill();
+            for (const sign of [1, -1]) {
+                c.beginPath();
+                for (let i = segStart; i < endExcl; i++) {
+                    const px = u.valToPos(xs[i], 'x', true);
+                    const py = u.valToPos(vals[i] + sign * half, scaleKey, true);
+                    if (i === segStart) {
+                        c.moveTo(px, py);
+                    } else {
+                        c.lineTo(px, py);
+                    }
+                }
+                c.stroke();
+            }
+        };
+
+        for (let i = 0; i < n; i++) {
+            const y = vals[i];
+            const x = xs[i];
+            const ok = y != null && x != null && Number.isFinite(y) && Number.isFinite(x);
+            if (ok) {
+                if (segStart < 0) {
+                    segStart = i;
+                }
+            } else if (segStart >= 0) {
+                flushSeg(i);
+                segStart = -1;
+            }
+        }
+        if (segStart >= 0) {
+            flushSeg(n);
+        }
+
+        c.setLineDash([]);
+        c.restore();
+    }
+
+    function sigmaBandPlugin(band) {
+        return {
+            hooks: {
+                draw: u => {
+                    const scaleKey = resolveSigmaScaleKey(u, band.scale);
+                    if (!scaleKey) {
+                        return;
+                    }
+                    if (band.mode === 'series') {
+                        drawSeriesSigmaBand(u, band, scaleKey);
+                    } else {
+                        drawControlSigmaBand(u, band, scaleKey);
+                    }
+                }
+            }
+        };
+    }
+
+    function buildUplotOpts(resolved, width, annotations, bands) {
+        const opts = JSON.parse(JSON.stringify(resolved.opts || {}));
+        opts.width = width;
+        if (!opts.height) {
+            opts.height = 280;
+        }
+        // The widget shell renders its own title, so drop uPlot's built-in title
+        // to avoid a duplicated (and sometimes clipped) header above the chart.
+        delete opts.title;
+        if (resolved.enumAxisConfigs && Array.isArray(opts.axes)) {
+            for (const cfg of resolved.enumAxisConfigs) {
+                for (const ax of opts.axes) {
+                    if (ax && ax.scale === cfg.axisName) {
+                        ax.values = (u, splits) => splits.map(v => (cfg.labels[v] != null ? cfg.labels[v] : v));
+                    }
+                }
+            }
+        }
+        const plugins = [];
+        if (annotations && annotations.length) {
+            plugins.push(annotationPlugin(annotations));
+        }
+        if (bands && bands.length) {
+            for (const b of bands) {
+                plugins.push(sigmaBandPlugin(b));
+            }
+        }
+        opts.plugins = plugins;
+        return opts;
+    }
+
+    function mountUplot(host, resolvedLike, data, annotations, bands) {
+        let chart = null;
+        const build = () => {
+            const rect = host.getBoundingClientRect();
+            const width = Math.max(220, Math.floor(rect.width || host.clientWidth || 600) - 2);
+            if (chart) {
+                if (Math.abs(chart.width - width) > 1) {
+                    chart.setSize({ width: width, height: chart.height });
+                }
+                return;
+            }
+            const opts = buildUplotOpts(resolvedLike, width, annotations, bands);
+            try {
+                // eslint-disable-next-line no-undef
+                chart = new uPlot(opts, data, host);
+            } catch (e) {
+                host.appendChild(el('div', 'dash-error', 'plot error: ' + e.message));
+            }
+        };
+        // Build after layout so we measure the real (post-grid) width, then track resizes.
+        requestAnimationFrame(build);
+        if (typeof ResizeObserver !== 'undefined') {
+            new ResizeObserver(() => build()).observe(host);
+        }
+    }
+
+    function renderPlotInto(w, resolved, annotations, bands) {
+        const subplots = resolved.subplots;
+        if (subplots && subplots.length) {
+            for (const sp of subplots) {
+                const host = el('div', 'dash-plot');
+                w.appendChild(host);
+                mountUplot(host, { opts: sp.opts, enumAxisConfigs: sp.enumAxisConfigs }, sp.data, annotations, bands);
+            }
+        } else {
+            const host = el('div', 'dash-plot');
+            w.appendChild(host);
+            mountUplot(host, resolved, resolved.data, annotations, bands);
+        }
+    }
+
+    async function renderPlot(widget, ctx, files, aggregate) {
+        const w = widgetShell(widget, widget.title || null);
+        try {
+            let resolved;
+            if (aggregate) {
+                resolved = await request('overlayPlot', { files: files, widget: sanitizePlotWidget(widget) });
+            } else {
+                resolved = await request('plot', { file: ctx.file.path, widget: sanitizePlotWidget(widget) });
+            }
+            let annotations = [];
+            if (widget.annotations) {
+                if (typeof widget.annotations === 'string' && ctx) {
+                    try {
+                        annotations = evalExpr(widget.annotations, ctx) || [];
+                    } catch (e) {
+                        annotations = [];
+                    }
+                } else if (Array.isArray(widget.annotations)) {
+                    annotations = widget.annotations;
+                }
+            }
+            const bands = computeSigmaBands(widget, ctx, aggregate);
+            renderPlotInto(w, resolved, annotations, bands);
+        } catch (e) {
+            w.appendChild(el('div', 'dash-error', 'plot error: ' + e.message));
+        }
+        return w;
+    }
+
+    function computeSigmaBands(widget, ctx, aggregate) {
+        if (!widget.sigmaBounds || !ctx || aggregate) {
+            return [];
+        }
+        const cfgs = Array.isArray(widget.sigmaBounds) ? widget.sigmaBounds : [widget.sigmaBounds];
+        const bands = [];
+        for (const cfg of cfgs) {
+            const colName = cfg.column || (Array.isArray(widget.y) ? widget.y[0] : widget.y);
+            if (!colName) {
+                continue;
+            }
+            const vals = ctx.col(colName).map(toNum);
+            const s = A.std(vals);
+            if (!Number.isFinite(s)) {
+                continue;
+            }
+            const k = cfg.k != null ? cfg.k : 2;
+            const scale = cfg.scale || 'numeric';
+            const mode = cfg.mode === 'series' ? 'series' : 'control';
+            if (mode === 'series') {
+                bands.push({ mode: 'series', values: vals, half: k * s, k: k, scale: scale });
+                continue;
+            }
+            const m = A.mean(vals);
+            if (!Number.isFinite(m)) {
+                continue;
+            }
+            // Default "numeric" matches toPlotOptions for non-enum Y series (not uPlot's "y").
+            bands.push({
+                mode: 'control',
+                center: m,
+                lower: m - k * s,
+                upper: m + k * s,
+                k: k,
+                scale: scale
+            });
+        }
+        return bands;
+    }
+
+    function sanitizePlotWidget(widget) {
+        return {
+            x: widget.x,
+            y: widget.y,
+            opts: widget.opts,
+            subplots: widget.subplots,
+            subplotGroups: widget.subplotGroups,
+            plotComputedColumns: widget.plotComputedColumns,
+            plotComputedColumnPrefix: widget.plotComputedColumnPrefix,
+            overlayAlignMode: widget.overlayAlignMode,
+            xColumnType: widget.xColumnType,
+            datetimeTimezone: widget.datetimeTimezone
+        };
+    }
+
+    function compileColumnDefs(gridInfo) {
+        let defs = gridInfo.gridOptions && gridInfo.gridOptions.columnDefs;
+        if (!defs || !defs.length) {
+            defs = (gridInfo.data.headers || []).map(h => ({ field: h, headerName: h }));
+        }
+        const vis = gridInfo.userOptions && gridInfo.userOptions.visibleColumns;
+        const visSet = vis && vis.length ? new Set(vis) : null;
+        return defs.map(orig => {
+            const c = Object.assign({ sortable: true, filter: true, resizable: true }, orig);
+            if (typeof c.valueGetter === 'string') {
+                const src = c.valueGetter;
+                try {
+                    // eslint-disable-next-line no-new-func
+                    c.valueGetter = new Function('params', 'return ' + src);
+                } catch (e) {
+                    delete c.valueGetter;
+                }
+            }
+            if (visSet && c.field) {
+                c.hide = !visSet.has(c.field);
+            }
+            return c;
+        });
+    }
+
+    // Match media/plot-standalone.js DEFAULT_USER_GRID_OPTIONS / src DEFAULT_GRID_OPTIONS.
+    const DASH_GRID_DEFAULTS = {
+        defaultColDef: {
+            width: 125,
+            sortable: false,
+            resizable: true,
+            filter: true,
+            editable: false
+        },
+        domLayout: 'normal',
+        enableCellTextSelection: false,
+        rowBuffer: 20,
+        pagination: false,
+        paginationPageSize: 100000,
+        suppressAnimationFrame: true,
+        suppressColumnMoveAnimation: true,
+        suppressCellFocus: true,
+        suppressColumnVirtualisation: false,
+        suppressRowTransform: true,
+        suppressRowVirtualisation: false
+    };
+
+    function renderGrid(widget, gridInfo) {
+        const w = widgetShell(widget, widget.title || null);
+        const host = el('div', 'dash-grid-host ag-theme-alpine-dark');
+        w.appendChild(host);
+        const fromHost = gridInfo.gridOptions || {};
+        const options = Object.assign({}, DASH_GRID_DEFAULTS, fromHost, {
+            columnDefs: compileColumnDefs(gridInfo),
+            rowData: gridInfo.data.rowData || [],
+            defaultColDef: Object.assign(
+                {},
+                DASH_GRID_DEFAULTS.defaultColDef,
+                fromHost.defaultColDef || {}
+            )
+        });
+        // Defer until attached to the DOM so AG Grid can size itself.
+        setTimeout(() => {
+            try {
+                // eslint-disable-next-line no-undef
+                agGrid.createGrid(host, options);
+            } catch (e) {
+                host.appendChild(el('div', 'dash-error', 'grid error: ' + e.message));
+            }
+        }, 0);
+        return w;
+    }
+
+    // ---- layout -------------------------------------------------------------
+    function makeLayoutContainer() {
+        const layout = payload.layout || 'grid';
+        const container = el('div', 'dash-' + layout + '-layout');
+        if (layout === 'grid') {
+            container.style.setProperty('--dash-cols', String(payload.columns || 2));
+        }
+        return container;
+    }
+
+    async function renderWidgetsForFile(table) {
+        const ctx = buildCtx(table);
+        const container = makeLayoutContainer();
+        for (const widget of payload.widgets || []) {
+            let node;
+            if (widget.type === 'markdown') {
+                node = widgetShell(widget);
+                node.appendChild(tinyMarkdown(interpolate(widget.text, templateVars(table))));
+            } else if (widget.type === 'stat') {
+                node = renderStat(widget, ctx);
+            } else if (widget.type === 'check') {
+                node = renderCheck(widget, ctx);
+            } else if (widget.type === 'events') {
+                node = renderEvents(widget, ctx);
+            } else if (widget.type === 'plot') {
+                node = await renderPlot(widget, ctx, [table.file], false);
+            } else if (widget.type === 'grid') {
+                try {
+                    const gridInfo = await request('grid', { file: table.file, widget: { gridOptions: widget.gridOptions, userOptions: widget.userOptions, title: widget.title } });
+                    node = renderGrid(widget, gridInfo);
+                } catch (e) {
+                    node = widgetShell(widget, widget.title || 'Grid');
+                    node.appendChild(el('div', 'dash-error', 'grid error: ' + e.message));
+                }
+            }
+            if (node) {
+                container.appendChild(node);
+            }
+        }
+        return container;
+    }
+
+    async function renderAggregateSection() {
+        const section = el('div', 'dash-section');
+        section.appendChild(el('div', 'section-heading', 'Aggregate — ' + payload.files.length + ' files'));
+        const container = makeLayoutContainer();
+
+        // Load all tables for per-file expression evaluation.
+        const tables = {};
+        for (const f of payload.files) {
+            tables[f] = await getTable(f);
+        }
+
+        // markdown once, plots as overlays, stat/events/check collapsed into a summary table.
+        const statWidgets = [];
+        const eventWidgets = [];
+        const checkWidgets = [];
+        for (const widget of payload.widgets || []) {
+            if (widget.type === 'markdown') {
+                const anyTable = tables[payload.files[0]];
+                const node = widgetShell(widget);
+                node.appendChild(tinyMarkdown(interpolate(widget.text, templateVars(anyTable))));
+                container.appendChild(node);
+            } else if (widget.type === 'plot') {
+                const node = await renderPlot(widget, null, payload.files, true);
+                container.appendChild(node);
+            } else if (widget.type === 'stat') {
+                statWidgets.push(widget);
+            } else if (widget.type === 'check') {
+                checkWidgets.push(widget);
+            } else if (widget.type === 'events') {
+                eventWidgets.push(widget);
+            }
+        }
+
+        if (statWidgets.length || eventWidgets.length || checkWidgets.length) {
+            const summary = widgetShell({ span: payload.columns || 2 }, 'Per-file summary');
+            summary.appendChild(buildSummaryTable(tables, statWidgets, eventWidgets, checkWidgets));
+            container.appendChild(summary);
+        }
+        section.appendChild(container);
+        return section;
+    }
+
+    function buildSummaryTable(tables, statWidgets, eventWidgets, checkWidgets) {
+        checkWidgets = checkWidgets || [];
+        const scroll = el('div', 'events-scroll');
+        const table = el('table', 'dash-table');
+        const thead = el('thead');
+        const htr = el('tr');
+        htr.appendChild(el('th', null, 'File'));
+        for (const s of statWidgets) {
+            htr.appendChild(el('th', null, s.label));
+        }
+        for (const c of checkWidgets) {
+            htr.appendChild(el('th', null, c.label));
+        }
+        for (const ev of eventWidgets) {
+            htr.appendChild(el('th', null, ev.title + ' (n)'));
+        }
+        thead.appendChild(htr);
+        table.appendChild(thead);
+        const tbody = el('tbody');
+        for (const f of payload.files) {
+            const ctx = buildCtx(tables[f]);
+            const tr = el('tr');
+            tr.appendChild(el('td', null, basenameOf(f)));
+            for (const s of statWidgets) {
+                let cell;
+                try {
+                    cell = formatValue(evalExpr(s.value, ctx), s.format);
+                } catch (e) {
+                    cell = 'err';
+                }
+                tr.appendChild(el('td', null, cell));
+            }
+            for (const c of checkWidgets) {
+                const res = evalCheck(c, ctx);
+                const td = el('td');
+                td.appendChild(el('span', 'check-cell badge-' + res.state, checkBadgeLabel(res.state)));
+                tr.appendChild(td);
+            }
+            for (const ev of eventWidgets) {
+                let cell;
+                try {
+                    const arr = evalExpr(ev.value, ctx);
+                    cell = Array.isArray(arr) ? String(arr.length) : '—';
+                } catch (e) {
+                    cell = 'err';
+                }
+                tr.appendChild(el('td', null, cell));
+            }
+            tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        scroll.appendChild(table);
+        return scroll;
+    }
+
+    // ---- Layer 2: HTML template ---------------------------------------------
+    async function renderHtmlTemplate(table) {
+        const ctx = buildCtx(table);
+        const container = el('div');
+        container.innerHTML = interpolate(payload.html, templateVars(table));
+        // Hydrate <vsp-*> tags.
+        const stats = container.querySelectorAll('vsp-stat');
+        stats.forEach(node => {
+            const label = node.getAttribute('label') || '';
+            const expr = node.getAttribute('expr') || node.getAttribute('value') || '';
+            const format = node.getAttribute('format') || undefined;
+            node.innerHTML = '';
+            node.appendChild(renderStat({ type: 'stat', label, value: expr, format }, ctx));
+        });
+        container.querySelectorAll('vsp-markdown').forEach(node => {
+            const text = node.getAttribute('text') || node.textContent || '';
+            node.textContent = '';
+            node.appendChild(tinyMarkdown(interpolate(text, templateVars(table))));
+        });
+        container.querySelectorAll('vsp-events').forEach(node => {
+            const title = node.getAttribute('title') || 'Events';
+            const expr = node.getAttribute('expr') || node.getAttribute('value') || '';
+            node.textContent = '';
+            node.appendChild(renderEvents({ type: 'events', title, value: expr }, ctx));
+        });
+        container.querySelectorAll('vsp-check').forEach(node => {
+            const label = node.getAttribute('label') || '';
+            const expr = node.getAttribute('expr') || node.getAttribute('value') || '';
+            const detail = node.getAttribute('detail') || undefined;
+            const format = node.getAttribute('format') || undefined;
+            node.textContent = '';
+            node.appendChild(renderCheck({ type: 'check', label, value: expr, detail, format }, ctx));
+        });
+        const plotNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-plot'));
+        for (const node of plotNodes) {
+            const widget = {
+                type: 'plot',
+                x: node.getAttribute('x') || undefined,
+                y: (node.getAttribute('y') || '').split(',').map(s => s.trim()).filter(Boolean),
+                annotations: node.getAttribute('annotations') || undefined,
+                title: node.getAttribute('title') || undefined
+            };
+            const sigma = node.getAttribute('sigma');
+            if (sigma != null && sigma !== '') {
+                const sigmaMode = node.getAttribute('sigma-mode');
+                widget.sigmaBounds = {
+                    k: Number(sigma) || 2,
+                    column: node.getAttribute('sigma-column') || undefined,
+                    mode: sigmaMode === 'series' ? 'series' : (sigmaMode === 'control' ? 'control' : undefined)
+                };
+            }
+            node.textContent = '';
+            const rendered = await renderPlot(widget, ctx, [table.file], false);
+            while (rendered.firstChild) {
+                node.appendChild(rendered.firstChild);
+            }
+        }
+        const gridNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-grid'));
+        for (const node of gridNodes) {
+            const vis = (node.getAttribute('visible') || '').split(',').map(s => s.trim()).filter(Boolean);
+            node.textContent = '';
+            try {
+                const gridInfo = await request('grid', {
+                    file: table.file,
+                    widget: { userOptions: vis.length ? { visibleColumns: vis } : {} }
+                });
+                const rendered = renderGrid({ type: 'grid' }, gridInfo);
+                while (rendered.firstChild) {
+                    node.appendChild(rendered.firstChild);
+                }
+            } catch (e) {
+                node.appendChild(el('div', 'dash-error', 'grid error: ' + e.message));
+            }
+        }
+        return container;
+    }
+
+    // ---- Layer 3: JS hook ---------------------------------------------------
+    function makeHookUi(container) {
+        const layout = makeLayoutContainer();
+        container.appendChild(layout);
+        return {
+            markdown: text => layout.appendChild((() => { const w = widgetShell({}); w.appendChild(tinyMarkdown(text)); return w; })()),
+            stat: (label, value, format) => {
+                const w = widgetShell({});
+                const card = el('div', 'stat-card');
+                card.appendChild(el('div', 'stat-label', label));
+                card.appendChild(el('div', 'stat-value', formatValue(value, format)));
+                w.appendChild(card);
+                layout.appendChild(w);
+            },
+            events: (title, evs) => {
+                const w = widgetShell({ span: 2 }, title);
+                w.appendChild(Array.isArray(evs) && evs.length ? renderEventsTable(evs) : el('div', 'stat-label', 'No events'));
+                layout.appendChild(w);
+            },
+            check: (label, pass, detail) => {
+                const state = pass ? 'pass' : 'fail';
+                const w = widgetShell({});
+                w.classList.add('check-' + state);
+                const card = el('div', 'check-card');
+                const head = el('div', 'check-head');
+                head.appendChild(el('div', 'check-label', label));
+                head.appendChild(el('span', 'check-badge badge-' + state, checkBadgeLabel(state)));
+                card.appendChild(head);
+                if (detail != null) {
+                    card.appendChild(el('div', 'check-detail', formatValue(detail)));
+                }
+                w.appendChild(card);
+                layout.appendChild(w);
+            },
+            plot: async (widget) => {
+                const file = (widget && widget.file) || hookState.currentFile;
+                const table = await getTable(file);
+                const node = await renderPlot(widget || {}, buildCtx(table), [file], false);
+                layout.appendChild(node);
+            }
+        };
+    }
+
+    const hookState = { currentFile: null };
+
+    async function runHook(container, selectedFile) {
+        const files = payload.files.slice();
+        hookState.currentFile = selectedFile || files[0];
+        const api = {
+            load: async f => {
+                hookState.currentFile = f;
+                const t = await getTable(f);
+                return { path: f, headers: t.headers, rows: t.rows, col: n => t.cols[n] || [] };
+            },
+            files: files,
+            analysis: A,
+            stats: { min: A.min, max: A.max, mean: A.mean, median: A.median, std: A.std, sum: A.sum, count: A.count },
+            events: {
+                crossings: A.crossings, firstCross: A.firstCross, lastCross: A.lastCross,
+                transitions: A.transitions, pulses: A.pulses, peaks: A.peaks,
+                plateaus: A.plateaus, outliers: A.outliers, dwell: A.dwell
+            }
+        };
+        const ui = makeHookUi(container);
+        let src = payload.hook.replace(/export\s+default\s+/, 'module.exports = ');
+        const module = { exports: {} };
+        // eslint-disable-next-line no-new-func
+        new Function('module', 'exports', src)(module, module.exports);
+        const fn = module.exports && module.exports.default ? module.exports.default : module.exports;
+        if (typeof fn !== 'function') {
+            throw new Error('Hook module must export a default function');
+        }
+        await fn({ files: files, api: api, ui: ui });
+    }
+
+    // ---- top-level render ---------------------------------------------------
+    function sectionHeading(text) {
+        const heading = el('div', 'section-heading');
+        heading.appendChild(el('span', null, text));
+        return heading;
+    }
+
+    async function renderSelectedFileSection() {
+        const file = switcherEl.value || payload.files[0];
+        setCurrentFile(file);
+        const holder = document.getElementById('perfile-holder');
+        holder.innerHTML = '';
+        const table = await getTable(file);
+        const section = el('div', 'dash-section');
+        section.appendChild(sectionHeading(basenameOf(file)));
+        if (payload.hook) {
+            await runHook(section, file);
+        } else if (payload.html) {
+            section.appendChild(await renderHtmlTemplate(table));
+        } else {
+            section.appendChild(await renderWidgetsForFile(table));
+        }
+        holder.appendChild(section);
+    }
+
+    async function renderDashboard() {
+        // Fresh data on every (re)render, e.g. live refresh.
+        for (const k of Object.keys(tableCache)) {
+            delete tableCache[k];
+        }
+        titleEl.textContent = payload.title || payload.name || 'Dashboard';
+        infoEl.textContent = payload.files.length + ' file' + (payload.files.length === 1 ? '' : 's');
+        rootEl.innerHTML = '';
+
+        const mode = payload.mode || 'per-file';
+        const usesFileView = mode === 'per-file' || mode === 'both' || (!payload.widgets && (payload.html || payload.hook));
+
+        // Default the toolbar "Open in Grid" target to the first file (per-file view overrides).
+        setCurrentFile(payload.files[0]);
+        // Aggregate-only view has no single "current" file, so show the folder + count instead.
+        if (mode === 'aggregate' && payload.files.length > 1) {
+            setFileInfoText(dirOf(payload.files[0]) + '  ·  ' + payload.files.length + ' files');
+        }
+
+        if (mode === 'aggregate' || mode === 'both') {
+            const agg = await renderAggregateSection();
+            rootEl.appendChild(agg);
+        }
+
+        if (usesFileView && mode !== 'aggregate') {
+            if (payload.files.length > 1) {
+                switcherWrap.style.display = '';
+                switcherEl.innerHTML = '';
+                for (const f of payload.files) {
+                    const opt = el('option', null, basenameOf(f));
+                    opt.value = f;
+                    switcherEl.appendChild(opt);
+                }
+                switcherEl.onchange = () => renderSelectedFileSection().catch(showFatal);
+            }
+            const holder = el('div');
+            holder.id = 'perfile-holder';
+            rootEl.appendChild(holder);
+            await renderSelectedFileSection();
+        }
+    }
+
+    vscode.postMessage({ command: 'initComplete' });
+})();

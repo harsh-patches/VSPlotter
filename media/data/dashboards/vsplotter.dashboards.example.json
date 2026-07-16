@@ -1,0 +1,190 @@
+{
+  "__dashboards__": {
+    "Signal Summary": {
+      "title": "Signal Summary (single file)",
+      "mode": "per-file",
+      "layout": "grid",
+      "columns": 3,
+      "x": "X",
+      "widgets": [
+        {
+          "type": "markdown",
+          "span": 3,
+          "text": "# Signal Summary\n**File:** `{{file.basename}}`  ·  **Rows:** {{data.rowCount}}"
+        },
+        { "type": "stat", "label": "Max Sin(x)", "value": "max(col('Sin(x)'))", "format": "3" },
+        { "type": "stat", "label": "First zero crossing (X)", "value": "firstCross(col('Sin(x)'), 0)?.x", "format": "3" },
+        { "type": "stat", "label": "EnumTest transitions", "value": "transitions(col('EnumTest')).length" },
+        { "type": "stat", "label": "Samples with Sin(x) ≥ 0.5", "value": "countWhere(col('Sin(x)'), v => v >= 0.5)" },
+        { "type": "stat", "label": "Positive Sin(x) episodes", "value": "regions(col('Sin(x)'), v => v > 0).length" },
+        { "type": "stat", "label": "Samples with Cos(x) in (−0.5, 0.5)", "value": "countWhere(col('Cos(x)'), v => v > -0.5 && v < 0.5)" },
+        { "type": "check", "label": "Sin(x) bounded within ±1.01", "value": "max(col('Sin(x)')) <= 1.01 && min(col('Sin(x)')) >= -1.01", "detail": "max(col('Sin(x)'))", "format": "3" },
+        { "type": "check", "label": "Sin(x) crosses zero", "value": "crossings(col('Sin(x)'), 0).length > 0", "detail": "crossings(col('Sin(x)'), 0).length + ' crossings'" },
+        {
+          "type": "plot",
+          "span": 3,
+          "title": "Sin(x) / Cos(x)",
+          "x": "X",
+          "y": ["Sin(x)", "Cos(x)"],
+          "annotations": "crossings(col('Sin(x)'), 0)"
+        },
+        {
+          "type": "plot",
+          "span": 3,
+          "title": "Sin(x) with ±2σ series band",
+          "x": "X",
+          "y": ["Sin(x)"],
+          "sigmaBounds": { "column": "Sin(x)", "k": 2, "mode": "series" }
+        },
+        {
+          "type": "events",
+          "span": 2,
+          "title": "EnumTest transitions",
+          "value": "transitions(col('EnumTest'))"
+        },
+        {
+          "type": "grid",
+          "span": 1,
+          "title": "Data",
+          "userOptions": { "visibleColumns": ["X", "Sin(x)", "Cos(x)", "EnumTest"] }
+        }
+      ]
+    },
+
+    "Runs (per file)": {
+      "title": "Runs — per file",
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "per-file",
+      "layout": "grid",
+      "columns": 4,
+      "x": "Time",
+      "widgets": [
+        {
+          "type": "markdown",
+          "span": 4,
+          "text": "# Run report — `{{file.basename}}`\nColumns: {{data.headers}}"
+        },
+        { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
+        { "type": "stat", "label": "First 100° crossing (t)", "value": "firstCross(col('Temp'), 100)?.x", "format": "1" },
+        { "type": "stat", "label": "100° crossings", "value": "crossings(col('Temp'), 100).length" },
+        { "type": "stat", "label": "State transitions", "value": "transitions(col('State')).length" },
+        { "type": "stat", "label": "Samples above 110°", "value": "countWhere(col('Temp'), v => v > 110)" },
+        { "type": "stat", "label": "Episodes above 100°", "value": "regions(col('Temp'), v => v > 100).length" },
+        { "type": "stat", "label": "Samples in RUN state", "value": "countWhere(col('State'), v => v === 'RUN')" },
+        { "type": "stat", "label": "Mean Pressure", "value": "mean(col('Pressure'))", "format": "1" },
+        { "type": "check", "label": "Peak temp ≤ 125°", "value": "max(col('Temp')) <= 125", "detail": "max(col('Temp'))", "format": "1" },
+        { "type": "check", "label": "≤ 5 crossings of 100°", "value": "crossings(col('Temp'), 100).length <= 5", "detail": "crossings(col('Temp'), 100).length + ' crossings'" },
+        { "type": "check", "label": "Pressure < 3.0", "value": "max(col('Pressure')) < 3.0", "detail": "max(col('Pressure'))", "format": "2" },
+        { "type": "check", "label": "Ends in COOLDOWN", "value": "col('State')[data.rowCount - 1] === 'COOLDOWN'", "detail": "col('State')[data.rowCount - 1]" },
+        {
+          "type": "plot",
+          "span": 4,
+          "title": "Temp / Pressure vs Time",
+          "x": "Time",
+          "y": ["Temp", "Pressure"],
+          "annotations": "crossings(col('Temp'), 100)"
+        },
+        {
+          "type": "plot",
+          "span": 4,
+          "title": "Temp with ±2σ band",
+          "x": "Time",
+          "y": ["Temp"],
+          "sigmaBounds": { "column": "Temp", "k": 2 }
+        },
+        {
+          "type": "events",
+          "span": 2,
+          "title": "State transitions",
+          "value": "transitions(col('State'))"
+        },
+        {
+          "type": "events",
+          "span": 2,
+          "title": "Temp pulses above 100",
+          "value": "pulses(col('Temp'), 100)"
+        }
+      ]
+    },
+
+    "Runs (aggregate)": {
+      "title": "Runs — aggregate",
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "aggregate",
+      "layout": "grid",
+      "columns": 2,
+      "x": "Time",
+      "widgets": [
+        {
+          "type": "markdown",
+          "span": 2,
+          "text": "# Runs — folder summary\nOverlaid temperature across all runs plus a one-row-per-file summary."
+        },
+        {
+          "type": "plot",
+          "span": 2,
+          "title": "Temp overlay",
+          "x": "Time",
+          "y": ["Temp"],
+          "overlayAlignMode": "interpolate"
+        },
+        { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
+        { "type": "stat", "label": "First 100° crossing (t)", "value": "firstCross(col('Temp'), 100)?.x", "format": "1" },
+        { "type": "check", "label": "Peak ≤ 125°", "value": "max(col('Temp')) <= 125" },
+        { "type": "check", "label": "≤ 5 crossings", "value": "crossings(col('Temp'), 100).length <= 5" },
+        { "type": "events", "title": "100° crossings", "value": "crossings(col('Temp'), 100)" },
+        { "type": "events", "title": "State transitions", "value": "transitions(col('State'))" }
+      ]
+    },
+
+    "Runs (both)": {
+      "title": "Runs — aggregate + per file",
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "both",
+      "layout": "grid",
+      "columns": 4,
+      "x": "Time",
+      "widgets": [
+        {
+          "type": "markdown",
+          "span": 4,
+          "text": "# Runs — combined view\nAggregate section on top, per-file details below (use the File selector)."
+        },
+        { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
+        { "type": "stat", "label": "First 100° crossing (t)", "value": "firstCross(col('Temp'), 100)?.x", "format": "1" },
+        { "type": "stat", "label": "100° crossings", "value": "crossings(col('Temp'), 100).length" },
+        { "type": "stat", "label": "State transitions", "value": "transitions(col('State')).length" },
+        {
+          "type": "plot",
+          "span": 4,
+          "title": "Temp / Pressure vs Time",
+          "x": "Time",
+          "y": ["Temp", "Pressure"],
+          "annotations": "crossings(col('Temp'), 100)"
+        },
+        {
+          "type": "events",
+          "span": 4,
+          "title": "State transitions",
+          "value": "transitions(col('State'))"
+        }
+      ]
+    },
+
+    "Runs (HTML report)": {
+      "title": "Runs — HTML template",
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "per-file",
+      "x": "Time",
+      "html": "report.html"
+    },
+
+    "Runs (JS hook)": {
+      "title": "Runs — JS hook",
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "per-file",
+      "x": "Time",
+      "hook": "summary.vsplotter.js"
+    }
+  }
+}

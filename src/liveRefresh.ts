@@ -43,6 +43,8 @@ export class LiveRefreshService implements vscode.Disposable {
             this._registry.isChartLiveRefreshEnabled(c, settings.liveRefreshEnabled)
         ) || this._registry.getGrids().some(g =>
             this._registry.isGridLiveRefreshEnabled(g, settings.liveRefreshEnabled, settings.liveRefreshRefreshGrids)
+        ) || this._registry.getDashboards().some(d =>
+            this._registry.isDashboardLiveRefreshEnabled(d, settings.liveRefreshEnabled)
         );
     }
 
