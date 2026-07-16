@@ -82,7 +82,11 @@
           "title": "Temp / Pressure vs Time",
           "x": "Time",
           "y": ["Temp", "Pressure"],
-          "annotations": "crossings(col('Temp'), 100)"
+          "annotations": "crossings(col('Temp'), 100)",
+          "referenceLines": [
+            { "column": "Temp", "stat": "min", "label": "min" },
+            { "column": "Temp", "stat": "max", "label": "max" }
+          ]
         },
         {
           "type": "plot",

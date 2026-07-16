@@ -296,6 +296,10 @@ Combine gates into an overall acceptance check:
 | `sigma` | no | Shade a ± *k*·σ band (`"2"` → ±2σ) |
 | `sigma-column` | no | Column for the band (defaults to first Y) |
 | `sigma-mode` | no | `control` (default): horizontal μ±kσ; `series`: tube following y±kσ |
+| `refline` | no | Horizontal reference line(s): comma-separated stats (`min,max,mean,median`) or a numeric constant (`125`) |
+| `refline-column` | no | Column for the reducer (defaults to first Y); ignored for numeric constants |
+| `refline-label` | no | Caption drawn near the line (applied when `refline` has a single token) |
+| `refline-color` | no | CSS stroke color override |
 | `source` | no | Bind to a matched CSV |
 
 ```html
@@ -322,9 +326,26 @@ Combine gates into an overall acceptance check:
   sigma-column="Sin(x)"
   sigma-mode="series"
   title="Sin(x) with ±2σ series band"></vsp-plot>
+
+<!-- Global min/max reference lines -->
+<vsp-plot
+  x="Time"
+  y="Temp,Pressure"
+  refline="min,max"
+  refline-column="Temp"
+  title="Temp with min/max lines"></vsp-plot>
+
+<!-- Explicit constant (e.g. a spec limit) -->
+<vsp-plot
+  x="Time"
+  y="Temp"
+  refline="125"
+  refline-label="spec limit"
+  refline-color="rgba(241,76,76,0.9)"
+  title="Temp with 125° limit"></vsp-plot>
 ```
 
-Point events draw as vertical lines; interval events (`pulses`, `plateaus`, `regions`) draw as shaded bands.
+Point events draw as vertical lines; interval events (`pulses`, `plateaus`, `regions`) draw as shaded bands. Reference lines are horizontal dashed overlays (skipped in aggregate/overlay mode).
 
 #### `<vsp-events>` — event table
 
@@ -544,9 +565,10 @@ This mirrors the bundled sample. Columns assumed: `Time`, `Temp`, `Pressure`, `S
 
 <section class="report-section">
   <h2>3. Temperature &amp; pressure profile</h2>
-  <p class="lead">Vertical markers flag every crossing of the 100° threshold.</p>
+  <p class="lead">Vertical markers flag every crossing of the 100° threshold; dashed horizontal lines mark the global Temp min and max.</p>
   <div class="report-block">
     <vsp-plot x="Time" y="Temp,Pressure" annotations="crossings(col('Temp'), 100)"
+      refline="min,max" refline-column="Temp"
       title="Temperature &amp; Pressure"></vsp-plot>
   </div>
 </section>
@@ -685,7 +707,7 @@ Use `widgets: […]` when you want a fast grid layout without writing HTML. The 
 | `stat` | `label`, `value`, `format?`, `span?`, `source?` | Scalar expression; `format` is a decimal count. |
 | `check` | `label`, `value`, `detail?`, `format?`, `span?`, `source?` | Boolean expression → green **PASS** / red **FAIL**; `detail` is supporting text. |
 | `events` | `title`, `value`, `span?`, `source?` | Expression returning event points, rendered as a table. (`title` is required in JSON.) |
-| `plot` | `x?`, `y?`, `annotations?`, `sigmaBounds?`, `span?`, `source?`, plus plot fields (`opts`, `subplots`, `overlayAlignMode`, `xColumnType`, …) | Chart; `annotations` overlay events; `sigmaBounds` is `{ column?, k?, scale?, mode? }` (`mode`: `control` \| `series`) or an array of those. |
+| `plot` | `x?`, `y?`, `annotations?`, `sigmaBounds?`, `referenceLines?`, `span?`, `source?`, plus plot fields (`opts`, `subplots`, `overlayAlignMode`, `xColumnType`, …) | Chart; `annotations` overlay events; `sigmaBounds` is `{ column?, k?, scale?, mode? }` (`mode`: `control` \| `series`); `referenceLines` is `{ column?, stat?, value?, scale?, label?, color? }` or an array (`stat`: `min` \| `max` \| `mean` \| `median`). |
 | `grid` | `title?`, `gridOptions?`, `userOptions?`, `span?`, `source?` | Embedded AG Grid (same options as saved grids). |
 
 All widgets accept optional **`span`** (integer 1–4) for grid layout and optional **`source`** (basename / path suffix / absolute path of a matched CSV). Use `layout` / `columns` on the dashboard def to control the overall grid.
@@ -700,6 +722,8 @@ All widgets accept optional **`span`** (integer 1–4) for grid layout and optio
 | `<vsp-plot y="A,B">` | `{ "type": "plot", "y": ["A","B"] }` | HTML uses comma-separated `y`; JSON uses an array |
 | `<vsp-plot sigma="2" sigma-column="Temp">` | `"sigmaBounds": { "column": "Temp", "k": 2 }` | omit `mode` / `sigma-mode` → horizontal control band |
 | `<vsp-plot sigma="2" sigma-mode="series">` | `"sigmaBounds": { "k": 2, "mode": "series" }` | curve-following y±kσ tube |
+| `<vsp-plot refline="min,max" refline-column="Temp">` | `"referenceLines": [{ "stat": "min", "column": "Temp" }, { "stat": "max", "column": "Temp" }]` | horizontal dashed lines at column min/max |
+| `<vsp-plot refline="125" refline-label="spec">` | `"referenceLines": { "value": 125, "label": "spec" }` | explicit constant Y |
 | `<vsp-grid visible="A,B">` | `"userOptions": { "visibleColumns": ["A","B"] }` | optional `source` |
 | `<vsp-markdown>` | `{ "type": "markdown", "text": "…" }` | Prefer real HTML around widgets for richer reports; optional `source` |
 

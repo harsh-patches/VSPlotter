@@ -67,6 +67,8 @@ export interface PlotWidget {
     annotations?: string | EventPoint[];
     /** Shade a ±k·σ band around a column (defaults k=2, column=first y; see {@link SigmaBounds.mode}). */
     sigmaBounds?: SigmaBounds | SigmaBounds[];
+    /** Horizontal reference line(s) at a column stat or constant (see {@link ReferenceLine}). */
+    referenceLines?: ReferenceLine | ReferenceLine[];
     /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
     source?: WidgetSource;
 }
@@ -83,6 +85,26 @@ export interface SigmaBounds {
     scale?: string;
     /** `"control"` = horizontal μ±kσ (default); `"series"` = curve-following y±kσ tube. */
     mode?: 'control' | 'series';
+}
+
+/**
+ * Horizontal reference line for dashboard plots.
+ * Prefer `value` for an explicit constant; otherwise reduce `column` with `stat`
+ * (defaults: first Y series, `stat: "max"`).
+ */
+export interface ReferenceLine {
+    /** Column to reduce (defaults to first Y series). Ignored when `value` is set. */
+    column?: string;
+    /** Reducer over `column`: `min` | `max` | `mean` | `median`. */
+    stat?: 'min' | 'max' | 'mean' | 'median';
+    /** Explicit Y constant; when finite, overrides `stat` / `column`. */
+    value?: number;
+    /** uPlot scale key; defaults to `numeric` (shared non-enum Y). Overlays/subplots may need `y`. */
+    scale?: string;
+    /** Optional caption drawn near the line. */
+    label?: string;
+    /** Optional CSS stroke color override. */
+    color?: string;
 }
 
 /** Grid widget body mirrors GridSettings. */

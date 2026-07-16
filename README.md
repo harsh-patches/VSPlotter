@@ -281,7 +281,7 @@ Joining rows across CSVs is not required (and not provided). Use **`sections`** 
 | `stat` | `label`, `value`, `format?` | Evaluates a scalar expression; `format` is a decimal count. |
 | `check` | `label`, `value`, `detail?`, `format?` | Evaluates a **boolean** expression into a green **PASS** / red **FAIL** badge; `detail` is an optional expression shown as supporting text (e.g. the measured value). |
 | `events` | `title`, `value` | Expression returning event points, rendered as a table. |
-| `plot` | `x`, `y`, `annotations?`, `sigmaBounds?`, plus the usual `PlotSettings` fields | A chart; `annotations` overlays detected events (vertical lines / shaded bands), and `sigmaBounds` shades a ±k·σ band (`mode: "control"` horizontal μ±kσ, or `mode: "series"` tube following y±kσ). |
+| `plot` | `x`, `y`, `annotations?`, `sigmaBounds?`, `referenceLines?`, plus the usual `PlotSettings` fields | A chart; `annotations` overlays detected events (vertical lines / shaded bands), `sigmaBounds` shades a ±k·σ band (`mode: "control"` horizontal μ±kσ, or `mode: "series"` tube following y±kσ), and `referenceLines` draws horizontal lines at a column min/max/mean/median or an explicit constant. |
 | `grid` | `gridOptions?`, `userOptions?` | An AG Grid table (same options as saved grids). |
 
 All widgets accept an optional **`span`** (1–4) for grid layout and an optional **`source`** string that binds the widget to a matched file (basename like `telemetry.csv`, path suffix, or absolute path). In `composite` mode (and optionally elsewhere), each widget evaluates against its own file.
@@ -307,6 +307,22 @@ Add a `sigmaBounds` object to any `plot` widget (default `k = 2`). Omit `mode` (
 
 { "type": "plot", "x": "X", "y": ["Sin(x)"],
   "sigmaBounds": { "column": "Sin(x)", "k": 2, "mode": "series" } }
+```
+
+#### Reference lines
+
+Add `referenceLines` to draw horizontal dashed lines at a column's global `min` / `max` / `mean` / `median`, or at an explicit constant (`value`). Defaults to the first Y series and `stat: "max"` when only a bare object is needed. Skipped in aggregate/overlay mode (same as `sigmaBounds`):
+
+```json
+{ "type": "plot", "x": "Time", "y": ["Temp", "Pressure"],
+  "referenceLines": { "column": "Temp", "stat": "max", "label": "peak" } }
+
+{ "type": "plot", "x": "Time", "y": ["Temp"],
+  "referenceLines": [
+    { "column": "Temp", "stat": "min", "label": "min" },
+    { "column": "Temp", "stat": "max", "label": "max" },
+    { "value": 125, "label": "spec limit" }
+  ] }
 ```
 
 ### Expressions & the analysis library
@@ -338,6 +354,8 @@ Point a dashboard at an HTML **fragment** for full layout control. Author normal
 <vsp-plot  x="Time" y="Temp,Pressure" annotations="crossings(col('Temp'), 100)"></vsp-plot>
 <vsp-plot  x="Time" y="Temp" sigma="2" sigma-column="Temp"></vsp-plot>
 <vsp-plot  x="X" y="Sin(x)" sigma="2" sigma-column="Sin(x)" sigma-mode="series"></vsp-plot>
+<vsp-plot  x="Time" y="Temp,Pressure" refline="min,max" refline-column="Temp"></vsp-plot>
+<vsp-plot  x="Time" y="Temp" refline="125" refline-label="spec limit"></vsp-plot>
 <vsp-check label="Peak temp ≤ 125°" expr="max(col('Temp')) <= 125" detail="max(col('Temp'))" format="1"></vsp-check>
 <vsp-events title="State transitions" expr="transitions(col('State'))"></vsp-events>
 <vsp-grid  visible="Time,Temp,Pressure,State"></vsp-grid>

@@ -4,7 +4,8 @@
   This is an HTML *fragment* injected into the dashboard webview. Author free-form
   markup/CSS and drop in <vsp-*> custom tags that hydrate into dashboard widgets:
     <vsp-stat   label="…" expr="…" format="…">
-    <vsp-plot   x="…" y="A,B" annotations="…" title="…" sigma="…" sigma-column="…" sigma-mode="…">
+    <vsp-plot   x="…" y="A,B" annotations="…" title="…" sigma="…" sigma-column="…" sigma-mode="…"
+                refline="…" refline-column="…" refline-label="…" refline-color="…">
     <vsp-events title="…" expr="…">
     <vsp-check  label="…" expr="<boolean>" detail="…" format="…">
     <vsp-grid   visible="A,B,C">
@@ -92,9 +93,11 @@
 
 <section class="report-section">
   <h2>3. Temperature &amp; pressure profile</h2>
-  <p class="lead">Vertical markers flag every crossing of the 100° threshold.</p>
+  <p class="lead">Vertical markers flag every crossing of the 100° threshold; dashed horizontal lines mark the global Temp min and max.</p>
   <div class="report-block">
-    <vsp-plot x="Time" y="Temp,Pressure" annotations="crossings(col('Temp'), 100)" title="Temperature &amp; Pressure"></vsp-plot>
+    <vsp-plot x="Time" y="Temp,Pressure" annotations="crossings(col('Temp'), 100)"
+      refline="min,max" refline-column="Temp"
+      title="Temperature &amp; Pressure"></vsp-plot>
   </div>
 </section>
 

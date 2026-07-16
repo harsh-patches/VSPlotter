@@ -639,7 +639,48 @@
         };
     }
 
-    function buildUplotOpts(resolved, width, annotations, bands) {
+    function drawReferenceLine(u, line, scaleKey) {
+        if (!line || !Number.isFinite(line.value)) {
+            return;
+        }
+        const c = u.ctx;
+        const yy = u.valToPos(line.value, scaleKey, true);
+        const left = u.bbox.left;
+        const w = u.bbox.width;
+        c.save();
+        c.lineWidth = Math.round(devicePixelRatio || 1);
+        c.strokeStyle = line.color || 'rgba(255,180,80,0.9)';
+        c.setLineDash([5, 4]);
+        c.beginPath();
+        c.moveTo(left, yy);
+        c.lineTo(left + w, yy);
+        c.stroke();
+        c.setLineDash([]);
+        if (line.label) {
+            const dpr = devicePixelRatio || 1;
+            c.fillStyle = line.color || 'rgba(255,180,80,0.95)';
+            c.font = Math.round(11 * dpr) + 'px sans-serif';
+            c.textBaseline = 'bottom';
+            c.fillText(String(line.label), left + 4 * dpr, yy - 2 * dpr);
+        }
+        c.restore();
+    }
+
+    function referenceLinePlugin(line) {
+        return {
+            hooks: {
+                draw: u => {
+                    const scaleKey = resolveSigmaScaleKey(u, line.scale);
+                    if (!scaleKey) {
+                        return;
+                    }
+                    drawReferenceLine(u, line, scaleKey);
+                }
+            }
+        };
+    }
+
+    function buildUplotOpts(resolved, width, annotations, bands, refLines) {
         const opts = JSON.parse(JSON.stringify(resolved.opts || {}));
         opts.width = width;
         if (!opts.height) {
@@ -666,11 +707,16 @@
                 plugins.push(sigmaBandPlugin(b));
             }
         }
+        if (refLines && refLines.length) {
+            for (const line of refLines) {
+                plugins.push(referenceLinePlugin(line));
+            }
+        }
         opts.plugins = plugins;
         return opts;
     }
 
-    function mountUplot(host, resolvedLike, data, annotations, bands) {
+    function mountUplot(host, resolvedLike, data, annotations, bands, refLines) {
         let chart = null;
         const build = () => {
             const rect = host.getBoundingClientRect();
@@ -681,7 +727,7 @@
                 }
                 return;
             }
-            const opts = buildUplotOpts(resolvedLike, width, annotations, bands);
+            const opts = buildUplotOpts(resolvedLike, width, annotations, bands, refLines);
             try {
                 // eslint-disable-next-line no-undef
                 chart = new uPlot(opts, data, host);
@@ -697,18 +743,18 @@
         }
     }
 
-    function renderPlotInto(w, resolved, annotations, bands) {
+    function renderPlotInto(w, resolved, annotations, bands, refLines) {
         const subplots = resolved.subplots;
         if (subplots && subplots.length) {
             for (const sp of subplots) {
                 const host = el('div', 'dash-plot');
                 w.appendChild(host);
-                mountUplot(host, { opts: sp.opts, enumAxisConfigs: sp.enumAxisConfigs }, sp.data, annotations, bands);
+                mountUplot(host, { opts: sp.opts, enumAxisConfigs: sp.enumAxisConfigs }, sp.data, annotations, bands, refLines);
             }
         } else {
             const host = el('div', 'dash-plot');
             w.appendChild(host);
-            mountUplot(host, resolved, resolved.data, annotations, bands);
+            mountUplot(host, resolved, resolved.data, annotations, bands, refLines);
         }
     }
 
@@ -734,7 +780,8 @@
                 }
             }
             const bands = computeSigmaBands(widget, ctx, aggregate);
-            renderPlotInto(w, resolved, annotations, bands);
+            const refLines = computeReferenceLines(widget, ctx, aggregate);
+            renderPlotInto(w, resolved, annotations, bands, refLines);
         } catch (e) {
             w.appendChild(el('div', 'dash-error', 'plot error: ' + e.message));
         }
@@ -779,6 +826,41 @@
             });
         }
         return bands;
+    }
+
+    const REFLINE_STATS = { min: A.min, max: A.max, mean: A.mean, median: A.median };
+
+    function computeReferenceLines(widget, ctx, aggregate) {
+        if (!widget.referenceLines || !ctx || aggregate) {
+            return [];
+        }
+        const cfgs = Array.isArray(widget.referenceLines) ? widget.referenceLines : [widget.referenceLines];
+        const lines = [];
+        for (const cfg of cfgs) {
+            if (!cfg) {
+                continue;
+            }
+            let value = cfg.value;
+            if (!Number.isFinite(value)) {
+                const colName = cfg.column || (Array.isArray(widget.y) ? widget.y[0] : widget.y);
+                if (!colName) {
+                    continue;
+                }
+                const statName = cfg.stat && REFLINE_STATS[cfg.stat] ? cfg.stat : 'max';
+                const reducer = REFLINE_STATS[statName];
+                value = reducer(ctx.col(colName).map(toNum));
+            }
+            if (!Number.isFinite(value)) {
+                continue;
+            }
+            lines.push({
+                value: value,
+                label: cfg.label || undefined,
+                color: cfg.color || undefined,
+                scale: cfg.scale || 'numeric'
+            });
+        }
+        return lines;
     }
 
     function sanitizePlotWidget(widget) {
@@ -1120,6 +1202,38 @@
                     column: node.getAttribute('sigma-column') || undefined,
                     mode: sigmaMode === 'series' ? 'series' : (sigmaMode === 'control' ? 'control' : undefined)
                 };
+            }
+            const refline = node.getAttribute('refline');
+            if (refline != null && refline !== '') {
+                const column = node.getAttribute('refline-column') || undefined;
+                const color = node.getAttribute('refline-color') || undefined;
+                const label = node.getAttribute('refline-label') || undefined;
+                const tokens = refline.split(',').map(s => s.trim()).filter(Boolean);
+                const lines = [];
+                for (const tok of tokens) {
+                    if (REFLINE_STATS[tok]) {
+                        lines.push({
+                            stat: tok,
+                            column,
+                            color,
+                            // Shared label applies only when a single token is present.
+                            label: tokens.length === 1 ? label : undefined
+                        });
+                    } else {
+                        const num = Number(tok);
+                        if (Number.isFinite(num)) {
+                            lines.push({
+                                value: num,
+                                column,
+                                color,
+                                label: tokens.length === 1 ? label : undefined
+                            });
+                        }
+                    }
+                }
+                if (lines.length) {
+                    widget.referenceLines = lines.length === 1 ? lines[0] : lines;
+                }
             }
             node.textContent = '';
             const rendered = await renderPlot(widget, buildCtx(resolved.table), [resolved.table.file], false);

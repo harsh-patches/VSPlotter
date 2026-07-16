@@ -876,6 +876,38 @@
         }
       }
     },
+    "ReferenceLine": {
+      "type": "object",
+      "description": "Horizontal reference line at a column stat (min/max/mean/median) or an explicit constant. HTML: refline / refline-column / refline-label / refline-color.",
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "type": "string",
+          "description": "Column to reduce (defaults to first Y series); ignored when value is set"
+        },
+        "stat": {
+          "type": "string",
+          "enum": ["min", "max", "mean", "median"],
+          "description": "Reducer over column (defaults to max when neither value nor stat is set)"
+        },
+        "value": {
+          "type": "number",
+          "description": "Explicit Y constant; when finite, overrides stat/column"
+        },
+        "scale": {
+          "type": "string",
+          "description": "Optional uPlot scale key (defaults to numeric for non-enum Y; overlays/subplots may use y)"
+        },
+        "label": {
+          "type": "string",
+          "description": "Optional caption drawn near the line"
+        },
+        "color": {
+          "type": "string",
+          "description": "Optional CSS stroke color override"
+        }
+      }
+    },
     "EventPoint": {
       "type": "object",
       "description": "Detected event point or interval (literal annotations array, or shape returned by expression helpers).",
@@ -1044,6 +1076,17 @@
             {
               "type": "array",
               "items": { "$ref": "#/definitions/SigmaBounds" },
+              "minItems": 1
+            }
+          ]
+        },
+        "referenceLines": {
+          "description": "Horizontal reference line(s) at a column stat or constant (HTML: refline / refline-column / refline-label / refline-color)",
+          "oneOf": [
+            { "$ref": "#/definitions/ReferenceLine" },
+            {
+              "type": "array",
+              "items": { "$ref": "#/definitions/ReferenceLine" },
               "minItems": 1
             }
           ]
