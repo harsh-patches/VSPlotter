@@ -162,7 +162,7 @@ Use the **copy** icon on a dashboard leaf to **Duplicate Dashboard** — clones 
 | **Run Report** | `runs/run_*.csv` — `Time`, `Temp`, `Pressure`, `State` |
 | **Split Run** | `telemetry.csv` + `process.csv` (composite `source`) |
 | **Finance Dashboard** | `Date`, `Adj Close` (optional `Volume`); sample at [`media/data/finance/GOOG.csv`](../media/data/finance/GOOG.csv) |
-| **Feature Showcase** | Manager-view walkthrough of all `<vsp-*>` tags against bundled sample CSVs |
+| **Feature Showcase** | Manager-view walkthrough of all `<vsp-*>` tags against bundled sample CSVs, including a dedicated declarative-limits section (max/min/band, FAIL demo, check↔plot corridors) |
 
 Register your own polished starters:
 

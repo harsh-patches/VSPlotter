@@ -31,7 +31,7 @@
     {
       "id": "feature-showcase",
       "label": "Feature Showcase",
-      "description": "All dashboard HTML features against bundled sample data",
+      "description": "All dashboard HTML features against bundled sample data, including declarative limits",
       "file": "feature-showcase.html",
       "category": "Reference"
     }

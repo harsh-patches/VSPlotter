@@ -16,8 +16,12 @@
   Manager-view showcase of VSPlotter HTML dashboard capabilities.
   Opens against bundled sample CSVs via {{EXTENSION}} paths — no workspace layout required.
 
-  Demonstrates: hero, TOC, KPI band, vsp-stat, vsp-check, vsp-plot (annotations / refline / sigma),
-  vsp-events, composite source bindings, countWhere / regions, vsp-grid, vsp-markdown.
+  Demonstrates: hero, TOC, KPI band, vsp-stat, vsp-check (freeform + declarative limits),
+  vsp-plot (annotations / refline / sigma / limits corridors), vsp-events, composite source
+  bindings, countWhere / regions, vsp-grid, vsp-markdown.
+
+  Declarative limits covered: max-only, min-only, min+max band, limits-label, check↔plot
+  pairing, out-of-spec FAIL demo, and multi-source (run / telemetry / signal) examples.
 
   Full guide: docs/html-dashboards.md
 -->
@@ -124,6 +128,7 @@
     <ol>
       <li><a href="#sec-summary">Executive summary</a></li>
       <li><a href="#sec-checks">Acceptance criteria</a></li>
+      <li><a href="#sec-limits">Declarative limits</a></li>
       <li><a href="#sec-series">Time series</a></li>
       <li><a href="#sec-sigma">Process variability</a></li>
       <li><a href="#sec-events">Events &amp; state</a></li>
@@ -149,21 +154,24 @@
 
   <section class="report-section" id="sec-checks">
     <h2>Acceptance criteria</h2>
-    <p class="lead">Pass/fail gates with measured detail — green PASS / red FAIL.</p>
+    <p class="lead">Mix of declarative <code>limits-*</code> gates and freeform <code>expr</code> (state / crossings). Same bounds can drive a plot corridor in the next section.</p>
     <div class="check-overall">
       <vsp-check source="run_001.csv"
         label="Overall acceptance (all gates)"
-        expr="max(col('Temp')) <= 125 && crossings(col('Temp'), 100).length <= 5 && max(col('Pressure')) < 3.0 && col('State')[data.rowCount - 1] === 'COOLDOWN'"
+        expr="max(col('Temp')) <= 125 && min(col('Temp')) >= 70 && crossings(col('Temp'), 100).length <= 5 && max(col('Pressure')) <= 3.0 && min(col('Pressure')) >= 0.5 && col('State')[data.rowCount - 1] === 'COOLDOWN'"
         detail="'Evaluated against ' + data.rowCount + ' samples'"></vsp-check>
     </div>
     <div class="check-row">
-      <vsp-check source="run_001.csv" label="Peak temp ≤ 125°"
+      <vsp-check source="run_001.csv" label="Peak temp ≤ 125° (max-only)"
         limits-column="Temp" limits-max="125" format="1"></vsp-check>
+      <vsp-check source="run_001.csv" label="Temp floor ≥ 70° (min-only)"
+        limits-column="Temp" limits-min="70" format="1"></vsp-check>
+      <vsp-check source="run_001.csv" label="Pressure 0.5–3.0 (band)"
+        limits-column="Pressure" limits-min="0.5" limits-max="3.0"
+        limits-label="operating band" format="2"></vsp-check>
       <vsp-check source="run_001.csv" label="≤ 5 crossings of 100°"
         expr="crossings(col('Temp'), 100).length <= 5"
         detail="crossings(col('Temp'), 100).length + ' crossings'"></vsp-check>
-      <vsp-check source="run_001.csv" label="Pressure ≤ 3.0"
-        limits-column="Pressure" limits-max="3" format="2"></vsp-check>
       <vsp-check source="run_001.csv" label="Ends in COOLDOWN"
         expr="col('State')[data.rowCount - 1] === 'COOLDOWN'"
         detail="'final: ' + col('State')[data.rowCount - 1]"></vsp-check>
@@ -171,9 +179,70 @@
     <a class="back-top" href="#report-top">↑ Back to top</a>
   </section>
 
+  <section class="report-section" id="sec-limits">
+    <h2>Declarative limits</h2>
+    <p class="lead">Shared <code>limits-column</code> / <code>limits-min</code> / <code>limits-max</code> / <code>limits-label</code> on checks and plots — dashed corridor, green in-spec / red out-of-spec Y zones, fail-interval bands. Prefer this over freeform <code>max(col(…))</code> when the same bound should also draw on a chart.</p>
+
+    <p class="lead" style="margin-top:8px;"><strong>Max-only</strong> — Temp peak gate paired with a plot corridor (<code>limits-label="max"</code>).</p>
+    <div class="check-row">
+      <vsp-check source="run_001.csv" label="Peak temp ≤ 125°"
+        limits-column="Temp" limits-max="125" format="1"></vsp-check>
+    </div>
+    <div class="report-block">
+      <vsp-plot source="run_001.csv" x="Time" y="Temp"
+        annotations="crossings(col('Temp'), 100)"
+        limits-column="Temp" limits-max="125" limits-label="max"
+        title="Temp with max=125 corridor"></vsp-plot>
+    </div>
+
+    <p class="lead" style="margin-top:16px;"><strong>Min-only</strong> — floor gate (series min must stay ≥ bound).</p>
+    <div class="check-row">
+      <vsp-check source="run_001.csv" label="Temp floor ≥ 70°"
+        limits-column="Temp" limits-min="70" format="1"></vsp-check>
+    </div>
+    <div class="report-block">
+      <vsp-plot source="run_001.csv" x="Time" y="Temp"
+        limits-column="Temp" limits-min="70" limits-label="min"
+        title="Temp with min=70 floor"></vsp-plot>
+    </div>
+
+    <p class="lead" style="margin-top:16px;"><strong>Min + max band</strong> — operating envelope on Pressure (same attrs as the acceptance check above).</p>
+    <div class="check-row">
+      <vsp-check source="run_001.csv" label="Pressure within 0.5–3.0"
+        limits-column="Pressure" limits-min="0.5" limits-max="3.0"
+        limits-label="operating band" format="2"></vsp-check>
+    </div>
+    <div class="report-block">
+      <vsp-plot source="run_001.csv" x="Time" y="Pressure"
+        limits-column="Pressure" limits-min="0.5" limits-max="3.0"
+        limits-label="operating band"
+        title="Pressure operating band"></vsp-plot>
+    </div>
+
+    <p class="lead" style="margin-top:16px;"><strong>Out-of-spec FAIL demo</strong> — deliberately tight Temp ≤ 120° (run peaks near 124°) so the check goes red and the plot shows fail-interval bands.</p>
+    <div class="check-row">
+      <vsp-check source="run_001.csv" label="Peak temp ≤ 120° (expected FAIL)"
+        limits-column="Temp" limits-max="120" format="1"></vsp-check>
+    </div>
+    <div class="report-block">
+      <vsp-plot source="run_001.csv" x="Time" y="Temp"
+        limits-column="Temp" limits-max="120" limits-label="tight max"
+        title="Temp with tight max=120 (out-of-spec episodes)"></vsp-plot>
+    </div>
+
+    <p class="lead" style="margin-top:16px;"><strong>Limits + sigma</strong> — corridor and control band together (additive).</p>
+    <div class="report-block">
+      <vsp-plot source="run_001.csv" x="Time" y="Temp"
+        sigma="2" sigma-column="Temp"
+        limits-column="Temp" limits-max="125" limits-label="max"
+        title="Temp ±2σ control band + max=125 limit"></vsp-plot>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+
   <section class="report-section" id="sec-series">
     <h2>Time series</h2>
-    <p class="lead">Plot with crossing annotations and a declarative Temp ≤ 125° spec corridor.</p>
+    <p class="lead">Dual-series plot with crossing annotations and the Peak temp ≤ 125° corridor on Temp (first matching Y / <code>limits-column</code>).</p>
     <div class="report-block">
       <vsp-plot source="run_001.csv" x="Time" y="Temp,Pressure"
         annotations="crossings(col('Temp'), 100)"
@@ -208,17 +277,34 @@
 
   <section class="report-section" id="sec-composite">
     <h2>Multi-source composite <span class="source-tag">telemetry + process</span></h2>
-    <p class="lead">Same pane, different CSVs via <code>source</code> — no join.</p>
+    <p class="lead">Same pane, different CSVs via <code>source</code> — no join. Telemetry uses the same declarative limit attrs as the run file.</p>
     <div class="stat-row">
       <vsp-stat source="telemetry.csv" label="Peak Temp" expr="max(col('Temp'))" format="1"></vsp-stat>
       <vsp-stat source="telemetry.csv" label="Mean Pressure" expr="mean(col('Pressure'))" format="2"></vsp-stat>
       <vsp-stat source="process.csv" label="Samples in RUN" expr="countWhere(col('State'), v => v === 'RUN')"></vsp-stat>
       <vsp-stat source="process.csv" label="Final state" expr="col('State')[data.rowCount - 1]"></vsp-stat>
     </div>
+    <div class="check-row">
+      <vsp-check source="telemetry.csv" label="Telemetry peak ≤ 125°"
+        limits-column="Temp" limits-max="125" format="1"></vsp-check>
+      <vsp-check source="telemetry.csv" label="Telemetry pressure band"
+        limits-column="Pressure" limits-min="0.5" limits-max="3.0"
+        limits-label="operating band" format="2"></vsp-check>
+      <vsp-check source="process.csv" label="Ends in COOLDOWN"
+        expr="col('State')[data.rowCount - 1] === 'COOLDOWN'"
+        detail="'final: ' + col('State')[data.rowCount - 1]"></vsp-check>
+    </div>
     <div class="report-block">
       <vsp-plot source="telemetry.csv" x="Time" y="Temp,Pressure"
         annotations="crossings(col('Temp'), 100)"
-        title="Telemetry Temp / Pressure"></vsp-plot>
+        limits-column="Temp" limits-max="125" limits-label="max"
+        title="Telemetry Temp / Pressure (+ Temp max corridor)"></vsp-plot>
+    </div>
+    <div class="report-block">
+      <vsp-plot source="telemetry.csv" x="Time" y="Pressure"
+        limits-column="Pressure" limits-min="0.5" limits-max="3.0"
+        limits-label="operating band"
+        title="Telemetry pressure operating band"></vsp-plot>
     </div>
     <div class="report-block">
       <vsp-events source="process.csv" title="Process state transitions" expr="transitions(col('State'))"></vsp-events>
@@ -228,17 +314,30 @@
 
   <section class="report-section" id="sec-signal">
     <h2>Signal analysis <span class="source-tag">sampledata.csv</span></h2>
-    <p class="lead"><code>countWhere</code>, <code>regions</code>, and enum transitions on the signal demo CSV.</p>
+    <p class="lead"><code>countWhere</code>, <code>regions</code>, enum transitions, and a ±1.01 amplitude band on <code>Sin(x)</code>.</p>
     <div class="stat-row">
       <vsp-stat source="sampledata.csv" label="Max Sin(x)" expr="max(col('Sin(x)'))" format="3"></vsp-stat>
       <vsp-stat source="sampledata.csv" label="Sin ≥ 0.5" expr="countWhere(col('Sin(x)'), v => v >= 0.5)"></vsp-stat>
       <vsp-stat source="sampledata.csv" label="Positive episodes" expr="regions(col('Sin(x)'), v => v > 0).length"></vsp-stat>
       <vsp-stat source="sampledata.csv" label="EnumTest transitions" expr="transitions(col('EnumTest')).length"></vsp-stat>
     </div>
+    <div class="check-row">
+      <vsp-check source="sampledata.csv" label="Sin(x) within ±1.01"
+        limits-column="Sin(x)" limits-min="-1.01" limits-max="1.01"
+        limits-label="amplitude" format="3"></vsp-check>
+      <vsp-check source="sampledata.csv" label="Cos(x) within ±1.01"
+        limits-column="Cos(x)" limits-min="-1.01" limits-max="1.01"
+        limits-label="amplitude" format="3"></vsp-check>
+      <vsp-check source="sampledata.csv" label="Crosses zero"
+        expr="crossings(col('Sin(x)'), 0).length > 0"
+        detail="crossings(col('Sin(x)'), 0).length + ' crossings'"></vsp-check>
+    </div>
     <div class="report-block">
       <vsp-plot source="sampledata.csv" x="X" y="Sin(x),Cos(x)"
         annotations="crossings(col('Sin(x)'), 0)"
-        title="Sin(x) / Cos(x)"></vsp-plot>
+        limits-column="Sin(x)" limits-min="-1.01" limits-max="1.01"
+        limits-label="amplitude"
+        title="Sin(x) / Cos(x) with ±1.01 band on Sin(x)"></vsp-plot>
     </div>
     <a class="back-top" href="#report-top">↑ Back to top</a>
   </section>

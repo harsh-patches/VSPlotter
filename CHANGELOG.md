@@ -39,6 +39,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **Dashboard grid pagination**: Embedded dashboard grids no longer merge file-pattern auto-config grid presets (which often hard-code `pagination` / `paginationPageSize` in demo configs), so they follow `vsplotter.gridOptions.*` and optional widget `gridOptions` only. HTML `<vsp-grid>` now accepts `grid-options` / `user-options` JSON plus convenience `pagination` / `page-size` attributes.
 
 ### Changed
+- **Feature Showcase template**: Expanded declarative `limits-*` coverage — dedicated section with max-only, min-only, min+max band, check↔plot corridor pairing, out-of-spec FAIL demo, limits+sigma combo, plus telemetry/signal multi-source limit examples.
 - **HTML report example**: `report.html` is now organized into numbered sections with headings and lead text so it reads like a deliverable document, and demonstrates condition counts, a ±2σ band, and an **Acceptance checks** section (an overall gate plus per-metric PASS/FAIL cards).
 - **Deliverable-style HTML samples**: `report.html` and `split-report.html` gained a hero banner with a headline PASS/FAIL verdict, a KPI band, a sticky **table of contents** with jump links (plus per-section "back to top" links), CSS-counter section numbering, and a `@media print` rule that hides navigation in the exported PDF. All pure authoring — no new extension features.
 - **Dashboard "Open in grid"**: Removed the redundant per-section grid link; the single toolbar button now handles both single-file and aggregate (multi-select) cases.
