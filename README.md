@@ -22,6 +22,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - ✅ **Plot settings dialog**: Edit X/Y columns (including **Select all** / **Unselect all** for Y and per subplot group), layout, uPlot series/axes/scales, legend/cursor, and raw `opts` JSON from the chart toolbar (**Settings**, gear icon); **Save** updates the plot tree like **Edit Plot Settings** and refreshes the open chart. Charts created with **Plot** from a **grid** stay linked to that grid: the Data tab uses displayed grid columns (not CSV-only names), chart-side **Computed columns** are hidden (use grid columns instead), and **Save** replots from the live grid so row filters and `valueGetter` columns stay in sync.
 - ✅ **Plot computed columns** (synthetic ids): Default prefix is `__vp:` (VS Code setting **`vsplotter.plotComputedColumnPrefix`**, non-empty; per-plot JSON may set **`plotComputedColumnPrefix`**). The chart legend, default axis labels, auto title, and tab title show the id **without** that prefix (full ids stay in JSON, settings UI, and quick picks). In the chart **Settings** dialog, **Add** / **Edit** opens a dedicated modal (shared with the grid’s **Insert Custom Column…** flow) for expression vs source, optional **dependsOn**, and post-transform presets. Expressions are compile-checked (extension host); **`dependsOn`** is filled from detected references in **`params.data["col"]`**, **`getValue("…")`**, and **`params.getValue("…")`** (bracket form — dot access like **`params.data.A`** is not auto-detected). The modal offers **Ctrl+Space** (Windows/Linux), **Cmd+Space** (macOS), and **`@`** filtering for column/snippet insertions. **Edit Plot Settings → Computed columns & transforms** uses the same Expression vs Source split with validation and an editable comma-separated **dependsOn** step prefilled from those references. Each entry is either a row **`expr`** (same idea as grid formulas: `params.data`, `params.getValue`, `params.prev` = previous **file** row raw fields) or a **`source`** column/id copy, plus optional built-in **`transform`**: `delta` / alias **`diff`** (same behavior), unary **`log`**, **`log10`**, **`log1p`**, **`sqrt`**, **`abs`**, **`exp`**, **`sin`**, **`cos`**, **`tan`** (radians), **`min`** / **`max`** / **`mean`** (average) / **`std`** (population standard deviation over finite values, same as NumPy `std` default) — each fills every row with that scalar (all `null` if no finite values). Use **`dependsOn`** for raw headers and other synthetic ids so evaluation order is defined; cycles are rejected. Later columns see **post-transform** values when using **`params.getValue`** on earlier synthetics (e.g. **`mean`** / **`std`** then an **`expr`** for μ±kσ bands). **Delta/diff** on Y: first point is `0` (synthetic anchor for stable uPlot Y scaling), then differences. **X** **delta/diff** drops the first chart row so the first plotted X is the first real step and stays numeric for uPlot. Plot transforms use **file row order**; the grid’s **Formula preset** (column editor) and context-menu transform actions use the same ids, with delta/diff on **AG Grid display order** (sort/filter) and min/max/mean/std as constants over **filtered** visible rows.
 - ✅ **Overlay Plots**: Compare data from multiple files on one chart
+- ✅ **Dashboards**: Summarize one or many CSVs in a customizable panel (`per-file` / `aggregate` / `both` / `sections` / `composite`); optional per-widget **`source`** binds tags/widgets to different files without joining — see [docs/html-dashboards.md](docs/html-dashboards.md)
 - ✅ **Summary Statistics**: View min/max/mean/median/std dev per column in grids
 - ✅ **Custom Delimiters**: Auto-detect or manually select CSV delimiters (comma, tab, semicolon, pipe)
 - ✅ Seamless integration with VS Code's interface
@@ -41,7 +42,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - `VSPlotter: Create Grid Table from file`: Creates a grid table from the selected CSV file
 - `VSPlotter: Overlay Plot from Multiple Files`: Select multiple files and overlay their data on a single chart for comparison
 - `VSPlotter: Open Dashboard`: Open a dashboard defined under `__dashboards__` in `.vscode/vsplotter.json` (also listed under **Dashboards** in the Plots tree when defined, on the Plots view title bar, and a folder's right-click menu)
-- `VSPlotter: Show Sample Dashboard`: Open a bundled example dashboard (JSON, HTML template, and JS hook variants) against sample data
+- `VSPlotter: Show Sample Dashboard`: Open a bundled example dashboard (JSON, HTML, JS hook, sections, and split-run composite) against sample data
 - `VSPlotter: Save Auto-Plot Configuration` - Export current configurations to a JSON file
 - `VSPlotter: Load Auto-Plot Configuration` - Import configurations from a JSON file
 - `VSPlotter: Open Settings` - Quick access to VSPlotter configuration
@@ -241,6 +242,35 @@ Define dashboards under the reserved **`__dashboards__`** key in `.vscode/vsplot
 - **`per-file`** (default): one section at a time with a **File** switcher in the toolbar.
 - **`aggregate`**: `plot` widgets overlay all files; `stat`/`events`/`check` widgets collapse into a one-row-per-file **summary table** (events show their count, checks show PASS/FAIL).
 - **`both`**: the aggregate section on top, plus the per-file switcher below.
+- **`sections`**: every matched file renders as its own stacked section (same widgets/HTML) on a **single pane** — no switcher. Useful for peer runs you want to scan together.
+- **`composite`**: one pane whose widgets each bind to a CSV via optional **`source`** (basename / path suffix). Ideal when a **single logical run** is split across files with different columns — **no join required**.
+
+Joining rows across CSVs is not required (and not provided). Use **`sections`** when every file should get the same widget set stacked, or **`composite`** + **`source`** when files have different columns.
+
+#### Example: split run (`composite` + `source`)
+
+```json
+{
+  "__dashboards__": {
+    "Split run": {
+      "match": ".*split/(telemetry|process)\\.csv$",
+      "mode": "composite",
+      "x": "Time",
+      "widgets": [
+        { "type": "stat", "source": "telemetry.csv", "label": "Peak Temp",
+          "value": "max(col('Temp'))", "format": "1" },
+        { "type": "stat", "source": "process.csv", "label": "State transitions",
+          "value": "transitions(col('State')).length" },
+        { "type": "plot", "source": "telemetry.csv", "span": 4,
+          "x": "Time", "y": ["Temp", "Pressure"],
+          "annotations": "crossings(col('Temp'), 100)" },
+        { "type": "events", "source": "process.csv", "span": 4,
+          "title": "State transitions", "value": "transitions(col('State'))" }
+      ]
+    }
+  }
+}
+```
 
 ### Widget types
 
@@ -253,9 +283,9 @@ Define dashboards under the reserved **`__dashboards__`** key in `.vscode/vsplot
 | `plot` | `x`, `y`, `annotations?`, `sigmaBounds?`, plus the usual `PlotSettings` fields | A chart; `annotations` overlays detected events (vertical lines / shaded bands), and `sigmaBounds` shades a ±k·σ band (`mode: "control"` horizontal μ±kσ, or `mode: "series"` tube following y±kσ). |
 | `grid` | `gridOptions?`, `userOptions?` | An AG Grid table (same options as saved grids). |
 
-All widgets accept an optional **`span`** (1–4) for grid layout.
+All widgets accept an optional **`span`** (1–4) for grid layout and an optional **`source`** string that binds the widget to a matched file (basename like `telemetry.csv`, path suffix, or absolute path). In `composite` mode (and optionally elsewhere), each widget evaluates against its own file.
 
-A `File: <path>` bar under the toolbar shows the current source file (it follows the **File** switcher, or shows the folder + file count in aggregate mode). The toolbar **Open in Grid** button opens that file in a full AG Grid table; for an aggregate dashboard it opens a multi-select quick pick so you can choose which files to open.
+A `File:` / `Files:` bar under the toolbar shows the current source file (it follows the **File** switcher) or, in `aggregate` / `sections` / `composite`, lists all source basenames (full paths in the tooltip). The toolbar **Open in Grid** button opens that file in a full AG Grid table; for multi-file modes it opens a multi-select quick pick so you can choose which files to open.
 
 #### Pass/fail checks
 
@@ -312,7 +342,21 @@ Point a dashboard at an HTML **fragment** for full layout control. Author normal
 <vsp-grid  visible="Time,Temp,Pressure,State"></vsp-grid>
 ```
 
-Wrap tags in `<section>` / headings / CSS to make the panel read like a deliverable — see the bundled [`media/data/dashboards/report.html`](media/data/dashboards/report.html).
+For a **single run split across CSVs**, use `mode: "composite"` and bind tags with `source` (no join):
+
+```json
+{ "html": ".vscode/dashboards/split-report.html", "mode": "composite", "x": "Time",
+  "match": ".*split/(telemetry|process)\\.csv$" }
+```
+
+```html
+<vsp-stat source="telemetry.csv" label="Peak Temp" expr="max(col('Temp'))" format="1"></vsp-stat>
+<vsp-plot source="telemetry.csv" x="Time" y="Temp,Pressure"
+  annotations="crossings(col('Temp'), 100)"></vsp-plot>
+<vsp-events source="process.csv" title="State transitions" expr="transitions(col('State'))"></vsp-events>
+```
+
+Wrap tags in `<section>` / headings / CSS to make the panel read like a deliverable — see the bundled [`media/data/dashboards/report.html`](media/data/dashboards/report.html) and [`media/data/dashboards/split-report.html`](media/data/dashboards/split-report.html).
 
 **Full guide** (HTML-first, plus JSON widgets and JS hooks — shared config, tag/widget reference, expression language, layout patterns, and copy-paste examples): **[docs/html-dashboards.md](docs/html-dashboards.md)** — also readable on GitLab once published.
 

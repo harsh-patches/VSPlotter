@@ -23,7 +23,7 @@ This is a VS Code extension (VSPlotter) — a single-package TypeScript project,
 
 ### Documentation
 
-When adding user-facing features, update `README.md` with documentation (commands, settings, keyboard shortcuts, etc.).
+When adding user-facing features, update `README.md` with documentation (commands, settings, keyboard shortcuts, etc.). For dashboards, also update [`docs/html-dashboards.md`](docs/html-dashboards.md).
 
 ### Commit messages
 
@@ -43,7 +43,9 @@ Always record what changed in `CHANGELOG.md`. **Bump the extension version only 
 
 - `src/extension.ts` — extension entry point
 - `src/vsplotter.ts` — core library (CSV parsing, plot/grid data models, tree view providers)
+- `src/dashboard.ts` — dashboard model / validation
 - `src/test/` — Mocha test suites
-- `media/` — webview HTML, CSS, bundled JS libraries (uPlot, AG Grid); 
-- `media/data/` - holds shipped sample CSVs and sample auto-plot JSON configuration files
+- `media/` — webview HTML, CSS, bundled JS libraries (uPlot, AG Grid)
+- `media/data/` — shipped sample CSVs, auto-plot JSON, and dashboard samples (`dashboards/runs/`, `dashboards/split/`, HTML/JS templates)
+- `docs/html-dashboards.md` — dashboards authoring guide
 - `out/` — compiled JS output (git-ignored)

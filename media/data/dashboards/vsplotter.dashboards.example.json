@@ -185,6 +185,96 @@
       "mode": "per-file",
       "x": "Time",
       "hook": "summary.vsplotter.js"
+    },
+
+    "Runs (sections)": {
+      "title": "Runs — sections (all files on one pane)",
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "sections",
+      "layout": "grid",
+      "columns": 4,
+      "x": "Time",
+      "widgets": [
+        {
+          "type": "markdown",
+          "span": 4,
+          "text": "# `{{file.basename}}`\nColumns: {{data.headers}} · {{data.rowCount}} rows"
+        },
+        { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
+        { "type": "stat", "label": "100° crossings", "value": "crossings(col('Temp'), 100).length" },
+        { "type": "stat", "label": "State transitions", "value": "transitions(col('State')).length" },
+        { "type": "stat", "label": "Mean Pressure", "value": "mean(col('Pressure'))", "format": "1" },
+        { "type": "check", "label": "Peak ≤ 125°", "value": "max(col('Temp')) <= 125", "detail": "max(col('Temp'))", "format": "1" },
+        { "type": "check", "label": "≤ 5 crossings", "value": "crossings(col('Temp'), 100).length <= 5", "detail": "crossings(col('Temp'), 100).length + ' crossings'" },
+        {
+          "type": "plot",
+          "span": 4,
+          "title": "Temp / Pressure",
+          "x": "Time",
+          "y": ["Temp", "Pressure"],
+          "annotations": "crossings(col('Temp'), 100)"
+        }
+      ]
+    },
+
+    "Split run (composite)": {
+      "title": "Split run — composite (JSON)",
+      "match": ".*split/(telemetry|process)\\.csv$",
+      "mode": "composite",
+      "layout": "grid",
+      "columns": 4,
+      "x": "Time",
+      "widgets": [
+        {
+          "type": "markdown",
+          "span": 4,
+          "text": "# Split-run summary\nTelemetry and process CSVs on one pane — each widget binds via `source` (no join)."
+        },
+        { "type": "stat", "source": "telemetry.csv", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
+        { "type": "stat", "source": "telemetry.csv", "label": "100° crossings", "value": "crossings(col('Temp'), 100).length" },
+        { "type": "stat", "source": "telemetry.csv", "label": "Mean Pressure", "value": "mean(col('Pressure'))", "format": "2" },
+        { "type": "stat", "source": "process.csv", "label": "State transitions", "value": "transitions(col('State')).length" },
+        { "type": "check", "source": "telemetry.csv", "label": "Peak ≤ 125°", "value": "max(col('Temp')) <= 125", "detail": "max(col('Temp'))", "format": "1" },
+        { "type": "check", "source": "process.csv", "label": "Ends in COOLDOWN", "value": "col('State')[data.rowCount - 1] === 'COOLDOWN'", "detail": "col('State')[data.rowCount - 1]" },
+        {
+          "type": "plot",
+          "source": "telemetry.csv",
+          "span": 4,
+          "title": "Temp / Pressure (telemetry.csv)",
+          "x": "Time",
+          "y": ["Temp", "Pressure"],
+          "annotations": "crossings(col('Temp'), 100)"
+        },
+        {
+          "type": "events",
+          "source": "process.csv",
+          "span": 4,
+          "title": "State transitions (process.csv)",
+          "value": "transitions(col('State'))"
+        },
+        {
+          "type": "grid",
+          "source": "telemetry.csv",
+          "span": 2,
+          "title": "telemetry.csv",
+          "userOptions": { "visibleColumns": ["Time", "Temp", "Pressure"] }
+        },
+        {
+          "type": "grid",
+          "source": "process.csv",
+          "span": 2,
+          "title": "process.csv",
+          "userOptions": { "visibleColumns": ["Time", "State"] }
+        }
+      ]
+    },
+
+    "Split run (HTML)": {
+      "title": "Split run — HTML composite",
+      "match": ".*split/(telemetry|process)\\.csv$",
+      "mode": "composite",
+      "x": "Time",
+      "html": "split-report.html"
     }
   }
 }

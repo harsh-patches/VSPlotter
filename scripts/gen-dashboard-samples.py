@@ -1,23 +1,28 @@
 #!/usr/bin/env python3
-"""Generate the bundled sample "runs" CSVs used by the VSPlotter dashboard examples.
+"""Generate the bundled sample CSVs used by the VSPlotter dashboard examples.
 
-Each run shares the schema ``Time,Temp,Pressure,State`` where:
-  * ``Temp``   ramps and oscillates so it crosses a fixed threshold (100) a
-    different number of times per run (drives crossings / pulses / peaks).
-  * ``Pressure`` loosely tracks temperature (a second plotted series).
-  * ``State``  cycles IDLE -> WARMUP -> RUN -> COOLDOWN at run-specific times
-    (drives transitions / dwell).
+1. Peer runs (``media/data/dashboards/runs/``) — each CSV is a full run with
+   schema ``Time,Temp,Pressure,State``.
+2. Split run (``media/data/dashboards/split/``) — one logical run whose columns
+   are spread across two CSVs sharing ``Time``:
+     * ``telemetry.csv`` — ``Time,Temp,Pressure``
+     * ``process.csv``  — ``Time,State``
 
-The output is deterministic (no RNG seed dependence beyond a fixed seed) so the
-committed CSVs are reproducible and work offline / in tests. Run from the repo
-root: ``python3 scripts/gen-dashboard-samples.py``.
+The output is deterministic so the committed CSVs are reproducible and work
+offline / in tests. Run from the repo root:
+``python3 scripts/gen-dashboard-samples.py``.
 """
 
 import csv
 import math
 import os
+import shutil
 
-OUT_DIR = os.path.join(os.path.dirname(__file__), "..", "media", "data", "dashboards", "runs")
+RUNS_DIR = os.path.join(os.path.dirname(__file__), "..", "media", "data", "dashboards", "runs")
+SPLIT_DIR = os.path.join(os.path.dirname(__file__), "..", "media", "data", "dashboards", "split")
+# Optional workspace mirror under data/
+WORKSPACE_RUNS = os.path.join(os.path.dirname(__file__), "..", "data", "runs")
+WORKSPACE_SPLIT = os.path.join(os.path.dirname(__file__), "..", "data", "split")
 
 # (filename, number of Temp threshold crossings target, warmup/run/cooldown split)
 RUNS = [
@@ -29,6 +34,9 @@ RUNS = [
 
 N = 121          # samples per run (Time 0..120)
 THRESHOLD = 100.0
+# Split-run sample is derived from run_001's shape.
+SPLIT_CYCLES = 1.5
+SPLIT_SPLITS = (10, 40, 90)
 
 
 def state_for(t, splits):
@@ -62,11 +70,11 @@ def generate_run(cycles, splits):
     return rows
 
 
-def main():
-    os.makedirs(OUT_DIR, exist_ok=True)
+def write_runs(out_dir):
+    os.makedirs(out_dir, exist_ok=True)
     for name, cycles, splits in RUNS:
         rows = generate_run(cycles, splits)
-        path = os.path.join(OUT_DIR, name)
+        path = os.path.join(out_dir, name)
         with open(path, "w", newline="") as fh:
             writer = csv.writer(fh)
             writer.writerow(["Time", "Temp", "Pressure", "State"])
@@ -77,6 +85,43 @@ def main():
             if (rows[i - 1][1] < THRESHOLD) != (rows[i][1] < THRESHOLD)
         )
         print(f"Wrote {path} ({len(rows)} rows, {crossings} threshold crossings)")
+
+
+def write_split(out_dir):
+    os.makedirs(out_dir, exist_ok=True)
+    rows = generate_run(SPLIT_CYCLES, SPLIT_SPLITS)
+    tele_path = os.path.join(out_dir, "telemetry.csv")
+    proc_path = os.path.join(out_dir, "process.csv")
+    with open(tele_path, "w", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["Time", "Temp", "Pressure"])
+        for t, temp, pressure, _state in rows:
+            writer.writerow([t, temp, pressure])
+    with open(proc_path, "w", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["Time", "State"])
+        for t, _temp, _pressure, state in rows:
+            writer.writerow([t, state])
+    print(f"Wrote {tele_path} ({len(rows)} rows)")
+    print(f"Wrote {proc_path} ({len(rows)} rows)")
+
+
+def mirror_dir(src, dst):
+    if not os.path.isdir(os.path.dirname(dst)):
+        return
+    if os.path.isdir(dst):
+        shutil.rmtree(dst)
+    shutil.copytree(src, dst)
+    print(f"Mirrored {src} -> {dst}")
+
+
+def main():
+    write_runs(RUNS_DIR)
+    write_split(SPLIT_DIR)
+    # Keep the workspace demo data in sync when present.
+    if os.path.isdir(os.path.join(os.path.dirname(__file__), "..", "data")):
+        mirror_dir(RUNS_DIR, WORKSPACE_RUNS)
+        mirror_dir(SPLIT_DIR, WORKSPACE_SPLIT)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,118 @@
+<!--
+  VSPlotter dashboard HTML template — composite / multi-CSV example.
+
+  One logical run whose data is spread across two CSVs (no join required):
+    telemetry.csv  → Time, Temp, Pressure
+    process.csv    → Time, State
+
+  Each <vsp-*> tag binds to a file via the source attribute (basename match).
+  Full guide: docs/html-dashboards.md
+-->
+<style>
+  .report-header {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    border-bottom: 2px solid #4FC1FF;
+    padding-bottom: 8px;
+    margin-bottom: 16px;
+  }
+  .report-header h1 { margin: 0; font-size: 20px; }
+  .report-header .sub { color: #999; font-size: 12px; }
+  .report-section { margin: 22px 0; }
+  .report-section > h2 {
+    font-size: 15px;
+    margin: 0 0 4px 0;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--vscode-panel-border, #454545);
+  }
+  .report-section .lead { color: #aaa; font-size: 12px; margin: 4px 0 12px 0; }
+  .stat-row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .stat-row vsp-stat { flex: 1 1 160px; }
+  .report-block { margin-top: 12px; }
+  .check-row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .check-row vsp-check { flex: 1 1 240px; display: flex; }
+  .check-row vsp-check .dash-widget { flex: 1; }
+  .source-tag {
+    display: inline-block;
+    font-size: 10px;
+    font-family: 'Consolas', 'Monaco', monospace;
+    color: #4FC1FF;
+    background: rgba(79,193,255,0.12);
+    border: 1px solid rgba(79,193,255,0.35);
+    border-radius: 3px;
+    padding: 1px 6px;
+    margin-left: 6px;
+    vertical-align: middle;
+  }
+</style>
+
+<div class="report-header">
+  <h1>Split-run report</h1>
+  <span class="sub">telemetry.csv + process.csv · shared Time axis · no join</span>
+</div>
+
+<section class="report-section">
+  <h2>1. Telemetry summary <span class="source-tag">telemetry.csv</span></h2>
+  <p class="lead">Scalars and gates read from the telemetry CSV only.</p>
+  <div class="stat-row">
+    <vsp-stat source="telemetry.csv" label="Peak Temp" expr="max(col('Temp'))" format="1"></vsp-stat>
+    <vsp-stat source="telemetry.csv" label="Min Temp" expr="min(col('Temp'))" format="1"></vsp-stat>
+    <vsp-stat source="telemetry.csv" label="100° crossings" expr="crossings(col('Temp'), 100).length"></vsp-stat>
+    <vsp-stat source="telemetry.csv" label="Mean Pressure" expr="mean(col('Pressure'))" format="2"></vsp-stat>
+  </div>
+  <div class="check-row" style="margin-top:12px;">
+    <vsp-check source="telemetry.csv" label="Peak temp ≤ 125°"
+      expr="max(col('Temp')) <= 125"
+      detail="max(col('Temp'))" format="1"></vsp-check>
+    <vsp-check source="telemetry.csv" label="Pressure stays below 3.0"
+      expr="max(col('Pressure')) &lt; 3.0"
+      detail="max(col('Pressure'))" format="2"></vsp-check>
+  </div>
+</section>
+
+<section class="report-section">
+  <h2>2. Temperature &amp; pressure <span class="source-tag">telemetry.csv</span></h2>
+  <p class="lead">Plot and σ band from telemetry; markers at every 100° crossing.</p>
+  <div class="report-block">
+    <vsp-plot source="telemetry.csv" x="Time" y="Temp,Pressure"
+      annotations="crossings(col('Temp'), 100)"
+      title="Temp / Pressure"></vsp-plot>
+  </div>
+  <div class="report-block">
+    <vsp-plot source="telemetry.csv" x="Time" y="Temp" sigma="2" sigma-column="Temp"
+      title="Temp with ±2σ band"></vsp-plot>
+  </div>
+</section>
+
+<section class="report-section">
+  <h2>3. Process state <span class="source-tag">process.csv</span></h2>
+  <p class="lead">State machine lives in a separate CSV; summarized independently on the same pane.</p>
+  <div class="stat-row">
+    <vsp-stat source="process.csv" label="State transitions" expr="transitions(col('State')).length"></vsp-stat>
+    <vsp-stat source="process.csv" label="Samples in RUN" expr="countWhere(col('State'), v => v === 'RUN')"></vsp-stat>
+    <vsp-stat source="process.csv" label="Final state" expr="col('State')[data.rowCount - 1]"></vsp-stat>
+  </div>
+  <div class="check-row" style="margin-top:12px;">
+    <vsp-check source="process.csv" label="Reaches RUN"
+      expr="countWhere(col('State'), v => v === 'RUN') > 0"
+      detail="countWhere(col('State'), v => v === 'RUN') + ' samples in RUN'"></vsp-check>
+    <vsp-check source="process.csv" label="Ends in COOLDOWN"
+      expr="col('State')[data.rowCount - 1] === 'COOLDOWN'"
+      detail="'final state: ' + col('State')[data.rowCount - 1]"></vsp-check>
+  </div>
+  <div class="report-block">
+    <vsp-events source="process.csv" title="State transitions" expr="transitions(col('State'))"></vsp-events>
+  </div>
+</section>
+
+<section class="report-section">
+  <h2>4. Raw slices</h2>
+  <p class="lead">Embedded grids for each source file.</p>
+  <div class="report-block">
+    <vsp-grid source="telemetry.csv" visible="Time,Temp,Pressure"></vsp-grid>
+  </div>
+  <div class="report-block">
+    <vsp-grid source="process.csv" visible="Time,State"></vsp-grid>
+  </div>
+</section>

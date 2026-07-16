@@ -12,13 +12,18 @@ import type { EventPoint } from './analysis';
 /** Reserved top-level key in `.vscode/vsplotter.json` for dashboard definitions. */
 export const VS_DASHBOARDS_CONFIG_KEY = '__dashboards__';
 
-export type DashboardMode = 'per-file' | 'aggregate' | 'both';
+export type DashboardMode = 'per-file' | 'aggregate' | 'both' | 'sections' | 'composite';
 export type DashboardLayout = 'grid' | 'rows' | 'columns';
+
+/** Optional file binding: basename, path suffix, or absolute path of a matched CSV. */
+export type WidgetSource = string;
 
 export interface MarkdownWidget {
     type: 'markdown';
     text: string;
     span?: number;
+    /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
+    source?: WidgetSource;
 }
 
 export interface StatWidget {
@@ -29,6 +34,8 @@ export interface StatWidget {
     /** Optional number format: integer count of decimals, or a d3-ish token left to the webview. */
     format?: string;
     span?: number;
+    /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
+    source?: WidgetSource;
 }
 
 export interface EventsWidget {
@@ -37,6 +44,8 @@ export interface EventsWidget {
     /** Sandboxed expression returning an EventPoint[] (evaluated in the webview). */
     value: string;
     span?: number;
+    /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
+    source?: WidgetSource;
 }
 
 /** Plot widget body mirrors PlotSettings; extra `annotations` overlays detected events. */
@@ -58,6 +67,8 @@ export interface PlotWidget {
     annotations?: string | EventPoint[];
     /** Shade a ±k·σ band around a column (defaults k=2, column=first y; see {@link SigmaBounds.mode}). */
     sigmaBounds?: SigmaBounds | SigmaBounds[];
+    /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
+    source?: WidgetSource;
 }
 
 /**
@@ -81,6 +92,8 @@ export interface GridWidget {
     title?: string;
     gridOptions?: Record<string, unknown>;
     userOptions?: Record<string, unknown>;
+    /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
+    source?: WidgetSource;
 }
 
 /** Pass/fail acceptance check: `value` is a boolean expression, truthy = pass. */
@@ -94,6 +107,8 @@ export interface CheckWidget {
     /** Optional number format applied to `detail` when it resolves to a number. */
     format?: string;
     span?: number;
+    /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
+    source?: WidgetSource;
 }
 
 export type DashboardWidget =
@@ -130,9 +145,14 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
     return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+const VALID_MODES = new Set(['per-file', 'aggregate', 'both', 'sections', 'composite']);
+
 /** Validate a single widget object. */
 export function isValidWidget(w: unknown): w is DashboardWidget {
     if (!isPlainObject(w) || typeof w.type !== 'string' || !WIDGET_TYPES.has(w.type)) {
+        return false;
+    }
+    if (w.source !== undefined && typeof w.source !== 'string') {
         return false;
     }
     switch (w.type) {
@@ -170,7 +190,7 @@ export function isValidDashboard(obj: unknown): boolean {
     if (obj.glob !== undefined && typeof obj.glob !== 'string') {
         return false;
     }
-    if (obj.mode !== undefined && !['per-file', 'aggregate', 'both'].includes(obj.mode as string)) {
+    if (obj.mode !== undefined && !VALID_MODES.has(obj.mode as string)) {
         return false;
     }
     if (obj.widgets !== undefined) {

@@ -844,6 +844,11 @@
       "maximum": 4,
       "description": "Grid column span for layout: \"grid\" (clamped to 1–4 at render time)"
     },
+    "WidgetSource": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Bind this widget to a matched CSV by basename (e.g. telemetry.csv), path suffix, or absolute path. Used in composite mode and optionally in other modes."
+    },
     "SigmaBounds": {
       "type": "object",
       "description": "Shade a ±k·σ band around a column (defaults k=2, column=first Y). mode control = horizontal μ±kσ; series = tube y±kσ following the column.",
@@ -900,7 +905,8 @@
           "type": "string",
           "description": "Markdown source (headings, paragraphs, `code`)"
         },
-        "span": { "$ref": "#/definitions/WidgetSpan" }
+        "span": { "$ref": "#/definitions/WidgetSpan" },
+        "source": { "$ref": "#/definitions/WidgetSource" }
       }
     },
     "StatWidget": {
@@ -920,7 +926,8 @@
           "type": "string",
           "description": "Decimal places when the result is a number (\"0\", \"1\", \"2\", …)"
         },
-        "span": { "$ref": "#/definitions/WidgetSpan" }
+        "span": { "$ref": "#/definitions/WidgetSpan" },
+        "source": { "$ref": "#/definitions/WidgetSource" }
       }
     },
     "CheckWidget": {
@@ -944,7 +951,8 @@
           "type": "string",
           "description": "Decimal places when detail resolves to a number"
         },
-        "span": { "$ref": "#/definitions/WidgetSpan" }
+        "span": { "$ref": "#/definitions/WidgetSpan" },
+        "source": { "$ref": "#/definitions/WidgetSource" }
       }
     },
     "EventsWidget": {
@@ -960,7 +968,8 @@
           "minLength": 1,
           "description": "Expression returning EventPoint[] (e.g. transitions(col('State')))"
         },
-        "span": { "$ref": "#/definitions/WidgetSpan" }
+        "span": { "$ref": "#/definitions/WidgetSpan" },
+        "source": { "$ref": "#/definitions/WidgetSource" }
       }
     },
     "PlotWidget": {
@@ -1038,7 +1047,8 @@
               "minItems": 1
             }
           ]
-        }
+        },
+        "source": { "$ref": "#/definitions/WidgetSource" }
       }
     },
     "GridWidget": {
@@ -1055,7 +1065,8 @@
         },
         "userOptions": {
           "$ref": "#/definitions/GridUserOptions"
-        }
+        },
+        "source": { "$ref": "#/definitions/WidgetSource" }
       }
     },
     "DashboardWidget": {
@@ -1088,9 +1099,9 @@
         },
         "mode": {
           "type": "string",
-          "enum": ["per-file", "aggregate", "both"],
+          "enum": ["per-file", "aggregate", "both", "sections", "composite"],
           "default": "per-file",
-          "description": "per-file: file switcher; aggregate: overlay plots + summary table; both: aggregate then per-file"
+          "description": "per-file: file switcher; aggregate: overlay plots + summary table; both: aggregate then per-file; sections: one stacked section per file on a single pane; composite: one pane with widgets bound to files via source"
         },
         "layout": {
           "type": "string",
@@ -1374,6 +1385,45 @@
           "mode": "per-file",
           "x": "Time",
           "hook": ".vscode/dashboards/summary.vsplotter.js"
+        },
+        "Runs (sections)": {
+          "title": "Runs — all files stacked",
+          "match": ".*runs/run_.*\\.csv$",
+          "mode": "sections",
+          "layout": "grid",
+          "columns": 4,
+          "x": "Time",
+          "widgets": [
+            { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
+            { "type": "plot", "span": 4, "x": "Time", "y": ["Temp"] }
+          ]
+        },
+        "Split run (composite)": {
+          "title": "Split run — one pane, multiple CSVs",
+          "match": ".*split/(telemetry|process)\\.csv$",
+          "mode": "composite",
+          "x": "Time",
+          "widgets": [
+            {
+              "type": "stat",
+              "source": "telemetry.csv",
+              "label": "Peak Temp",
+              "value": "max(col('Temp'))",
+              "format": "1"
+            },
+            {
+              "type": "events",
+              "source": "process.csv",
+              "title": "State transitions",
+              "value": "transitions(col('State'))"
+            }
+          ]
+        },
+        "Split run (HTML)": {
+          "match": ".*split/(telemetry|process)\\.csv$",
+          "mode": "composite",
+          "x": "Time",
+          "html": ".vscode/dashboards/split-report.html"
         }
       }
     }

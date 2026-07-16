@@ -41,12 +41,12 @@
         }
     }
 
-    // Header "Open in Grid": open the current file directly, but for an aggregate
-    // dashboard (no single "current" file) ask the host to show a multi-select picker.
+    // Header "Open in Grid": open the current file directly, but for multi-file
+    // modes with no single "current" file ask the host to show a multi-select picker.
     function handleOpenInGrid() {
         const files = (payload && payload.files) || [];
         const mode = (payload && payload.mode) || 'per-file';
-        if (mode === 'aggregate' && files.length > 1) {
+        if ((mode === 'aggregate' || mode === 'sections' || mode === 'composite') && files.length > 1) {
             vscode.postMessage({ command: 'openInGrid', files: files });
         } else if (currentFile) {
             vscode.postMessage({ command: 'openInGrid', file: currentFile });
@@ -110,6 +110,75 @@
     function dirOf(p) {
         const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
         return i >= 0 ? p.slice(0, i) : '';
+    }
+
+    /**
+     * Map a widget/tag `source` string to a matched file path.
+     * Tries exact path, then path suffix / endsWith, then basename.
+     */
+    function resolveFile(source) {
+        if (!source || !payload || !payload.files || !payload.files.length) {
+            return null;
+        }
+        const files = payload.files;
+        for (let i = 0; i < files.length; i++) {
+            if (files[i] === source) {
+                return files[i];
+            }
+        }
+        const srcBase = basenameOf(source);
+        for (let i = 0; i < files.length; i++) {
+            const f = files[i];
+            if (f.endsWith('/' + source) || f.endsWith('\\' + source)) {
+                return f;
+            }
+        }
+        for (let i = 0; i < files.length; i++) {
+            if (basenameOf(files[i]) === srcBase) {
+                return files[i];
+            }
+        }
+        for (let i = 0; i < files.length; i++) {
+            if (files[i].endsWith(source)) {
+                return files[i];
+            }
+        }
+        return null;
+    }
+
+    /** Fill the file bar with all source basenames; full paths go in the tooltip. */
+    function renderSourceList() {
+        const files = (payload && payload.files) || [];
+        const names = files.map(basenameOf);
+        const summary = files.length
+            ? files.length + ' file' + (files.length === 1 ? '' : 's') + ': ' + names.join(', ')
+            : '—';
+        setFileInfoText(summary);
+        if (fileInfoTextEl) {
+            fileInfoTextEl.title = files.join('\n');
+        }
+        const labelEl = document.querySelector('#dashboard-fileinfo .file-path-label');
+        if (labelEl) {
+            labelEl.textContent = files.length > 1 ? 'Files:' : 'File:';
+        }
+    }
+
+    function sourceErrorWidget(widget, source) {
+        const node = widgetShell(widget, (widget && (widget.title || widget.label)) || 'Widget');
+        node.appendChild(el('div', 'dash-error', 'source not found: ' + source));
+        return node;
+    }
+
+    /** Resolve widget.source against matched files; fall back to defaultTable. */
+    async function tableForWidget(widget, defaultTable) {
+        if (!widget || !widget.source) {
+            return { table: defaultTable, error: null };
+        }
+        const resolved = resolveFile(widget.source);
+        if (!resolved) {
+            return { table: null, error: widget.source };
+        }
+        return { table: await getTable(resolved), error: null };
     }
 
     function toNum(v) {
@@ -776,13 +845,19 @@
     }
 
     async function renderWidgetsForFile(table) {
-        const ctx = buildCtx(table);
         const container = makeLayoutContainer();
         for (const widget of payload.widgets || []) {
+            const resolved = await tableForWidget(widget, table);
+            if (resolved.error) {
+                container.appendChild(sourceErrorWidget(widget, resolved.error));
+                continue;
+            }
+            const tbl = resolved.table;
+            const ctx = buildCtx(tbl);
             let node;
             if (widget.type === 'markdown') {
                 node = widgetShell(widget);
-                node.appendChild(tinyMarkdown(interpolate(widget.text, templateVars(table))));
+                node.appendChild(tinyMarkdown(interpolate(widget.text, templateVars(tbl))));
             } else if (widget.type === 'stat') {
                 node = renderStat(widget, ctx);
             } else if (widget.type === 'check') {
@@ -790,10 +865,13 @@
             } else if (widget.type === 'events') {
                 node = renderEvents(widget, ctx);
             } else if (widget.type === 'plot') {
-                node = await renderPlot(widget, ctx, [table.file], false);
+                node = await renderPlot(widget, ctx, [tbl.file], false);
             } else if (widget.type === 'grid') {
                 try {
-                    const gridInfo = await request('grid', { file: table.file, widget: { gridOptions: widget.gridOptions, userOptions: widget.userOptions, title: widget.title } });
+                    const gridInfo = await request('grid', {
+                        file: tbl.file,
+                        widget: { gridOptions: widget.gridOptions, userOptions: widget.userOptions, title: widget.title }
+                    });
                     node = renderGrid(widget, gridInfo);
                 } catch (e) {
                     node = widgetShell(widget, widget.title || 'Grid');
@@ -905,40 +983,88 @@
     }
 
     // ---- Layer 2: HTML template ---------------------------------------------
+    async function tableForSourceAttr(node, defaultTable) {
+        const src = node.getAttribute('source');
+        if (!src) {
+            return { table: defaultTable, error: null };
+        }
+        const resolved = resolveFile(src);
+        if (!resolved) {
+            return { table: null, error: src };
+        }
+        return { table: await getTable(resolved), error: null };
+    }
+
+    function mountSourceError(node, source) {
+        node.textContent = '';
+        node.appendChild(el('div', 'dash-error', 'source not found: ' + source));
+    }
+
     async function renderHtmlTemplate(table) {
-        const ctx = buildCtx(table);
         const container = el('div');
         container.innerHTML = interpolate(payload.html, templateVars(table));
-        // Hydrate <vsp-*> tags.
-        const stats = container.querySelectorAll('vsp-stat');
-        stats.forEach(node => {
+
+        const stats = Array.prototype.slice.call(container.querySelectorAll('vsp-stat'));
+        for (const node of stats) {
+            const resolved = await tableForSourceAttr(node, table);
+            if (resolved.error) {
+                mountSourceError(node, resolved.error);
+                continue;
+            }
             const label = node.getAttribute('label') || '';
             const expr = node.getAttribute('expr') || node.getAttribute('value') || '';
             const format = node.getAttribute('format') || undefined;
             node.innerHTML = '';
-            node.appendChild(renderStat({ type: 'stat', label, value: expr, format }, ctx));
-        });
-        container.querySelectorAll('vsp-markdown').forEach(node => {
+            node.appendChild(renderStat({ type: 'stat', label, value: expr, format }, buildCtx(resolved.table)));
+        }
+
+        const mdNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-markdown'));
+        for (const node of mdNodes) {
+            const resolved = await tableForSourceAttr(node, table);
+            if (resolved.error) {
+                mountSourceError(node, resolved.error);
+                continue;
+            }
             const text = node.getAttribute('text') || node.textContent || '';
             node.textContent = '';
-            node.appendChild(tinyMarkdown(interpolate(text, templateVars(table))));
-        });
-        container.querySelectorAll('vsp-events').forEach(node => {
+            node.appendChild(tinyMarkdown(interpolate(text, templateVars(resolved.table))));
+        }
+
+        const eventNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-events'));
+        for (const node of eventNodes) {
+            const resolved = await tableForSourceAttr(node, table);
+            if (resolved.error) {
+                mountSourceError(node, resolved.error);
+                continue;
+            }
             const title = node.getAttribute('title') || 'Events';
             const expr = node.getAttribute('expr') || node.getAttribute('value') || '';
             node.textContent = '';
-            node.appendChild(renderEvents({ type: 'events', title, value: expr }, ctx));
-        });
-        container.querySelectorAll('vsp-check').forEach(node => {
+            node.appendChild(renderEvents({ type: 'events', title, value: expr }, buildCtx(resolved.table)));
+        }
+
+        const checkNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-check'));
+        for (const node of checkNodes) {
+            const resolved = await tableForSourceAttr(node, table);
+            if (resolved.error) {
+                mountSourceError(node, resolved.error);
+                continue;
+            }
             const label = node.getAttribute('label') || '';
             const expr = node.getAttribute('expr') || node.getAttribute('value') || '';
             const detail = node.getAttribute('detail') || undefined;
             const format = node.getAttribute('format') || undefined;
             node.textContent = '';
-            node.appendChild(renderCheck({ type: 'check', label, value: expr, detail, format }, ctx));
-        });
+            node.appendChild(renderCheck({ type: 'check', label, value: expr, detail, format }, buildCtx(resolved.table)));
+        }
+
         const plotNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-plot'));
         for (const node of plotNodes) {
+            const resolved = await tableForSourceAttr(node, table);
+            if (resolved.error) {
+                mountSourceError(node, resolved.error);
+                continue;
+            }
             const widget = {
                 type: 'plot',
                 x: node.getAttribute('x') || undefined,
@@ -956,18 +1082,24 @@
                 };
             }
             node.textContent = '';
-            const rendered = await renderPlot(widget, ctx, [table.file], false);
+            const rendered = await renderPlot(widget, buildCtx(resolved.table), [resolved.table.file], false);
             while (rendered.firstChild) {
                 node.appendChild(rendered.firstChild);
             }
         }
+
         const gridNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-grid'));
         for (const node of gridNodes) {
+            const resolved = await tableForSourceAttr(node, table);
+            if (resolved.error) {
+                mountSourceError(node, resolved.error);
+                continue;
+            }
             const vis = (node.getAttribute('visible') || '').split(',').map(s => s.trim()).filter(Boolean);
             node.textContent = '';
             try {
                 const gridInfo = await request('grid', {
-                    file: table.file,
+                    file: resolved.table.file,
                     widget: { userOptions: vis.length ? { visibleColumns: vis } : {} }
                 });
                 const rendered = renderGrid({ type: 'grid' }, gridInfo);
@@ -1066,6 +1198,10 @@
     async function renderSelectedFileSection() {
         const file = switcherEl.value || payload.files[0];
         setCurrentFile(file);
+        const labelEl = document.querySelector('#dashboard-fileinfo .file-path-label');
+        if (labelEl) {
+            labelEl.textContent = 'File:';
+        }
         const holder = document.getElementById('perfile-holder');
         holder.innerHTML = '';
         const table = await getTable(file);
@@ -1081,6 +1217,45 @@
         holder.appendChild(section);
     }
 
+    async function renderSectionsMode() {
+        switcherWrap.style.display = 'none';
+        renderSourceList();
+        if (payload.hook) {
+            const section = el('div', 'dash-section');
+            section.appendChild(sectionHeading(payload.files.length + ' files'));
+            await runHook(section, payload.files[0]);
+            rootEl.appendChild(section);
+            return;
+        }
+        for (const f of payload.files) {
+            const table = await getTable(f);
+            const section = el('div', 'dash-section');
+            section.appendChild(sectionHeading(basenameOf(f)));
+            if (payload.html) {
+                section.appendChild(await renderHtmlTemplate(table));
+            } else {
+                section.appendChild(await renderWidgetsForFile(table));
+            }
+            rootEl.appendChild(section);
+        }
+    }
+
+    async function renderCompositeMode() {
+        switcherWrap.style.display = 'none';
+        renderSourceList();
+        const defaultFile = payload.files[0];
+        const table = await getTable(defaultFile);
+        const section = el('div', 'dash-section');
+        if (payload.hook) {
+            await runHook(section, defaultFile);
+        } else if (payload.html) {
+            section.appendChild(await renderHtmlTemplate(table));
+        } else {
+            section.appendChild(await renderWidgetsForFile(table));
+        }
+        rootEl.appendChild(section);
+    }
+
     async function renderDashboard() {
         // Fresh data on every (re)render, e.g. live refresh.
         for (const k of Object.keys(tableCache)) {
@@ -1089,15 +1264,25 @@
         titleEl.textContent = payload.title || payload.name || 'Dashboard';
         infoEl.textContent = payload.files.length + ' file' + (payload.files.length === 1 ? '' : 's');
         rootEl.innerHTML = '';
+        switcherWrap.style.display = 'none';
 
         const mode = payload.mode || 'per-file';
-        const usesFileView = mode === 'per-file' || mode === 'both' || (!payload.widgets && (payload.html || payload.hook));
 
         // Default the toolbar "Open in Grid" target to the first file (per-file view overrides).
         setCurrentFile(payload.files[0]);
-        // Aggregate-only view has no single "current" file, so show the folder + count instead.
-        if (mode === 'aggregate' && payload.files.length > 1) {
-            setFileInfoText(dirOf(payload.files[0]) + '  ·  ' + payload.files.length + ' files');
+
+        if (mode === 'sections') {
+            await renderSectionsMode();
+            return;
+        }
+        if (mode === 'composite') {
+            await renderCompositeMode();
+            return;
+        }
+
+        // Aggregate / both: list all sources in the file bar.
+        if ((mode === 'aggregate' || mode === 'both') && payload.files.length > 1) {
+            renderSourceList();
         }
 
         if (mode === 'aggregate' || mode === 'both') {
@@ -1105,6 +1290,7 @@
             rootEl.appendChild(agg);
         }
 
+        const usesFileView = mode === 'per-file' || mode === 'both';
         if (usesFileView && mode !== 'aggregate') {
             if (payload.files.length > 1) {
                 switcherWrap.style.display = '';

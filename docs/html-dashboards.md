@@ -4,7 +4,7 @@ A complete guide to authoring **VSPlotter dashboards** — customizable panels t
 
 This guide prioritizes **HTML templates** (the richest layout control). It also covers **JSON widgets** and **JS hooks**, which share the same config key, file matching, modes, expression sandbox, and live refresh.
 
-> **Try it first:** run **VSPlotter: Show Sample Dashboard** and pick **Runs (HTML report)**. That opens the bundled [`media/data/dashboards/report.html`](../media/data/dashboards/report.html) against sample run CSVs. The same picker also has JSON and JS hook examples.
+> **Try it first:** run **VSPlotter: Show Sample Dashboard** and pick **Runs (HTML report)** (per-file report) or **Split run (HTML)** (one pane from `telemetry.csv` + `process.csv` via `source`). Bundled files live under [`media/data/dashboards/`](../media/data/dashboards/). The same picker also has JSON, sections, and JS hook examples.
 
 ---
 
@@ -12,8 +12,8 @@ This guide prioritizes **HTML templates** (the richest layout control). It also 
 
 | Layer | Config field | Best for |
 |---|---|---|
-| **HTML template** | `html: "…"` | Document-style reports, custom layout/branding, CSS-driven cards |
-| **JSON widgets** | `widgets: […]` | Quick grid layouts without custom CSS; strongest **aggregate** mode |
+| **HTML template** | `html: "…"` | Document-style reports, custom layout/branding, CSS-driven cards; multi-CSV with `source` on tags |
+| **JSON widgets** | `widgets: […]` | Quick grid layouts without custom CSS; strongest **aggregate** / **sections** / **composite** modes |
 | **JS hook** | `hook: "…"` | Programmatic multi-file loops and custom logic |
 
 **Precedence** when more than one is set: **`hook` > `html` > `widgets`**.
@@ -90,7 +90,7 @@ Save a file next to your workspace (paths are resolved from the **workspace root
 - Plots view title-bar dashboard button, or
 - Right-click a folder → **Open Dashboard** (scopes `match`/`glob` to that folder)
 
-Use the toolbar **File** switcher in `per-file` mode, **Open in Grid** for the full table, and live refresh when source CSVs change (honors `vsplotter.liveRefresh.enabled`).
+Use the toolbar **File** switcher in `per-file` mode, the stacked sections in `sections` mode, or `source`-bound widgets in `composite` mode. **Open in Grid** opens the full table; live refresh honors `vsplotter.liveRefresh.enabled` when source CSVs change.
 
 ---
 
@@ -121,7 +121,7 @@ Every dashboard — HTML, JSON, or JS — lives under the reserved **`__dashboar
 | `x` | recommended | Default X series for event detectors (`crossings`, `transitions`, …). Falls back to row index. |
 | `match` | optional | Regex against workspace paths (`/` separators). |
 | `glob` | optional | VS Code file-search glob (alternative to `match`). |
-| `mode` | optional | `per-file` (default), `aggregate`, or `both`. |
+| `mode` | optional | `per-file` (default), `aggregate`, `both`, `sections`, or `composite`. |
 | `layout` | optional | `grid` (default), `rows`, or `columns` — mainly affects JSON widget layout. |
 | `columns` | optional | Column count for `layout: "grid"` (JSON); integer ≥ 1. |
 | `title` | optional | Display title; the map key is the dashboard name. |
@@ -135,13 +135,17 @@ If neither `match` nor `glob` finds files, VSPlotter prompts you to pick them. R
 | Mode | Behavior |
 |---|---|
 | **`per-file`** (default) | One section at a time with a **File** switcher in the toolbar. HTML templates shine here. |
-| **`aggregate`** | `plot` widgets overlay all files; `stat` / `events` / `check` collapse into a one-row-per-file **summary table**. Strongest with JSON widgets. |
+| **`aggregate`** | `plot` widgets overlay all files; `stat` / `events` / `check` collapse into a one-row-per-file **summary table**. Strongest with JSON widgets. Peer runs with a **shared schema**. |
 | **`both`** | Aggregate section on top, plus the per-file switcher below. |
+| **`sections`** | Every matched file renders as its own stacked section (same widgets/HTML) on a **single pane** — no switcher. Peer runs you want to scan together. |
+| **`composite`** | One pane; each widget/tag binds to a CSV via optional **`source`**. A **single logical run** split across files with different columns — **no join required**. |
+
+Joining / merging rows across CSVs is **not required** and is not provided by these modes. Summarize each file with its own widgets (or stack sections); optionally bind widgets to different files with `source`.
 
 ### Toolbar & live refresh
 
-- A **`File: <path>`** bar shows the current source file (or folder + file count in aggregate mode).
-- **Open in Grid** opens that file in a full AG Grid table; for aggregate dashboards it opens a multi-select quick pick.
+- A **`File:` / `Files:`** bar shows the current source file (follows the switcher) or, in `aggregate` / `sections` / `composite`, lists all source basenames (full paths in the tooltip).
+- **Open in Grid** opens that file in a full AG Grid table; for multi-file modes it opens a multi-select quick pick.
 - With `vsplotter.liveRefresh.enabled`, open dashboards reload when any source file changes.
 
 ### Sample dashboards
@@ -151,9 +155,11 @@ If neither `match` nor `glob` finds files, VSPlotter prompts you to pick them. R
 | Sample | Layer |
 |---|---|
 | Signal Summary | JSON (single file) |
-| Runs (per file / aggregate / both) | JSON |
+| Runs (per file / aggregate / both / sections) | JSON |
 | Runs (HTML report) | HTML → [`report.html`](../media/data/dashboards/report.html) |
 | Runs (JS hook) | JS → [`summary.vsplotter.js`](../media/data/dashboards/summary.vsplotter.js) |
+| Split run (composite) | JSON with per-widget `source` over `split/*.csv` |
+| Split run (HTML) | HTML → [`split-report.html`](../media/data/dashboards/split-report.html) |
 
 ---
 
@@ -220,6 +226,8 @@ Use either form — both work:
 
 All expression attributes accept either `expr` or `value` (same meaning). Expressions are sandboxed JavaScript evaluated in the webview — the same trust model as computed columns (only the extension host reads disk). See [Expression language](#expression-language) for helpers.
 
+Every `<vsp-*>` tag also accepts an optional **`source`** attribute: a matched CSV basename (`telemetry.csv`), path suffix, or absolute path. When set, that tag hydrates against that file instead of the section’s default file. Use this in `mode: "composite"` to build one pane from multiple CSVs **without joining**.
+
 #### `<vsp-stat>` — scalar metric card
 
 | Attribute | Required | Description |
@@ -227,6 +235,7 @@ All expression attributes accept either `expr` or `value` (same meaning). Expres
 | `label` | yes | Card title |
 | `expr` / `value` | yes | Expression returning a scalar |
 | `format` | no | Decimal places when the result is a number (`"0"`, `"1"`, `"2"`, …) |
+| `source` | no | Bind to a matched CSV (basename / path suffix / absolute) |
 
 ```html
 <vsp-stat label="Peak Temp" expr="max(col('Temp'))" format="1"></vsp-stat>
@@ -242,6 +251,7 @@ All expression attributes accept either `expr` or `value` (same meaning). Expres
 | `expr` / `value` | yes | **Boolean** expression (truthy → green PASS, falsy → red FAIL) |
 | `detail` | no | Expression shown as supporting text (often the measured value or a string) |
 | `format` | no | Decimal places when `detail` resolves to a number |
+| `source` | no | Bind to a matched CSV |
 
 ```html
 <vsp-check
@@ -279,6 +289,7 @@ Combine gates into an overall acceptance check:
 | `sigma` | no | Shade a ± *k*·σ band (`"2"` → ±2σ) |
 | `sigma-column` | no | Column for the band (defaults to first Y) |
 | `sigma-mode` | no | `control` (default): horizontal μ±kσ; `series`: tube following y±kσ |
+| `source` | no | Bind to a matched CSV |
 
 ```html
 <!-- Annotated crossings -->
@@ -314,10 +325,11 @@ Point events draw as vertical lines; interval events (`pulses`, `plateaus`, `reg
 |---|---|---|
 | `title` | no | Table heading (default `Events`) |
 | `expr` / `value` | yes | Expression returning an array of event points |
+| `source` | no | Bind to a matched CSV |
 
 ```html
 <vsp-events title="State transitions" expr="transitions(col('State'))"></vsp-events>
-<vsp-events title="Temp pulses above 100" expr="pulses(col('Temp'), 100)"></vsp-events>
+<vsp-events source="process.csv" title="State transitions" expr="transitions(col('State'))"></vsp-events>
 ```
 
 Transition events show `# / x / from / to`. Other kinds show `# / x / kind / y`.
@@ -327,9 +339,11 @@ Transition events show `# / x / from / to`. Other kinds show `# / x / kind / y`.
 | Attribute | Required | Description |
 |---|---|---|
 | `visible` | no | Comma-separated columns to show |
+| `source` | no | Bind to a matched CSV |
 
 ```html
 <vsp-grid visible="Time,Temp,Pressure,State"></vsp-grid>
+<vsp-grid source="telemetry.csv" visible="Time,Temp,Pressure"></vsp-grid>
 ```
 
 Omit `visible` to show all columns. For a full-window AG Grid, use the toolbar **Open in Grid** button instead.
@@ -339,6 +353,7 @@ Omit `visible` to show all columns. For a full-window AG Grid, use the toolbar *
 | Attribute | Required | Description |
 |---|---|---|
 | `text` | no | Markdown source (or put text as the element’s content) |
+| `source` | no | Bind `{{file.*}}` / `{{data.*}}` tokens to a matched CSV |
 
 Supports headings (`#` / `##` / `###`), paragraphs, and `` `code` ``. Tokens like `{{file.basename}}` are interpolated.
 
@@ -659,27 +674,27 @@ Use `widgets: […]` when you want a fast grid layout without writing HTML. The 
 
 | Type | Fields | Description |
 |---|---|---|
-| `markdown` | `text`, `span?` | Headings/paragraphs; supports `{{file.*}}` / `{{data.*}}` tokens. |
-| `stat` | `label`, `value`, `format?`, `span?` | Scalar expression; `format` is a decimal count. |
-| `check` | `label`, `value`, `detail?`, `format?`, `span?` | Boolean expression → green **PASS** / red **FAIL**; `detail` is supporting text. |
-| `events` | `title`, `value`, `span?` | Expression returning event points, rendered as a table. (`title` is required in JSON.) |
-| `plot` | `x?`, `y?`, `annotations?`, `sigmaBounds?`, `span?`, plus plot fields (`opts`, `subplots`, `overlayAlignMode`, `xColumnType`, …) | Chart; `annotations` overlay events; `sigmaBounds` is `{ column?, k?, scale?, mode? }` (`mode`: `control` \| `series`) or an array of those. |
-| `grid` | `title?`, `gridOptions?`, `userOptions?`, `span?` | Embedded AG Grid (same options as saved grids). |
+| `markdown` | `text`, `span?`, `source?` | Headings/paragraphs; supports `{{file.*}}` / `{{data.*}}` tokens. |
+| `stat` | `label`, `value`, `format?`, `span?`, `source?` | Scalar expression; `format` is a decimal count. |
+| `check` | `label`, `value`, `detail?`, `format?`, `span?`, `source?` | Boolean expression → green **PASS** / red **FAIL**; `detail` is supporting text. |
+| `events` | `title`, `value`, `span?`, `source?` | Expression returning event points, rendered as a table. (`title` is required in JSON.) |
+| `plot` | `x?`, `y?`, `annotations?`, `sigmaBounds?`, `span?`, `source?`, plus plot fields (`opts`, `subplots`, `overlayAlignMode`, `xColumnType`, …) | Chart; `annotations` overlay events; `sigmaBounds` is `{ column?, k?, scale?, mode? }` (`mode`: `control` \| `series`) or an array of those. |
+| `grid` | `title?`, `gridOptions?`, `userOptions?`, `span?`, `source?` | Embedded AG Grid (same options as saved grids). |
 
-All widgets accept optional **`span`** (integer 1–4) for grid layout. Use `layout` / `columns` on the dashboard def to control the overall grid.
+All widgets accept optional **`span`** (integer 1–4) for grid layout and optional **`source`** (basename / path suffix / absolute path of a matched CSV). Use `layout` / `columns` on the dashboard def to control the overall grid.
 
 ### HTML ↔ JSON mapping
 
 | HTML tag | JSON widget | Notes |
 |---|---|---|
-| `<vsp-stat>` | `{ "type": "stat", … }` | `expr` ↔ `value` |
+| `<vsp-stat>` | `{ "type": "stat", … }` | `expr` ↔ `value`; optional `source` |
 | `<vsp-check>` | `{ "type": "check", … }` | same |
 | `<vsp-events>` | `{ "type": "events", … }` | same |
 | `<vsp-plot y="A,B">` | `{ "type": "plot", "y": ["A","B"] }` | HTML uses comma-separated `y`; JSON uses an array |
 | `<vsp-plot sigma="2" sigma-column="Temp">` | `"sigmaBounds": { "column": "Temp", "k": 2 }` | omit `mode` / `sigma-mode` → horizontal control band |
 | `<vsp-plot sigma="2" sigma-mode="series">` | `"sigmaBounds": { "k": 2, "mode": "series" }` | curve-following y±kσ tube |
-| `<vsp-grid visible="A,B">` | `"userOptions": { "visibleColumns": ["A","B"] }` | |
-| `<vsp-markdown>` | `{ "type": "markdown", "text": "…" }` | Prefer real HTML around widgets for richer reports |
+| `<vsp-grid visible="A,B">` | `"userOptions": { "visibleColumns": ["A","B"] }` | optional `source` |
+| `<vsp-markdown>` | `{ "type": "markdown", "text": "…" }` | Prefer real HTML around widgets for richer reports; optional `source` |
 
 ### Aggregate-friendly JSON
 
@@ -705,11 +720,53 @@ In `mode: "aggregate"`, plot widgets overlay all matched files; stats/checks/eve
 }
 ```
 
-See the bundled **Runs (per file)**, **Runs (aggregate)**, and **Runs (both)** entries in [`vsplotter.dashboards.example.json`](../media/data/dashboards/vsplotter.dashboards.example.json).
+See the bundled **Runs (per file)**, **Runs (aggregate)**, **Runs (both)**, and **Runs (sections)** entries in [`vsplotter.dashboards.example.json`](../media/data/dashboards/vsplotter.dashboards.example.json).
+
+### Composite: one run, multiple CSVs (no join)
+
+When a single logical run is split across files (e.g. `telemetry.csv` has `Time,Temp,Pressure` and `process.csv` has `Time,State`), use `mode: "composite"` and bind each widget with `source`:
+
+```json
+{
+  "title": "Split run",
+  "match": ".*split/(telemetry|process)\\.csv$",
+  "mode": "composite",
+  "x": "Time",
+  "widgets": [
+    { "type": "stat", "source": "telemetry.csv", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
+    { "type": "stat", "source": "process.csv", "label": "State transitions", "value": "transitions(col('State')).length" },
+    {
+      "type": "plot",
+      "source": "telemetry.csv",
+      "span": 4,
+      "x": "Time",
+      "y": ["Temp", "Pressure"],
+      "annotations": "crossings(col('Temp'), 100)"
+    },
+    {
+      "type": "events",
+      "source": "process.csv",
+      "span": 4,
+      "title": "State transitions",
+      "value": "transitions(col('State'))"
+    }
+  ]
+}
+```
+
+Or use an HTML template with `source` on each tag — see [`split-report.html`](../media/data/dashboards/split-report.html) and the **Split run (HTML)** sample.
+
+```html
+<vsp-stat source="telemetry.csv" label="Peak Temp" expr="max(col('Temp'))" format="1"></vsp-stat>
+<vsp-events source="process.csv" title="State transitions" expr="transitions(col('State'))"></vsp-events>
+```
+
+Rows are **not** joined. Each widget summarizes its own file independently on the same pane. Prefer `mode: "sections"` when every file should get the **same** widget set stacked (peer runs). Prefer `composite` + `source` when files have **different** columns.
 
 ### When to prefer JSON over HTML
 
 - You want **`aggregate` / `both`** summary tables without custom CSS.
+- You want a quick **`sections`** or **`composite`** layout without writing HTML.
 - Layout is a simple card grid (`span` + `columns`).
 - You are iterating quickly in one JSON file with no separate HTML asset.
 
@@ -909,6 +966,8 @@ Scalars and detectors are available both as top-level names and under `stats.*` 
 | Tokens left as `{{file.basename}}` | Only the listed keys are substituted; typos leave the placeholder |
 | Hook `crossings` wrong arity | Pass `(xSeries, ySeries, level)` — not the expression-style single series |
 | Want multi-file overlay / summary table | Prefer JSON `mode: "aggregate"`; HTML is strongest for per-file reports |
+| Want every file’s full report on one pane | Prefer `mode: "sections"` (same widgets stacked per file) |
+| Want one run split across CSVs (different columns) | Prefer `mode: "composite"` + widget/tag `source` — no join required |
 | Want custom multi-file cards | Prefer a JS `hook` with a `for` loop over `files` |
 
 **Escaping in HTML:** write `&amp;` for `&` in titles/text (`Temperature &amp; Pressure`). Inside attribute expressions, normal JS is fine (`&&`, `===`).
@@ -926,6 +985,7 @@ Scalars and detectors are available both as top-level names and under `stats.*` 
 - [README — Dashboards](../README.md#dashboards) — overview and commands
 - JSON schema: [`schemas/vsplotter.json`](../schemas/vsplotter.json) (`__dashboards__`, widgets, `__overlays__`)
 - Bundled HTML sample: [`media/data/dashboards/report.html`](../media/data/dashboards/report.html)
+- Bundled split-run HTML sample: [`media/data/dashboards/split-report.html`](../media/data/dashboards/split-report.html)
 - Bundled JS hook: [`media/data/dashboards/summary.vsplotter.js`](../media/data/dashboards/summary.vsplotter.js)
 - Example config: [`media/data/dashboards/vsplotter.dashboards.example.json`](../media/data/dashboards/vsplotter.dashboards.example.json)
 - Workspace sample (plots + dashboards): [`data/.vscode/vsplotter.json`](../data/.vscode/vsplotter.json)
