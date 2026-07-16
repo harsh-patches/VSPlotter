@@ -41,6 +41,11 @@
         "icon": "$(preview)"
       },
       {
+        "command": "vsplotter.exportDashboard",
+        "title": "VSPlotter: Export Dashboard",
+        "icon": "$(export)"
+      },
+      {
         "command": "vsplotter.createChart",
         "title": "VSPlotter: Create Plot from file",
         "icon": "$(plus)"
@@ -233,6 +238,9 @@
           },
           {
               "command": "vsplotter.showSampleDashboard"
+          },
+          {
+              "command": "vsplotter.exportDashboard"
           }
       ],
       "editor/title/context": [
@@ -265,6 +273,11 @@
         },
         {
           "command": "vsplotter.openDashboard",
+          "when": "view == vsplotterPlots && viewItem == dashboard",
+          "group": "inline"
+        },
+        {
+          "command": "vsplotter.exportDashboard",
           "when": "view == vsplotterPlots && viewItem == dashboard",
           "group": "inline"
         },

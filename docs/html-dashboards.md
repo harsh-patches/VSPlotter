@@ -92,6 +92,12 @@ Save a file next to your workspace (paths are resolved from the **workspace root
 
 Use the toolbar **File** switcher in `per-file` mode, the stacked sections in `sections` mode, or `source`-bound widgets in `composite` mode. **Open in Grid** opens the full table; live refresh honors `vsplotter.liveRefresh.enabled` when source CSVs change.
 
+### Export / print to PDF
+
+Use the toolbar **Export** button or **VSPlotter: Export Dashboard** to save a self-contained `.html` snapshot of the rendered dashboard (charts flattened to PNG images, AG Grid widgets replaced with static tables, CSS inlined). Open the file in a browser and use **Print → Save as PDF** for a PDF. For `per-file` / `both` dashboards with more than one matched file, a quick pick asks whether to export the **current file** or **all files** (one page-break section each; `both` mode also includes the aggregate block once).
+
+Limitations: interactive grid filters/sort are not preserved (full row data is exported as a static table); JS-hook dashboards export whatever DOM is currently rendered (non-uPlot canvases may not flatten).
+
 ---
 
 ## Shared configuration
@@ -146,6 +152,7 @@ Joining / merging rows across CSVs is **not required** and is not provided by th
 
 - A **`File:` / `Files:`** bar shows the current source file (follows the switcher) or, in `aggregate` / `sections` / `composite`, lists all source basenames (full paths in the tooltip).
 - **Open in Grid** opens that file in a full AG Grid table; for multi-file modes it opens a multi-select quick pick.
+- **Export** saves a self-contained HTML snapshot (see [Export / print to PDF](#export--print-to-pdf)); also available as **VSPlotter: Export Dashboard**.
 - With `vsplotter.liveRefresh.enabled`, open dashboards reload when any source file changes.
 
 ### Sample dashboards

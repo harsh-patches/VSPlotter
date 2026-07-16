@@ -34,6 +34,12 @@ export type RegisteredDashboard = {
     panel: vscode.WebviewPanel;
     /** Absolute source files this dashboard reads (union across widgets). */
     files: string[];
+    /** Dashboard definition (mode/title used by export scope prompts). */
+    def?: {
+        name: string;
+        title?: string;
+        mode?: string;
+    };
     /** Per-panel live refresh; undefined follows workspace `liveRefresh.enabled`. */
     liveRefreshEnabled?: boolean;
     /** Re-post the dashboard payload to the webview (used by live refresh). */

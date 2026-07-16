@@ -266,6 +266,7 @@ export async function activate(context: vscode.ExtensionContext) {
     const panelRegistry = new OpenPanelRegistry();
     const chartReloadPending = new WeakSet<vscode.WebviewPanel>();
     let lastActiveChartEntry: RegisteredChart | undefined;
+    let lastActiveDashboardEntry: RegisteredDashboard | undefined;
 
     async function fileWithinLiveRefreshLimit(filePath: string): Promise<boolean> {
         const maxMb = new UserSettings().liveRefreshMaxFileSizeMb;
@@ -747,10 +748,26 @@ export async function activate(context: vscode.ExtensionContext) {
             });
         };
 
-        const entry: RegisteredDashboard = { panel, files, reload: postPayload };
+        const entry: RegisteredDashboard = {
+            panel,
+            files,
+            def: { name: def.name, title: def.title, mode: def.mode },
+            reload: postPayload
+        };
         panelRegistry.registerDashboard(entry);
+        lastActiveDashboardEntry = entry;
         liveRefreshService.onConfigurationOrPanelsChanged();
-        panel.onDidDispose(() => liveRefreshService.onConfigurationOrPanelsChanged());
+        panel.onDidDispose(() => {
+            if (lastActiveDashboardEntry === entry) {
+                lastActiveDashboardEntry = undefined;
+            }
+            liveRefreshService.onConfigurationOrPanelsChanged();
+        });
+        panel.onDidChangeViewState(() => {
+            if (panel.active) {
+                lastActiveDashboardEntry = entry;
+            }
+        });
 
         panel.webview.onDidReceiveMessage(async message => {
             if (message.command === 'initComplete') {
@@ -765,10 +782,80 @@ export async function activate(context: vscode.ExtensionContext) {
                 await handleDashboardOpenInGrid(message);
                 return;
             }
+            if (message.command === 'requestExportScope') {
+                await promptAndExportDashboard(entry);
+                return;
+            }
+            if (message.command === 'exportDashboardHtml') {
+                await saveExportedDashboardHtml(message);
+                return;
+            }
         });
 
         const htmlFilePath = path.join(context.extensionPath, 'media', 'dashboard.html');
         panel.webview.html = getWebviewContentFromFile(mediaUri, htmlFilePath);
+    }
+
+    async function promptAndExportDashboard(entry: RegisteredDashboard): Promise<void> {
+        const mode = entry.def?.mode || 'per-file';
+        const needsScope =
+            (mode === 'per-file' || mode === 'both') && entry.files.length > 1;
+        let scope: 'current' | 'all' = 'current';
+        if (needsScope) {
+            const pick = await vscode.window.showQuickPick(
+                [
+                    {
+                        label: 'Current file',
+                        description: 'Export the currently visible file section',
+                        scope: 'current' as const
+                    },
+                    {
+                        label: 'All files',
+                        description: 'Export every matched file (one section each)',
+                        scope: 'all' as const
+                    }
+                ],
+                { placeHolder: 'What should the export include?' }
+            );
+            if (!pick) {
+                return;
+            }
+            scope = pick.scope;
+        }
+        entry.panel.webview.postMessage({ command: 'exportDashboard', scope });
+    }
+
+    async function saveExportedDashboardHtml(message: {
+        html?: string;
+        suggestedName?: string;
+    }): Promise<void> {
+        try {
+            const html = message.html;
+            if (!html || typeof html !== 'string') {
+                vscode.window.showErrorMessage('Dashboard export produced no HTML.');
+                return;
+            }
+            const suggested = (message.suggestedName || 'dashboard').replace(/[^\w.\-]+/g, '_');
+            const defaultName = suggested.toLowerCase().endsWith('.html') ? suggested : `${suggested}.html`;
+            const saveUri = await vscode.window.showSaveDialog({
+                defaultUri: vscode.Uri.file(defaultName),
+                filters: { HTML: ['html'] }
+            });
+            if (!saveUri) {
+                return;
+            }
+            await vscode.workspace.fs.writeFile(saveUri, Buffer.from(html, 'utf8'));
+            const choice = await vscode.window.showInformationMessage(
+                `Dashboard exported to ${path.basename(saveUri.fsPath)}. Open in a browser and use Print → Save as PDF for a PDF.`,
+                'Open in Browser'
+            );
+            if (choice === 'Open in Browser') {
+                await vscode.env.openExternal(saveUri);
+            }
+        } catch (error) {
+            const errorMessage = error instanceof Error ? error.message : String(error);
+            vscode.window.showErrorMessage(`Error exporting dashboard: ${errorMessage}`);
+        }
     }
 
     async function selectDashboardFiles(def: DashboardDef, folderFilter?: string): Promise<string[]> {
@@ -865,6 +952,22 @@ export async function activate(context: vscode.ExtensionContext) {
             }
             const baseDir = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || context.extensionPath;
             openDashboardPanel(def, files, baseDir);
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.exportDashboard', async () => {
+            const entry =
+                lastActiveDashboardEntry ??
+                panelRegistry.getDashboards().find(d => d.panel.active) ??
+                panelRegistry.getDashboards()[0];
+            if (!entry) {
+                vscode.window.showInformationMessage(
+                    'No open dashboard to export. Open a dashboard first (VSPlotter: Open Dashboard).'
+                );
+                return;
+            }
+            await promptAndExportDashboard(entry);
         })
     );
 

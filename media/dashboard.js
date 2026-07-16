@@ -24,8 +24,27 @@
     const switcherWrap = document.getElementById('file-switcher-wrap');
     const switcherEl = document.getElementById('file-switcher');
     const openGridBtn = document.getElementById('open-grid-btn');
+    const exportBtn = document.getElementById('export-btn');
 
     let currentFile = null;
+    /** @type {{ host: HTMLElement, chart: object }[]} */
+    const plotCharts = [];
+
+    function clearPlotCharts() {
+        plotCharts.length = 0;
+    }
+
+    function clearPlotChartsIn(container) {
+        if (!container) {
+            clearPlotCharts();
+            return;
+        }
+        for (let i = plotCharts.length - 1; i >= 0; i--) {
+            if (container.contains(plotCharts[i].host)) {
+                plotCharts.splice(i, 1);
+            }
+        }
+    }
 
     function setFileInfoText(text) {
         if (fileInfoTextEl) {
@@ -59,6 +78,12 @@
         openGridBtn.addEventListener('click', handleOpenInGrid);
     }
 
+    if (exportBtn) {
+        exportBtn.addEventListener('click', () => {
+            vscode.postMessage({ command: 'requestExportScope' });
+        });
+    }
+
     // ---- RPC ----------------------------------------------------------------
     function request(kind, args) {
         return new Promise((resolve, reject) => {
@@ -88,6 +113,15 @@
         if (m.command === 'createDashboard') {
             payload = m.data;
             renderDashboard().catch(err => showFatal(err));
+            return;
+        }
+        if (m.command === 'exportDashboard') {
+            handleExport(m.scope === 'all' ? 'all' : 'current').catch(err => {
+                if (infoEl) {
+                    infoEl.textContent = 'Export failed';
+                }
+                showFatal(err);
+            });
         }
     });
 
@@ -651,6 +685,7 @@
             try {
                 // eslint-disable-next-line no-undef
                 chart = new uPlot(opts, data, host);
+                plotCharts.push({ host: host, chart: chart });
             } catch (e) {
                 host.appendChild(el('div', 'dash-error', 'plot error: ' + e.message));
             }
@@ -813,9 +848,14 @@
         const host = el('div', 'dash-grid-host ag-theme-alpine-dark');
         w.appendChild(host);
         const fromHost = gridInfo.gridOptions || {};
+        const headers = (gridInfo.data && gridInfo.data.headers) || [];
+        const rowData = (gridInfo.data && gridInfo.data.rowData) || [];
+        const vis = gridInfo.userOptions && gridInfo.userOptions.visibleColumns;
+        const exportHeaders = vis && vis.length ? vis.slice() : headers.slice();
+        host._vsExportGrid = { headers: exportHeaders, rows: rowData };
         const options = Object.assign({}, DASH_GRID_DEFAULTS, fromHost, {
             columnDefs: compileColumnDefs(gridInfo),
-            rowData: gridInfo.data.rowData || [],
+            rowData: rowData,
             defaultColDef: Object.assign(
                 {},
                 DASH_GRID_DEFAULTS.defaultColDef,
@@ -1196,13 +1236,14 @@
     }
 
     async function renderSelectedFileSection() {
+        const holder = document.getElementById('perfile-holder');
+        clearPlotChartsIn(holder);
         const file = switcherEl.value || payload.files[0];
         setCurrentFile(file);
         const labelEl = document.querySelector('#dashboard-fileinfo .file-path-label');
         if (labelEl) {
             labelEl.textContent = 'File:';
         }
-        const holder = document.getElementById('perfile-holder');
         holder.innerHTML = '';
         const table = await getTable(file);
         const section = el('div', 'dash-section');
@@ -1261,6 +1302,7 @@
         for (const k of Object.keys(tableCache)) {
             delete tableCache[k];
         }
+        clearPlotCharts();
         titleEl.textContent = payload.title || payload.name || 'Dashboard';
         infoEl.textContent = payload.files.length + ' file' + (payload.files.length === 1 ? '' : 's');
         rootEl.innerHTML = '';
@@ -1307,6 +1349,281 @@
             rootEl.appendChild(holder);
             await renderSelectedFileSection();
         }
+    }
+
+    // ---- export (self-contained HTML / print-to-PDF) -------------------------
+    function settleLayout() {
+        return new Promise(resolve => {
+            requestAnimationFrame(() => {
+                requestAnimationFrame(() => {
+                    setTimeout(resolve, 80);
+                });
+            });
+        });
+    }
+
+    function restoreInfoText() {
+        if (infoEl && payload) {
+            infoEl.textContent =
+                payload.files.length + ' file' + (payload.files.length === 1 ? '' : 's');
+        }
+    }
+
+    function collectExportCss() {
+        let css = '';
+        document.querySelectorAll('style').forEach(s => {
+            css += s.textContent || '';
+        });
+        try {
+            for (let i = 0; i < document.styleSheets.length; i++) {
+                const sheet = document.styleSheets[i];
+                if (
+                    sheet.href &&
+                    (sheet.href.indexOf('uPlot') >= 0 || sheet.href.indexOf('darktheme') >= 0)
+                ) {
+                    try {
+                        const rules = sheet.cssRules || sheet.rules;
+                        if (rules) {
+                            for (let j = 0; j < rules.length; j++) {
+                                css += rules[j].cssText || '';
+                            }
+                        }
+                    } catch (_) { /* CORS */ }
+                }
+            }
+        } catch (_) { /* ignore */ }
+        css +=
+            '@media print{' +
+            'body{background:#fff;color:#111;}' +
+            '.export-header{border-bottom:1px solid #ccc;margin-bottom:16px;padding-bottom:8px;}' +
+            '.dash-section,.dash-widget,.export-page{page-break-inside:avoid;}' +
+            '.export-page{page-break-after:always;}' +
+            '.export-page:last-child{page-break-after:auto;}' +
+            '.widget-actions,#dashboard-toolbar,#dashboard-fileinfo{display:none!important;}' +
+            '}' +
+            '.export-doc{margin:0;padding:16px;font-family:system-ui,Segoe UI,sans-serif;' +
+            'background:#1e1e1e;color:#ccc;}' +
+            '.export-header{margin-bottom:16px;}' +
+            '.export-header h1{font-size:18px;margin:0 0 6px 0;}' +
+            '.export-meta{font-size:12px;color:#999;}' +
+            '.export-page{margin-bottom:24px;}' +
+            '.export-plot-img{display:block;max-width:100%;height:auto;background:#1e1e1e;}' +
+            '.export-grid{max-height:none!important;overflow:visible!important;}' +
+            'table.dash-table.export-grid td,table.dash-table.export-grid th{font-size:10px;}' +
+            '.widget-actions{display:none!important;}';
+        return css;
+    }
+
+    function buildStaticGridHtml(info) {
+        const headers = (info && info.headers) || [];
+        const rows = (info && info.rows) || [];
+        let html = '<div class="events-scroll export-grid"><table class="dash-table export-grid"><thead><tr>';
+        for (let i = 0; i < headers.length; i++) {
+            html += '<th>' + escapeHtml(headers[i]) + '</th>';
+        }
+        html += '</tr></thead><tbody>';
+        for (let r = 0; r < rows.length; r++) {
+            html += '<tr>';
+            for (let c = 0; c < headers.length; c++) {
+                const v = rows[r][headers[c]];
+                html += '<td>' + escapeHtml(v == null ? '' : v) + '</td>';
+            }
+            html += '</tr>';
+        }
+        html += '</tbody></table></div>';
+        return html;
+    }
+
+    async function plotHostToImg(entry) {
+        const Exp = window.VSPlotterExportUPlot;
+        let canvas = null;
+        if (Exp && typeof Exp.exportUPlotToCanvas === 'function') {
+            try {
+                canvas = await Exp.exportUPlotToCanvas(entry.chart);
+            } catch (_) {
+                canvas = null;
+            }
+        }
+        if (!canvas && entry.chart && entry.chart.ctx && entry.chart.ctx.canvas) {
+            canvas = entry.chart.ctx.canvas;
+        }
+        if (!canvas) {
+            return null;
+        }
+        const img = document.createElement('img');
+        img.className = 'export-plot-img';
+        img.alt = 'plot';
+        img.src = canvas.toDataURL('image/png');
+        const rect = entry.host.getBoundingClientRect();
+        if (rect.width) {
+            img.style.width = Math.round(rect.width) + 'px';
+        }
+        return img;
+    }
+
+    async function flattenAndSerialize(sourceRoot) {
+        const clone = sourceRoot.cloneNode(true);
+        clone.querySelectorAll('.widget-actions').forEach(n => n.remove());
+
+        const livePlots = sourceRoot.querySelectorAll('.dash-plot');
+        const clonePlots = clone.querySelectorAll('.dash-plot');
+        for (let i = 0; i < livePlots.length; i++) {
+            const liveHost = livePlots[i];
+            const cloneHost = clonePlots[i];
+            if (!cloneHost) {
+                continue;
+            }
+            const entry = plotCharts.find(p => p.host === liveHost);
+            if (!entry) {
+                // Fallback: raw canvas snapshot
+                const cv = liveHost.querySelector('canvas');
+                if (cv) {
+                    const img = document.createElement('img');
+                    img.className = 'export-plot-img';
+                    img.alt = 'plot';
+                    img.src = cv.toDataURL('image/png');
+                    cloneHost.innerHTML = '';
+                    cloneHost.appendChild(img);
+                }
+                continue;
+            }
+            const img = await plotHostToImg(entry);
+            cloneHost.innerHTML = '';
+            if (img) {
+                cloneHost.appendChild(img);
+            }
+        }
+
+        const liveGrids = sourceRoot.querySelectorAll('.dash-grid-host');
+        const cloneGrids = clone.querySelectorAll('.dash-grid-host');
+        for (let i = 0; i < liveGrids.length; i++) {
+            const liveHost = liveGrids[i];
+            const cloneHost = cloneGrids[i];
+            if (!cloneHost) {
+                continue;
+            }
+            const info = liveHost._vsExportGrid;
+            const wrapper = document.createElement('div');
+            wrapper.innerHTML = info
+                ? buildStaticGridHtml(info)
+                : '<div class="dash-error">Grid data unavailable for export</div>';
+            cloneHost.parentNode.replaceChild(wrapper.firstChild, cloneHost);
+        }
+
+        return sourceRoot === rootEl || (sourceRoot && sourceRoot.id === 'perfile-holder')
+            ? clone.innerHTML
+            : clone.outerHTML;
+    }
+
+    function assembleDocument(bodyHtml) {
+        const title = (payload && (payload.title || payload.name)) || 'Dashboard';
+        const files = (payload && payload.files) || [];
+        const stamp = new Date().toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
+        const fileList = files.map(basenameOf).join(', ');
+        const css = collectExportCss();
+        return (
+            '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="UTF-8">\n' +
+            '<meta name="viewport" content="width=device-width, initial-scale=1.0">\n' +
+            '<title>' +
+            escapeHtml(title) +
+            '</title>\n<style>\n' +
+            css +
+            '\n</style>\n</head>\n<body class="export-doc">\n' +
+            '<header class="export-header">\n' +
+            '<h1>' +
+            escapeHtml(title) +
+            '</h1>\n' +
+            '<div class="export-meta">Exported ' +
+            escapeHtml(stamp) +
+            (fileList ? ' · Sources: ' + escapeHtml(fileList) : '') +
+            '</div>\n' +
+            '<div class="export-meta">Tip: use your browser&apos;s Print → Save as PDF for a PDF copy.</div>\n' +
+            '</header>\n' +
+            '<main id="dashboard-root">\n' +
+            bodyHtml +
+            '\n</main>\n</body>\n</html>\n'
+        );
+    }
+
+    async function captureAllFileSections() {
+        const mode = (payload && payload.mode) || 'per-file';
+        const original = switcherEl ? switcherEl.value : null;
+        const parts = [];
+
+        // When mode is "both", export the aggregate block once before per-file pages.
+        if (mode === 'both') {
+            const holder = document.getElementById('perfile-holder');
+            if (holder) {
+                const collected = [];
+                let sib = holder.previousElementSibling;
+                while (sib) {
+                    collected.unshift(sib);
+                    sib = sib.previousElementSibling;
+                }
+                const chunks = [];
+                for (let i = 0; i < collected.length; i++) {
+                    chunks.push(await flattenAndSerialize(collected[i]));
+                }
+                if (chunks.length) {
+                    parts.push('<div class="export-page">' + chunks.join('') + '</div>');
+                }
+            }
+        }
+
+        for (let i = 0; i < payload.files.length; i++) {
+            if (infoEl) {
+                infoEl.textContent =
+                    'Exporting ' + (i + 1) + '/' + payload.files.length + '…';
+            }
+            if (switcherEl) {
+                switcherEl.value = payload.files[i];
+            }
+            await renderSelectedFileSection();
+            await settleLayout();
+            const holder = document.getElementById('perfile-holder') || rootEl;
+            const sectionHtml = await flattenAndSerialize(holder);
+            parts.push('<div class="export-page">' + sectionHtml + '</div>');
+        }
+
+        if (switcherEl && original != null) {
+            switcherEl.value = original;
+            await renderSelectedFileSection();
+            await settleLayout();
+        }
+        return parts.join('\n');
+    }
+
+    async function handleExport(scope) {
+        if (!payload || !rootEl) {
+            throw new Error('Dashboard is not ready to export');
+        }
+        if (infoEl) {
+            infoEl.textContent = 'Exporting…';
+        }
+        await settleLayout();
+
+        const mode = payload.mode || 'per-file';
+        let bodyHtml;
+        if (
+            scope === 'all' &&
+            (mode === 'per-file' || mode === 'both') &&
+            payload.files.length > 1
+        ) {
+            bodyHtml = await captureAllFileSections();
+        } else {
+            bodyHtml = await flattenAndSerialize(rootEl);
+        }
+
+        const suggested =
+            String(payload.title || payload.name || 'dashboard')
+                .replace(/[^\w.\-]+/g, '_')
+                .replace(/^_+|_+$/g, '') || 'dashboard';
+        vscode.postMessage({
+            command: 'exportDashboardHtml',
+            html: assembleDocument(bodyHtml),
+            suggestedName: suggested + '.html'
+        });
+        restoreInfoText();
     }
 
     vscode.postMessage({ command: 'initComplete' });

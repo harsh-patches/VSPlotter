@@ -163,6 +163,10 @@
             <span class="codicon codicon-table"></span>
             Open in Grid
         </button>
+        <button type="button" class="toolbar-btn" id="export-btn" title="Export this dashboard as a self-contained HTML file (print to PDF from a browser)">
+            <span class="codicon codicon-export"></span>
+            Export
+        </button>
         <span class="spacer"></span>
         <span class="info" id="dash-info"></span>
     </div>
@@ -173,6 +177,7 @@
 
     <script src="{{MEDIA_URI}}/lib/ag-grid-community.min.js"></script>
     <script src="{{MEDIA_URI}}/lib/uPlot.iife.min.js"></script>
+    <script src="{{MEDIA_URI}}/export-uplot.js"></script>
     <script src="{{MEDIA_URI}}/dashboard-analysis.js"></script>
     <script src="{{MEDIA_URI}}/dashboard.js"></script>
 </body>
