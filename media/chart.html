@@ -2322,6 +2322,38 @@
             info.opts.axes[0].values = convertFunc;
         }
 
+        /** Live legend formatter: "PASS (2)" instead of raw enum index. */
+        function formatEnumLegendValue(labels) {
+            return (u, v, si, idx) => {
+                if (idx == null) {
+                    return '--';
+                }
+                if (v == null || v === undefined) {
+                    return '';
+                }
+                const i = Math.round(v);
+                const label = labels[i];
+                if (label == null || label === '') {
+                    return String(v);
+                }
+                return label + ' (' + i + ')';
+            };
+        }
+
+        function applyEnumLegendToSeries(series, scaleKeys, labels) {
+            if (!Array.isArray(series) || !labels) {
+                return;
+            }
+            const keys = scaleKeys instanceof Set ? scaleKeys : new Set(scaleKeys);
+            const valueFmt = formatEnumLegendValue(labels);
+            for (let i = 1; i < series.length; i++) {
+                const s = series[i];
+                if (s && typeof s === 'object' && keys.has(s.scale)) {
+                    s.value = valueFmt;
+                }
+            }
+        }
+
         function applyEnumFunctions(info) {
             if (!info.enumAxisConfigs) {
                 return;
@@ -2344,6 +2376,7 @@
                     }
                     info.opts.scales[config.axisName].values = convertFunc;
                 }
+                applyEnumLegendToSeries(info.opts.series, [config.axisName], config.labels);
             });
         }
 
@@ -2374,6 +2407,11 @@
                     scales[scaleKey] = { range: config.range };
                 }
                 scales[scaleKey].values = convertFunc;
+                applyEnumLegendToSeries(
+                    subplotConfig.opts.series,
+                    [config.axisName, scaleKey],
+                    config.labels
+                );
             });
         }
 

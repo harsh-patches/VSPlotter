@@ -1797,7 +1797,7 @@ export function createDashboardTreeItem(def: DashboardDef): PlotTreeItem {
     const label = def.title || def.name;
     const item = new PlotTreeItem(label, undefined, undefined, TreeIdScope.Dashboards);
     item.dashboardDef = def;
-    item.contextValue = 'dashboard';
+    item.contextValue = def.html ? 'dashboard' : 'dashboardJson';
     item.iconPath = new vscode.ThemeIcon('dashboard');
     item.collapsibleState = vscode.TreeItemCollapsibleState.None;
     item.id = `${TreeIdScope.Dashboards}::${def.name}`;
@@ -2741,6 +2741,10 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     private _templates: DashboardTemplateDef[] = [];
     private _gridSettingsMap: Map<string, GridSettings> = new Map(); // Maps filename to grid settings
     private _configWatchers: vscode.FileSystemWatcher[] = [];
+    /** When > 0, `.vscode/vsplotter.json` watcher reloads are ignored (local writes + explicit reload). */
+    private _suppressConfigWatcherDepth = 0;
+    /** Serializes config reloads so concurrent watcher + explicit reloads do not race TreeItem ids. */
+    private _configReloadChain: Promise<void> = Promise.resolve();
 
     constructor() {
         this.settingsRoot = new SettingsRootItem();
@@ -2882,12 +2886,35 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         return [...this._templates];
     }
 
+    /**
+     * Suppresses config-file watcher reloads while `fn` runs (and briefly after), so a local
+     * write + explicit {@link reloadAutoPlotConfigs} does not race a second rebuild.
+     */
+    async withConfigWatcherSuppressed<T>(fn: () => Promise<T>): Promise<T> {
+        this._suppressConfigWatcherDepth++;
+        try {
+            return await fn();
+        } finally {
+            // Watcher events from our write can arrive after the write Promise resolves.
+            setTimeout(() => {
+                this._suppressConfigWatcherDepth = Math.max(0, this._suppressConfigWatcherDepth - 1);
+            }, 300);
+        }
+    }
+
     /** Reloads `.vscode/vsplotter.json` (auto-plots, dashboards, templates) and refreshes the tree. */
     async reloadAutoPlotConfigs(vscode: any = require('vscode')): Promise<void> {
-        await this.loadAutoPlotConfigs(vscode);
-        this.syncFileMetadata(vscode);
-        this.applyOverlayAutoConfigs();
-        this._onDidChangeTreeData.fire();
+        const run = async () => {
+            await this.loadAutoPlotConfigs(vscode);
+            this.syncFileMetadata(vscode);
+            this.applyOverlayAutoConfigs();
+            this._onDidChangeTreeData.fire();
+        };
+        // Serialize so an explicit reload and a config-watcher reload cannot rebuild
+        // TreeItem ids concurrently ("Element with id … is already registered").
+        const next = this._configReloadChain.then(run, run);
+        this._configReloadChain = next.then(() => undefined, () => undefined);
+        await next;
     }
 
     /**
@@ -3019,9 +3046,10 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                 const watcher = vscode.workspace.createFileSystemWatcher(pattern);
 
                 const reloadConfig = async () => {
-                    await this.loadAutoPlotConfigs(vscode);
-                    this.syncFileMetadata(vscode);
-                    this._onDidChangeTreeData.fire();
+                    if (this._suppressConfigWatcherDepth > 0) {
+                        return;
+                    }
+                    await this.reloadAutoPlotConfigs(vscode);
                 };
 
                 watcher.onDidChange(reloadConfig);

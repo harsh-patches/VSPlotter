@@ -45,6 +45,8 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - `VSPlotter: Open as Dashboard`: Open an HTML dashboard template from the Explorer or editor (right-click a `.html` file). Uses registered `__dashboards__` config when the path matches, otherwise an embedded manifest or CSV picker
 - `VSPlotter: New Dashboard from Template`: Scaffold a new HTML dashboard from bundled starters (Blank, Run Report, Split Run, Finance, Feature Showcase) or workspace `__templates__` entries; registers it under `__dashboards__` (also available as **+** on the Dashboards tree section)
 - `VSPlotter: Delete Dashboard`: Remove a dashboard from the Plots tree (optionally delete its HTML file) via the trash icon on a dashboard leaf
+- `VSPlotter: Duplicate Dashboard`: Clone a `__dashboards__` entry under a new name (same `html` / `hook` paths) via the copy icon on a dashboard leaf
+- `VSPlotter: Copy JSON Settings to Clipboard`: On JSON/hook dashboard leaves (no `html`), copy a paste-ready `__dashboards__` snippet (same command as for plots/grids)
 - `VSPlotter: Show Sample Dashboard`: Open a bundled example dashboard (JSON, HTML, JS hook, sections, and split-run composite) against sample data
 - `VSPlotter: Export Dashboard`: Export the active (open) dashboard as a self-contained HTML file (open in a browser → Print → Save as PDF)
 - `VSPlotter: Save Auto-Plot Configuration` - Export current configurations to a JSON file
@@ -116,7 +118,7 @@ For data grid visualizations, [AG Grid](https://www.ag-grid.com/) is used for a 
 
 > Plot enumerated (string) data
 
-String data is automatically detected and enumerated for plotting
+String data is automatically detected and enumerated for plotting. Axis ticks show the string labels; the live legend hover preview shows `LABEL (index)` (e.g. `PASS (2)`).
 
 ![Plot enumerated data](media/gifs/create-plot-enum.gif)
 
@@ -208,7 +210,7 @@ You can also configure groups interactively via `Edit Plot Settings` → `Subplo
 
 ## Dashboards
 
-Dashboards compose the existing plot and grid primitives into a single customizable panel that can summarize **one or many** CSV files — a report of the "interesting" data points with interactive plots. They appear under a **Dashboards** section in the **VSPlotter Plots** tree (one-click open). Use **+** on that section (or **VSPlotter: New Dashboard from Template**) to scaffold from a bundled/workspace template and register it under `__dashboards__`; use the **trash** icon to delete the HTML file or only remove the tree entry. You can also open one with **VSPlotter: Open Dashboard** (`Ctrl+Alt+B`), the button on the **VSPlotter Plots** title bar, or by right-clicking a folder in the Explorer. Right-click an HTML template → **Open as Dashboard**. Try the bundled examples first with **VSPlotter: Show Sample Dashboard**.
+Dashboards compose the existing plot and grid primitives into a single customizable panel that can summarize **one or many** CSV files — a report of the "interesting" data points with interactive plots. They appear under a **Dashboards** section in the **VSPlotter Plots** tree (one-click open). Use **+** on that section (or **VSPlotter: New Dashboard from Template**) to scaffold from a bundled/workspace template and register it under `__dashboards__`; use the **copy** icon to duplicate a tree entry (same HTML/hook file, new `__dashboards__` key); use the **trash** icon to delete the HTML file or only remove the tree entry. JSON/hook dashboards (no `html`) also offer **Copy JSON Settings** from the context menu. You can also open one with **VSPlotter: Open Dashboard** (`Ctrl+Alt+B`), the button on the **VSPlotter Plots** title bar, or by right-clicking a folder in the Explorer. Right-click an HTML template → **Open as Dashboard**. Try the bundled examples first with **VSPlotter: Show Sample Dashboard**.
 
 HTML templates may embed a small JSON **manifest** (`<script type="application/vnd.vsplotter+json">`) for `title` / `mode` / `x` / `match` / `glob` / `files`. When you register the same file under `__dashboards__`, JSON fields you set win; fields you omit fall through to the HTML manifest (so templates stay reusable). Register workspace starters under **`__templates__`** for the template picker (scaffolding only — distinct from live `__dashboards__`).
 

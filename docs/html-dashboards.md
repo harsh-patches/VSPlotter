@@ -154,7 +154,7 @@ File resolution order: `files` (after `{{EXTENSION}}`) → `match` / `glob` → 
 
 It copies the HTML into `.vscode/dashboards/`, rewrites bundled absolute `files` / `{{EXTENSION}}` into workspace-friendly `match` patterns, registers the new file under **`__dashboards__`** in `.vscode/vsplotter.json` (so it appears in the Plots tree), and opens the file for editing.
 
-Use the **trash** icon on a dashboard leaf to remove it: choose **Delete File** (unregister + delete the HTML) or **Remove from Tree** (unregister only). Export remains available from an open dashboard's toolbar / **VSPlotter: Export Dashboard**, not from the tree.
+Use the **copy** icon on a dashboard leaf to **Duplicate Dashboard** — clones the `__dashboards__` entry under a new unique name (keeps the same `html` / `hook` path; does not copy the file). For JSON or JS-hook dashboards (no `html` field), the context menu also offers **Copy JSON Settings to Clipboard** (a single-entry `__dashboards__` snippet ready to paste into `.vscode/vsplotter.json`). Use the **trash** icon to remove a leaf: choose **Delete File** (unregister + delete the HTML) or **Remove from Tree** (unregister only). Export remains available from an open dashboard's toolbar / **VSPlotter: Export Dashboard**, not from the tree.
 
 | Template | Intended data |
 |---|---|

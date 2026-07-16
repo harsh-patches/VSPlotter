@@ -448,6 +448,85 @@ export function hasDashboardsSection(config: unknown): boolean {
     return isPlainObject(config) && isPlainObject(config[VS_DASHBOARDS_CONFIG_KEY]);
 }
 
+/** Pick a unique `__dashboards__` map key from a preferred label. */
+export function uniqueDashboardName(preferred: string, existing: Set<string>): string {
+    if (!existing.has(preferred)) {
+        return preferred;
+    }
+    let n = 2;
+    while (existing.has(`${preferred} (${n})`)) {
+        n++;
+    }
+    return `${preferred} (${n})`;
+}
+
+/** Pick a unique display title among existing titles (same numbering as {@link uniqueDashboardName}). */
+export function uniqueDashboardTitle(preferred: string, existing: Set<string>): string {
+    return uniqueDashboardName(preferred, existing);
+}
+
+/**
+ * Serialize a {@link DashboardDef} to the plain object stored under `__dashboards__`
+ * (runtime `name` omitted). Nested widgets are deep-cloned via JSON round-trip.
+ */
+export function dashboardDefToConfigValue(def: DashboardDef): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    if (def.title !== undefined) {
+        out.title = def.title;
+    }
+    if (def.match !== undefined) {
+        out.match = def.match;
+    }
+    if (def.glob !== undefined) {
+        out.glob = def.glob;
+    }
+    if (def.files !== undefined) {
+        out.files = JSON.parse(JSON.stringify(def.files));
+    }
+    if (def.mode !== undefined) {
+        out.mode = def.mode;
+    }
+    if (def.layout !== undefined) {
+        out.layout = def.layout;
+    }
+    if (def.columns !== undefined) {
+        out.columns = def.columns;
+    }
+    if (def.x !== undefined) {
+        out.x = def.x;
+    }
+    if (def.widgets !== undefined) {
+        out.widgets = JSON.parse(JSON.stringify(def.widgets));
+    }
+    if (def.html !== undefined) {
+        out.html = def.html;
+    }
+    if (def.hook !== undefined) {
+        out.hook = def.hook;
+    }
+    return out;
+}
+
+/**
+ * Build a duplicated `__dashboards__` entry: unique map key (and title when set),
+ * same `html` / `hook` paths, deep-cloned value.
+ */
+export function duplicateDashboardDef(
+    def: DashboardDef,
+    existingNames: Set<string>,
+    existingTitles?: Set<string>
+): { name: string; value: Record<string, unknown> } {
+    const name = uniqueDashboardName(def.name, existingNames);
+    const value = dashboardDefToConfigValue(def);
+    if (typeof value.title === 'string' && value.title.length > 0) {
+        const titles = new Set(existingTitles ?? []);
+        // Original title stays on the source entry — treat it as taken.
+        titles.add(value.title);
+        value.title = uniqueDashboardTitle(value.title, titles);
+    }
+    return { name, value };
+}
+
 /** Flat template variables for `{{file.*}}` / `{{data.*}}` interpolation. */
 export interface TemplateVars {
     'file.path': string;

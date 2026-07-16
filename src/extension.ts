@@ -34,6 +34,9 @@ import {
     buildAdHocDashboardDef,
     slugifyTemplateName,
     normalizeDashboardHtmlPath,
+    uniqueDashboardName,
+    dashboardDefToConfigValue,
+    duplicateDashboardDef,
 } from './dashboard';
 import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
@@ -1191,16 +1194,15 @@ export async function activate(context: vscode.ExtensionContext) {
         await vscode.workspace.fs.writeFile(vscode.Uri.file(configPath), Buffer.from(json, 'utf8'));
     }
 
-    /** Pick a unique `__dashboards__` map key from a preferred label. */
-    function uniqueDashboardName(preferred: string, existing: Set<string>): string {
-        if (!existing.has(preferred)) {
-            return preferred;
-        }
-        let n = 2;
-        while (existing.has(`${preferred} (${n})`)) {
-            n++;
-        }
-        return `${preferred} (${n})`;
+    /** Write `.vscode/vsplotter.json` and reload the tree once (suppresses the config file watcher). */
+    async function writeWorkspaceVsplotterConfigAndReload(
+        configPath: string,
+        config: Record<string, unknown>
+    ): Promise<void> {
+        await plotTreeDataProvider.withConfigWatcherSuppressed(async () => {
+            await writeWorkspaceVsplotterConfig(configPath, config);
+            await plotTreeDataProvider.reloadAutoPlotConfigs();
+        });
     }
 
     /**
@@ -1234,8 +1236,7 @@ export async function activate(context: vscode.ExtensionContext) {
         }
         dashboards[name] = entry;
         config[VS_DASHBOARDS_CONFIG_KEY] = dashboards;
-        await writeWorkspaceVsplotterConfig(configPath, config);
-        await plotTreeDataProvider.reloadAutoPlotConfigs();
+        await writeWorkspaceVsplotterConfigAndReload(configPath, config);
         return name;
     }
 
@@ -1287,9 +1288,44 @@ export async function activate(context: vscode.ExtensionContext) {
         } else {
             config[VS_DASHBOARDS_CONFIG_KEY] = dashboards;
         }
-        await writeWorkspaceVsplotterConfig(configPath, config);
-        await plotTreeDataProvider.reloadAutoPlotConfigs();
+        await writeWorkspaceVsplotterConfigAndReload(configPath, config);
         return { removed: true, deletedFile };
+    }
+
+    /**
+     * Clone a dashboard entry under a new unique `__dashboards__` key (same html/hook paths).
+     * Returns the new map key, or undefined on failure.
+     */
+    async function duplicateDashboardInConfig(
+        def: DashboardDef
+    ): Promise<{ name?: string; error?: string }> {
+        const configPath = getWorkspaceVsplotterConfigPath();
+        if (!configPath) {
+            return { error: 'No workspace folder open.' };
+        }
+
+        const config = await readWorkspaceVsplotterConfig(configPath);
+        const dashboardsRaw = config[VS_DASHBOARDS_CONFIG_KEY];
+        if (!dashboardsRaw || typeof dashboardsRaw !== 'object' || Array.isArray(dashboardsRaw)) {
+            return { error: 'No __dashboards__ section in .vscode/vsplotter.json.' };
+        }
+        const dashboards = { ...(dashboardsRaw as Record<string, unknown>) };
+        if (!(def.name in dashboards)) {
+            return { error: `Dashboard "${def.name}" not found in config.` };
+        }
+
+        const existingNames = new Set(Object.keys(dashboards));
+        const existingTitles = new Set<string>();
+        for (const d of plotTreeDataProvider.getDashboards()) {
+            if (d.title) {
+                existingTitles.add(d.title);
+            }
+        }
+        const { name, value } = duplicateDashboardDef(def, existingNames, existingTitles);
+        dashboards[name] = value;
+        config[VS_DASHBOARDS_CONFIG_KEY] = dashboards;
+        await writeWorkspaceVsplotterConfigAndReload(configPath, config);
+        return { name };
     }
 
     context.subscriptions.push(
@@ -1464,6 +1500,32 @@ export async function activate(context: vscode.ExtensionContext) {
             } catch (err) {
                 vscode.window.showErrorMessage(
                     'Failed to delete dashboard: ' +
+                        (err instanceof Error ? err.message : String(err))
+                );
+            }
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.duplicateDashboard', async (item?: PlotTreeItem) => {
+            const def = item?.dashboardDef;
+            if (!def) {
+                vscode.window.showInformationMessage(
+                    'Select a dashboard in the Plots tree to duplicate.'
+                );
+                return;
+            }
+
+            try {
+                const result = await duplicateDashboardInConfig(def);
+                if (!result.name) {
+                    vscode.window.showErrorMessage(result.error || 'Could not duplicate dashboard.');
+                    return;
+                }
+                vscode.window.setStatusBarMessage(`Dashboard duplicated: ${result.name}`, 4000);
+            } catch (err) {
+                vscode.window.showErrorMessage(
+                    'Failed to duplicate dashboard: ' +
                         (err instanceof Error ? err.message : String(err))
                 );
             }
@@ -3109,10 +3171,30 @@ export async function activate(context: vscode.ExtensionContext) {
             }
 
             let jsonSettings: string;
-            
-            if (item.settings) {
+            let itemType: string;
+
+            if (item.dashboardDef) {
+                const def = item.dashboardDef;
+                if (def.html) {
+                    vscode.window.showWarningMessage(
+                        'Copy JSON Settings is for JSON/hook dashboards. HTML dashboards use Duplicate Dashboard (or edit the HTML file).'
+                    );
+                    return;
+                }
+                jsonSettings = JSON.stringify(
+                    {
+                        [VS_DASHBOARDS_CONFIG_KEY]: {
+                            [def.name]: dashboardDefToConfigValue(def)
+                        }
+                    },
+                    null,
+                    2
+                );
+                itemType = 'dashboard settings';
+            } else if (item.settings) {
                 // This is a plot node - copy just this plot's settings
                 jsonSettings = JSON.stringify(item.settings.toJSON(), null, 2);
+                itemType = 'plot settings';
             } else if (item.filename) {
                 // This is a file node - copy all saved plots and grids for this file
                 const savedPlots = plotTreeDataProvider.savedPlotsRoot.getSavedPlotsForFile(item.filename);
@@ -3142,6 +3224,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 };
                 
                 jsonSettings = JSON.stringify(config, null, 2);
+                itemType = 'file settings';
             } else {
                 vscode.window.showWarningMessage('Selected item has no settings to copy.');
                 return;
@@ -3149,7 +3232,6 @@ export async function activate(context: vscode.ExtensionContext) {
             
             try {
                 await vscode.env.clipboard.writeText(jsonSettings);
-                const itemType = item.settings ? 'plot settings' : 'file settings';
                 vscode.window.setStatusBarMessage(`JSON ${itemType} copied to clipboard`, 3000);
             } catch (error) {
                 vscode.window.setStatusBarMessage(`Failed to copy JSON settings: ${error}`, 3000);

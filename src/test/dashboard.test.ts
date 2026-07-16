@@ -23,7 +23,10 @@ import {
     slugifyTemplateName,
     EXTENSION_PATH_PLACEHOLDER,
     isValidLimitSpec,
-    evalLimitGate
+    evalLimitGate,
+    uniqueDashboardName,
+    dashboardDefToConfigValue,
+    duplicateDashboardDef
 } from '../dashboard';
 
 suite('dashboard: widget validation', () => {
@@ -124,6 +127,69 @@ suite('dashboard: definition validation', () => {
         assert.ok(!isValidDashboard({ mode: 'bogus', widgets: [] }));
         assert.ok(!isValidDashboard({ widgets: [{ type: 'stat', label: 'x' }] }));
         assert.ok(!isValidDashboard({ html: 5 }));
+    });
+});
+
+suite('dashboard: serialize and duplicate', () => {
+    test('dashboardDefToConfigValue omits name and deep-clones widgets', () => {
+        const widgets = [{ type: 'stat' as const, label: 'Peak', value: 'max(col("T"))' }];
+        const def = {
+            name: 'Runs',
+            title: 'Run Report',
+            match: '.*runs/.*\\.csv$',
+            mode: 'per-file' as const,
+            x: 'Time',
+            widgets,
+            html: '.vscode/dashboards/report.html'
+        };
+        const value = dashboardDefToConfigValue(def);
+        assert.strictEqual('name' in value, false);
+        assert.strictEqual(value.title, 'Run Report');
+        assert.strictEqual(value.html, '.vscode/dashboards/report.html');
+        assert.strictEqual(value.mode, 'per-file');
+        assert.deepStrictEqual(value.widgets, widgets);
+        assert.notStrictEqual(value.widgets, widgets);
+        (value.widgets as typeof widgets)[0].label = 'mutated';
+        assert.strictEqual(widgets[0].label, 'Peak');
+    });
+
+    test('uniqueDashboardName appends (n) when taken', () => {
+        const existing = new Set(['Runs', 'Runs (2)']);
+        assert.strictEqual(uniqueDashboardName('Runs', existing), 'Runs (3)');
+        assert.strictEqual(uniqueDashboardName('Other', existing), 'Other');
+    });
+
+    test('duplicateDashboardDef preserves html path and uniquifies name/title', () => {
+        const def = {
+            name: 'Runs',
+            title: 'Run Report',
+            html: '.vscode/dashboards/report.html',
+            match: '.*runs/.*\\.csv$',
+            mode: 'per-file' as const
+        };
+        const { name, value } = duplicateDashboardDef(
+            def,
+            new Set(['Runs']),
+            new Set(['Run Report'])
+        );
+        assert.strictEqual(name, 'Runs (2)');
+        assert.strictEqual(value.title, 'Run Report (2)');
+        assert.strictEqual(value.html, '.vscode/dashboards/report.html');
+        assert.strictEqual(value.match, '.*runs/.*\\.csv$');
+        assert.strictEqual('name' in value, false);
+    });
+
+    test('duplicateDashboardDef clones JSON widgets without inventing a title', () => {
+        const def = {
+            name: 'Signal',
+            mode: 'aggregate' as const,
+            widgets: [{ type: 'markdown' as const, text: 'hi' }]
+        };
+        const { name, value } = duplicateDashboardDef(def, new Set(['Signal']));
+        assert.strictEqual(name, 'Signal (2)');
+        assert.strictEqual(value.title, undefined);
+        assert.deepStrictEqual(value.widgets, [{ type: 'markdown', text: 'hi' }]);
+        assert.strictEqual(value.html, undefined);
     });
 });
 

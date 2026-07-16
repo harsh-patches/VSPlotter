@@ -4713,12 +4713,18 @@ suite('VSPlotter Test Suite', () => {
             };
             const item = vsplotter.createDashboardTreeItem(def);
             assert.strictEqual(item.label, 'Runs');
-            assert.strictEqual(item.contextValue, 'dashboard');
+            assert.strictEqual(item.contextValue, 'dashboardJson');
             assert.strictEqual(item.dashboardDef, def);
             assert.strictEqual(item.collapsibleState, vscode.TreeItemCollapsibleState.None);
             assert.strictEqual(item.command?.command, 'vsplotter.openDashboard');
             assert.deepStrictEqual(item.command?.arguments, [item]);
             assert.strictEqual(item.id, 'dashboards::Run Summary');
+
+            const htmlItem = vsplotter.createDashboardTreeItem({
+                name: 'HTML Report',
+                html: '.vscode/dashboards/report.html'
+            });
+            assert.strictEqual(htmlItem.contextValue, 'dashboard');
         });
 
         test('getChildren always includes Dashboards root (empty or populated)', async () => {
@@ -4742,7 +4748,7 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(roots![4].label, 'Dashboards');
             assert.strictEqual(roots![4].contextValue, 'dashboardsRootItem');
             assert.strictEqual(roots![4].children.length, 1);
-            assert.strictEqual(roots![4].children[0].contextValue, 'dashboard');
+            assert.strictEqual(roots![4].children[0].contextValue, 'dashboardJson');
             assert.strictEqual(roots![4].children[0].dashboardDef?.name, 'Signal');
         });
     });

@@ -951,6 +951,28 @@
                         ax.values = (u, splits) => splits.map(v => (cfg.labels[v] != null ? cfg.labels[v] : v));
                     }
                 }
+                if (Array.isArray(opts.series) && cfg.labels) {
+                    const valueFmt = (u, v, si, idx) => {
+                        if (idx == null) {
+                            return '--';
+                        }
+                        if (v == null || v === undefined) {
+                            return '';
+                        }
+                        const i = Math.round(v);
+                        const label = cfg.labels[i];
+                        if (label == null || label === '') {
+                            return String(v);
+                        }
+                        return label + ' (' + i + ')';
+                    };
+                    for (let i = 1; i < opts.series.length; i++) {
+                        const s = opts.series[i];
+                        if (s && typeof s === 'object' && s.scale === cfg.axisName) {
+                            s.value = valueFmt;
+                        }
+                    }
+                }
             }
         }
         const plugins = [];

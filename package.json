@@ -61,6 +61,11 @@
         "icon": "$(trash)"
       },
       {
+        "command": "vsplotter.duplicateDashboard",
+        "title": "VSPlotter: Duplicate Dashboard",
+        "icon": "$(copy)"
+      },
+      {
         "command": "vsplotter.createChart",
         "title": "VSPlotter: Create Plot from file",
         "icon": "$(plus)"
@@ -305,12 +310,18 @@
         },
         {
           "command": "vsplotter.openDashboard",
-          "when": "view == vsplotterPlots && viewItem == dashboard",
+          "when": "view == vsplotterPlots && (viewItem == dashboard || viewItem == dashboardJson)",
           "group": "inline"
         },
         {
+          "command": "vsplotter.duplicateDashboard",
+          "when": "view == vsplotterPlots && (viewItem == dashboard || viewItem == dashboardJson)",
+          "group": "inline",
+          "order": 2
+        },
+        {
           "command": "vsplotter.deleteDashboard",
-          "when": "view == vsplotterPlots && viewItem == dashboard",
+          "when": "view == vsplotterPlots && (viewItem == dashboard || viewItem == dashboardJson)",
           "group": "inline",
           "order": 3
         },
@@ -350,7 +361,7 @@
         },
         {
           "command": "vsplotter.copyJSONSettings",
-          "when": "view == vsplotterPlots && (viewItem == file || viewItem == plot || viewItem == overlayPlot || viewItem == savedPlotFile || viewItem == gridSettings)",
+          "when": "view == vsplotterPlots && (viewItem == file || viewItem == plot || viewItem == overlayPlot || viewItem == savedPlotFile || viewItem == gridSettings || viewItem == dashboardJson)",
           "group": "context"
         }
       ],
