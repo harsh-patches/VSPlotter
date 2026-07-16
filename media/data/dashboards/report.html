@@ -1,6 +1,15 @@
+<script type="application/vnd.vsplotter+json" id="vsp-dashboard">
+{
+  "title": "Runs — HTML template",
+  "match": ".*runs/run_.*\\.csv$",
+  "mode": "per-file",
+  "x": "Time"
+}
+</script>
 <!--
   VSPlotter dashboard HTML template (Layer 2).
 
+  Embedded manifest (above) supplies match/mode/x when JSON registration omits them.
   This is an HTML *fragment* injected into the dashboard webview. Author free-form
   markup/CSS and drop in <vsp-*> custom tags that hydrate into dashboard widgets:
     <vsp-stat   label="…" expr="…" format="…">
@@ -182,14 +191,12 @@
     </div>
     <div class="check-row">
       <vsp-check label="Peak temp ≤ 125°"
-        expr="max(col('Temp')) <= 125"
-        detail="max(col('Temp'))" format="1"></vsp-check>
+        limits-column="Temp" limits-max="125" format="1"></vsp-check>
       <vsp-check label="Thermal cycling ≤ 5 crossings of 100°"
         expr="crossings(col('Temp'), 100).length <= 5"
         detail="crossings(col('Temp'), 100).length + ' crossings'"></vsp-check>
-      <vsp-check label="Pressure stays below 3.0"
-        expr="max(col('Pressure')) < 3.0"
-        detail="max(col('Pressure'))" format="2"></vsp-check>
+      <vsp-check label="Pressure ≤ 3.0"
+        limits-column="Pressure" limits-max="3" format="2"></vsp-check>
       <vsp-check label="Reaches RUN state"
         expr="countWhere(col('State'), v => v === 'RUN') > 0"
         detail="countWhere(col('State'), v => v === 'RUN') + ' samples in RUN'"></vsp-check>
@@ -202,10 +209,10 @@
 
   <section class="report-section" id="sec-profile">
     <h2>Temperature &amp; pressure profile</h2>
-    <p class="lead">Vertical markers flag every crossing of the 100° threshold; dashed horizontal lines mark the global Temp min and max.</p>
+    <p class="lead">Vertical markers flag every crossing of the 100° threshold; the green/red corridor is the Peak temp ≤ 125° spec (same bounds as the acceptance check).</p>
     <div class="report-block">
       <vsp-plot x="Time" y="Temp,Pressure" annotations="crossings(col('Temp'), 100)"
-        refline="min,max" refline-column="Temp"
+        limits-column="Temp" limits-max="125" limits-label="max"
         title="Temperature &amp; Pressure"></vsp-plot>
     </div>
     <a class="back-top" href="#report-top">↑ Back to top</a>

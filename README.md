@@ -41,9 +41,12 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - `VSPlotter: Create Plot from file`: Creates a plot from the selected CSV file
 - `VSPlotter: Create Grid Table from file`: Creates a grid table from the selected CSV file
 - `VSPlotter: Overlay Plot from Multiple Files`: Select multiple files and overlay their data on a single chart for comparison
-- `VSPlotter: Open Dashboard`: Open a dashboard defined under `__dashboards__` in `.vscode/vsplotter.json` (also listed under **Dashboards** in the Plots tree when defined, on the Plots view title bar, and a folder's right-click menu)
+- `VSPlotter: Open Dashboard`: Open a dashboard defined under `__dashboards__` in `.vscode/vsplotter.json` (also listed under **Dashboards** in the Plots tree, on the Plots view title bar, and a folder's right-click menu)
+- `VSPlotter: Open as Dashboard`: Open an HTML dashboard template from the Explorer or editor (right-click a `.html` file). Uses registered `__dashboards__` config when the path matches, otherwise an embedded manifest or CSV picker
+- `VSPlotter: New Dashboard from Template`: Scaffold a new HTML dashboard from bundled starters (Blank, Run Report, Split Run, Finance, Feature Showcase) or workspace `__templates__` entries; registers it under `__dashboards__` (also available as **+** on the Dashboards tree section)
+- `VSPlotter: Delete Dashboard`: Remove a dashboard from the Plots tree (optionally delete its HTML file) via the trash icon on a dashboard leaf
 - `VSPlotter: Show Sample Dashboard`: Open a bundled example dashboard (JSON, HTML, JS hook, sections, and split-run composite) against sample data
-- `VSPlotter: Export Dashboard`: Export the active dashboard as a self-contained HTML file (open in a browser → Print → Save as PDF)
+- `VSPlotter: Export Dashboard`: Export the active (open) dashboard as a self-contained HTML file (open in a browser → Print → Save as PDF)
 - `VSPlotter: Save Auto-Plot Configuration` - Export current configurations to a JSON file
 - `VSPlotter: Load Auto-Plot Configuration` - Import configurations from a JSON file
 - `VSPlotter: Open Settings` - Quick access to VSPlotter configuration
@@ -205,7 +208,9 @@ You can also configure groups interactively via `Edit Plot Settings` → `Subplo
 
 ## Dashboards
 
-Dashboards compose the existing plot and grid primitives into a single customizable panel that can summarize **one or many** CSV files — a report of the "interesting" data points with interactive plots. When defined, they appear under a **Dashboards** section in the **VSPlotter Plots** tree (one-click open). You can also open one with **VSPlotter: Open Dashboard** (`Ctrl+Alt+B`), the button on the **VSPlotter Plots** title bar, or by right-clicking a folder in the Explorer. Try the bundled examples first with **VSPlotter: Show Sample Dashboard**.
+Dashboards compose the existing plot and grid primitives into a single customizable panel that can summarize **one or many** CSV files — a report of the "interesting" data points with interactive plots. They appear under a **Dashboards** section in the **VSPlotter Plots** tree (one-click open). Use **+** on that section (or **VSPlotter: New Dashboard from Template**) to scaffold from a bundled/workspace template and register it under `__dashboards__`; use the **trash** icon to delete the HTML file or only remove the tree entry. You can also open one with **VSPlotter: Open Dashboard** (`Ctrl+Alt+B`), the button on the **VSPlotter Plots** title bar, or by right-clicking a folder in the Explorer. Right-click an HTML template → **Open as Dashboard**. Try the bundled examples first with **VSPlotter: Show Sample Dashboard**.
+
+HTML templates may embed a small JSON **manifest** (`<script type="application/vnd.vsplotter+json">`) for `title` / `mode` / `x` / `match` / `glob` / `files`. When you register the same file under `__dashboards__`, JSON fields you set win; fields you omit fall through to the HTML manifest (so templates stay reusable). Register workspace starters under **`__templates__`** for the template picker (scaffolding only — distinct from live `__dashboards__`).
 
 Define dashboards under the reserved **`__dashboards__`** key in `.vscode/vsplotter.json`. The value is a map of dashboard name → definition:
 
@@ -279,9 +284,9 @@ Joining rows across CSVs is not required (and not provided). Use **`sections`** 
 |---|---|---|
 | `markdown` | `text` | Headings/paragraphs; supports `{{file.*}}` / `{{data.*}}` value tokens. |
 | `stat` | `label`, `value`, `format?` | Evaluates a scalar expression; `format` is a decimal count. |
-| `check` | `label`, `value`, `detail?`, `format?` | Evaluates a **boolean** expression into a green **PASS** / red **FAIL** badge; `detail` is an optional expression shown as supporting text (e.g. the measured value). |
+| `check` | `label`, `value?`, `limits?`, `detail?`, `format?` | Boolean `value` **or** declarative `limits: { column, min?, max? }` → green **PASS** / red **FAIL**; `detail` is optional supporting text (defaults to measured extrema when using `limits`). |
 | `events` | `title`, `value` | Expression returning event points, rendered as a table. |
-| `plot` | `x`, `y`, `annotations?`, `sigmaBounds?`, `referenceLines?`, plus the usual `PlotSettings` fields | A chart; `annotations` overlays detected events (vertical lines / shaded bands), `sigmaBounds` shades a ±k·σ band (`mode: "control"` horizontal μ±kσ, or `mode: "series"` tube following y±kσ), and `referenceLines` draws horizontal lines at a column min/max/mean/median or an explicit constant. |
+| `plot` | `x`, `y`, `annotations?`, `sigmaBounds?`, `referenceLines?`, `limits?`, plus the usual `PlotSettings` fields | A chart; `annotations` overlays detected events; `sigmaBounds` shades a ±k·σ band; `referenceLines` draws horizontal lines at a column min/max/mean/median or constant; `limits` draws a green/red min–max spec corridor with fail-interval bands. |
 | `grid` | `gridOptions?`, `userOptions?` | An AG Grid table. Options merge on top of `vsplotter.gridOptions.*` (file auto-config presets are not applied to embedded dashboard grids). |
 
 All widgets accept an optional **`span`** (1–4) for grid layout and an optional **`source`** string that binds the widget to a matched file (basename like `telemetry.csv`, path suffix, or absolute path). In `composite` mode (and optionally elsewhere), each widget evaluates against its own file.
@@ -290,11 +295,23 @@ A `File:` / `Files:` bar under the toolbar shows the current source file (it fol
 
 #### Pass/fail checks
 
-Use `check` widgets to turn arbitrary boolean expressions into acceptance gates:
+Use `check` widgets for boolean expressions, or declarative **`limits`** for column min/max gates (same object shape as plot `limits`):
 
 ```json
 { "type": "check", "label": "Peak temp ≤ 125°",
-  "value": "max(col('Temp')) <= 125", "detail": "max(col('Temp'))", "format": "1" }
+  "limits": { "column": "Temp", "max": 125 }, "format": "1" }
+
+{ "type": "check", "label": "Ends in COOLDOWN",
+  "value": "col('State')[data.rowCount - 1] === 'COOLDOWN'" }
+```
+
+#### Spec limits on plots
+
+Add `limits` so a plot shares the same min/max as a check — dashed bound lines, green in-spec / red out-of-spec Y zones, and red vertical bands over out-of-spec episodes:
+
+```json
+{ "type": "plot", "x": "Time", "y": ["Temp"],
+  "limits": { "column": "Temp", "max": 125, "label": "max" } }
 ```
 
 #### ±σ bands

@@ -6,7 +6,24 @@ import {
     hasDashboardsSection,
     buildTemplateVars,
     interpolateTemplate,
-    VS_DASHBOARDS_CONFIG_KEY
+    VS_DASHBOARDS_CONFIG_KEY,
+    VS_TEMPLATES_CONFIG_KEY,
+    parseEmbeddedDashboardManifest,
+    isValidEmbeddedDashboardConfig,
+    isExportedDashboardHtml,
+    dashboardHtmlPathsEqual,
+    findDashboardDefsForHtmlPath,
+    mergeDashboardDef,
+    substituteExtensionPaths,
+    prepareManifestForWorkspace,
+    buildAdHocDashboardDef,
+    parseTemplates,
+    isValidTemplate,
+    hasTemplatesSection,
+    slugifyTemplateName,
+    EXTENSION_PATH_PLACEHOLDER,
+    isValidLimitSpec,
+    evalLimitGate
 } from '../dashboard';
 
 suite('dashboard: widget validation', () => {
@@ -22,6 +39,13 @@ suite('dashboard: widget validation', () => {
             userOptions: { visibleColumns: ['A'] }
         }));
         assert.ok(isValidWidget({ type: 'check', label: 'Peak', value: 'max(col("T")) < 100' }));
+        assert.ok(isValidWidget({ type: 'check', label: 'Peak', limits: { column: 'Temp', max: 125 } }));
+        assert.ok(isValidWidget({
+            type: 'plot',
+            x: 'T',
+            y: ['Temp'],
+            limits: { column: 'Temp', max: 125, label: 'spec max' }
+        }));
     });
 
     test('accepts optional source on widgets', () => {
@@ -39,8 +63,42 @@ suite('dashboard: widget validation', () => {
         assert.ok(!isValidWidget({ type: 'markdown' }));
         assert.ok(!isValidWidget({ type: 'plot', y: 'notArray' }));
         assert.ok(!isValidWidget({ type: 'check', label: 'x' }));
+        assert.ok(!isValidWidget({ type: 'check', label: 'Peak', limits: { max: 125 } }));
+        assert.ok(!isValidWidget({ type: 'check', label: 'Peak', limits: { column: 'Temp' } }));
+        assert.ok(!isValidWidget({ type: 'plot', y: ['Temp'], limits: { column: 'Temp' } }));
         assert.ok(!isValidWidget({ type: 'stat', label: 'Peak', value: '1', source: 5 } as unknown));
         assert.ok(!isValidWidget(null));
+    });
+});
+
+suite('dashboard: LimitSpec helpers', () => {
+    test('isValidLimitSpec requires min and/or max', () => {
+        assert.ok(isValidLimitSpec({ max: 125 }));
+        assert.ok(isValidLimitSpec({ min: 0, max: 10 }));
+        assert.ok(isValidLimitSpec({ column: 'Temp', max: 125 }, true));
+        assert.ok(!isValidLimitSpec({ column: 'Temp' }));
+        assert.ok(!isValidLimitSpec({ max: 125 }, true));
+        assert.ok(!isValidLimitSpec({ min: 10, max: 5 }));
+        assert.ok(!isValidLimitSpec({ max: Number.NaN }));
+        assert.ok(!isValidLimitSpec(null));
+    });
+
+    test('evalLimitGate passes when series stays within bounds', () => {
+        const pass = evalLimitGate({ column: 'Temp', max: 125 }, [100, 110, 120]);
+        assert.strictEqual(pass.passed, true);
+        assert.strictEqual(pass.seriesMax, 120);
+        assert.ok(pass.detail.includes('max=120'));
+
+        const fail = evalLimitGate({ column: 'Temp', max: 125 }, [100, 130]);
+        assert.strictEqual(fail.passed, false);
+        assert.strictEqual(fail.seriesMax, 130);
+
+        const band = evalLimitGate({ min: 0.5, max: 3 }, [0.4, 1, 2]);
+        assert.strictEqual(band.passed, false);
+        assert.strictEqual(band.seriesMin, 0.4);
+
+        const empty = evalLimitGate({ max: 10 }, [null, undefined, 'x'] as Array<number | null | undefined | string>);
+        assert.strictEqual(empty.passed, false);
     });
 });
 
@@ -123,5 +181,175 @@ suite('dashboard: template interpolation', () => {
         const vars = buildTemplateVars('/a/b/run.csv', 10, ['X']);
         const out = interpolateTemplate('# {{file.basename}} rows={{ data.rowCount }} {{missing}}', vars);
         assert.strictEqual(out, '# run.csv rows=10 {{missing}}');
+    });
+});
+
+suite('dashboard: embedded manifest', () => {
+    const sampleHtml = `
+<script type="application/vnd.vsplotter+json" id="vsp-dashboard">
+{
+  "title": "Runs — HTML template",
+  "match": ".*runs/run_.*\\\\.csv$",
+  "mode": "per-file",
+  "x": "Time"
+}
+</script>
+<style>.x{}</style>
+<div>hello</div>`;
+
+    test('parseEmbeddedDashboardManifest extracts config and strips body', () => {
+        const { config, body } = parseEmbeddedDashboardManifest(sampleHtml);
+        assert.ok(config);
+        assert.strictEqual(config!.title, 'Runs — HTML template');
+        assert.strictEqual(config!.mode, 'per-file');
+        assert.strictEqual(config!.x, 'Time');
+        assert.ok(config!.match!.includes('runs'));
+        assert.ok(!body.includes('application/vnd.vsplotter+json'));
+        assert.ok(body.includes('<div>hello</div>'));
+    });
+
+    test('malformed JSON yields no config but still strips script', () => {
+        const html = `<script type="application/vnd.vsplotter+json">{bad}</script><p>ok</p>`;
+        const { config, body } = parseEmbeddedDashboardManifest(html);
+        assert.strictEqual(config, undefined);
+        assert.ok(body.includes('<p>ok</p>'));
+        assert.ok(!body.includes('vnd.vsplotter'));
+    });
+
+    test('isValidEmbeddedDashboardConfig rejects invalid mode', () => {
+        assert.ok(isValidEmbeddedDashboardConfig({ mode: 'per-file', x: 'Time' }));
+        assert.ok(!isValidEmbeddedDashboardConfig({ mode: 'bogus' }));
+        assert.ok(!isValidEmbeddedDashboardConfig({ files: [] }));
+        assert.ok(isValidEmbeddedDashboardConfig({ files: ['/a.csv'] }));
+    });
+
+    test('isExportedDashboardHtml detects snapshots', () => {
+        assert.ok(isExportedDashboardHtml('<!DOCTYPE html>\n<html><body class="export-doc">'));
+        assert.ok(isExportedDashboardHtml('<html><body class="export-doc"><header class="export-header">'));
+        assert.ok(!isExportedDashboardHtml('<style></style><vsp-stat label="x" expr="1"></vsp-stat>'));
+    });
+
+    test('dashboardHtmlPathsEqual normalizes relative vs absolute', () => {
+        assert.ok(dashboardHtmlPathsEqual(
+            'report.html',
+            '/ws/.vscode/dashboards/report.html',
+            '/ws/.vscode/dashboards'
+        ));
+        assert.ok(dashboardHtmlPathsEqual(
+            '.vscode/dashboards/report.html',
+            '/ws/.vscode/dashboards/report.html',
+            '/ws'
+        ));
+        assert.ok(!dashboardHtmlPathsEqual('a.html', 'b.html', '/ws'));
+    });
+
+    test('findDashboardDefsForHtmlPath matches registered html paths', () => {
+        const defs = parseDashboards({
+            A: { html: '.vscode/dashboards/report.html', title: 'A' },
+            B: { html: 'other.html' },
+            C: { widgets: [{ type: 'markdown', text: 'x' }] }
+        });
+        const found = findDashboardDefsForHtmlPath(
+            defs,
+            '/ws/.vscode/dashboards/report.html',
+            '/ws'
+        );
+        assert.strictEqual(found.length, 1);
+        assert.strictEqual(found[0].name, 'A');
+    });
+
+    test('mergeDashboardDef: JSON match overrides; omitted inherits embedded', () => {
+        const json = { name: 'Runs', html: 'report.html', match: '.*run_001\\.csv$' };
+        const embedded = {
+            title: 'From HTML',
+            match: '.*runs/run_.*\\.csv$',
+            mode: 'per-file' as const,
+            x: 'Time'
+        };
+        const merged = mergeDashboardDef(json, embedded);
+        assert.strictEqual(merged.match, '.*run_001\\.csv$');
+        assert.strictEqual(merged.title, 'From HTML');
+        assert.strictEqual(merged.mode, 'per-file');
+        assert.strictEqual(merged.x, 'Time');
+        assert.strictEqual(merged.name, 'Runs');
+        assert.strictEqual(merged.html, 'report.html');
+    });
+
+    test('mergeDashboardDef: omitted JSON match inherits embedded', () => {
+        const json = { name: 'Runs', html: 'report.html', title: 'JSON title' };
+        const embedded = { match: '.*runs/.*\\.csv$', mode: 'sections' as const };
+        const merged = mergeDashboardDef(json, embedded);
+        assert.strictEqual(merged.match, '.*runs/.*\\.csv$');
+        assert.strictEqual(merged.title, 'JSON title');
+        assert.strictEqual(merged.mode, 'sections');
+    });
+
+    test('substituteExtensionPaths expands placeholder', () => {
+        const out = substituteExtensionPaths(
+            [`${EXTENSION_PATH_PLACEHOLDER}/media/data/sampledata.csv`, '/abs/a.csv'],
+            '/ext/root'
+        );
+        assert.strictEqual(out[0], '/ext/root/media/data/sampledata.csv');
+        assert.strictEqual(out[1], '/abs/a.csv');
+    });
+
+    test('prepareManifestForWorkspace drops files and adds match', () => {
+        const html = `<script type="application/vnd.vsplotter+json">
+{"title":"Showcase","mode":"composite","files":["{{EXTENSION}}/a.csv"]}
+</script><div>body</div>`;
+        const out = prepareManifestForWorkspace(html, 'feature-showcase');
+        assert.ok(out.includes('application/vnd.vsplotter+json'));
+        assert.ok(!out.includes('{{EXTENSION}}'));
+        assert.ok(out.includes('"match"'));
+        assert.ok(out.includes('<div>body</div>'));
+    });
+
+    test('prepareManifestForWorkspace keeps blank template match', () => {
+        const html = `<script type="application/vnd.vsplotter+json">
+{"title":"Blank Dashboard","match":".*\\\\.(csv|tsv)$","mode":"per-file"}
+</script><div>body</div>`;
+        const out = prepareManifestForWorkspace(html, 'blank');
+        const { config } = parseEmbeddedDashboardManifest(out);
+        assert.strictEqual(config?.title, 'Blank Dashboard');
+        assert.strictEqual(config?.match, '.*\\.(csv|tsv)$');
+        assert.strictEqual(config?.mode, 'per-file');
+        assert.ok(out.includes('<div>body</div>'));
+    });
+
+    test('buildAdHocDashboardDef uses filename stem and embedded fields', () => {
+        const def = buildAdHocDashboardDef('/ws/report.html', {
+            title: 'Custom',
+            match: '.*\\.csv$',
+            x: 'Time'
+        });
+        assert.strictEqual(def.name, 'report');
+        assert.strictEqual(def.title, 'Custom');
+        assert.strictEqual(def.html, '/ws/report.html');
+        assert.strictEqual(def.match, '.*\\.csv$');
+        assert.strictEqual(def.mode, 'per-file');
+    });
+});
+
+suite('dashboard: templates registry', () => {
+    test('isValidTemplate and parseTemplates', () => {
+        assert.ok(isValidTemplate({ html: '.vscode/dashboards/a.html' }));
+        assert.ok(!isValidTemplate({ description: 'no html' }));
+        const parsed = parseTemplates({
+            Good: { html: 'a.html', description: 'desc' },
+            Bad: { nope: true }
+        });
+        assert.strictEqual(parsed.length, 1);
+        assert.strictEqual(parsed[0].name, 'Good');
+        assert.strictEqual(parsed[0].description, 'desc');
+    });
+
+    test('hasTemplatesSection detects reserved key', () => {
+        assert.ok(hasTemplatesSection({ [VS_TEMPLATES_CONFIG_KEY]: { A: { html: 'x' } } }));
+        assert.ok(!hasTemplatesSection({ [VS_DASHBOARDS_CONFIG_KEY]: {} }));
+    });
+
+    test('slugifyTemplateName', () => {
+        assert.strictEqual(slugifyTemplateName('Run Report'), 'run-report');
+        assert.strictEqual(slugifyTemplateName('Finance Dashboard!'), 'finance-dashboard');
     });
 });

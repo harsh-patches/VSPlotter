@@ -73,9 +73,9 @@
         { "type": "stat", "label": "Episodes above 100°", "value": "regions(col('Temp'), v => v > 100).length" },
         { "type": "stat", "label": "Samples in RUN state", "value": "countWhere(col('State'), v => v === 'RUN')" },
         { "type": "stat", "label": "Mean Pressure", "value": "mean(col('Pressure'))", "format": "1" },
-        { "type": "check", "label": "Peak temp ≤ 125°", "value": "max(col('Temp')) <= 125", "detail": "max(col('Temp'))", "format": "1" },
+        { "type": "check", "label": "Peak temp ≤ 125°", "limits": { "column": "Temp", "max": 125 }, "format": "1" },
         { "type": "check", "label": "≤ 5 crossings of 100°", "value": "crossings(col('Temp'), 100).length <= 5", "detail": "crossings(col('Temp'), 100).length + ' crossings'" },
-        { "type": "check", "label": "Pressure < 3.0", "value": "max(col('Pressure')) < 3.0", "detail": "max(col('Pressure'))", "format": "2" },
+        { "type": "check", "label": "Pressure ≤ 3.0", "limits": { "column": "Pressure", "max": 3 }, "format": "2" },
         { "type": "check", "label": "Ends in COOLDOWN", "value": "col('State')[data.rowCount - 1] === 'COOLDOWN'", "detail": "col('State')[data.rowCount - 1]" },
         {
           "type": "plot",
@@ -84,10 +84,7 @@
           "x": "Time",
           "y": ["Temp", "Pressure"],
           "annotations": "crossings(col('Temp'), 100)",
-          "referenceLines": [
-            { "column": "Temp", "stat": "min", "label": "min" },
-            { "column": "Temp", "stat": "max", "label": "max" }
-          ]
+          "limits": { "column": "Temp", "max": 125, "label": "max" }
         },
         {
           "type": "plot",
@@ -178,9 +175,6 @@
 
     "Runs (HTML report)": {
       "title": "Runs — HTML template",
-      "match": ".*runs/run_.*\\.csv$",
-      "mode": "per-file",
-      "x": "Time",
       "html": "report.html"
     },
 
@@ -276,10 +270,14 @@
 
     "Split run (HTML)": {
       "title": "Split run — HTML composite",
-      "match": ".*split/(telemetry|process)\\.csv$",
-      "mode": "composite",
-      "x": "Time",
       "html": "split-report.html"
+    }
+  },
+
+  "__templates__": {
+    "Team weekly report": {
+      "description": "Example: register a polished HTML starter for New Dashboard from Template",
+      "html": ".vscode/dashboards/team-weekly.html"
     }
   }
 }

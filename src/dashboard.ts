@@ -12,6 +12,15 @@ import type { EventPoint } from './analysis';
 /** Reserved top-level key in `.vscode/vsplotter.json` for dashboard definitions. */
 export const VS_DASHBOARDS_CONFIG_KEY = '__dashboards__';
 
+/** Reserved top-level key for HTML dashboard template sources (scaffolding). */
+export const VS_TEMPLATES_CONFIG_KEY = '__templates__';
+
+/** MIME type for embedded dashboard manifests in HTML templates. */
+export const VSP_DASHBOARD_MIME = 'application/vnd.vsplotter+json';
+
+/** Placeholder in manifest `files` paths expanded to the extension install directory. */
+export const EXTENSION_PATH_PLACEHOLDER = '{{EXTENSION}}';
+
 export type DashboardMode = 'per-file' | 'aggregate' | 'both' | 'sections' | 'composite';
 export type DashboardLayout = 'grid' | 'rows' | 'columns';
 
@@ -69,8 +78,41 @@ export interface PlotWidget {
     sigmaBounds?: SigmaBounds | SigmaBounds[];
     /** Horizontal reference line(s) at a column stat or constant (see {@link ReferenceLine}). */
     referenceLines?: ReferenceLine | ReferenceLine[];
+    /**
+     * Declarative min/max spec corridor(s): dashed limit lines, green/red Y zones,
+     * and out-of-spec fail-interval annotations (see {@link LimitSpec}).
+     */
+    limits?: LimitSpec | LimitSpec[];
     /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
     source?: WidgetSource;
+}
+
+/**
+ * Declarative acceptance / plot limit for a numeric column.
+ * Pass when series min ≥ `min` (if set) and series max ≤ `max` (if set).
+ * At least one of `min` / `max` is required. HTML: `limits-column` / `limits-min` /
+ * `limits-max` / `limits-label`.
+ */
+export interface LimitSpec {
+    /** Column to gate (required on checks; defaults to first Y on plots). */
+    column?: string;
+    /** Lower bound (inclusive). */
+    min?: number;
+    /** Upper bound (inclusive). */
+    max?: number;
+    /** Optional caption drawn near the limit line(s). */
+    label?: string;
+    /** uPlot scale key; defaults to `numeric` (shared non-enum Y). */
+    scale?: string;
+}
+
+/** Result of evaluating a {@link LimitSpec} against a numeric series. */
+export interface LimitGateResult {
+    passed: boolean;
+    seriesMin: number;
+    seriesMax: number;
+    /** Default detail string (measured extrema). */
+    detail: string;
 }
 
 /**
@@ -118,12 +160,17 @@ export interface GridWidget {
     source?: WidgetSource;
 }
 
-/** Pass/fail acceptance check: `value` is a boolean expression, truthy = pass. */
+/**
+ * Pass/fail acceptance check: either a boolean `value` expression (truthy = pass)
+ * or a declarative {@link LimitSpec} (`limits`). At least one is required.
+ */
 export interface CheckWidget {
     type: 'check';
     label: string;
     /** Sandboxed boolean expression (evaluated in the webview); truthy = PASS. */
-    value: string;
+    value?: string;
+    /** Declarative column min/max gate (alternative to `value`). */
+    limits?: LimitSpec;
     /** Optional expression rendered as supporting detail (e.g. the measured value). */
     detail?: string;
     /** Optional number format applied to `detail` when it resolves to a number. */
@@ -149,6 +196,11 @@ export interface DashboardDef {
     match?: string;
     /** Alternative selector (glob) tested by the host. */
     glob?: string;
+    /**
+     * Explicit absolute (or `{{EXTENSION}}`-relative) file paths.
+     * When present after merge, bypasses `match`/`glob`.
+     */
+    files?: string[];
     mode?: DashboardMode;
     layout?: DashboardLayout;
     columns?: number;
@@ -161,6 +213,31 @@ export interface DashboardDef {
     hook?: string;
 }
 
+/** Partial config from an embedded HTML `<script type="application/vnd.vsplotter+json">` block. */
+export type EmbeddedDashboardConfig = Pick<
+    DashboardDef,
+    'title' | 'mode' | 'x' | 'match' | 'glob' | 'layout' | 'columns' | 'files'
+>;
+
+/** Entry under `__templates__` in `.vscode/vsplotter.json`. */
+export interface DashboardTemplateDef {
+    /** Display name (the config map key). */
+    name: string;
+    /** Workspace-relative path to an HTML template source file. */
+    html: string;
+    description?: string;
+    title?: string;
+}
+
+/** Catalog entry from `media/data/dashboards/templates/index.json`. */
+export interface BundledTemplateCatalogEntry {
+    id: string;
+    label: string;
+    description: string;
+    file: string;
+    category: string;
+}
+
 const WIDGET_TYPES = new Set(['markdown', 'stat', 'events', 'plot', 'grid', 'check']);
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -168,6 +245,101 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 const VALID_MODES = new Set(['per-file', 'aggregate', 'both', 'sections', 'composite']);
+const VALID_LAYOUTS = new Set(['grid', 'rows', 'columns']);
+
+function isValidFilesArray(v: unknown): v is string[] {
+    return Array.isArray(v) && v.length > 0 && v.every(f => typeof f === 'string' && f.length > 0);
+}
+
+/**
+ * Validate a {@link LimitSpec}. When `requireColumn` is true (checks), `column` must
+ * be a non-empty string; plots may omit it and default to the first Y series.
+ */
+export function isValidLimitSpec(v: unknown, requireColumn = false): v is LimitSpec {
+    if (!isPlainObject(v)) {
+        return false;
+    }
+    const hasMin = v.min !== undefined;
+    const hasMax = v.max !== undefined;
+    if (!hasMin && !hasMax) {
+        return false;
+    }
+    if (hasMin && (typeof v.min !== 'number' || !Number.isFinite(v.min))) {
+        return false;
+    }
+    if (hasMax && (typeof v.max !== 'number' || !Number.isFinite(v.max))) {
+        return false;
+    }
+    if (hasMin && hasMax && (v.min as number) > (v.max as number)) {
+        return false;
+    }
+    if (v.column !== undefined && (typeof v.column !== 'string' || v.column.length === 0)) {
+        return false;
+    }
+    if (requireColumn && (typeof v.column !== 'string' || v.column.length === 0)) {
+        return false;
+    }
+    if (v.label !== undefined && typeof v.label !== 'string') {
+        return false;
+    }
+    if (v.scale !== undefined && typeof v.scale !== 'string') {
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Evaluate a limit against a numeric series (NaN / non-finite values ignored).
+ * Pass when `(min == null || seriesMin >= min) && (max == null || seriesMax <= max)`.
+ */
+export function evalLimitGate(
+    limit: LimitSpec,
+    series: Array<number | null | undefined | string>
+): LimitGateResult {
+    let seriesMin = Infinity;
+    let seriesMax = -Infinity;
+    let count = 0;
+    for (let i = 0; i < series.length; i++) {
+        const raw = series[i];
+        // Skip null/undefined before Number() — Number(null) === 0.
+        if (raw === null || raw === undefined || raw === '') {
+            continue;
+        }
+        const n = typeof raw === 'number' ? raw : Number(raw);
+        if (!Number.isFinite(n)) {
+            continue;
+        }
+        count++;
+        if (n < seriesMin) {
+            seriesMin = n;
+        }
+        if (n > seriesMax) {
+            seriesMax = n;
+        }
+    }
+    if (count === 0) {
+        seriesMin = NaN;
+        seriesMax = NaN;
+    }
+    const hasMin = typeof limit.min === 'number' && Number.isFinite(limit.min);
+    const hasMax = typeof limit.max === 'number' && Number.isFinite(limit.max);
+    const minOk = !hasMin || (Number.isFinite(seriesMin) && seriesMin >= (limit.min as number));
+    const maxOk = !hasMax || (Number.isFinite(seriesMax) && seriesMax <= (limit.max as number));
+    const passed = minOk && maxOk;
+    const parts: string[] = [];
+    if (hasMin) {
+        parts.push(`min=${Number.isFinite(seriesMin) ? seriesMin : 'n/a'}`);
+    }
+    if (hasMax) {
+        parts.push(`max=${Number.isFinite(seriesMax) ? seriesMax : 'n/a'}`);
+    }
+    return {
+        passed,
+        seriesMin,
+        seriesMax,
+        detail: parts.length ? parts.join(', ') : `min=${seriesMin}, max=${seriesMax}`
+    };
+}
 
 /** Validate a single widget object. */
 export function isValidWidget(w: unknown): w is DashboardWidget {
@@ -184,12 +356,31 @@ export function isValidWidget(w: unknown): w is DashboardWidget {
             return typeof w.label === 'string' && typeof w.value === 'string';
         case 'events':
             return typeof w.title === 'string' && typeof w.value === 'string';
-        case 'plot':
-            return w.y === undefined || Array.isArray(w.y);
+        case 'plot': {
+            if (w.y !== undefined && !Array.isArray(w.y)) {
+                return false;
+            }
+            if (w.limits !== undefined) {
+                const list = Array.isArray(w.limits) ? w.limits : [w.limits];
+                if (!list.length || !list.every(l => isValidLimitSpec(l, false))) {
+                    return false;
+                }
+            }
+            return true;
+        }
         case 'grid':
             return true;
-        case 'check':
-            return typeof w.label === 'string' && typeof w.value === 'string';
+        case 'check': {
+            if (typeof w.label !== 'string') {
+                return false;
+            }
+            const hasValue = typeof w.value === 'string' && w.value.length > 0;
+            const hasLimits = w.limits !== undefined && isValidLimitSpec(w.limits, true);
+            if (w.limits !== undefined && !hasLimits) {
+                return false;
+            }
+            return hasValue || hasLimits;
+        }
         default:
             return false;
     }
@@ -212,7 +403,13 @@ export function isValidDashboard(obj: unknown): boolean {
     if (obj.glob !== undefined && typeof obj.glob !== 'string') {
         return false;
     }
+    if (obj.files !== undefined && !isValidFilesArray(obj.files)) {
+        return false;
+    }
     if (obj.mode !== undefined && !VALID_MODES.has(obj.mode as string)) {
+        return false;
+    }
+    if (obj.layout !== undefined && !VALID_LAYOUTS.has(obj.layout as string)) {
         return false;
     }
     if (obj.widgets !== undefined) {
@@ -288,4 +485,320 @@ export function interpolateTemplate(text: string, vars: Record<string, string | 
         const v = vars[key];
         return v === undefined || v === null ? match : String(v);
     });
+}
+
+/** Validate optional fields from an embedded HTML dashboard manifest. */
+export function isValidEmbeddedDashboardConfig(obj: unknown): obj is EmbeddedDashboardConfig {
+    if (!isPlainObject(obj)) {
+        return false;
+    }
+    if (obj.title !== undefined && typeof obj.title !== 'string') {
+        return false;
+    }
+    if (obj.mode !== undefined && !VALID_MODES.has(obj.mode as string)) {
+        return false;
+    }
+    if (obj.layout !== undefined && !VALID_LAYOUTS.has(obj.layout as string)) {
+        return false;
+    }
+    if (obj.x !== undefined && typeof obj.x !== 'string') {
+        return false;
+    }
+    if (obj.match !== undefined && typeof obj.match !== 'string') {
+        return false;
+    }
+    if (obj.glob !== undefined && typeof obj.glob !== 'string') {
+        return false;
+    }
+    if (obj.columns !== undefined && (typeof obj.columns !== 'number' || !Number.isFinite(obj.columns))) {
+        return false;
+    }
+    if (obj.files !== undefined && !isValidFilesArray(obj.files)) {
+        return false;
+    }
+    return true;
+}
+
+const EMBEDDED_MANIFEST_RE =
+    /<script\b[^>]*\btype\s*=\s*["']application\/vnd\.vsplotter\+json["'][^>]*>\s*([\s\S]*?)\s*<\/script>/i;
+
+/**
+ * Parse and strip an embedded `<script type="application/vnd.vsplotter+json">` block.
+ * Malformed JSON or invalid config yields `config: undefined` (body still stripped when a tag matched).
+ */
+export function parseEmbeddedDashboardManifest(html: string): {
+    config: EmbeddedDashboardConfig | undefined;
+    body: string;
+} {
+    const match = EMBEDDED_MANIFEST_RE.exec(html);
+    if (!match) {
+        return { config: undefined, body: html };
+    }
+    const body = (html.slice(0, match.index) + html.slice(match.index + match[0].length)).trimStart();
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(match[1]);
+    } catch (err) {
+        console.warn('Invalid embedded dashboard manifest JSON:', err);
+        return { config: undefined, body };
+    }
+    if (!isValidEmbeddedDashboardConfig(parsed)) {
+        console.warn('Skipping invalid embedded dashboard manifest');
+        return { config: undefined, body };
+    }
+    const config: EmbeddedDashboardConfig = {};
+    if (parsed.title !== undefined) {
+        config.title = parsed.title;
+    }
+    if (parsed.mode !== undefined) {
+        config.mode = parsed.mode;
+    }
+    if (parsed.layout !== undefined) {
+        config.layout = parsed.layout;
+    }
+    if (parsed.x !== undefined) {
+        config.x = parsed.x;
+    }
+    if (parsed.match !== undefined) {
+        config.match = parsed.match;
+    }
+    if (parsed.glob !== undefined) {
+        config.glob = parsed.glob;
+    }
+    if (parsed.columns !== undefined) {
+        config.columns = parsed.columns;
+    }
+    if (parsed.files !== undefined) {
+        config.files = parsed.files;
+    }
+    return { config, body };
+}
+
+/** True when HTML looks like a static Export Dashboard snapshot (not a live template). */
+export function isExportedDashboardHtml(html: string): boolean {
+    const head = html.slice(0, 512).toLowerCase();
+    if (head.includes('<!doctype')) {
+        return true;
+    }
+    return (
+        /class\s*=\s*["'][^"']*\bexport-doc\b/i.test(html) ||
+        /class\s*=\s*["'][^"']*\bexport-header\b/i.test(html)
+    );
+}
+
+/** Normalize a path for comparison (resolve relative against baseDir when provided). */
+export function normalizeDashboardHtmlPath(p: string, baseDir?: string): string {
+    const joined = baseDir && !isAbsolutePath(p) ? joinPath(baseDir, p) : p;
+    return normalizePathSeparators(joined);
+}
+
+function isAbsolutePath(p: string): boolean {
+    return p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p);
+}
+
+function joinPath(base: string, rel: string): string {
+    const b = base.replace(/[/\\]+$/, '');
+    const r = rel.replace(/^[/\\]+/, '');
+    return `${b}/${r}`;
+}
+
+function normalizePathSeparators(p: string): string {
+    return p.replace(/\\/g, '/').replace(/\/+/g, '/');
+}
+
+/** Whether two html paths refer to the same file (relative vs absolute, slash style). */
+export function dashboardHtmlPathsEqual(a: string, b: string, workspaceRoot?: string): boolean {
+    return normalizeDashboardHtmlPath(a, workspaceRoot) === normalizeDashboardHtmlPath(b, workspaceRoot);
+}
+
+/** Return all dashboard defs whose `html` field resolves to `htmlPath`. */
+export function findDashboardDefsForHtmlPath(
+    defs: DashboardDef[],
+    htmlPath: string,
+    baseDir: string
+): DashboardDef[] {
+    const target = normalizeDashboardHtmlPath(htmlPath, baseDir);
+    return defs.filter(d => {
+        if (!d.html) {
+            return false;
+        }
+        return normalizeDashboardHtmlPath(d.html, baseDir) === target;
+    });
+}
+
+/**
+ * Field-level merge: explicit JSON fields win; omitted JSON fields fall through to embedded.
+ * `name` and `html` always come from `json`.
+ */
+export function mergeDashboardDef(
+    json: DashboardDef,
+    embedded?: EmbeddedDashboardConfig
+): DashboardDef {
+    const pick = <K extends keyof EmbeddedDashboardConfig>(
+        key: K
+    ): EmbeddedDashboardConfig[K] | undefined => {
+        if (json[key] !== undefined) {
+            return json[key] as EmbeddedDashboardConfig[K];
+        }
+        return embedded?.[key];
+    };
+    const out: DashboardDef = {
+        name: json.name,
+        html: json.html,
+        hook: json.hook,
+        widgets: json.widgets
+    };
+    const title = pick('title');
+    if (title !== undefined) {
+        out.title = title;
+    }
+    const mode = pick('mode');
+    if (mode !== undefined) {
+        out.mode = mode;
+    }
+    const layout = pick('layout');
+    if (layout !== undefined) {
+        out.layout = layout;
+    }
+    const x = pick('x');
+    if (x !== undefined) {
+        out.x = x;
+    }
+    const match = pick('match');
+    if (match !== undefined) {
+        out.match = match;
+    }
+    const glob = pick('glob');
+    if (glob !== undefined) {
+        out.glob = glob;
+    }
+    const columns = pick('columns');
+    if (columns !== undefined) {
+        out.columns = columns;
+    }
+    const files = pick('files');
+    if (files !== undefined) {
+        out.files = files;
+    }
+    return out;
+}
+
+/** Expand `{{EXTENSION}}` placeholders in file path lists. */
+export function substituteExtensionPaths(files: string[], extensionPath: string): string[] {
+    const root = normalizePathSeparators(extensionPath.replace(/[/\\]+$/, ''));
+    return files.map(f => {
+        if (f.includes(EXTENSION_PATH_PLACEHOLDER)) {
+            return normalizePathSeparators(
+                f.split(EXTENSION_PATH_PLACEHOLDER).join(root)
+            );
+        }
+        return f;
+    });
+}
+
+/**
+ * Rewrite a bundled template's embedded manifest for workspace use:
+ * drop absolute `files` / `{{EXTENSION}}` entries and supply a sensible `match` when missing.
+ */
+export function prepareManifestForWorkspace(html: string, slug: string): string {
+    const { config, body } = parseEmbeddedDashboardManifest(html);
+    const next: EmbeddedDashboardConfig = { ...(config || {}) };
+    delete next.files;
+
+    if (!next.match && !next.glob) {
+        if (/run/i.test(slug) || /report/i.test(slug)) {
+            next.match = '.*runs/run_.*\\.csv$';
+            next.mode = next.mode || 'per-file';
+            next.x = next.x || 'Time';
+        } else if (/finance/i.test(slug)) {
+            next.match = 'GOOG\\.csv|FB\\.csv|.*finance.*\\.csv$';
+            next.mode = next.mode || 'per-file';
+            next.x = next.x || 'Date';
+        } else if (/split/i.test(slug)) {
+            next.match = '.*split/(telemetry|process)\\.csv$';
+            next.mode = next.mode || 'composite';
+            next.x = next.x || 'Time';
+        } else if (/showcase|feature/i.test(slug)) {
+            next.match = '.*\\.(csv|tsv)$';
+            next.mode = next.mode || 'per-file';
+        } else {
+            next.match = '.*\\.(csv|tsv)$';
+            next.mode = next.mode || 'per-file';
+        }
+    }
+
+    const script =
+        `<script type="${VSP_DASHBOARD_MIME}" id="vsp-dashboard">\n` +
+        `${JSON.stringify(next, null, 2)}\n` +
+        `</script>\n\n`;
+    return script + body;
+}
+
+/** Build a synthetic DashboardDef from an embedded manifest (or defaults) for ad-hoc opens. */
+export function buildAdHocDashboardDef(
+    htmlPath: string,
+    embedded?: EmbeddedDashboardConfig
+): DashboardDef {
+    const slash = Math.max(htmlPath.lastIndexOf('/'), htmlPath.lastIndexOf('\\'));
+    const basename = slash >= 0 ? htmlPath.slice(slash + 1) : htmlPath;
+    const stem = basename.replace(/\.html?$/i, '') || 'Dashboard';
+    const base: DashboardDef = {
+        name: stem,
+        title: embedded?.title || stem,
+        html: htmlPath,
+        mode: embedded?.mode || 'per-file'
+    };
+    return mergeDashboardDef(base, embedded);
+}
+
+/** Validate a `__templates__` entry (name supplied by {@link parseTemplates}). */
+export function isValidTemplate(obj: unknown): boolean {
+    if (!isPlainObject(obj)) {
+        return false;
+    }
+    if (typeof obj.html !== 'string' || !obj.html.length) {
+        return false;
+    }
+    if (obj.description !== undefined && typeof obj.description !== 'string') {
+        return false;
+    }
+    if (obj.title !== undefined && typeof obj.title !== 'string') {
+        return false;
+    }
+    return true;
+}
+
+/** Parse the `__templates__` config value into an array with `name` filled in. */
+export function parseTemplates(raw: unknown): DashboardTemplateDef[] {
+    if (!isPlainObject(raw)) {
+        return [];
+    }
+    const out: DashboardTemplateDef[] = [];
+    for (const [name, def] of Object.entries(raw)) {
+        if (isValidTemplate(def)) {
+            const d = def as Record<string, unknown>;
+            out.push({
+                name,
+                html: d.html as string,
+                description: typeof d.description === 'string' ? d.description : undefined,
+                title: typeof d.title === 'string' ? d.title : undefined
+            });
+        } else {
+            console.warn(`Skipping invalid template definition "${name}"`);
+        }
+    }
+    return out;
+}
+
+/** Whether the config object contains a templates section. */
+export function hasTemplatesSection(config: unknown): boolean {
+    return isPlainObject(config) && isPlainObject(config[VS_TEMPLATES_CONFIG_KEY]);
+}
+
+/** Slugify a template label for a default filename (e.g. "Run Report" → "run-report"). */
+export function slugifyTemplateName(label: string): string {
+    return label
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'dashboard';
 }

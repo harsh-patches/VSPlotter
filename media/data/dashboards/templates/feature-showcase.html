@@ -1,0 +1,257 @@
+<script type="application/vnd.vsplotter+json" id="vsp-dashboard">
+{
+  "title": "Feature Showcase",
+  "mode": "composite",
+  "x": "Time",
+  "files": [
+    "{{EXTENSION}}/media/data/dashboards/runs/run_001.csv",
+    "{{EXTENSION}}/media/data/dashboards/split/telemetry.csv",
+    "{{EXTENSION}}/media/data/dashboards/split/process.csv",
+    "{{EXTENSION}}/media/data/sampledata.csv"
+  ]
+}
+</script>
+
+<!--
+  Manager-view showcase of VSPlotter HTML dashboard capabilities.
+  Opens against bundled sample CSVs via {{EXTENSION}} paths — no workspace layout required.
+
+  Demonstrates: hero, TOC, KPI band, vsp-stat, vsp-check, vsp-plot (annotations / refline / sigma),
+  vsp-events, composite source bindings, countWhere / regions, vsp-grid, vsp-markdown.
+
+  Full guide: docs/html-dashboards.md
+-->
+<style>
+  .report { counter-reset: report-sec; }
+  .report-hero {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 20px; flex-wrap: wrap;
+    padding: 16px 18px; margin-bottom: 16px;
+    border: 1px solid var(--vscode-panel-border, #454545);
+    border-left: 4px solid #4FC1FF; border-radius: 10px;
+    background:
+      linear-gradient(135deg, rgba(79,193,255,0.18), rgba(79,193,255,0.02) 60%),
+      var(--vscode-editorWidget-background, rgba(255,255,255,0.03));
+  }
+  .report-hero .hero-eyebrow {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
+    color: #4FC1FF; margin-bottom: 4px;
+  }
+  .report-hero h1 { margin: 0; font-size: 22px; line-height: 1.1; }
+  .report-hero .hero-sub {
+    color: #999; font-size: 12px; margin-top: 6px;
+    font-family: 'Consolas', 'Monaco', monospace;
+  }
+  .report-hero .hero-verdict { flex: 0 1 340px; }
+  .kpi-band { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+  .kpi-band vsp-stat { flex: 1 1 140px; }
+  .kpi-band vsp-stat .stat-value { font-size: 24px; }
+  .report-toc {
+    position: sticky; top: 0; z-index: 5;
+    display: flex; align-items: baseline; gap: 14px;
+    padding: 8px 12px; margin-bottom: 18px;
+    background: var(--vscode-editor-background, #1e1e1e);
+    border: 1px solid var(--vscode-panel-border, #454545); border-radius: 8px;
+  }
+  .report-toc .toc-title {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase;
+    color: #999; white-space: nowrap;
+  }
+  .report-toc ol {
+    counter-reset: toc; list-style: none; margin: 0; padding: 0;
+    display: flex; flex-wrap: wrap; gap: 6px 14px;
+  }
+  .report-toc li { counter-increment: toc; }
+  .report-toc a {
+    color: var(--vscode-textLink-foreground, #4FC1FF); text-decoration: none; font-size: 12px;
+  }
+  .report-toc a::before { content: counter(toc) ". "; color: #777; }
+  .report-section { margin: 22px 0; scroll-margin-top: 56px; }
+  .report-section > h2 {
+    font-size: 15px; margin: 0 0 4px 0; padding-bottom: 4px;
+    border-bottom: 1px solid var(--vscode-panel-border, #454545);
+  }
+  .report-section > h2::before {
+    counter-increment: report-sec; content: counter(report-sec) ". ";
+    color: #4FC1FF; font-weight: 700;
+  }
+  .report-section .lead { color: #aaa; font-size: 12px; margin: 4px 0 12px 0; }
+  .report-block { margin-top: 12px; }
+  .stat-row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .stat-row vsp-stat { flex: 1 1 150px; }
+  .check-row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .check-row vsp-check { flex: 1 1 220px; display: flex; }
+  .check-row vsp-check .dash-widget { flex: 1; }
+  .check-overall { margin-bottom: 12px; }
+  .source-tag {
+    display: inline-block; font-size: 10px;
+    font-family: 'Consolas', 'Monaco', monospace;
+    color: #4FC1FF; background: rgba(79,193,255,0.12);
+    border: 1px solid rgba(79,193,255,0.35); border-radius: 3px;
+    padding: 1px 6px; margin-left: 6px; vertical-align: middle;
+  }
+  .back-top { display: inline-block; margin-top: 10px; font-size: 11px; color: #777; text-decoration: none; }
+  .back-top:hover { color: #4FC1FF; }
+  @media print {
+    .report-toc, .back-top { display: none !important; }
+  }
+</style>
+
+<div class="report" id="report-top">
+  <header class="report-hero">
+    <div class="hero-main">
+      <div class="hero-eyebrow">VSPlotter · Feature Showcase</div>
+      <h1>Manager view — all HTML capabilities</h1>
+      <div class="hero-sub">Bundled sample CSVs · composite mode · no join</div>
+    </div>
+    <div class="hero-verdict">
+      <vsp-check source="run_001.csv"
+        label="Overall run acceptance"
+        expr="max(col('Temp')) <= 125 && crossings(col('Temp'), 100).length <= 5 && col('State')[data.rowCount - 1] === 'COOLDOWN'"
+        detail="'All primary gates'"></vsp-check>
+    </div>
+  </header>
+
+  <div class="kpi-band">
+    <vsp-stat source="run_001.csv" label="Peak Temp" expr="max(col('Temp'))" format="1"></vsp-stat>
+    <vsp-stat source="run_001.csv" label="100° crossings" expr="crossings(col('Temp'), 100).length"></vsp-stat>
+    <vsp-stat source="process.csv" label="State transitions" expr="transitions(col('State')).length"></vsp-stat>
+    <vsp-stat source="sampledata.csv" label="Max Sin(x)" expr="max(col('Sin(x)'))" format="3"></vsp-stat>
+  </div>
+
+  <nav class="report-toc" aria-label="Contents">
+    <span class="toc-title">Contents</span>
+    <ol>
+      <li><a href="#sec-summary">Executive summary</a></li>
+      <li><a href="#sec-checks">Acceptance criteria</a></li>
+      <li><a href="#sec-series">Time series</a></li>
+      <li><a href="#sec-sigma">Process variability</a></li>
+      <li><a href="#sec-events">Events &amp; state</a></li>
+      <li><a href="#sec-composite">Multi-source composite</a></li>
+      <li><a href="#sec-signal">Signal analysis</a></li>
+      <li><a href="#sec-raw">Data appendix</a></li>
+    </ol>
+  </nav>
+
+  <section class="report-section" id="sec-summary">
+    <h2>Executive summary</h2>
+    <p class="lead">KPI band and markdown intro using <code>run_001.csv</code>.</p>
+    <vsp-markdown source="run_001.csv" text="### Run snapshot — `{{file.basename}}`
+**Rows:** {{data.rowCount}} · **Columns:** {{data.headers}}"></vsp-markdown>
+    <div class="stat-row" style="margin-top:12px;">
+      <vsp-stat source="run_001.csv" label="Peak Temp" expr="max(col('Temp'))" format="1"></vsp-stat>
+      <vsp-stat source="run_001.csv" label="Min Temp" expr="min(col('Temp'))" format="1"></vsp-stat>
+      <vsp-stat source="run_001.csv" label="Samples &gt; 110°" expr="countWhere(col('Temp'), v => v > 110)"></vsp-stat>
+      <vsp-stat source="run_001.csv" label="Episodes &gt; 100°" expr="regions(col('Temp'), v => v > 100).length"></vsp-stat>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+
+  <section class="report-section" id="sec-checks">
+    <h2>Acceptance criteria</h2>
+    <p class="lead">Pass/fail gates with measured detail — green PASS / red FAIL.</p>
+    <div class="check-overall">
+      <vsp-check source="run_001.csv"
+        label="Overall acceptance (all gates)"
+        expr="max(col('Temp')) <= 125 && crossings(col('Temp'), 100).length <= 5 && max(col('Pressure')) < 3.0 && col('State')[data.rowCount - 1] === 'COOLDOWN'"
+        detail="'Evaluated against ' + data.rowCount + ' samples'"></vsp-check>
+    </div>
+    <div class="check-row">
+      <vsp-check source="run_001.csv" label="Peak temp ≤ 125°"
+        limits-column="Temp" limits-max="125" format="1"></vsp-check>
+      <vsp-check source="run_001.csv" label="≤ 5 crossings of 100°"
+        expr="crossings(col('Temp'), 100).length <= 5"
+        detail="crossings(col('Temp'), 100).length + ' crossings'"></vsp-check>
+      <vsp-check source="run_001.csv" label="Pressure ≤ 3.0"
+        limits-column="Pressure" limits-max="3" format="2"></vsp-check>
+      <vsp-check source="run_001.csv" label="Ends in COOLDOWN"
+        expr="col('State')[data.rowCount - 1] === 'COOLDOWN'"
+        detail="'final: ' + col('State')[data.rowCount - 1]"></vsp-check>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+
+  <section class="report-section" id="sec-series">
+    <h2>Time series</h2>
+    <p class="lead">Plot with crossing annotations and a declarative Temp ≤ 125° spec corridor.</p>
+    <div class="report-block">
+      <vsp-plot source="run_001.csv" x="Time" y="Temp,Pressure"
+        annotations="crossings(col('Temp'), 100)"
+        limits-column="Temp" limits-max="125" limits-label="max"
+        title="Temperature &amp; Pressure"></vsp-plot>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+
+  <section class="report-section" id="sec-sigma">
+    <h2>Process variability</h2>
+    <p class="lead">Control band (μ±kσ) and series tube (y±kσ).</p>
+    <div class="report-block">
+      <vsp-plot source="run_001.csv" x="Time" y="Temp" sigma="2" sigma-column="Temp"
+        title="Temp ±2σ control band"></vsp-plot>
+    </div>
+    <div class="report-block">
+      <vsp-plot source="run_001.csv" x="Time" y="Temp" sigma="2" sigma-column="Temp" sigma-mode="series"
+        title="Temp ±2σ series tube"></vsp-plot>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+
+  <section class="report-section" id="sec-events">
+    <h2>Events &amp; state changes</h2>
+    <p class="lead">Event table from categorical transitions.</p>
+    <div class="report-block">
+      <vsp-events source="run_001.csv" title="State transitions" expr="transitions(col('State'))"></vsp-events>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+
+  <section class="report-section" id="sec-composite">
+    <h2>Multi-source composite <span class="source-tag">telemetry + process</span></h2>
+    <p class="lead">Same pane, different CSVs via <code>source</code> — no join.</p>
+    <div class="stat-row">
+      <vsp-stat source="telemetry.csv" label="Peak Temp" expr="max(col('Temp'))" format="1"></vsp-stat>
+      <vsp-stat source="telemetry.csv" label="Mean Pressure" expr="mean(col('Pressure'))" format="2"></vsp-stat>
+      <vsp-stat source="process.csv" label="Samples in RUN" expr="countWhere(col('State'), v => v === 'RUN')"></vsp-stat>
+      <vsp-stat source="process.csv" label="Final state" expr="col('State')[data.rowCount - 1]"></vsp-stat>
+    </div>
+    <div class="report-block">
+      <vsp-plot source="telemetry.csv" x="Time" y="Temp,Pressure"
+        annotations="crossings(col('Temp'), 100)"
+        title="Telemetry Temp / Pressure"></vsp-plot>
+    </div>
+    <div class="report-block">
+      <vsp-events source="process.csv" title="Process state transitions" expr="transitions(col('State'))"></vsp-events>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+
+  <section class="report-section" id="sec-signal">
+    <h2>Signal analysis <span class="source-tag">sampledata.csv</span></h2>
+    <p class="lead"><code>countWhere</code>, <code>regions</code>, and enum transitions on the signal demo CSV.</p>
+    <div class="stat-row">
+      <vsp-stat source="sampledata.csv" label="Max Sin(x)" expr="max(col('Sin(x)'))" format="3"></vsp-stat>
+      <vsp-stat source="sampledata.csv" label="Sin ≥ 0.5" expr="countWhere(col('Sin(x)'), v => v >= 0.5)"></vsp-stat>
+      <vsp-stat source="sampledata.csv" label="Positive episodes" expr="regions(col('Sin(x)'), v => v > 0).length"></vsp-stat>
+      <vsp-stat source="sampledata.csv" label="EnumTest transitions" expr="transitions(col('EnumTest')).length"></vsp-stat>
+    </div>
+    <div class="report-block">
+      <vsp-plot source="sampledata.csv" x="X" y="Sin(x),Cos(x)"
+        annotations="crossings(col('Sin(x)'), 0)"
+        title="Sin(x) / Cos(x)"></vsp-plot>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+
+  <section class="report-section" id="sec-raw">
+    <h2>Data appendix</h2>
+    <p class="lead">Embedded grids with pagination.</p>
+    <div class="report-block">
+      <vsp-grid source="run_001.csv" visible="Time,Temp,Pressure,State" pagination="true" page-size="10"></vsp-grid>
+    </div>
+    <div class="report-block">
+      <vsp-grid source="sampledata.csv" visible="X,Sin(x),Cos(x),EnumTest" pagination="true" page-size="10"></vsp-grid>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+</div>

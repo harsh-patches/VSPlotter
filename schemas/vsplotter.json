@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "VSPlotter Auto-Configuration",
-  "description": "Configuration file for automatically applying plot and grid settings to files based on patterns. Reserved keys: \"__overlays__\" (array of multi-file overlay PlotSettings with overlayFiles) and \"__dashboards__\" (map of dashboard name → DashboardDef).",
+  "description": "Configuration file for automatically applying plot and grid settings to files based on patterns. Reserved keys: \"__overlays__\" (array of multi-file overlay PlotSettings with overlayFiles), \"__dashboards__\" (map of dashboard name → DashboardDef), and \"__templates__\" (map of HTML template sources for scaffolding).",
   "type": "object",
   "properties": {
     "__overlays__": {
@@ -18,10 +18,17 @@
       "additionalProperties": {
         "$ref": "#/definitions/DashboardDef"
       }
+    },
+    "__templates__": {
+      "type": "object",
+      "description": "Map of template display name → HTML template source for VSPlotter: New Dashboard from Template (scaffolding). Distinct from __dashboards__ (which opens live dashboards).",
+      "additionalProperties": {
+        "$ref": "#/definitions/DashboardTemplateDef"
+      }
     }
   },
   "patternProperties": {
-    "^(?!__(?:overlays|dashboards)__$).*$": {
+    "^(?!__(?:overlays|dashboards|templates)__$).*$": {
       "type": "array",
       "items": {
         "oneOf": [
@@ -908,6 +915,34 @@
         }
       }
     },
+    "LimitSpec": {
+      "type": "object",
+      "description": "Declarative min/max acceptance / plot limit. Pass when series min ≥ min (if set) and series max ≤ max (if set). At least one of min/max required. HTML: limits-column / limits-min / limits-max / limits-label.",
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Column to gate (required on checks; defaults to first Y on plots)"
+        },
+        "min": {
+          "type": "number",
+          "description": "Lower bound (inclusive)"
+        },
+        "max": {
+          "type": "number",
+          "description": "Upper bound (inclusive)"
+        },
+        "label": {
+          "type": "string",
+          "description": "Optional caption drawn near the limit line(s)"
+        },
+        "scale": {
+          "type": "string",
+          "description": "Optional uPlot scale key (defaults to numeric for non-enum Y; overlays/subplots may use y)"
+        }
+      }
+    },
     "EventPoint": {
       "type": "object",
       "description": "Detected event point or interval (literal annotations array, or shape returned by expression helpers).",
@@ -964,8 +999,8 @@
     },
     "CheckWidget": {
       "type": "object",
-      "description": "Pass/fail gate: value is a boolean expression (truthy → PASS).",
-      "required": ["type", "label", "value"],
+      "description": "Pass/fail gate: boolean value expression and/or a declarative LimitSpec (at least one required; truthy / in-bounds → PASS).",
+      "required": ["type", "label"],
       "additionalProperties": false,
       "properties": {
         "type": { "const": "check" },
@@ -973,11 +1008,15 @@
         "value": {
           "type": "string",
           "minLength": 1,
-          "description": "Boolean expression (truthy = PASS, falsy = FAIL)"
+          "description": "Boolean expression (truthy = PASS, falsy = FAIL). Optional when limits is set."
+        },
+        "limits": {
+          "$ref": "#/definitions/LimitSpec",
+          "description": "Declarative column min/max gate (alternative to value). column and at least one of min/max required."
         },
         "detail": {
           "type": "string",
-          "description": "Optional expression shown as supporting text (often the measured value)"
+          "description": "Optional expression shown as supporting text (often the measured value); when omitted with limits, measured extrema are shown"
         },
         "format": {
           "type": "string",
@@ -1091,6 +1130,17 @@
             }
           ]
         },
+        "limits": {
+          "description": "Declarative min/max spec corridor(s): dashed limit lines, green/red Y zones, fail-interval annotations (HTML: limits-column / limits-min / limits-max / limits-label)",
+          "oneOf": [
+            { "$ref": "#/definitions/LimitSpec" },
+            {
+              "type": "array",
+              "items": { "$ref": "#/definitions/LimitSpec" },
+              "minItems": 1
+            }
+          ]
+        },
         "source": { "$ref": "#/definitions/WidgetSource" }
       }
     },
@@ -1140,6 +1190,12 @@
           "type": "string",
           "description": "VS Code file-search glob (alternative to match)"
         },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Explicit absolute file paths (optional {{EXTENSION}} placeholder for the extension install dir). When present, bypasses match/glob."
+        },
         "mode": {
           "type": "string",
           "enum": ["per-file", "aggregate", "both", "sections", "composite"],
@@ -1183,6 +1239,27 @@
         { "required": ["html"] },
         { "required": ["hook"] }
       ]
+    },
+    "DashboardTemplateDef": {
+      "type": "object",
+      "description": "HTML template source registered under __templates__ for New Dashboard from Template scaffolding.",
+      "additionalProperties": false,
+      "required": ["html"],
+      "properties": {
+        "html": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Workspace-relative path to an HTML template source file"
+        },
+        "description": {
+          "type": "string",
+          "description": "Shown in the template quick pick"
+        },
+        "title": {
+          "type": "string",
+          "description": "Display label override (defaults to the map key)"
+        }
+      }
     }
   },
   "examples": [
@@ -1366,8 +1443,18 @@
           }
         }
       ],
+      "__templates__": {
+        "Team weekly report": {
+          "description": "Customized run report starter",
+          "html": ".vscode/dashboards/team-weekly.html"
+        }
+      },
       "__dashboards__": {
         "Runs (HTML report)": {
+          "title": "Runs — HTML template",
+          "html": ".vscode/dashboards/report.html"
+        },
+        "Runs (HTML report, explicit match)": {
           "title": "Runs — HTML template",
           "match": ".*runs/run_.*\\.csv$",
           "mode": "per-file",
@@ -1395,8 +1482,7 @@
             {
               "type": "check",
               "label": "Peak ≤ 125°",
-              "value": "max(col('Temp')) <= 125",
-              "detail": "max(col('Temp'))",
+              "limits": { "column": "Temp", "max": 125 },
               "format": "1"
             },
             {
@@ -1405,6 +1491,7 @@
               "x": "Time",
               "y": ["Temp", "Pressure"],
               "annotations": "crossings(col('Temp'), 100)",
+              "limits": { "column": "Temp", "max": 125, "label": "max" },
               "sigmaBounds": { "column": "Temp", "k": 2 }
             },
             {

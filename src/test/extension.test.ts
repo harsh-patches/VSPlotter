@@ -2474,11 +2474,12 @@ suite('VSPlotter Test Suite', () => {
 
 			const roots = await provider.getChildren();
 			assert.notStrictEqual(roots, undefined);
-			assert.strictEqual(roots!.length, 4);
+			assert.strictEqual(roots!.length, 5);
 			assert.strictEqual(roots![0].label, 'File Explorer');
 			assert.strictEqual(roots![1].label, 'Saved Plots');
 			assert.strictEqual(roots![2].label, 'Saved Plot Settings');
 			assert.strictEqual(roots![3].label, 'Saved Grid Settings');
+			assert.strictEqual(roots![4].label, 'Dashboards');
 			assert.strictEqual(roots![2].children![0].filename, undefined);
 			assert.strictEqual(roots![2].children![0].label, settings.title);
 			// File explorer structure is different now - files are organized hierarchically
@@ -2511,7 +2512,7 @@ suite('VSPlotter Test Suite', () => {
 			provider.addItem(testCsvPath, settings2);
 
 			const roots = await provider.getChildren();
-			assert.strictEqual(roots!.length, 4);
+			assert.strictEqual(roots!.length, 5);
 
 			// Settings root is now at index 2
 			const settingsRoot = roots![2];
@@ -2549,11 +2550,12 @@ suite('VSPlotter Test Suite', () => {
 			provider.addItem(testCsvPath, settings);
 
 			const rootNodes = await provider.getChildren();
-			assert.strictEqual(rootNodes!.length, 4);
+			assert.strictEqual(rootNodes!.length, 5);
 			assert.strictEqual(rootNodes![0].label, 'File Explorer');
 			assert.strictEqual(rootNodes![1].label, 'Saved Plots');
 			assert.strictEqual(rootNodes![2].label, 'Saved Plot Settings');
 			assert.strictEqual(rootNodes![3].label, 'Saved Grid Settings');
+			assert.strictEqual(rootNodes![4].label, 'Dashboards');
 		});
 
 		test('getChildren - Settings Node', async () => {
@@ -4070,11 +4072,12 @@ suite('VSPlotter Test Suite', () => {
         test('PlotTreeDataProvider should include SavedPlotsRootItem in tree structure', async () => {
             const roots = await provider.getChildren();
             
-            assert.strictEqual(roots!.length, 4);
+            assert.strictEqual(roots!.length, 5);
             assert.strictEqual(roots![0].label, 'File Explorer');
             assert.strictEqual(roots![1].label, 'Saved Plots');
             assert.strictEqual(roots![2].label, 'Saved Plot Settings');
             assert.strictEqual(roots![3].label, 'Saved Grid Settings');
+            assert.strictEqual(roots![4].label, 'Dashboards');
         });
 
         test('addItem should populate both file explorer and saved plots structure', () => {
@@ -4156,7 +4159,7 @@ suite('VSPlotter Test Suite', () => {
             provider.addItem(filename, settings);
             
             const roots = await provider.getChildren();
-            assert.strictEqual(roots!.length, 4);
+            assert.strictEqual(roots!.length, 5);
             
             // Check SavedPlotsRootItem children (should be file nodes)
             const savedPlotsChildren = await provider.getChildren(roots![1]);
@@ -4718,11 +4721,13 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(item.id, 'dashboards::Run Summary');
         });
 
-        test('getChildren omits Dashboards root when empty and includes it when populated', async () => {
+        test('getChildren always includes Dashboards root (empty or populated)', async () => {
             const provider = new vsplotter.PlotTreeDataProvider();
             let roots = await provider.getChildren();
-            assert.strictEqual(roots!.length, 4);
-            assert.ok(!roots!.some(r => r.contextValue === 'dashboardsRootItem'));
+            assert.strictEqual(roots!.length, 5);
+            assert.strictEqual(roots![4].label, 'Dashboards');
+            assert.strictEqual(roots![4].contextValue, 'dashboardsRootItem');
+            assert.strictEqual(roots![4].children.length, 0);
 
             (provider as any)._dashboards = [{
                 name: 'Signal',
@@ -4753,11 +4758,12 @@ suite('VSPlotter Test Suite', () => {
         test('PlotTreeDataProvider should include GridSettingsRootItem in tree structure', async () => {
             const roots = await provider.getChildren();
             
-            assert.strictEqual(roots!.length, 4);
+            assert.strictEqual(roots!.length, 5);
             assert.strictEqual(roots![0].label, 'File Explorer');
             assert.strictEqual(roots![1].label, 'Saved Plots');
             assert.strictEqual(roots![2].label, 'Saved Plot Settings');
             assert.strictEqual(roots![3].label, 'Saved Grid Settings');
+            assert.strictEqual(roots![4].label, 'Dashboards');
         });
 
         test('addGridItem should add grid settings to tree', () => {
@@ -5045,7 +5051,7 @@ suite('VSPlotter Test Suite', () => {
             
             // Verify all structures are populated correctly
             const roots = await provider.getChildren();
-            assert.strictEqual(roots!.length, 4);
+            assert.strictEqual(roots!.length, 5);
             
             // File Explorer structure
             const fileExplorerFile = provider.fileExplorerRoot.children.find(child => child.filename === filename);

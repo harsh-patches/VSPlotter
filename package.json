@@ -46,6 +46,21 @@
         "icon": "$(export)"
       },
       {
+        "command": "vsplotter.openHtmlAsDashboard",
+        "title": "VSPlotter: Open as Dashboard",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "vsplotter.newDashboardFromTemplate",
+        "title": "VSPlotter: New Dashboard from Template",
+        "icon": "$(plus)"
+      },
+      {
+        "command": "vsplotter.deleteDashboard",
+        "title": "VSPlotter: Delete Dashboard",
+        "icon": "$(trash)"
+      },
+      {
         "command": "vsplotter.createChart",
         "title": "VSPlotter: Create Plot from file",
         "icon": "$(plus)"
@@ -230,6 +245,11 @@
               "command": "vsplotter.openDashboard",
               "when": "explorerResourceIsFolder",
               "group": "navigation"
+          },
+          {
+              "command": "vsplotter.openHtmlAsDashboard",
+              "when": "resourceExtname == .html",
+              "group": "navigation"
           }
       ],
       "commandPalette": [
@@ -241,6 +261,13 @@
           },
           {
               "command": "vsplotter.exportDashboard"
+          },
+          {
+              "command": "vsplotter.newDashboardFromTemplate"
+          },
+          {
+              "command": "vsplotter.openHtmlAsDashboard",
+              "when": "false"
           }
       ],
       "editor/title/context": [
@@ -252,6 +279,11 @@
           {
               "command": "vsplotter.createAGGrid",
               "when": "resourceExtname == .csv || resourceExtname == .json",
+              "group": "navigation"
+          },
+          {
+              "command": "vsplotter.openHtmlAsDashboard",
+              "when": "resourceExtname == .html",
               "group": "navigation"
           }
       ],
@@ -277,8 +309,14 @@
           "group": "inline"
         },
         {
-          "command": "vsplotter.exportDashboard",
+          "command": "vsplotter.deleteDashboard",
           "when": "view == vsplotterPlots && viewItem == dashboard",
+          "group": "inline",
+          "order": 3
+        },
+        {
+          "command": "vsplotter.newDashboardFromTemplate",
+          "when": "view == vsplotterPlots && viewItem == dashboardsRootItem",
           "group": "inline"
         },
         {
@@ -373,6 +411,12 @@
           "when": "view == vsplotterPlots",
           "group": "navigation",
           "order": 2.5
+        },
+        {
+          "command": "vsplotter.newDashboardFromTemplate",
+          "when": "view == vsplotterPlots",
+          "group": "navigation",
+          "order": 2.6
         },
         {
           "command": "vsplotter.saveConfigToFile",

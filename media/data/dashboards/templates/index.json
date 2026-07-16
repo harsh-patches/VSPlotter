@@ -1,0 +1,39 @@
+{
+  "templates": [
+    {
+      "id": "blank",
+      "label": "Blank",
+      "description": "Minimal starter with boilerplate plus commented widget examples",
+      "file": "blank.html",
+      "category": "Starter"
+    },
+    {
+      "id": "run-report",
+      "label": "Run Report",
+      "description": "Per-file run summary with KPIs, checks, plot, events, and grid",
+      "file": "run-report.html",
+      "category": "Operations"
+    },
+    {
+      "id": "split-run",
+      "label": "Split Run (composite)",
+      "description": "One pane from multiple CSVs via source attributes",
+      "file": "split-run.html",
+      "category": "Operations"
+    },
+    {
+      "id": "finance-dashboard",
+      "label": "Finance Dashboard",
+      "description": "Date / Adj Close trend report for stock CSVs",
+      "file": "finance-dashboard.html",
+      "category": "Finance"
+    },
+    {
+      "id": "feature-showcase",
+      "label": "Feature Showcase",
+      "description": "All dashboard HTML features against bundled sample data",
+      "file": "feature-showcase.html",
+      "category": "Reference"
+    }
+  ]
+}

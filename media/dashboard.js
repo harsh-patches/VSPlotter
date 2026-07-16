@@ -386,12 +386,84 @@
         return w;
     }
 
+    function isLimitLike(v) {
+        return v && typeof v === 'object' && !Array.isArray(v) &&
+            (typeof v.min === 'number' || typeof v.max === 'number');
+    }
+
+    function formatLimitDetail(gate, limit, format) {
+        const parts = [];
+        const fmt = v => (Number.isFinite(v) ? formatValue(v, format) : 'n/a');
+        if (limit.min != null) {
+            parts.push('min=' + fmt(gate.seriesMin));
+        }
+        if (limit.max != null) {
+            parts.push('max=' + fmt(gate.seriesMax));
+        }
+        return parts.length ? parts.join(', ') : gate.detail;
+    }
+
+    function evalLimitGateLocal(limit, series) {
+        // Mirrors src/dashboard.ts evalLimitGate for the webview (no TS import).
+        let seriesMin = Infinity;
+        let seriesMax = -Infinity;
+        let count = 0;
+        for (let i = 0; i < series.length; i++) {
+            const n = toNum(series[i]);
+            if (!Number.isFinite(n)) {
+                continue;
+            }
+            count++;
+            if (n < seriesMin) {
+                seriesMin = n;
+            }
+            if (n > seriesMax) {
+                seriesMax = n;
+            }
+        }
+        if (count === 0) {
+            seriesMin = NaN;
+            seriesMax = NaN;
+        }
+        const minOk = limit.min == null || (Number.isFinite(seriesMin) && seriesMin >= limit.min);
+        const maxOk = limit.max == null || (Number.isFinite(seriesMax) && seriesMax <= limit.max);
+        return {
+            passed: minOk && maxOk,
+            seriesMin: seriesMin,
+            seriesMax: seriesMax,
+            detail: formatLimitDetail(
+                { seriesMin: seriesMin, seriesMax: seriesMax, detail: '' },
+                limit,
+                undefined
+            )
+        };
+    }
+
     function evalCheck(widget, ctx) {
         const out = { state: 'fail', detail: null };
-        try {
-            out.state = evalExpr(widget.value, ctx) ? 'pass' : 'fail';
-        } catch (e) {
-            out.state = 'err';
+        if (widget.limits && isLimitLike(widget.limits)) {
+            try {
+                const colName = widget.limits.column;
+                if (!colName || !ctx) {
+                    out.state = 'err';
+                    out.detail = 'limits.column required';
+                } else {
+                    const gate = evalLimitGateLocal(widget.limits, ctx.col(colName));
+                    out.state = gate.passed ? 'pass' : 'fail';
+                    if (!widget.detail) {
+                        out.detail = formatLimitDetail(gate, widget.limits, widget.format);
+                    }
+                }
+            } catch (e) {
+                out.state = 'err';
+                out.detail = 'err: ' + e.message;
+            }
+        } else {
+            try {
+                out.state = evalExpr(widget.value, ctx) ? 'pass' : 'fail';
+            } catch (e) {
+                out.state = 'err';
+            }
         }
         if (widget.detail) {
             try {
@@ -401,6 +473,39 @@
             }
         }
         return out;
+    }
+
+    function limitsFromNode(node) {
+        const col = node.getAttribute('limits-column');
+        const minAttr = node.getAttribute('limits-min');
+        const maxAttr = node.getAttribute('limits-max');
+        const label = node.getAttribute('limits-label') || undefined;
+        if ((minAttr == null || minAttr === '') && (maxAttr == null || maxAttr === '')) {
+            return undefined;
+        }
+        const limits = {};
+        if (col) {
+            limits.column = col;
+        }
+        if (minAttr != null && minAttr !== '') {
+            const n = Number(minAttr);
+            if (Number.isFinite(n)) {
+                limits.min = n;
+            }
+        }
+        if (maxAttr != null && maxAttr !== '') {
+            const n = Number(maxAttr);
+            if (Number.isFinite(n)) {
+                limits.max = n;
+            }
+        }
+        if (label) {
+            limits.label = label;
+        }
+        if (limits.min == null && limits.max == null) {
+            return undefined;
+        }
+        return limits;
     }
 
     function checkBadgeLabel(state) {
@@ -489,10 +594,12 @@
                         const left = u.valToPos(ev.x, 'x', true);
                         if (typeof ev.xEnd === 'number') {
                             const right = u.valToPos(ev.xEnd, 'x', true);
-                            c.fillStyle = 'rgba(79,193,255,0.12)';
+                            const fail = ev.kind === 'limit-fail' || ev.color;
+                            c.fillStyle = ev.color || (fail ? 'rgba(241,76,76,0.16)' : 'rgba(79,193,255,0.12)');
                             c.fillRect(Math.min(left, right), u.bbox.top, Math.abs(right - left), u.bbox.height);
                         } else {
-                            c.strokeStyle = ev.kind === 'falling' ? 'rgba(241,76,76,0.85)' : 'rgba(79,193,255,0.85)';
+                            c.strokeStyle = ev.color ||
+                                (ev.kind === 'falling' ? 'rgba(241,76,76,0.85)' : 'rgba(79,193,255,0.85)');
                             c.lineWidth = Math.round(devicePixelRatio || 1);
                             c.beginPath();
                             c.moveTo(left, u.bbox.top);
@@ -680,7 +787,155 @@
         };
     }
 
-    function buildUplotOpts(resolved, width, annotations, bands, refLines) {
+    const LIMIT_PASS_STROKE = 'rgba(73,180,106,0.95)';
+    const LIMIT_FAIL_STROKE = 'rgba(241,76,76,0.95)';
+    const LIMIT_IN_FILL = 'rgba(73,180,106,0.10)';
+    const LIMIT_OUT_FILL = 'rgba(241,76,76,0.10)';
+
+    function drawLimitOverlay(u, overlay, scaleKey) {
+        if (!overlay) {
+            return;
+        }
+        const scale = u.scales[scaleKey];
+        if (!scale || !Number.isFinite(scale.min) || !Number.isFinite(scale.max)) {
+            return;
+        }
+        const c = u.ctx;
+        const left = u.bbox.left;
+        const width = u.bbox.width;
+        const stroke = overlay.passed ? LIMIT_PASS_STROKE : LIMIT_FAIL_STROKE;
+        const yAt = v => u.valToPos(v, scaleKey, true);
+
+        c.save();
+
+        // Out-of-spec: above max
+        if (Number.isFinite(overlay.max) && overlay.max < scale.max) {
+            const y0 = yAt(overlay.max);
+            const y1 = yAt(scale.max);
+            c.fillStyle = LIMIT_OUT_FILL;
+            c.fillRect(left, Math.min(y0, y1), width, Math.abs(y1 - y0));
+        }
+        // Out-of-spec: below min
+        if (Number.isFinite(overlay.min) && overlay.min > scale.min) {
+            const y0 = yAt(overlay.min);
+            const y1 = yAt(scale.min);
+            c.fillStyle = LIMIT_OUT_FILL;
+            c.fillRect(left, Math.min(y0, y1), width, Math.abs(y1 - y0));
+        }
+        // In-spec corridor
+        {
+            const lo = Number.isFinite(overlay.min) ? Math.max(overlay.min, scale.min) : scale.min;
+            const hi = Number.isFinite(overlay.max) ? Math.min(overlay.max, scale.max) : scale.max;
+            if (hi > lo) {
+                const y0 = yAt(lo);
+                const y1 = yAt(hi);
+                c.fillStyle = LIMIT_IN_FILL;
+                c.fillRect(left, Math.min(y0, y1), width, Math.abs(y1 - y0));
+            }
+        }
+
+        c.lineWidth = Math.round(devicePixelRatio || 1);
+        c.strokeStyle = stroke;
+        c.setLineDash([5, 4]);
+        for (const bound of [overlay.min, overlay.max]) {
+            if (!Number.isFinite(bound)) {
+                continue;
+            }
+            const yy = yAt(bound);
+            c.beginPath();
+            c.moveTo(left, yy);
+            c.lineTo(left + width, yy);
+            c.stroke();
+        }
+        c.setLineDash([]);
+        if (overlay.label) {
+            const dpr = devicePixelRatio || 1;
+            const labelY = Number.isFinite(overlay.max) ? yAt(overlay.max) : yAt(overlay.min);
+            c.fillStyle = stroke;
+            c.font = Math.round(11 * dpr) + 'px sans-serif';
+            c.textBaseline = 'bottom';
+            c.fillText(String(overlay.label), left + 4 * dpr, labelY - 2 * dpr);
+        }
+        c.restore();
+    }
+
+    function limitBandPlugin(overlay) {
+        return {
+            hooks: {
+                draw: u => {
+                    const scaleKey = resolveSigmaScaleKey(u, overlay.scale);
+                    if (!scaleKey) {
+                        return;
+                    }
+                    drawLimitOverlay(u, overlay, scaleKey);
+                }
+            }
+        };
+    }
+
+    function computeLimitOverlays(widget, ctx, aggregate) {
+        if (!widget.limits) {
+            return { overlays: [], failEvents: [] };
+        }
+        const cfgs = Array.isArray(widget.limits) ? widget.limits : [widget.limits];
+        const overlays = [];
+        const failEvents = [];
+        for (const cfg of cfgs) {
+            if (!cfg || (cfg.min == null && cfg.max == null)) {
+                continue;
+            }
+            const min = Number.isFinite(cfg.min) ? cfg.min : undefined;
+            const max = Number.isFinite(cfg.max) ? cfg.max : undefined;
+            if (min == null && max == null) {
+                continue;
+            }
+            const colName = cfg.column || (Array.isArray(widget.y) ? widget.y[0] : widget.y);
+            let passed = true;
+            if (ctx && colName) {
+                const gate = evalLimitGateLocal({ min: min, max: max }, ctx.col(colName));
+                passed = gate.passed;
+                if (!aggregate) {
+                    const vals = ctx.col(colName);
+                    const outOfSpec = (v) => {
+                        const n = toNum(v);
+                        if (!Number.isFinite(n)) {
+                            return false;
+                        }
+                        if (min != null && n < min) {
+                            return true;
+                        }
+                        if (max != null && n > max) {
+                            return true;
+                        }
+                        return false;
+                    };
+                    // ctx.regions binds the dashboard default X (same as annotations helpers).
+                    const regions = (ctx.regions ? ctx.regions(vals, outOfSpec) : []) || [];
+                    for (const ev of regions) {
+                        failEvents.push({
+                            index: ev.index,
+                            x: ev.x,
+                            endIndex: ev.endIndex,
+                            xEnd: ev.xEnd,
+                            width: ev.width,
+                            kind: 'limit-fail',
+                            color: 'rgba(241,76,76,0.16)'
+                        });
+                    }
+                }
+            }
+            overlays.push({
+                min: min,
+                max: max,
+                label: cfg.label || undefined,
+                scale: cfg.scale || 'numeric',
+                passed: passed
+            });
+        }
+        return { overlays: overlays, failEvents: failEvents };
+    }
+
+    function buildUplotOpts(resolved, width, annotations, bands, refLines, limitOverlays) {
         const opts = JSON.parse(JSON.stringify(resolved.opts || {}));
         opts.width = width;
         if (!opts.height) {
@@ -699,6 +954,11 @@
             }
         }
         const plugins = [];
+        if (limitOverlays && limitOverlays.length) {
+            for (const lo of limitOverlays) {
+                plugins.push(limitBandPlugin(lo));
+            }
+        }
         if (annotations && annotations.length) {
             plugins.push(annotationPlugin(annotations));
         }
@@ -716,7 +976,7 @@
         return opts;
     }
 
-    function mountUplot(host, resolvedLike, data, annotations, bands, refLines) {
+    function mountUplot(host, resolvedLike, data, annotations, bands, refLines, limitOverlays) {
         let chart = null;
         const build = () => {
             const rect = host.getBoundingClientRect();
@@ -727,7 +987,7 @@
                 }
                 return;
             }
-            const opts = buildUplotOpts(resolvedLike, width, annotations, bands, refLines);
+            const opts = buildUplotOpts(resolvedLike, width, annotations, bands, refLines, limitOverlays);
             try {
                 // eslint-disable-next-line no-undef
                 chart = new uPlot(opts, data, host);
@@ -743,18 +1003,26 @@
         }
     }
 
-    function renderPlotInto(w, resolved, annotations, bands, refLines) {
+    function renderPlotInto(w, resolved, annotations, bands, refLines, limitOverlays) {
         const subplots = resolved.subplots;
         if (subplots && subplots.length) {
             for (const sp of subplots) {
                 const host = el('div', 'dash-plot');
                 w.appendChild(host);
-                mountUplot(host, { opts: sp.opts, enumAxisConfigs: sp.enumAxisConfigs }, sp.data, annotations, bands, refLines);
+                mountUplot(
+                    host,
+                    { opts: sp.opts, enumAxisConfigs: sp.enumAxisConfigs },
+                    sp.data,
+                    annotations,
+                    bands,
+                    refLines,
+                    limitOverlays
+                );
             }
         } else {
             const host = el('div', 'dash-plot');
             w.appendChild(host);
-            mountUplot(host, resolved, resolved.data, annotations, bands, refLines);
+            mountUplot(host, resolved, resolved.data, annotations, bands, refLines, limitOverlays);
         }
     }
 
@@ -779,9 +1047,16 @@
                     annotations = widget.annotations;
                 }
             }
+            if (!Array.isArray(annotations)) {
+                annotations = [];
+            }
             const bands = computeSigmaBands(widget, ctx, aggregate);
             const refLines = computeReferenceLines(widget, ctx, aggregate);
-            renderPlotInto(w, resolved, annotations, bands, refLines);
+            const limitInfo = computeLimitOverlays(widget, ctx, aggregate);
+            if (limitInfo.failEvents.length) {
+                annotations = annotations.concat(limitInfo.failEvents);
+            }
+            renderPlotInto(w, resolved, annotations, bands, refLines, limitInfo.overlays);
         } catch (e) {
             w.appendChild(el('div', 'dash-error', 'plot error: ' + e.message));
         }
@@ -1229,8 +1504,16 @@
             const expr = node.getAttribute('expr') || node.getAttribute('value') || '';
             const detail = node.getAttribute('detail') || undefined;
             const format = node.getAttribute('format') || undefined;
+            const limits = limitsFromNode(node);
+            const checkWidget = { type: 'check', label, detail, format };
+            if (limits) {
+                checkWidget.limits = limits;
+            }
+            if (expr) {
+                checkWidget.value = expr;
+            }
             node.textContent = '';
-            node.appendChild(renderCheck({ type: 'check', label, value: expr, detail, format }, buildCtx(resolved.table)));
+            node.appendChild(renderCheck(checkWidget, buildCtx(resolved.table)));
         }
 
         const plotNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-plot'));
@@ -1288,6 +1571,10 @@
                     widget.referenceLines = lines.length === 1 ? lines[0] : lines;
                 }
             }
+            const limits = limitsFromNode(node);
+            if (limits) {
+                widget.limits = limits;
+            }
             node.textContent = '';
             const rendered = await renderPlot(widget, buildCtx(resolved.table), [resolved.table.file], false);
             while (rendered.firstChild) {
@@ -1343,20 +1630,37 @@
                 w.appendChild(Array.isArray(evs) && evs.length ? renderEventsTable(evs) : el('div', 'stat-label', 'No events'));
                 layout.appendChild(w);
             },
-            check: (label, pass, detail) => {
-                const state = pass ? 'pass' : 'fail';
-                const w = widgetShell({});
-                w.classList.add('check-' + state);
-                const card = el('div', 'check-card');
-                const head = el('div', 'check-head');
-                head.appendChild(el('div', 'check-label', label));
-                head.appendChild(el('span', 'check-badge badge-' + state, checkBadgeLabel(state)));
-                card.appendChild(head);
-                if (detail != null) {
-                    card.appendChild(el('div', 'check-detail', formatValue(detail)));
+            check: (label, passOrLimits, detail) => {
+                const mount = (state, detailText) => {
+                    const w = widgetShell({});
+                    w.classList.add('check-' + state);
+                    const card = el('div', 'check-card');
+                    const head = el('div', 'check-head');
+                    head.appendChild(el('div', 'check-label', label));
+                    head.appendChild(el('span', 'check-badge badge-' + state, checkBadgeLabel(state)));
+                    card.appendChild(head);
+                    if (detailText != null) {
+                        card.appendChild(el('div', 'check-detail', formatValue(detailText)));
+                    }
+                    w.appendChild(card);
+                    layout.appendChild(w);
+                };
+                if (isLimitLike(passOrLimits)) {
+                    return (async () => {
+                        const file = (passOrLimits && passOrLimits.file) || hookState.currentFile;
+                        try {
+                            const table = await getTable(file);
+                            const res = evalCheck(
+                                { type: 'check', label: label, limits: passOrLimits },
+                                buildCtx(table)
+                            );
+                            mount(res.state, detail != null ? detail : res.detail);
+                        } catch (e) {
+                            mount('err', 'err: ' + e.message);
+                        }
+                    })();
                 }
-                w.appendChild(card);
-                layout.appendChild(w);
+                mount(passOrLimits ? 'pass' : 'fail', detail);
             },
             plot: async (widget) => {
                 const file = (widget && widget.file) || hookState.currentFile;

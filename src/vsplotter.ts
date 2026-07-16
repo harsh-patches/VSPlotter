@@ -12,8 +12,11 @@ import {
 } from './datetime';
 import {
     type DashboardDef,
+    type DashboardTemplateDef,
     VS_DASHBOARDS_CONFIG_KEY,
+    VS_TEMPLATES_CONFIG_KEY,
     parseDashboards,
+    parseTemplates,
 } from './dashboard';
 
 export {
@@ -1775,9 +1778,10 @@ export class GridSettingsRootItem extends PlotTreeItem {
 export class DashboardsRootItem extends PlotTreeItem {
     constructor() {
         super("Dashboards");
-        this.tooltip = "Dashboards defined under __dashboards__ in .vscode/vsplotter.json";
+        this.tooltip = "Dashboards defined under __dashboards__ in .vscode/vsplotter.json. Use + to create one from a template.";
         this.iconPath = new vscode.ThemeIcon('dashboard');
         this.contextValue = 'dashboardsRootItem';
+        this.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
     }
 
     /** Clears all dashboard leaf nodes (used when reloading config). */
@@ -2734,6 +2738,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     public readonly dashboardsRoot: DashboardsRootItem;
     private _autoPlotConfigs: AutoPlotConfig[] = [];
     private _dashboards: DashboardDef[] = [];
+    private _templates: DashboardTemplateDef[] = [];
     private _gridSettingsMap: Map<string, GridSettings> = new Map(); // Maps filename to grid settings
     private _configWatchers: vscode.FileSystemWatcher[] = [];
 
@@ -2753,6 +2758,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     private async loadAutoPlotConfigs(vscode: any): Promise<void> {
         this._autoPlotConfigs = [];
         this._dashboards = [];
+        this._templates = [];
         
         try {
             const workspaceFolders = vscode.workspace.workspaceFolders;
@@ -2775,6 +2781,10 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                         const dashboardsRaw = (config as any)[VS_DASHBOARDS_CONFIG_KEY];
                         if (dashboardsRaw) {
                             this._dashboards.push(...parseDashboards(dashboardsRaw));
+                        }
+                        const templatesRaw = (config as any)[VS_TEMPLATES_CONFIG_KEY];
+                        if (templatesRaw) {
+                            this._templates.push(...parseTemplates(templatesRaw));
                         }
                         console.log(`Loaded auto-plot config from ${configPath.fsPath}`);
                     } else {
@@ -2823,8 +2833,8 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                 return false;
             }
 
-            // Dashboards are a name->definition map (not an array); validated separately by parseDashboards.
-            if (pattern === VS_DASHBOARDS_CONFIG_KEY) {
+            // Dashboards / templates are name->definition maps (not arrays); validated separately.
+            if (pattern === VS_DASHBOARDS_CONFIG_KEY || pattern === VS_TEMPLATES_CONFIG_KEY) {
                 if (Array.isArray(settingsArray) || typeof settingsArray !== 'object' || settingsArray === null) {
                     return false;
                 }
@@ -2867,6 +2877,19 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         return [...this._dashboards];
     }
 
+    /** Template sources loaded from `.vscode/vsplotter.json` (`__templates__` key). */
+    getTemplates(): DashboardTemplateDef[] {
+        return [...this._templates];
+    }
+
+    /** Reloads `.vscode/vsplotter.json` (auto-plots, dashboards, templates) and refreshes the tree. */
+    async reloadAutoPlotConfigs(vscode: any = require('vscode')): Promise<void> {
+        await this.loadAutoPlotConfigs(vscode);
+        this.syncFileMetadata(vscode);
+        this.applyOverlayAutoConfigs();
+        this._onDidChangeTreeData.fire();
+    }
+
     /**
      * Applies auto-plot configurations to a file if it matches any patterns
      * Supports both PlotSettings and GridSettings
@@ -2875,7 +2898,11 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         for (const config of this._autoPlotConfigs) {
             for (const [pattern, settingsArray] of Object.entries(config)) {
                 try {
-                    if (pattern === VS_OVERLAYS_CONFIG_KEY || pattern === VS_DASHBOARDS_CONFIG_KEY) {
+                    if (
+                        pattern === VS_OVERLAYS_CONFIG_KEY ||
+                        pattern === VS_DASHBOARDS_CONFIG_KEY ||
+                        pattern === VS_TEMPLATES_CONFIG_KEY
+                    ) {
                         continue;
                     }
                     // Special case: empty pattern adds settings to settingsRoot only
@@ -3063,16 +3090,13 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         if (element) {
             return element.children;
         }
-        const roots: PlotTreeItem[] = [
+        return [
             this.fileExplorerRoot,
             this.savedPlotsRoot,
             this.settingsRoot,
-            this.gridSettingsRoot
+            this.gridSettingsRoot,
+            this.dashboardsRoot
         ];
-        if (this.dashboardsRoot.children.length > 0) {
-            roots.push(this.dashboardsRoot);
-        }
-        return roots;
     }
 
     /**

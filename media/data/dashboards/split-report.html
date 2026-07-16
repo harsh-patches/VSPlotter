@@ -1,6 +1,15 @@
+<script type="application/vnd.vsplotter+json" id="vsp-dashboard">
+{
+  "title": "Split run — HTML composite",
+  "match": ".*split/(telemetry|process)\\.csv$",
+  "mode": "composite",
+  "x": "Time"
+}
+</script>
 <!--
   VSPlotter dashboard HTML template — composite / multi-CSV example.
 
+  Embedded manifest (above) supplies match/mode/x when JSON registration omits them.
   One logical run whose data is spread across two CSVs (no join required):
     telemetry.csv  → Time, Temp, Pressure
     process.csv    → Time, State
