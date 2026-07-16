@@ -31,10 +31,12 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ### Changed
 - **HTML report example**: `report.html` is now organized into numbered sections with headings and lead text so it reads like a deliverable document, and demonstrates condition counts, a ±2σ band, and an **Acceptance checks** section (an overall gate plus per-metric PASS/FAIL cards).
+- **Deliverable-style HTML samples**: `report.html` and `split-report.html` gained a hero banner with a headline PASS/FAIL verdict, a KPI band, a sticky **table of contents** with jump links (plus per-section "back to top" links), CSS-counter section numbering, and a `@media print` rule that hides navigation in the exported PDF. All pure authoring — no new extension features.
 - **Dashboard "Open in grid"**: Removed the redundant per-section grid link; the single toolbar button now handles both single-file and aggregate (multi-select) cases.
 
 ### Documentation
 - **Dashboards user guide**: [`docs/html-dashboards.md`](docs/html-dashboards.md) is the comprehensive dashboards doc — HTML templates first (tag reference, layout patterns, full report examples), plus sections for JSON widgets and JS hooks (`api` / `ui`), shared config/modes (`sections` / `composite` / `source`), and the expression language; linked from the README Dashboards section.
+- **Layout patterns**: New authoring recipes in the dashboards guide for a sticky **table of contents** (jump links via section `id`s + `scroll-margin-top`), a **hero banner + KPI band**, and **auto-numbered sections** via CSS counters; the full report example now mirrors the upgraded `report.html`.
 - **Sample workspace dashboards**: `data/.vscode/vsplotter.json` now includes a `__dashboards__` section (signal, equities, runs, overlay, sections, split-run composite) with JSON widgets plus HTML/JS examples under `data/.vscode/dashboards/` and sample CSVs in `data/runs/` / `data/split/`.
 - **Config schema**: [`schemas/vsplotter.json`](schemas/vsplotter.json) documents reserved `__dashboards__` (map of `DashboardDef` + widget types, including `sections`/`composite` and widget `source`) and `__overlays__`, so `.vscode/vsplotter.json` validates in the editor instead of treating those keys as file-pattern plot/grid arrays.
 

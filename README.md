@@ -375,7 +375,7 @@ For a **single run split across CSVs**, use `mode: "composite"` and bind tags wi
 <vsp-events source="process.csv" title="State transitions" expr="transitions(col('State'))"></vsp-events>
 ```
 
-Wrap tags in `<section>` / headings / CSS to make the panel read like a deliverable — see the bundled [`media/data/dashboards/report.html`](media/data/dashboards/report.html) and [`media/data/dashboards/split-report.html`](media/data/dashboards/split-report.html).
+Wrap tags in `<section>` / headings / CSS to make the panel read like a deliverable — a hero banner with a PASS/FAIL verdict, a KPI band, a sticky table of contents with jump links, and CSS-numbered sections are all pure authoring (only `<vsp-*>` tags are hydrated). See the bundled [`media/data/dashboards/report.html`](media/data/dashboards/report.html) and [`media/data/dashboards/split-report.html`](media/data/dashboards/split-report.html).
 
 **Full guide** (HTML-first, plus JSON widgets and JS hooks — shared config, tag/widget reference, expression language, layout patterns, and copy-paste examples): **[docs/html-dashboards.md](docs/html-dashboards.md)** — also readable on GitLab once published.
 
