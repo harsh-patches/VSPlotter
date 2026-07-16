@@ -46,7 +46,8 @@
           "type": "grid",
           "span": 1,
           "title": "Data",
-          "userOptions": { "visibleColumns": ["X", "Sin(x)", "Cos(x)", "EnumTest"] }
+          "userOptions": { "visibleColumns": ["X", "Sin(x)", "Cos(x)", "EnumTest"] },
+          "gridOptions": { "pagination": true, "paginationPageSize": 10 }
         }
       ]
     },

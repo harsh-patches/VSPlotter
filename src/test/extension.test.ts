@@ -4621,6 +4621,62 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(resolved.userOptions.columnTypes?.Value, 'text');
             assert.strictEqual(resolved.title, 'Grid Settings');
         });
+
+        test('resolveEffectiveGridSettings includeAutoConfig:false keeps workspace pagination', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            (provider as any)._autoPlotConfigs = [
+                {
+                    '.*sampledata\\.csv$': [{
+                        gridOptions: {
+                            pagination: true,
+                            paginationPageSize: 25
+                        },
+                        title: 'Demo grid preset'
+                    }]
+                }
+            ];
+
+            const userSettings = new vsplotter.UserSettings({
+                workspace: {
+                    getConfiguration: () => ({
+                        get: (key: string, defaultValue: unknown) => {
+                            if (key === 'gridOptions.pagination') {
+                                return false;
+                            }
+                            if (key === 'gridOptions.paginationPageSize') {
+                                return 100000;
+                            }
+                            return defaultValue;
+                        }
+                    })
+                }
+            });
+
+            const withAuto = provider.resolveEffectiveGridSettings(
+                '/media/data/sampledata.csv',
+                userSettings
+            );
+            assert.strictEqual(withAuto.gridOptions.pagination, true);
+            assert.strictEqual(withAuto.gridOptions.paginationPageSize, 25);
+
+            const dash = provider.resolveEffectiveGridSettings(
+                '/media/data/sampledata.csv',
+                userSettings,
+                new vsplotter.GridSettings({ pagination: true, paginationPageSize: 10 } as never),
+                { includeAutoConfig: false }
+            );
+            assert.strictEqual(dash.gridOptions.pagination, true);
+            assert.strictEqual(dash.gridOptions.paginationPageSize, 10);
+
+            const dashDefaults = provider.resolveEffectiveGridSettings(
+                '/media/data/sampledata.csv',
+                userSettings,
+                undefined,
+                { includeAutoConfig: false }
+            );
+            assert.strictEqual(dashDefaults.gridOptions.pagination, false);
+            assert.strictEqual(dashDefaults.gridOptions.paginationPageSize, 100000);
+        });
     });
 
     // Tests for GridSettingsRootItem

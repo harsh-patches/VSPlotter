@@ -3266,21 +3266,27 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
     /**
      * Resolves effective grid options for a file: workspace defaults → global auto-config → file-pattern auto-config → explicit preset.
+     *
+     * Pass `{ includeAutoConfig: false }` for embedded dashboard grids so demo / file-pattern
+     * presets (e.g. pagination) do not override `vsplotter.gridOptions.*` or widget `gridOptions`.
      */
     resolveEffectiveGridSettings(
         filePath: string,
         userSettings: UserSettings,
-        explicit?: GridSettings
+        explicit?: GridSettings,
+        options?: { includeAutoConfig?: boolean }
     ): ResolvedGridSettings {
         let gridOptions: GridOptions = { ...userSettings.gridOptions };
         let userOptions: GridUserOptions = { ...userSettings.gridUserOptions };
         let title: string | undefined;
 
-        for (const gridSettings of this.collectAutoConfigGridSettings(filePath)) {
-            if (gridSettings.gridOptions) {
-                gridOptions = { ...gridOptions, ...gridSettings.gridOptions };
+        if (options?.includeAutoConfig !== false) {
+            for (const gridSettings of this.collectAutoConfigGridSettings(filePath)) {
+                if (gridSettings.gridOptions) {
+                    gridOptions = { ...gridOptions, ...gridSettings.gridOptions };
+                }
+                userOptions = mergeGridUserOptions(userOptions, gridSettings.userOptions);
             }
-            userOptions = mergeGridUserOptions(userOptions, gridSettings.userOptions);
         }
 
         if (explicit) {

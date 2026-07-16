@@ -622,7 +622,14 @@ export async function activate(context: vscode.ExtensionContext) {
             widget.userOptions as never,
             widget.title
         );
-        const resolved = plotTreeDataProvider.resolveEffectiveGridSettings(file, userSettings, gridSettings);
+        // Embedded dashboard grids: workspace settings → widget gridOptions/userOptions only.
+        // Skip auto-config presets so demo pagination (and similar) cannot override settings.
+        const resolved = plotTreeDataProvider.resolveEffectiveGridSettings(
+            file,
+            userSettings,
+            gridSettings,
+            { includeAutoConfig: false }
+        );
         const fileData = await parseFile(file, { convertNumericColumns: true });
         applyColumnTypesToPlotFileData(fileData, resolved.userOptions.columnTypes, true);
         return {

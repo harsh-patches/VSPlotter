@@ -16,6 +16,11 @@ suite('dashboard: widget validation', () => {
         assert.ok(isValidWidget({ type: 'events', title: 'x', value: 'transitions(col("S"))' }));
         assert.ok(isValidWidget({ type: 'plot', x: 'T', y: ['A'] }));
         assert.ok(isValidWidget({ type: 'grid', userOptions: {} }));
+        assert.ok(isValidWidget({
+            type: 'grid',
+            gridOptions: { pagination: true, paginationPageSize: 10 },
+            userOptions: { visibleColumns: ['A'] }
+        }));
         assert.ok(isValidWidget({ type: 'check', label: 'Peak', value: 'max(col("T")) < 100' }));
     });
 

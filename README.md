@@ -282,7 +282,7 @@ Joining rows across CSVs is not required (and not provided). Use **`sections`** 
 | `check` | `label`, `value`, `detail?`, `format?` | Evaluates a **boolean** expression into a green **PASS** / red **FAIL** badge; `detail` is an optional expression shown as supporting text (e.g. the measured value). |
 | `events` | `title`, `value` | Expression returning event points, rendered as a table. |
 | `plot` | `x`, `y`, `annotations?`, `sigmaBounds?`, `referenceLines?`, plus the usual `PlotSettings` fields | A chart; `annotations` overlays detected events (vertical lines / shaded bands), `sigmaBounds` shades a ±k·σ band (`mode: "control"` horizontal μ±kσ, or `mode: "series"` tube following y±kσ), and `referenceLines` draws horizontal lines at a column min/max/mean/median or an explicit constant. |
-| `grid` | `gridOptions?`, `userOptions?` | An AG Grid table (same options as saved grids). |
+| `grid` | `gridOptions?`, `userOptions?` | An AG Grid table. Options merge on top of `vsplotter.gridOptions.*` (file auto-config presets are not applied to embedded dashboard grids). |
 
 All widgets accept an optional **`span`** (1–4) for grid layout and an optional **`source`** string that binds the widget to a matched file (basename like `telemetry.csv`, path suffix, or absolute path). In `composite` mode (and optionally elsewhere), each widget evaluates against its own file.
 
@@ -358,7 +358,7 @@ Point a dashboard at an HTML **fragment** for full layout control. Author normal
 <vsp-plot  x="Time" y="Temp" refline="125" refline-label="spec limit"></vsp-plot>
 <vsp-check label="Peak temp ≤ 125°" expr="max(col('Temp')) <= 125" detail="max(col('Temp'))" format="1"></vsp-check>
 <vsp-events title="State transitions" expr="transitions(col('State'))"></vsp-events>
-<vsp-grid  visible="Time,Temp,Pressure,State"></vsp-grid>
+<vsp-grid  visible="Time,Temp,Pressure,State" pagination="true" page-size="20"></vsp-grid>
 ```
 
 For a **single run split across CSVs**, use `mode: "composite"` and bind tags with `source` (no join):

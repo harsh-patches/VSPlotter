@@ -366,15 +366,23 @@ Transition events show `# / x / from / to`. Other kinds show `# / x / kind / y`.
 
 | Attribute | Required | Description |
 |---|---|---|
-| `visible` | no | Comma-separated columns to show |
+| `visible` | no | Comma-separated columns to show (`userOptions.visibleColumns`) |
 | `source` | no | Bind to a matched CSV |
+| `title` | no | Widget title |
+| `grid-options` | no | JSON object of AG Grid options (same as JSON `gridOptions`) |
+| `user-options` | no | JSON object of VSPlotter grid user options (same as JSON `userOptions`) |
+| `pagination` | no | Convenience: `true` / `false` → `gridOptions.pagination` |
+| `page-size` | no | Convenience: number → `gridOptions.paginationPageSize` |
 
 ```html
 <vsp-grid visible="Time,Temp,Pressure,State"></vsp-grid>
 <vsp-grid source="telemetry.csv" visible="Time,Temp,Pressure"></vsp-grid>
+<vsp-grid pagination="true" page-size="25" visible="Time,Temp"></vsp-grid>
+<vsp-grid grid-options='{"pagination":true,"paginationPageSize":10}'
+          user-options='{"visibleColumns":["Time","Temp"]}'></vsp-grid>
 ```
 
-Omit `visible` to show all columns. For a full-window AG Grid, use the toolbar **Open in Grid** button instead.
+Omit `visible` to show all columns. Pagination and page size follow **`vsplotter.gridOptions.*`** workspace settings unless you set them on the widget (`grid-options` / `pagination` / `page-size`). File-pattern auto-config presets do **not** apply to embedded dashboard grids (they still apply when you use **Open in Grid**). For a full-window AG Grid, use the toolbar **Open in Grid** button instead.
 
 #### `<vsp-markdown>` — markdown block
 
@@ -867,7 +875,7 @@ Use `widgets: […]` when you want a fast grid layout without writing HTML. The 
 | `check` | `label`, `value`, `detail?`, `format?`, `span?`, `source?` | Boolean expression → green **PASS** / red **FAIL**; `detail` is supporting text. |
 | `events` | `title`, `value`, `span?`, `source?` | Expression returning event points, rendered as a table. (`title` is required in JSON.) |
 | `plot` | `x?`, `y?`, `annotations?`, `sigmaBounds?`, `referenceLines?`, `span?`, `source?`, plus plot fields (`opts`, `subplots`, `overlayAlignMode`, `xColumnType`, …) | Chart; `annotations` overlay events; `sigmaBounds` is `{ column?, k?, scale?, mode? }` (`mode`: `control` \| `series`); `referenceLines` is `{ column?, stat?, value?, scale?, label?, color? }` or an array (`stat`: `min` \| `max` \| `mean` \| `median`). |
-| `grid` | `title?`, `gridOptions?`, `userOptions?`, `span?`, `source?` | Embedded AG Grid (same options as saved grids). |
+| `grid` | `title?`, `gridOptions?`, `userOptions?`, `span?`, `source?` | Embedded AG Grid. `gridOptions` / `userOptions` merge on top of workspace `vsplotter.gridOptions.*` / `vsplotter.gridUserOptions.*` (auto-config file presets are skipped for embedded grids). |
 
 All widgets accept optional **`span`** (integer 1–4) for grid layout and optional **`source`** (basename / path suffix / absolute path of a matched CSV). Use `layout` / `columns` on the dashboard def to control the overall grid.
 
@@ -884,6 +892,8 @@ All widgets accept optional **`span`** (integer 1–4) for grid layout and optio
 | `<vsp-plot refline="min,max" refline-column="Temp">` | `"referenceLines": [{ "stat": "min", "column": "Temp" }, { "stat": "max", "column": "Temp" }]` | horizontal dashed lines at column min/max |
 | `<vsp-plot refline="125" refline-label="spec">` | `"referenceLines": { "value": 125, "label": "spec" }` | explicit constant Y |
 | `<vsp-grid visible="A,B">` | `"userOptions": { "visibleColumns": ["A","B"] }` | optional `source` |
+| `<vsp-grid pagination="true" page-size="25">` | `"gridOptions": { "pagination": true, "paginationPageSize": 25 }` | convenience attrs |
+| `<vsp-grid grid-options='{"pagination":true}'>` | `"gridOptions": { … }` | full AG Grid options JSON; also `user-options='{…}'` |
 | `<vsp-markdown>` | `{ "type": "markdown", "text": "…" }` | Prefer real HTML around widgets for richer reports; optional `source` |
 
 ### Aggregate-friendly JSON

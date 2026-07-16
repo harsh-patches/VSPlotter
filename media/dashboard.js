@@ -904,6 +904,8 @@
     }
 
     // Match media/plot-standalone.js DEFAULT_USER_GRID_OPTIONS / src DEFAULT_GRID_OPTIONS.
+    // Used only as a fallback when the host omits a key; host-resolved settings (and widget
+    // gridOptions) always win via Object.assign below — do not treat these as dashboard overrides.
     const DASH_GRID_DEFAULTS = {
         defaultColDef: {
             width: 125,
@@ -1122,6 +1124,57 @@
         node.appendChild(el('div', 'dash-error', 'source not found: ' + source));
     }
 
+    /** Parse a JSON object from an HTML attribute; returns null on missing/invalid. */
+    function parseJsonAttr(node, name) {
+        const raw = node.getAttribute(name);
+        if (raw == null || raw === '') {
+            return null;
+        }
+        try {
+            const parsed = JSON.parse(raw);
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+        } catch (e) {
+            console.warn('Invalid JSON in ' + name + ' attribute:', e);
+            return null;
+        }
+    }
+
+    /**
+     * Build grid widget options from a `<vsp-grid>` element.
+     * Supports `grid-options` / `user-options` JSON attrs, plus convenience
+     * `pagination`, `page-size`, and `visible` (visibleColumns).
+     */
+    function gridWidgetFromNode(node) {
+        const gridOptions = Object.assign({}, parseJsonAttr(node, 'grid-options') || {});
+        const userOptions = Object.assign({}, parseJsonAttr(node, 'user-options') || {});
+        const vis = (node.getAttribute('visible') || '').split(',').map(s => s.trim()).filter(Boolean);
+        if (vis.length) {
+            userOptions.visibleColumns = vis;
+        }
+        if (node.hasAttribute('pagination')) {
+            const p = (node.getAttribute('pagination') || '').trim().toLowerCase();
+            gridOptions.pagination = !(p === 'false' || p === '0' || p === 'off' || p === 'no');
+        }
+        if (node.hasAttribute('page-size')) {
+            const n = Number(node.getAttribute('page-size'));
+            if (Number.isFinite(n) && n > 0) {
+                gridOptions.paginationPageSize = n;
+            }
+        }
+        const title = node.getAttribute('title') || undefined;
+        const widget = { type: 'grid' };
+        if (Object.keys(gridOptions).length) {
+            widget.gridOptions = gridOptions;
+        }
+        if (Object.keys(userOptions).length) {
+            widget.userOptions = userOptions;
+        }
+        if (title) {
+            widget.title = title;
+        }
+        return widget;
+    }
+
     async function renderHtmlTemplate(table) {
         const container = el('div');
         container.innerHTML = interpolate(payload.html, templateVars(table));
@@ -1249,14 +1302,18 @@
                 mountSourceError(node, resolved.error);
                 continue;
             }
-            const vis = (node.getAttribute('visible') || '').split(',').map(s => s.trim()).filter(Boolean);
+            const widget = gridWidgetFromNode(node);
             node.textContent = '';
             try {
                 const gridInfo = await request('grid', {
                     file: resolved.table.file,
-                    widget: { userOptions: vis.length ? { visibleColumns: vis } : {} }
+                    widget: {
+                        gridOptions: widget.gridOptions,
+                        userOptions: widget.userOptions,
+                        title: widget.title
+                    }
                 });
-                const rendered = renderGrid({ type: 'grid' }, gridInfo);
+                const rendered = renderGrid(widget, gridInfo);
                 while (rendered.firstChild) {
                     node.appendChild(rendered.firstChild);
                 }
