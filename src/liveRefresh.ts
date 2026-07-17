@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { UserSettings, SUPPORTED_FILE_TYPES } from './vsplotter';
+import { UserSettings, SUPPORTED_FILE_TYPES, getEffectiveFileExtensions, getFormatRegistry } from './vsplotter';
 import { normalizePanelFilePath, OpenPanelRegistry } from './panelRegistry';
 
 export type LiveRefreshFileHandler = (filePaths: string[]) => void | Promise<void>;
@@ -67,10 +67,8 @@ export class LiveRefreshService implements vscode.Disposable {
         if (!workspaceFolders || workspaceFolders.length === 0) {
             return;
         }
-        const extensions = userSettings.fileExtensions.length > 0
-            ? userSettings.fileExtensions
-            : SUPPORTED_FILE_TYPES;
-        const extGlob = extensions.join(',');
+        const extensions = getEffectiveFileExtensions(userSettings);
+        const extGlob = (extensions.length > 0 ? extensions : SUPPORTED_FILE_TYPES).join(',');
 
         for (const folder of workspaceFolders) {
             let watcher: vscode.FileSystemWatcher;
@@ -92,6 +90,10 @@ export class LiveRefreshService implements vscode.Disposable {
     private schedulePath(fsPath: string, throttleMs: number): void {
         const settings = new UserSettings();
         if (!settings.liveRefreshEnabled && !this.hasLivePanels()) {
+            return;
+        }
+        // Ignore derived conversion outputs — live refresh watches source files only.
+        if (getFormatRegistry()?.isRecordedOutput(fsPath)) {
             return;
         }
         this._pendingPaths.add(normalizePanelFilePath(fsPath));
@@ -124,5 +126,11 @@ export class LiveRefreshService implements vscode.Disposable {
         if (this._watchers.length === 0) {
             this.setupWatchers(settings);
         }
+    }
+
+    /** Force watcher rebuild (e.g. when format-handler extensions change). */
+    rebuildWatchers(): void {
+        this.clearWatchers();
+        this.syncWatchers();
     }
 }

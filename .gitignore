@@ -2,9 +2,11 @@ out
 dist
 node_modules
 .vscode-test/
+.vsplotter/
 *.vsix
 .DS_Store
 src/test/testData
 data
 test
 !media/data
+docs/reports/

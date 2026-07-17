@@ -13,10 +13,25 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, cre
          plotSettingsSupportSubplotLayout, plotSettingsWithSubplotLayout, SUBPLOT_LAYOUT_QUICK_PICK_OPTIONS,
          applyColumnTypesToPlotFileData,
          VS_OVERLAYS_CONFIG_KEY,
+         VS_FORMATS_CONFIG_KEY,
+         getFormatRegistry,
+         setFormatConversionHost,
+         cleanConvertedOutputs,
+         updateSupportedExtensionsContext,
+         getEffectiveFileExtensions,
+         syncFormatRegistry,
+         setPlotsTreeView,
          type OverlayAlignMode,
          type PlotComputedColumnDef,
          type XColumnType,
          type DatetimeTimezone } from './vsplotter';
+import {
+    type FormatConversionHost,
+    type FormatHandler,
+    type ConversionSidecarRecord,
+    buildListArgs,
+    listParamOptions,
+} from './formats';
 import { OpenPanelRegistry, type ChartPanelState, type RegisteredChart, type RegisteredGrid, type RegisteredDashboard, normalizePanelFilePath } from './panelRegistry';
 import { LiveRefreshService } from './liveRefresh';
 import {
@@ -258,7 +273,8 @@ export function assembleMergedAutoPlotConfig(provider: typeof plotTreeDataProvid
         for (const [pattern, value] of Object.entries(config)) {
             if (
                 pattern === VS_DASHBOARDS_CONFIG_KEY ||
-                pattern === VS_TEMPLATES_CONFIG_KEY
+                pattern === VS_TEMPLATES_CONFIG_KEY ||
+                pattern === VS_FORMATS_CONFIG_KEY
             ) {
                 if (
                     value &&
@@ -439,6 +455,159 @@ export async function activate(context: vscode.ExtensionContext) {
     const chartReloadPending = new WeakSet<vscode.WebviewPanel>();
     let lastActiveChartEntry: RegisteredChart | undefined;
     let lastActiveDashboardEntry: RegisteredDashboard | undefined;
+
+    // ---- Custom format converters (host-injected state / UX) ----
+    const formatsOutputChannel = vscode.window.createOutputChannel('VSPlotter Formats');
+    context.subscriptions.push(formatsOutputChannel);
+
+    const SIDECAR_MEMENTO_KEY = 'vsplotter.formatSidecars';
+    const CONSENT_MEMENTO_KEY = 'vsplotter.formatConsent';
+    const PINNED_PARAMS_MEMENTO_KEY = 'vsplotter.formatPinnedParams';
+
+    const loadSidecarMap = (): Record<string, ConversionSidecarRecord> => {
+        const raw = context.workspaceState.get<Record<string, ConversionSidecarRecord>>(SIDECAR_MEMENTO_KEY);
+        return raw && typeof raw === 'object' ? { ...raw } : {};
+    };
+    const saveSidecarMap = (map: Record<string, ConversionSidecarRecord>) => {
+        void context.workspaceState.update(SIDECAR_MEMENTO_KEY, map);
+    };
+    const loadConsentSet = (): Set<string> => {
+        const raw = context.workspaceState.get<string[]>(CONSENT_MEMENTO_KEY);
+        return new Set(Array.isArray(raw) ? raw : []);
+    };
+    const saveConsentSet = (set: Set<string>) => {
+        void context.workspaceState.update(CONSENT_MEMENTO_KEY, [...set]);
+    };
+    const loadPinnedParams = (): Record<string, Record<string, string>> => {
+        const raw = context.workspaceState.get<Record<string, Record<string, string>>>(PINNED_PARAMS_MEMENTO_KEY);
+        return raw && typeof raw === 'object' ? { ...raw } : {};
+    };
+    const savePinnedParams = (map: Record<string, Record<string, string>>) => {
+        void context.workspaceState.update(PINNED_PARAMS_MEMENTO_KEY, map);
+    };
+
+    const formatHost: FormatConversionHost = {
+        isTrusted: () => vscode.workspace.isTrusted,
+        getExtensionPath: () => context.extensionPath,
+        getWorkspaceFolders: () =>
+            (vscode.workspace.workspaceFolders || []).map(f => f.uri.fsPath),
+        getExtensionStoragePath: () => context.globalStorageUri?.fsPath,
+        deleteOutputAfterLoadDefault: () => new UserSettings().formatsDeleteOutputAfterLoad,
+        log: (message: string) => {
+            formatsOutputChannel.appendLine(`[${new Date().toISOString()}] ${message}`);
+        },
+        notifyError: (message: string) => {
+            void vscode.window.showErrorMessage(message, 'Show Log').then(choice => {
+                if (choice === 'Show Log') {
+                    formatsOutputChannel.show(true);
+                }
+            });
+        },
+        getSidecar: (outputPath: string) => loadSidecarMap()[path.resolve(outputPath)],
+        setSidecar: (outputPath: string, record: ConversionSidecarRecord) => {
+            const map = loadSidecarMap();
+            map[path.resolve(outputPath)] = record;
+            saveSidecarMap(map);
+        },
+        deleteSidecar: (outputPath: string) => {
+            const map = loadSidecarMap();
+            delete map[path.resolve(outputPath)];
+            saveSidecarMap(map);
+        },
+        getAllSidecars: () => Object.entries(loadSidecarMap()),
+        clearAllSidecars: () => {
+            void context.workspaceState.update(SIDECAR_MEMENTO_KEY, {});
+        },
+        ensureConsent: async (handler: FormatHandler, commandLine: string) => {
+            if (!handler.fromWorkspace) {
+                return true;
+            }
+            const consent = loadConsentSet();
+            if (consent.has(commandLine)) {
+                return true;
+            }
+            const choice = await vscode.window.showWarningMessage(
+                `Run converter for ${handler.extensions.join(', ')} files?\n${commandLine}`,
+                { modal: true },
+                'Allow',
+                'Always Allow',
+                'Deny'
+            );
+            if (choice === 'Always Allow') {
+                consent.add(commandLine);
+                saveConsentSet(consent);
+                return true;
+            }
+            return choice === 'Allow';
+        },
+        resolveParams: async (handler: FormatHandler, sourceFile: string, allowPrompt: boolean) => {
+            if (!handler.params || Object.keys(handler.params).length === 0) {
+                return {};
+            }
+            const pinnedAll = loadPinnedParams();
+            const pinKey = path.resolve(sourceFile);
+            const pinned = { ...(pinnedAll[pinKey] || {}) };
+            const result: Record<string, string> = { ...pinned };
+            const workspaceFolders = (vscode.workspace.workspaceFolders || []).map(f => f.uri.fsPath);
+            const workspaceFolder = (() => {
+                const resolved = path.resolve(sourceFile);
+                for (const folder of workspaceFolders) {
+                    if (resolved === folder || resolved.startsWith(folder + path.sep)) {
+                        return folder;
+                    }
+                }
+                return workspaceFolders[0] || path.dirname(resolved);
+            })();
+
+            for (const [paramName, def] of Object.entries(handler.params)) {
+                if (result[paramName]) {
+                    continue;
+                }
+                if (!allowPrompt) {
+                    throw new Error(
+                        `Format handler "${handler.name}" requires parameter "${paramName}" ` +
+                        `for ${path.basename(sourceFile)}. Open the file interactively once to pin a choice, ` +
+                        `or document the expected --${paramName} value.`
+                    );
+                }
+                const listArgs = buildListArgs(
+                    handler,
+                    sourceFile,
+                    workspaceFolder,
+                    context.extensionPath,
+                    def.listArg
+                );
+                const options = await listParamOptions(
+                    handler.command,
+                    listArgs,
+                    handler.timeoutMs,
+                    msg => formatsOutputChannel.appendLine(msg)
+                );
+                if (options.length === 0) {
+                    throw new Error(
+                        `No options returned for parameter "${paramName}" (${def.listArg}) on ${path.basename(sourceFile)}`
+                    );
+                }
+                const picked = await vscode.window.showQuickPick(
+                    options.map(o => ({ label: o })),
+                    { placeHolder: def.prompt, ignoreFocusOut: true }
+                );
+                if (!picked) {
+                    throw new Error(`Parameter "${paramName}" selection cancelled`);
+                }
+                result[paramName] = picked.label;
+            }
+            pinnedAll[pinKey] = result;
+            savePinnedParams(pinnedAll);
+            return result;
+        }
+    };
+    setFormatConversionHost(formatHost);
+    getFormatRegistry()?.seedRecordedOutputs(Object.keys(loadSidecarMap()));
+    void updateSupportedExtensionsContext();
+    context.subscriptions.push({
+        dispose: () => setFormatConversionHost(undefined)
+    });
 
     async function fileWithinLiveRefreshLimit(filePath: string): Promise<boolean> {
         const maxMb = new UserSettings().liveRefreshMaxFileSizeMb;
@@ -736,7 +905,8 @@ export async function activate(context: vscode.ExtensionContext) {
     async function readDashboardTable(
         file: string
     ): Promise<{ headers: string[]; rows: Record<string, string | number | null>[] }> {
-        const fileData = await parseFile(file, { convertNumericColumns: true });
+        // Dashboards must not prompt for format params (e.g. HDF5 dataset); pin interactively first.
+        const fileData = await parseFile(file, { convertNumericColumns: true, allowPrompt: false });
         return { headers: fileData.headers, rows: fileData.rowData as Record<string, string | number | null>[] };
     }
 
@@ -773,7 +943,7 @@ export async function activate(context: vscode.ExtensionContext) {
             settings,
             new UserSettings().enumerateStrings,
             undefined,
-            undefined,
+            { allowPrompt: false },
             true
         );
         return serializePlotInfo(info);
@@ -784,7 +954,7 @@ export async function activate(context: vscode.ExtensionContext) {
             return buildDashboardPlot(files[0], widget);
         }
         const settings = dashboardPlotSettings(widget, files);
-        const info = await createOverlayPlotInfo(settings);
+        const info = await createOverlayPlotInfo(settings, { allowPrompt: false });
         return serializePlotInfo(info);
     }
 
@@ -803,7 +973,7 @@ export async function activate(context: vscode.ExtensionContext) {
             gridSettings,
             { includeAutoConfig: false }
         );
-        const fileData = await parseFile(file, { convertNumericColumns: true });
+        const fileData = await parseFile(file, { convertNumericColumns: true, allowPrompt: false });
         applyColumnTypesToPlotFileData(fileData, resolved.userOptions.columnTypes, true);
         return {
             data: fileData,
@@ -1149,9 +1319,11 @@ export async function activate(context: vscode.ExtensionContext) {
         };
     }
 
-    /** Recursively list dashboard data files under a directory (csv/tsv/json). */
+    /** Recursively list dashboard data files under a directory (effective extensions). */
     function listDashboardDataFilesUnder(dir: string): string[] {
         const out: string[] = [];
+        const exts = new Set(getEffectiveFileExtensions().map(e => e.toLowerCase()));
+        const registry = getFormatRegistry();
         const walk = (d: string) => {
             let entries: fs.Dirent[];
             try {
@@ -1160,14 +1332,17 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
             for (const ent of entries) {
-                if (ent.name === 'node_modules' || ent.name === '.git' || ent.name === 'out') {
+                if (ent.name === 'node_modules' || ent.name === '.git' || ent.name === 'out' || ent.name === '.vsplotter') {
                     continue;
                 }
                 const p = path.join(d, ent.name);
                 if (ent.isDirectory()) {
                     walk(p);
-                } else if (/\.(csv|tsv|json)$/i.test(ent.name)) {
-                    out.push(p);
+                } else {
+                    const ext = path.extname(ent.name).toLowerCase();
+                    if (exts.has(ext) && !registry?.isRecordedOutput(p)) {
+                        out.push(p);
+                    }
                 }
             }
         };
@@ -3254,9 +3429,11 @@ export async function activate(context: vscode.ExtensionContext) {
         showCollapseAll: true,
         manageCheckboxStateManually: false
     });
+    setPlotsTreeView(treeView);
 
     // Add the treeView to subscriptions so it gets disposed automatically
     context.subscriptions.push(treeView);
+    context.subscriptions.push({ dispose: () => setPlotsTreeView(undefined) });
     
     // Add plotTreeDataProvider to subscriptions for proper disposal
     context.subscriptions.push(plotTreeDataProvider);
@@ -3269,8 +3446,43 @@ export async function activate(context: vscode.ExtensionContext) {
             if (e.affectsConfiguration('vsplotter.liveRefresh')) {
                 liveRefreshService.syncWatchers();
             }
+            if (
+                e.affectsConfiguration('vsplotter.formatHandlers') ||
+                e.affectsConfiguration('vsplotter.formats') ||
+                e.affectsConfiguration('vsplotter.fileExtensions')
+            ) {
+                const settings = new UserSettings();
+                syncFormatRegistry(
+                    plotTreeDataProvider.getAutoPlotConfigs() as Array<Record<string, unknown>>,
+                    settings.formatHandlers
+                );
+                void updateSupportedExtensionsContext();
+                liveRefreshService.rebuildWatchers();
+            }
         })
     );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.cleanConvertedOutputs', async () => {
+            const n = cleanConvertedOutputs();
+            vscode.window.showInformationMessage(
+                n > 0
+                    ? `Deleted ${n} converted output file(s).`
+                    : 'No converted output files to clean.'
+            );
+        })
+    );
+
+    // Rebuild live-refresh watchers when format handlers change via vsplotter.json reload
+    const formatReg = getFormatRegistry();
+    if (formatReg) {
+        context.subscriptions.push(
+            formatReg.onDidChange(() => {
+                void updateSupportedExtensionsContext();
+                liveRefreshService.rebuildWatchers();
+            })
+        );
+    }
 
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.refreshPlot', async () => {

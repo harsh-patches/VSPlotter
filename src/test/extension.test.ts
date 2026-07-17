@@ -2776,8 +2776,8 @@ suite('VSPlotter Test Suite', () => {
         const mockWorkspace = {
             workspaceFolders: [{ uri: { fsPath: '/workspace' } }],
             findFiles: async (globPattern: string) => {
-                // Simulate finding files
-                if (globPattern === '**/*{.csv}') {
+                // Simulate finding files (glob may include format-handler extensions)
+                if (globPattern.includes('.csv')) {
                     return [
                         { fsPath: '/workspace/file1.csv' },
                         { fsPath: '/workspace/subdir/file3.csv' }

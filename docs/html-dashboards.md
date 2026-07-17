@@ -1469,6 +1469,9 @@ The host strips `export default` and evaluates the module in the webview sandbox
 |---|---|
 | `api.load(path)` | Privileged read → `{ path, headers, rows, col(name) }` |
 | `api.files` | Same file list as `files` |
+
+`api.load` (and JSON/HTML plot/grid widgets) use the same host `parseFile` path as charts and grids. If you register a custom format under [`__formats__`](custom-formats.md) (e.g. Parquet or HDF5), `api.load('run.parquet')` works with **no dashboard API changes** — the converter runs on the host, then tabular data is returned as usual. Multi-dataset formats that need interactive params (HDF5 `--dataset`) must be pinned by opening the file once interactively; dashboards will not prompt.
+
 | `api.stats` | `{ min, max, mean, median, std, sum, count }` — take a **raw series** (`t.col('Temp')`) |
 | `api.events` | Detectors with **full `(x, y, …)` signatures** (unlike expression helpers) |
 | `api.analysis` | Full analysis mirror (`countWhere`, `regions`, and everything else) |

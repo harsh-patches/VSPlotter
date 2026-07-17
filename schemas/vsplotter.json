@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "VSPlotter Auto-Configuration",
-  "description": "Configuration file for automatically applying plot and grid settings to files based on patterns. Reserved keys: \"__overlays__\" (array of multi-file overlay PlotSettings with overlayFiles), \"__dashboards__\" (map of dashboard name → DashboardDef), and \"__templates__\" (map of HTML template sources for scaffolding).",
+  "description": "Configuration file for automatically applying plot and grid settings to files based on patterns. Reserved keys: \"__overlays__\" (array of multi-file overlay PlotSettings with overlayFiles), \"__dashboards__\" (map of dashboard name → DashboardDef), \"__templates__\" (map of HTML template sources for scaffolding), and \"__formats__\" (map of custom file-format converter handlers).",
   "type": "object",
   "properties": {
     "__overlays__": {
@@ -25,10 +25,39 @@
       "additionalProperties": {
         "$ref": "#/definitions/DashboardTemplateDef"
       }
+    },
+    "__formats__": {
+      "type": "object",
+      "description": "Map of format-handler name → converter definition. Each handler maps file extensions to a command that writes CSV/JSON to a configured output path. See docs/custom-formats.md.",
+      "examples": [
+        {
+          "parquet": {
+            "extensions": [".parquet"],
+            "command": "python",
+            "args": ["${extensionPath}/media/data/formats/parquet_to_csv.py", "${file}", "${output}"],
+            "output": "${workspaceFolder}/.vsplotter/converted/${fileBasenameNoExt}.csv"
+          },
+          "hdf5": {
+            "extensions": [".h5", ".hdf5"],
+            "command": "python",
+            "args": ["${extensionPath}/media/data/formats/hdf5_to_csv.py", "${file}", "${output}"],
+            "output": "${workspaceFolder}/.vsplotter/converted/${fileBasenameNoExt}.csv",
+            "params": {
+              "dataset": {
+                "prompt": "HDF5 dataset path",
+                "listArg": "--list"
+              }
+            }
+          }
+        }
+      ],
+      "additionalProperties": {
+        "$ref": "#/definitions/FormatHandler"
+      }
     }
   },
   "patternProperties": {
-    "^(?!__(?:overlays|dashboards|templates)__$).*$": {
+    "^(?!__(?:overlays|dashboards|templates|formats)__$).*$": {
       "type": "array",
       "items": {
         "oneOf": [
@@ -1340,6 +1369,75 @@
         "title": {
           "type": "string",
           "description": "Display label override (defaults to the map key)"
+        }
+      }
+    },
+    "FormatHandler": {
+      "type": "object",
+      "description": "Converter that turns a non-CSV/JSON file into a tabular CSV or JSON file for VSPlotter.",
+      "additionalProperties": false,
+      "required": ["extensions", "command", "args", "output"],
+      "properties": {
+        "extensions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^\\.[A-Za-z0-9_+-]+$"
+          },
+          "description": "File extensions this handler claims (lowercase with leading dot)."
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Executable to spawn (no shell). Bare \"python\" tries python3 then python."
+        },
+        "args": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Arguments after variable substitution (${file}, ${output}, ${workspaceFolder}, ${extensionPath}, …)."
+        },
+        "output": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Output path template for the converted CSV/JSON. Relative paths resolve against the source file directory."
+        },
+        "outputFormat": {
+          "type": "string",
+          "enum": ["csv", "json"],
+          "default": "csv",
+          "description": "Which built-in parser reads the output file. Prefer csv for large data."
+        },
+        "deleteOutputAfterLoad": {
+          "type": "boolean",
+          "description": "When true, delete the output file after parsing (overrides vsplotter.formats.deleteOutputAfterLoad)."
+        },
+        "timeoutMs": {
+          "type": "number",
+          "minimum": 1,
+          "default": 30000,
+          "description": "Converter timeout in milliseconds."
+        },
+        "params": {
+          "type": "object",
+          "description": "Named parameters (e.g. HDF5 dataset) passed as --key value. Use listArg to enumerate choices.",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["prompt", "listArg"],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Quick-pick placeholder when prompting for this parameter."
+              },
+              "listArg": {
+                "type": "string",
+                "minLength": 1,
+                "description": "CLI flag that lists one option per stdout line (e.g. --list)."
+              }
+            }
+          }
         }
       }
     }

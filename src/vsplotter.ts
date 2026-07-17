@@ -18,6 +18,16 @@ import {
     parseDashboards,
     parseTemplates,
 } from './dashboard';
+import {
+    FormatRegistry,
+    VS_FORMATS_CONFIG_KEY,
+    parseFormatHandlers,
+    setFormatRegistry,
+    getFormatRegistry,
+    getFormatConversionHost,
+    ensureConvertedFile,
+    type FormatHandler,
+} from './formats';
 
 export {
     type DatetimeTimezone,
@@ -30,6 +40,91 @@ export {
     resolveXColumnMode,
     sortAlignedDataByX,
 } from './datetime';
+
+export {
+    FormatRegistry,
+    VS_FORMATS_CONFIG_KEY,
+    parseFormatHandlers,
+    setFormatRegistry,
+    getFormatRegistry,
+    setFormatConversionHost,
+    getFormatConversionHost,
+    ensureConvertedFile,
+    cleanConvertedOutputs,
+    type FormatHandler,
+    type FormatConversionHost,
+    type FormatParseContext,
+} from './formats';
+
+/** Singleton format registry; rebuilt when configs/settings change. */
+const formatRegistrySingleton = new FormatRegistry();
+setFormatRegistry(formatRegistrySingleton);
+
+/**
+ * Rebuild the format registry from workspace `__formats__` configs and user settings.
+ * Preserves recorded conversion-output paths across rebuilds.
+ * Operates on the active registry from {@link getFormatRegistry} (or the module singleton).
+ */
+export function syncFormatRegistry(
+    workspaceConfigs: Array<Record<string, unknown>>,
+    settingsHandlersRaw: unknown
+): FormatHandler[] {
+    const registry = getFormatRegistry() ?? formatRegistrySingleton;
+    if (getFormatRegistry() !== registry) {
+        setFormatRegistry(registry);
+    }
+    const warnings: string[] = [];
+    const workspaceHandlers: FormatHandler[] = [];
+    for (const config of workspaceConfigs) {
+        const raw = config[VS_FORMATS_CONFIG_KEY];
+        if (raw) {
+            workspaceHandlers.push(...parseFormatHandlers(raw, true, warnings));
+        }
+    }
+    const settingsHandlers = parseFormatHandlers(settingsHandlersRaw, false, warnings);
+    for (const w of warnings) {
+        console.warn(w);
+    }
+    const recorded = registry.getRecordedOutputs();
+    const mergeWarnings = registry.replace(workspaceHandlers, settingsHandlers);
+    registry.seedRecordedOutputs(recorded);
+    for (const w of mergeWarnings) {
+        console.warn(w);
+    }
+    return registry.getHandlers();
+}
+
+/**
+ * Effective discoverable/parseable extensions = settings `fileExtensions` ∪ format-handler extensions.
+ * Accepts a `UserSettings` instance, a raw extensions array, or nothing (reads settings).
+ */
+export function getEffectiveFileExtensions(
+    userSettingsOrExtensions?: { fileExtensions: string[] } | string[]
+): string[] {
+    let base: string[];
+    if (Array.isArray(userSettingsOrExtensions)) {
+        base = userSettingsOrExtensions;
+    } else if (userSettingsOrExtensions && Array.isArray(userSettingsOrExtensions.fileExtensions)) {
+        base = userSettingsOrExtensions.fileExtensions;
+    } else {
+        base = new UserSettings().fileExtensions;
+    }
+    if (!base || base.length === 0) {
+        base = SUPPORTED_FILE_TYPES;
+    }
+    const handled = getFormatRegistry()?.allHandledExtensions() ?? [];
+    const set = new Set<string>([
+        ...base.map(e => e.toLowerCase()),
+        ...handled.map(e => e.toLowerCase())
+    ]);
+    return [...set].sort();
+}
+
+/** Update the `vsplotter.supportedExtensions` context key used by Explorer/editor menus. */
+export async function updateSupportedExtensionsContext(vscodeApi: any = require('vscode')): Promise<void> {
+    const exts = getEffectiveFileExtensions();
+    await vscodeApi.commands.executeCommand('setContext', 'vsplotter.supportedExtensions', exts);
+}
 
 // Helper function to check if X axis is the built-in row number column
 export const ROW_NUM_NAME = "<Row>";
@@ -2042,6 +2137,10 @@ export class FileExplorerRootItem extends PlotTreeItem {
     private _cancellationToken: vscode.CancellationTokenSource | undefined;
     private _fileWatchers: vscode.FileSystemWatcher[] = [];
     private _refreshTimeout: NodeJS.Timeout | undefined;
+    /** Bumps on each scan so stale async work from a cancelled scan cannot clobber a newer one. */
+    private _scanGeneration = 0;
+    /** Serializes overlapping initializeExplorer calls (activate + refresh). */
+    private _initializeChain: Promise<void> = Promise.resolve();
 
     constructor(onTreeUpdate?: () => void) {
         super("File Explorer");
@@ -2184,14 +2283,26 @@ export class FileExplorerRootItem extends PlotTreeItem {
      * Only populates directories that contain supported files
      */
     async initializeExplorer(vscode: any = require('vscode')): Promise<void> {
+        // Cancel any in-flight scan, then run this request after prior callers finish cleanup.
+        this.cancelScan();
+        const run = this._initializeChain.then(() => this._initializeExplorerImpl(vscode));
+        this._initializeChain = run.then(() => undefined, () => undefined);
+        await run;
+    }
+
+    private async _initializeExplorerImpl(vscode: any): Promise<void> {
         const workspaceFolders = vscode.workspace.workspaceFolders;
         if (!workspaceFolders || workspaceFolders.length === 0) {
             return;
         }
 
+        const scanGen = ++this._scanGeneration;
+        const isStale = () => scanGen !== this._scanGeneration;
+
         // Cancel any existing scan
         if (this._cancellationToken) {
             this._cancellationToken.cancel();
+            this._cancellationToken.dispose();
         }
 
         // Clear existing state to prevent stale entries
@@ -2203,7 +2314,11 @@ export class FileExplorerRootItem extends PlotTreeItem {
         this._cancellationToken = new vscode.CancellationTokenSource();
         setExplorerRefreshInProgress(vscode, true);
 
-        // Create status bar item for progress updates
+        // Dispose prior status item before creating a new one (avoids cross-scan clobber).
+        if (this._statusBarItem) {
+            this._statusBarItem.dispose();
+            this._statusBarItem = undefined;
+        }
         this._statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
         if (this._statusBarItem) {
             this._statusBarItem.show();
@@ -2213,7 +2328,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
         }
 
         const userSettings = new UserSettings(vscode);
-        const supportedExtensions = userSettings.fileExtensions;
+        const supportedExtensions = getEffectiveFileExtensions(userSettings);
         let totalFound = 0;
 
         try {
@@ -2223,7 +2338,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
             
             // Add workspace root folders to queue
             for (const folder of workspaceFolders) {
-                if (this._cancellationToken && this._cancellationToken.token.isCancellationRequested) {
+                if (isStale() || (this._cancellationToken && this._cancellationToken.token.isCancellationRequested)) {
                     return;
                 }
 
@@ -2242,7 +2357,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
 
             // Process folders in breadth-first order with parallel processing
             while (queue.length > 0) {
-                if (this._cancellationToken && this._cancellationToken.token.isCancellationRequested) {
+                if (isStale() || (this._cancellationToken && this._cancellationToken.token.isCancellationRequested)) {
                     return;
                 }
 
@@ -2260,11 +2375,14 @@ export class FileExplorerRootItem extends PlotTreeItem {
                 const batchPromises = batch.map(async ({ folder, parentItem }) => {
                     try {
                         const entries = await vscode.workspace.fs.readDirectory(folder.uri);
+                        if (isStale()) {
+                            return { subfolders: [], filesFound: 0 };
+                        }
                         const subfolders: { folder: vscode.WorkspaceFolder, parentItem: PlotTreeItem }[] = [];
                         let filesFound = 0;
                         
                         for (const [name, type] of entries) {
-                            if (this._cancellationToken && this._cancellationToken.token.isCancellationRequested) {
+                            if (isStale() || (this._cancellationToken && this._cancellationToken.token.isCancellationRequested)) {
                                 return { subfolders: [], filesFound: 0 };
                             }
 
@@ -2299,6 +2417,10 @@ export class FileExplorerRootItem extends PlotTreeItem {
                                 // Check if file has supported extension
                                 const ext = path.extname(name).toLowerCase();
                                 if (supportedExtensions.includes(ext)) {
+                                    // Skip derived conversion outputs (do not double-list)
+                                    if (getFormatRegistry()?.isRecordedOutput(fullPath)) {
+                                        continue;
+                                    }
                                     // Check path patterns
                                     if (this.matchesPathPatterns(fullPath, userSettings)) {
                                         const fileItem = new PlotTreeItem(name, fullPath, undefined, TreeIdScope.Explorer);
@@ -2321,6 +2443,9 @@ export class FileExplorerRootItem extends PlotTreeItem {
 
                 // Wait for batch to complete
                 const batchResults = await Promise.all(batchPromises);
+                if (isStale()) {
+                    return;
+                }
                 
                 // Process results
                 for (const { subfolders, filesFound } of batchResults) {
@@ -2345,21 +2470,24 @@ export class FileExplorerRootItem extends PlotTreeItem {
             }
 
         } finally {
-            setExplorerRefreshInProgress(vscode, false);
+            if (!isStale()) {
+                setExplorerRefreshInProgress(vscode, false);
 
-            // Show completion status briefly before hiding
-            if (this._statusBarItem) {
-                this._statusBarItem.text = `$(check) Scan complete - ${totalFound} files found`;
-                setTimeout(() => {
-                    if (this._statusBarItem) {
-                        this._statusBarItem.dispose();
-                        this._statusBarItem = undefined;
-                    }
-                }, 2000);
+                // Show completion status briefly before hiding
+                if (this._statusBarItem) {
+                    this._statusBarItem.text = `$(check) Scan complete - ${totalFound} files found`;
+                    const item = this._statusBarItem;
+                    setTimeout(() => {
+                        if (this._statusBarItem === item) {
+                            item.dispose();
+                            this._statusBarItem = undefined;
+                        }
+                    }, 2000);
+                }
+
+                // Set up file watchers for automatic refresh
+                this.setupFileWatchers(vscode, supportedExtensions);
             }
-
-            // Set up file watchers for automatic refresh
-            this.setupFileWatchers(vscode, supportedExtensions);
         }
     }
 
@@ -2527,10 +2655,11 @@ export class FileExplorerRootItem extends PlotTreeItem {
      */
     incrementalAddFile(filePath: string, vscode: any): boolean {
         const userSettings = new UserSettings(vscode);
-        const supportedExtensions = userSettings.fileExtensions;
+        const supportedExtensions = getEffectiveFileExtensions(userSettings);
         const ext = path.extname(filePath).toLowerCase();
         
         if (!supportedExtensions.includes(ext)) { return false; }
+        if (getFormatRegistry()?.isRecordedOutput(filePath)) { return false; }
         if (!this.matchesPathPatterns(filePath, userSettings)) { return false; }
         if (this._fileItemMap.has(filePath)) { return false; }
 
@@ -2853,6 +2982,18 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             console.warn('Error loading auto-plot configs:', error);
         }
 
+        // Merge `__formats__` from workspace configs with settings formatHandlers
+        try {
+            const userSettings = new UserSettings(vscode);
+            syncFormatRegistry(
+                this._autoPlotConfigs as Array<Record<string, unknown>>,
+                userSettings.formatHandlers
+            );
+            void updateSupportedExtensionsContext(vscode);
+        } catch (error) {
+            console.warn('Error syncing format registry:', error);
+        }
+
         this.buildDashboardsRoot();
     }
 
@@ -2885,8 +3026,12 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                 return false;
             }
 
-            // Dashboards / templates are name->definition maps (not arrays); validated separately.
-            if (pattern === VS_DASHBOARDS_CONFIG_KEY || pattern === VS_TEMPLATES_CONFIG_KEY) {
+            // Dashboards / templates / formats are name->definition maps (not arrays); validated separately.
+            if (
+                pattern === VS_DASHBOARDS_CONFIG_KEY ||
+                pattern === VS_TEMPLATES_CONFIG_KEY ||
+                pattern === VS_FORMATS_CONFIG_KEY
+            ) {
                 if (Array.isArray(settingsArray) || typeof settingsArray !== 'object' || settingsArray === null) {
                     return false;
                 }
@@ -2927,6 +3072,11 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     /** Dashboard definitions loaded from `.vscode/vsplotter.json` (`__dashboards__` key). */
     getDashboards(): DashboardDef[] {
         return [...this._dashboards];
+    }
+
+    /** Loaded auto-plot / reserved-key configs (for format-registry sync). */
+    getAutoPlotConfigs(): AutoPlotConfig[] {
+        return [...this._autoPlotConfigs];
     }
 
     /** Template sources loaded from `.vscode/vsplotter.json` (`__templates__` key). */
@@ -2980,7 +3130,8 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                     if (
                         pattern === VS_OVERLAYS_CONFIG_KEY ||
                         pattern === VS_DASHBOARDS_CONFIG_KEY ||
-                        pattern === VS_TEMPLATES_CONFIG_KEY
+                        pattern === VS_TEMPLATES_CONFIG_KEY ||
+                        pattern === VS_FORMATS_CONFIG_KEY
                     ) {
                         continue;
                     }
@@ -3181,6 +3332,41 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     }
 
     /**
+     * Required for {@link vscode.TreeView.reveal}. Walks known roots to find the parent.
+     */
+    getParent(element: PlotTreeItem): vscode.ProviderResult<PlotTreeItem> {
+        const roots = [
+            this.fileExplorerRoot,
+            this.savedPlotsRoot,
+            this.settingsRoot,
+            this.gridSettingsRoot,
+            this.dashboardsRoot
+        ];
+        if (roots.includes(element)) {
+            return undefined;
+        }
+        const findParent = (node: PlotTreeItem): PlotTreeItem | undefined => {
+            for (const child of node.children) {
+                if (child === element) {
+                    return node;
+                }
+                const nested = findParent(child);
+                if (nested) {
+                    return nested;
+                }
+            }
+            return undefined;
+        };
+        for (const root of roots) {
+            const parent = findParent(root);
+            if (parent) {
+                return parent;
+            }
+        }
+        return undefined;
+    }
+
+    /**
      * Adds a new plot item to the tree.
      * If a file node doesn't exist for the given filename, it creates one.
      * @param filename - The full path of the file associated with the plot. Empty string for global settings.
@@ -3367,7 +3553,8 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                 if (
                     pattern === VS_OVERLAYS_CONFIG_KEY ||
                     pattern === VS_DASHBOARDS_CONFIG_KEY ||
-                    pattern === VS_TEMPLATES_CONFIG_KEY
+                    pattern === VS_TEMPLATES_CONFIG_KEY ||
+                    pattern === VS_FORMATS_CONFIG_KEY
                 ) {
                     continue;
                 }
@@ -3384,7 +3571,8 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                         pattern === '' ||
                         pattern === VS_OVERLAYS_CONFIG_KEY ||
                         pattern === VS_DASHBOARDS_CONFIG_KEY ||
-                        pattern === VS_TEMPLATES_CONFIG_KEY
+                        pattern === VS_TEMPLATES_CONFIG_KEY ||
+                        pattern === VS_FORMATS_CONFIG_KEY
                     ) {
                         continue;
                     }
@@ -3862,6 +4050,17 @@ export function detectDelimiter(content: string): string {
 // Create an instance of PlotTreeDataProvider
 export const plotTreeDataProvider = new PlotTreeDataProvider();
 
+/** TreeView created in activate(); used by tests to reveal/expand roots for screenshots. */
+let plotsTreeView: vscode.TreeView<PlotTreeItem> | undefined;
+
+export function setPlotsTreeView(view: vscode.TreeView<PlotTreeItem> | undefined): void {
+    plotsTreeView = view;
+}
+
+export function getPlotsTreeView(): vscode.TreeView<PlotTreeItem> | undefined {
+    return plotsTreeView;
+}
+
 // Define the type for DefaultColumnDef
 export interface DefaultColumnDef {
     width: number;        // Width of grid columns
@@ -4189,6 +4388,10 @@ export class UserSettings {
     public readonly liveRefreshRefreshGrids: boolean;
     /** Skip live refresh when file size exceeds this (MB); 0 = no limit. */
     public readonly liveRefreshMaxFileSizeMb: number;
+    /** Raw `vsplotter.formatHandlers` object from settings (same shape as `__formats__`). */
+    public readonly formatHandlers: Record<string, unknown>;
+    /** Global default for deleting converted outputs after parse. */
+    public readonly formatsDeleteOutputAfterLoad: boolean;
 
     /**
      * Constructs a UserSettings instance, retrieving configuration values from the VS Code workspace settings.
@@ -4264,6 +4467,12 @@ export class UserSettings {
         this.liveRefreshThrottleMs = this.getConfigurationValue(vscode, 'liveRefresh.throttleMs', 500);
         this.liveRefreshRefreshGrids = this.getConfigurationValue(vscode, 'liveRefresh.refreshGrids', true);
         this.liveRefreshMaxFileSizeMb = this.getConfigurationValue(vscode, 'liveRefresh.maxFileSizeMb', 50);
+        const formatHandlersRaw = this.getConfigurationValue(vscode, 'formatHandlers', {});
+        this.formatHandlers =
+            formatHandlersRaw && typeof formatHandlersRaw === 'object' && !Array.isArray(formatHandlersRaw)
+                ? formatHandlersRaw as Record<string, unknown>
+                : {};
+        this.formatsDeleteOutputAfterLoad = this.getConfigurationValue(vscode, 'formats.deleteOutputAfterLoad', false);
     }
 
     /**
@@ -4779,6 +4988,11 @@ export interface ParseOptions {
     columnsToInclude?: string[];
     /** Delimiter character for CSV parsing (default: ','). Use 'auto' to auto-detect. */
     delimiter?: string;
+    /**
+     * When a format handler needs interactive params (e.g. HDF5 dataset), allow a quick pick.
+     * Set false for dashboard/background loads (errors with guidance instead). Default true.
+     */
+    allowPrompt?: boolean;
 }
 
 /**
@@ -4859,13 +5073,27 @@ export function parseCSV(filename: string, options?: ParseOptions): Promise<Plot
 
 
 /**
- * Parses only the header line of a CSV file.
- * @param filename - The path to the CSV file
+ * Parses only the header line of a CSV file (or a format-handler conversion output).
+ * Does not delete converted outputs even when deleteOutputAfterLoad is set.
+ * @param filename - The path to the source file
  * @returns A Promise that resolves to an array of header strings
  */
-export function parseCSVHeadersOnly(filename: string, delimiter?: string): Promise<string[]> {
+export async function parseCSVHeadersOnly(filename: string, delimiter?: string): Promise<string[]> {
+    let parsePath = filename;
+    const converted = await ensureConvertedFile(filename, { allowPrompt: true });
+    if (converted) {
+        parsePath = converted.outputPath;
+        if (converted.outputFormat === 'json') {
+            const data = await parseJSON(parsePath);
+            return data.headers;
+        }
+    }
+    return parseCSVHeadersOnlyFromPath(parsePath, delimiter);
+}
+
+function parseCSVHeadersOnlyFromPath(filename: string, delimiter?: string): Promise<string[]> {
     return new Promise((resolve, reject) => {
-        const stream = fs.createReadStream(filename, { 
+        const stream = fs.createReadStream(filename, {
             encoding: 'utf8',
             highWaterMark: 1024 // Small chunk size for header reading
         });
@@ -4873,22 +5101,23 @@ export function parseCSVHeadersOnly(filename: string, delimiter?: string): Promi
         let buffer = '';
         let headers: string[] = [];
         let foundHeaders = false;
+        let resolvedDelimiter = delimiter;
 
         stream.on('data', (chunk: string) => {
             if (foundHeaders) {
                 return;
             }
-            
+
             buffer += chunk;
-            
+
             // Look for the first newline to get the header row
             const newlineIndex = buffer.indexOf('\n');
             if (newlineIndex !== -1) {
                 const headerLine = buffer.substring(0, newlineIndex);
-                if (delimiter === undefined || delimiter === 'auto') {
-                    delimiter = detectDelimiter(headerLine);
+                if (resolvedDelimiter === undefined || resolvedDelimiter === 'auto') {
+                    resolvedDelimiter = detectDelimiter(headerLine);
                 }
-                headers = parseCSVHeaders(headerLine, delimiter);
+                headers = parseCSVHeaders(headerLine, resolvedDelimiter);
                 foundHeaders = true;
                 stream.destroy(); // Stop reading the file
                 resolve(headers);
@@ -4898,10 +5127,10 @@ export function parseCSVHeadersOnly(filename: string, delimiter?: string): Promi
         stream.on('end', () => {
             if (!foundHeaders) {
                 // If no newline found, treat the entire content as header
-                if (delimiter === undefined || delimiter === 'auto') {
-                    delimiter = detectDelimiter(buffer);
+                if (resolvedDelimiter === undefined || resolvedDelimiter === 'auto') {
+                    resolvedDelimiter = detectDelimiter(buffer);
                 }
-                headers = parseCSVHeaders(buffer, delimiter);
+                headers = parseCSVHeaders(buffer, resolvedDelimiter);
                 resolve(headers);
             }
         });
@@ -5397,24 +5626,50 @@ function processBufferIncremental(
 }
 
 /**
- * Parses a file based on its extension (JSON or CSV).
- * Defaults to CSV if the extension is not recognized.
+ * Parses a file based on its extension (JSON or CSV), or via a registered format
+ * handler that converts to CSV/JSON first. Defaults to CSV if the extension is
+ * not recognized and no handler is registered.
  * @param filename - The path to the file
  * @param options - Optional parsing options for CSV files
  * @returns A Promise that resolves to a PlotFileData object
  */
-export function parseFile(filename: string, options?: ParseOptions): Promise<PlotFileData> {
-    const ext = path.extname(filename).toLowerCase();
-    if (ext === '.json') {
-        return parseJSON(filename);
+export async function parseFile(filename: string, options?: ParseOptions): Promise<PlotFileData> {
+    let parsePath = filename;
+    let outputFormat: 'csv' | 'json' | undefined;
+    let deleteAfter: string | undefined;
+
+    const converted = await ensureConvertedFile(filename, { allowPrompt: options?.allowPrompt });
+    if (converted) {
+        parsePath = converted.outputPath;
+        outputFormat = converted.outputFormat;
+        if (converted.deleteAfterLoad) {
+            deleteAfter = converted.outputPath;
+        }
     }
-    // For CSV files, resolve delimiter from options or settings
-    const resolvedOptions = options ? { ...options } : {};
-    if (!resolvedOptions.delimiter) {
-        const userSettings = new UserSettings();
-        resolvedOptions.delimiter = userSettings.csvDelimiter;
+
+    try {
+        const ext = path.extname(parsePath).toLowerCase();
+        const asJson = outputFormat === 'json' || (!converted && ext === '.json');
+        if (asJson) {
+            return await parseJSON(parsePath);
+        }
+        const resolvedOptions = options ? { ...options } : {};
+        if (!resolvedOptions.delimiter) {
+            const userSettings = new UserSettings();
+            resolvedOptions.delimiter = userSettings.csvDelimiter;
+        }
+        return await parseCSV(parsePath, resolvedOptions);
+    } finally {
+        if (deleteAfter) {
+            try {
+                fs.unlinkSync(deleteAfter);
+            } catch {
+                /* ignore */
+            }
+            getFormatRegistry()?.unrecordOutputPath(deleteAfter);
+            getFormatConversionHost()?.deleteSidecar(deleteAfter);
+        }
     }
-    return parseCSV(filename, resolvedOptions);
 }
 
 /**
@@ -6816,10 +7071,13 @@ export async function getWorkspaceFilenames(vscode: any = require('vscode')): Pr
         return [];
     }
 
-    const fileExtensions = new UserSettings().fileExtensions;
+    const fileExtensions = getEffectiveFileExtensions();
     const globPattern = `**/*{${fileExtensions.join(',')}}`;
     const files = await vscode.workspace.findFiles(globPattern);
-    return files.map((file : vscode.Uri) => file.fsPath);
+    const registry = getFormatRegistry();
+    return files
+        .map((file: vscode.Uri) => file.fsPath)
+        .filter((p: string) => !registry?.isRecordedOutput(p));
 }
 
 /**
@@ -6867,7 +7125,7 @@ export async function showFileQuickPick(vscode: any = require('vscode')): Promis
  * }
  */
 export function getActiveFile(vscode: any = require('vscode')): vscode.Uri | undefined {
-    const fileExtensions = new UserSettings().fileExtensions;
+    const fileExtensions = getEffectiveFileExtensions();
     const activeEditor = vscode.window.activeTextEditor;
     if (!activeEditor) {
         vscode.window.showInformationMessage(`No active file. Please open a supported file (${fileExtensions.join(', ')})`);

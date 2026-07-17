@@ -12,6 +12,12 @@
   ],
   "activationEvents": [],
   "main": "./out/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Custom format converters (commands declared in __formats__ / formatHandlers) do not run in Restricted Mode."
+    }
+  },
   "contributes": {
     "jsonValidation": [
       {
@@ -64,6 +70,11 @@
         "command": "vsplotter.duplicateDashboard",
         "title": "VSPlotter: Duplicate Dashboard",
         "icon": "$(copy)"
+      },
+      {
+        "command": "vsplotter.cleanConvertedOutputs",
+        "title": "VSPlotter: Clean Converted Outputs",
+        "icon": "$(trash)"
       },
       {
         "command": "vsplotter.createChart",
@@ -238,12 +249,12 @@
       "explorer/context": [
           {
               "command": "vsplotter.createChart",
-              "when": "resourceExtname == .csv || resourceExtname == .json",
+              "when": "resourceExtname in vsplotter.supportedExtensions",
               "group": "navigation"
           },
           {
               "command": "vsplotter.createAGGrid",
-              "when": "resourceExtname == .csv || resourceExtname == .json",
+              "when": "resourceExtname in vsplotter.supportedExtensions",
               "group": "navigation"
           },
           {
@@ -278,12 +289,12 @@
       "editor/title/context": [
           {
               "command": "vsplotter.createChart",
-              "when": "resourceExtname == .csv || resourceExtname == .json",
+              "when": "resourceExtname in vsplotter.supportedExtensions",
               "group": "navigation"
           },
           {
               "command": "vsplotter.createAGGrid",
-              "when": "resourceExtname == .csv || resourceExtname == .json",
+              "when": "resourceExtname in vsplotter.supportedExtensions",
               "group": "navigation"
           },
           {
@@ -443,8 +454,17 @@
         }
       ]
     },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "vsplotter",
+          "title": "VSPlotter",
+          "icon": "$(graph)"
+        }
+      ]
+    },
     "views": {
-      "explorer": [
+      "vsplotter": [
         {
           "id": "vsplotterPlots",
           "name": "VSPlotter Plots"
@@ -559,7 +579,17 @@
         "vsplotter.fileExtensions": {
           "type": "array",
           "default": [".csv"],
-          "description": "List of file extensions to use for plotting"
+          "description": "List of file extensions to use for plotting. Format-handler extensions from __formats__ / formatHandlers are merged in automatically."
+        },
+        "vsplotter.formatHandlers": {
+          "type": "object",
+          "default": {},
+          "description": "Map of format-handler name → converter definition (same shape as __formats__ in .vscode/vsplotter.json). See docs/custom-formats.md."
+        },
+        "vsplotter.formats.deleteOutputAfterLoad": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, delete converted CSV/JSON output files after parsing (per-handler deleteOutputAfterLoad overrides this)."
         },
         "vsplotter.seriesColors": {
           "type": "array",

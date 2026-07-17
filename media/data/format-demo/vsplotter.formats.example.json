@@ -1,0 +1,79 @@
+{
+  "__formats__": {
+    "fake": {
+      "extensions": [
+        ".fake"
+      ],
+      "command": "node",
+      "args": [
+        "${workspaceFolder}/media/data/format-demo/fake_to_csv.js",
+        "${file}",
+        "${output}"
+      ],
+      "output": "${workspaceFolder}/.vsplotter/converted/${fileBasenameNoExt}.csv"
+    },
+    "parquet": {
+      "extensions": [
+        ".parquet"
+      ],
+      "command": "python3",
+      "args": [
+        "${extensionPath}/media/data/formats/parquet_to_csv.py",
+        "${file}",
+        "${output}"
+      ],
+      "output": "${workspaceFolder}/.vsplotter/converted/${fileBasenameNoExt}.csv"
+    }
+  },
+  "__dashboards__": {
+    "Format Demo": {
+      "title": "Custom format demo",
+      "mode": "per-file",
+      "match": ".*format-demo/run\\.fake$",
+      "x": "time",
+      "widgets": [
+        {
+          "type": "markdown",
+          "text": "## Custom format demo\n`.fake` \u2192 converter \u2192 CSV \u2192 dashboard widgets."
+        },
+        {
+          "type": "stat",
+          "label": "Rows",
+          "value": "count(col('temp'))"
+        },
+        {
+          "type": "stat",
+          "label": "Max temp",
+          "value": "max(col('temp'))"
+        },
+        {
+          "type": "plot",
+          "y": [
+            "temp",
+            "pressure"
+          ],
+          "title": "Sensors from .fake"
+        }
+      ]
+    }
+  },
+  ".*format-demo/run\\.fake$": [
+    {
+      "x": "time",
+      "y": [
+        "temp",
+        "pressure"
+      ],
+      "title": "Fake sensors (.fake \u2192 CSV)"
+    }
+  ],
+  "": [
+    {
+      "x": "time",
+      "y": [
+        "temp"
+      ],
+      "title": "Temp only"
+    }
+  ]
+}
