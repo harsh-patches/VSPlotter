@@ -110,7 +110,8 @@ For data grid visualizations, [AG Grid](https://www.ag-grid.com/) is used for a 
 3. Select your desired X-Axis in the dropdown menu (default is the row number).
 4. Select one or more Y-axis columns by clicking column headers or the **name labels** next to the sidebar visibility checkboxes (click again to deselect). **Shift+click** a second header or label to add every **visible** column between that column and the previous non-Shift click to the selection (order follows the grid’s displayed columns).
 5. Optional: right-click the grid and use the context menu — **Hide Selected Columns** hides the current selection; **Hide Other Columns** hides everything that is *not* selected so only those columns remain visible (restore columns with the sidebar checkboxes or **Show / Hide All**).
-6. Click the `Plot Selected` button to generate the plot.
+6. Optional: click **Save grid view to auto-plot config** in the sidebar to persist the current column visibility, filters, and column customizations into `.vscode/vsplotter.json` so the view auto-applies the next time you open matching files.
+7. Click the `Plot Selected` button to generate the plot.
 
 ![Create Plot from grid table](media/gifs/create-grid.gif)
 
@@ -157,28 +158,21 @@ VSPlotter now supports auto-plot configurations that can be saved and loaded fro
 3. Export configurations to share with team members
 4. Import configurations from other projects
 5. **Multi-file overlays**: use the reserved top-level key `"__overlays__"` with an array of plot objects that include `"overlayFiles"` (two or more absolute paths), plus `"x"`, `"y"`, and optional `"opts"`. On load, entries appear under **Saved Plots → Overlays** and **Saved Plot Settings → Overlays** (templates without concrete paths).
-6. **Grid presets**: grid entries in the same JSON file can set `userOptions` (filters, visible columns, **`columnTypes`**, etc.). Use `""` for global presets and a regex file path for per-pattern defaults. When you open a grid from a file, matching presets merge automatically (workspace `vsplotter.gridUserOptions` → global `""` → file pattern → explicit saved grid entry).
+6. **Grid presets**: grid entries in the same JSON file can set `userOptions` (filters, visible columns, **`columnTypes`**, etc.). Use `""` for **Saved Grid Settings** tree presets (click to apply — same as Saved Plot Settings; they are **not** auto-merged into every open). Use a regex file path for per-pattern defaults that auto-apply when you open a matching file (workspace `vsplotter.gridUserOptions` → file pattern → explicit saved grid entry). From an open grid, customize columns/filters in the UI and click the sidebar **Save grid view to auto-plot config** icon (`codicon-save-all`); you’ll be prompted for a name, then the view is written into `.vscode/vsplotter.json` under that file’s pattern (updates in place on later saves; no manual JSON merging). The existing **Save settings to file** icon still exports a standalone JSON file.
 
 ### Grid column types
 
-First-row inference can mis-classify IDs, timestamps, or mixed columns. Override types in a grid preset:
+First-row inference can mis-classify IDs, timestamps, or mixed columns. Override types in a **file-pattern** grid preset (auto-applied on open), or set workspace `vsplotter.gridUserOptions.columnTypes` for true defaults. Entries under `""` still accept `columnTypes`, but only when you click that Saved Grid Settings preset:
 
 ```json
 {
-  "": [{
-    "title": "Global grid defaults",
-    "userOptions": {
-      "columnTypes": {
-        "^ID$": "text",
-        ".*Temp.*": "number"
-      }
-    }
-  }],
   ".*sensor.*\\.csv$": [{
     "userOptions": {
       "columnTypes": {
         "Timestamp": "text",
-        "Value": "number"
+        "Value": "number",
+        "^ID$": "text",
+        ".*Temp.*": "number"
       }
     }
   }]

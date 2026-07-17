@@ -3276,6 +3276,65 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual((provider as any)._autoPlotConfigs.length, 0);
         });
 
+        test('upsertGridInAutoPlotConfigs appends under file pattern and syncs tree', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const grid = new vsplotter.GridSettings(undefined, {
+                enableColumnQuickFilter: true,
+                enableAutofitOnLoad: true,
+                visibleColumns: ['Time', 'Temperature']
+            }, 'Filtered view');
+
+            provider.upsertGridInAutoPlotConfigs(testCsvPath, grid);
+
+            const configs = (provider as any)._autoPlotConfigs as vsplotter.AutoPlotConfig[];
+            assert.strictEqual(configs.length, 1);
+            const pattern = Object.keys(configs[0])[0];
+            assert.ok(pattern.includes('csv'));
+            assert.strictEqual(configs[0][pattern].length, 1);
+            assert.ok(vsplotter.GridSettings.isValid(configs[0][pattern][0]));
+            assert.strictEqual(provider.getGridSettings(testCsvPath)?.json, grid.json);
+            assert.ok(provider.gridSettingsRoot.children.some(c => c.settings?.json === grid.json));
+        });
+
+        test('upsertGridInAutoPlotConfigs replaces previous grid and leaves plots untouched', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const plot = new vsplotter.PlotSettings('Time', ['Temperature']);
+            provider.addItem(testCsvPath, plot);
+
+            const grid1 = new vsplotter.GridSettings(undefined, {
+                enableColumnQuickFilter: false,
+                enableAutofitOnLoad: true,
+                visibleColumns: ['Time']
+            }, 'Grid v1');
+            provider.upsertGridInAutoPlotConfigs(testCsvPath, grid1);
+
+            const grid2 = new vsplotter.GridSettings(undefined, {
+                enableColumnQuickFilter: true,
+                enableAutofitOnLoad: false,
+                visibleColumns: ['Time', 'Pressure']
+            }, 'Grid v2');
+            provider.upsertGridInAutoPlotConfigs(testCsvPath, grid2, grid1);
+
+            const configs = (provider as any)._autoPlotConfigs as vsplotter.AutoPlotConfig[];
+            const pattern = (provider as any).generateFilePattern(testCsvPath) as string;
+            const bucket = configs.find(c => Object.prototype.hasOwnProperty.call(c, pattern))![pattern];
+            const grids = bucket.filter((s: any) => vsplotter.GridSettings.isValid(s));
+            const plots = bucket.filter((s: any) => !vsplotter.GridSettings.isValid(s));
+            assert.strictEqual(grids.length, 1);
+            assert.strictEqual(plots.length, 1);
+            assert.strictEqual(
+                new vsplotter.GridSettings(
+                    (grids[0] as any).gridOptions,
+                    (grids[0] as any).userOptions,
+                    (grids[0] as any).title
+                ).json,
+                grid2.json
+            );
+            assert.strictEqual(provider.getGridSettings(testCsvPath)?.json, grid2.json);
+            assert.ok(!provider.gridSettingsRoot.children.some(c => c.settings?.json === grid1.json));
+            assert.ok(provider.gridSettingsRoot.children.some(c => c.settings?.json === grid2.json));
+        });
+
         test('Integration: addItem with different file types should create separate patterns', async () => {
             const provider = new vsplotter.PlotTreeDataProvider();
             const csvSettings = new vsplotter.PlotSettings('Time', ['Temperature']);
@@ -4767,9 +4826,85 @@ suite('VSPlotter Test Suite', () => {
 
             assert.strictEqual(resolved.userOptions.enableColumnQuickFilter, false);
             assert.strictEqual(resolved.userOptions.enableAutofitOnLoad, true);
-            assert.strictEqual(resolved.userOptions.columnTypes?.ID, 'text');
+            // Global "" presets are tree-only — not auto-merged
+            assert.strictEqual(resolved.userOptions.columnTypes?.ID, undefined);
             assert.strictEqual(resolved.userOptions.columnTypes?.Value, 'text');
             assert.strictEqual(resolved.title, 'Grid Settings');
+        });
+
+        test('resolveEffectiveGridSettings does not auto-merge global "" grid presets', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            (provider as any)._autoPlotConfigs = [
+                {
+                    '': [{
+                        gridOptions: {
+                            columnDefs: [{ field: 'X' }],
+                            pagination: true,
+                            paginationPageSize: 25
+                        },
+                        userOptions: {
+                            enableColumnQuickFilter: true,
+                            enableAutofitOnLoad: true,
+                            visibleColumns: ['X', 'Sin(x)'],
+                            columnTypes: { ID: 'text' }
+                        },
+                        title: 'Global demo'
+                    }],
+                    '.*live_refresh_demo.*\\.csv$': [{
+                        gridOptions: {
+                            columnDefs: [
+                                { field: 'timestamp', cellDataType: 'text' },
+                                { field: 'sine', cellDataType: 'number' }
+                            ]
+                        },
+                        userOptions: {
+                            enableColumnQuickFilter: true,
+                            enableAutofitOnLoad: true,
+                            visibleColumns: ['timestamp', 'sine']
+                        },
+                        title: 'Live refresh demo grid'
+                    }]
+                }
+            ];
+
+            const userSettings = new vsplotter.UserSettings({
+                workspace: {
+                    getConfiguration: () => ({
+                        get: (key: string, defaultValue: unknown) => {
+                            if (key === 'gridOptions.pagination') {
+                                return false;
+                            }
+                            if (key === 'gridOptions.paginationPageSize') {
+                                return 100000;
+                            }
+                            return defaultValue;
+                        }
+                    })
+                }
+            });
+
+            const resolved = provider.resolveEffectiveGridSettings(
+                '/workspaces/vsplotter/test/live_refresh_demo.csv',
+                userSettings
+            );
+
+            const defs = (resolved.gridOptions as any).columnDefs as { field: string }[];
+            assert.ok(Array.isArray(defs));
+            assert.deepStrictEqual(defs.map(d => d.field), ['timestamp', 'sine']);
+            assert.deepStrictEqual(resolved.userOptions.visibleColumns, ['timestamp', 'sine']);
+            // Global "" must not contribute columnTypes or pagination
+            assert.strictEqual(resolved.userOptions.columnTypes?.ID, undefined);
+            assert.strictEqual(resolved.gridOptions.pagination, false);
+            assert.strictEqual(resolved.gridOptions.paginationPageSize, 100000);
+
+            // File with no pattern match: globals still do not apply
+            const goog = provider.resolveEffectiveGridSettings(
+                '/workspaces/vsplotter/test/GOOG.csv',
+                userSettings
+            );
+            assert.strictEqual((goog.gridOptions as any).columnDefs, undefined);
+            assert.strictEqual(goog.userOptions.visibleColumns, undefined);
+            assert.strictEqual(goog.gridOptions.pagination, false);
         });
 
         test('resolveEffectiveGridSettings includeAutoConfig:false keeps workspace pagination', () => {

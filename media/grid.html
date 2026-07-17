@@ -527,6 +527,9 @@
                         <span class="filter-toggle-btn codicon codicon-save" 
                               title="Save settings to file" 
                               onclick="saveSettingsToFile()"></span>
+                        <span id="save-to-config-btn" class="filter-toggle-btn codicon codicon-save-all"
+                              title="Save grid view to auto-plot config"
+                              onclick="saveSettingsToConfig()"></span>
                     </div>
                     <div style="display: flex; flex-direction: column; gap: 2px;">
                         <input type="text" id="row-search" placeholder="Filter rows..." oninput="debouncedFilterGridRows(this.value)" class="text-search">

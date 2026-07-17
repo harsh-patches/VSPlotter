@@ -222,6 +222,162 @@ function overlayAlignModeQuickPickItems(
 /**
  * Updates all tree locations for a plot identified by the previous {@link PlotSettings.json} snapshot.
  */
+/**
+ * Merge in-memory auto-plot configs, Saved Plot/Grid Settings tree presets, overlays,
+ * dashboards, and templates into a single plain JSON object suitable for writing to
+ * `.vscode/vsplotter.json`.
+ */
+export function assembleMergedAutoPlotConfig(provider: typeof plotTreeDataProvider): Record<string, unknown> {
+    const currentConfigs = (provider as any)._autoPlotConfigs as AutoPlotConfig[];
+    const dashboards = provider.getDashboards();
+    const templates = provider.getTemplates();
+
+    /** Plain JSON value for a plot/grid settings object (avoids circular tooltip fields). */
+    const toPlainSettings = (settings: any): unknown => {
+        if (settings && typeof settings.toJSON === 'function') {
+            return settings.toJSON();
+        }
+        return settings;
+    };
+
+    const pushUnique = (bucket: unknown[], settings: unknown): void => {
+        const plain = toPlainSettings(settings);
+        const settingsJson = JSON.stringify(plain);
+        const alreadyExists = bucket.some(
+            existing => JSON.stringify(existing) === settingsJson
+        );
+        if (!alreadyExists) {
+            bucket.push(plain);
+        }
+    };
+
+    // Merge all configurations into a single object and deduplicate settings
+    // (same algorithm as main, plus reserved-key handling for dashboards/templates).
+    const mergedConfig: Record<string, unknown> = {};
+    for (const config of currentConfigs || []) {
+        for (const [pattern, value] of Object.entries(config)) {
+            if (
+                pattern === VS_DASHBOARDS_CONFIG_KEY ||
+                pattern === VS_TEMPLATES_CONFIG_KEY
+            ) {
+                if (
+                    value &&
+                    typeof value === 'object' &&
+                    !Array.isArray(value)
+                ) {
+                    const existing =
+                        mergedConfig[pattern] &&
+                        typeof mergedConfig[pattern] === 'object' &&
+                        !Array.isArray(mergedConfig[pattern])
+                            ? { ...(mergedConfig[pattern] as Record<string, unknown>) }
+                            : {};
+                    mergedConfig[pattern] = {
+                        ...existing,
+                        ...(value as Record<string, unknown>)
+                    };
+                }
+                continue;
+            }
+
+            if (!Array.isArray(value)) {
+                continue;
+            }
+
+            if (!Array.isArray(mergedConfig[pattern])) {
+                mergedConfig[pattern] = [];
+            }
+            const bucket = mergedConfig[pattern] as unknown[];
+            for (const settings of value) {
+                pushUnique(bucket, settings);
+            }
+        }
+    }
+
+    // Include Saved Plot Settings / Saved Grid Settings tree presets under "".
+    // Creating a plot mirrors into Saved Plot Settings; those entries must round-trip
+    // even when they only exist as global (empty-filename) tree nodes.
+    if (!Array.isArray(mergedConfig[''])) {
+        mergedConfig[''] = [];
+    }
+    const emptyBucket = mergedConfig[''] as unknown[];
+    for (const child of provider.settingsRoot.children) {
+        if (child.contextValue === 'savedOverlaysGroup') {
+            if (!Array.isArray(mergedConfig[VS_OVERLAYS_CONFIG_KEY])) {
+                mergedConfig[VS_OVERLAYS_CONFIG_KEY] = [];
+            }
+            const overlayBucket = mergedConfig[VS_OVERLAYS_CONFIG_KEY] as unknown[];
+            for (const overlayChild of child.children) {
+                if (
+                    overlayChild.settings &&
+                    'x' in overlayChild.settings &&
+                    'y' in overlayChild.settings
+                ) {
+                    const ps = overlayChild.settings as PlotSettings;
+                    if (PlotSettings.isOverlay(ps)) {
+                        // Concrete multi-file overlays → __overlays__
+                        pushUnique(overlayBucket, ps);
+                    } else {
+                        // Templates (no paths) → "" so validation still accepts the file
+                        pushUnique(emptyBucket, PlotSettings.asOverlayTemplate(ps));
+                    }
+                }
+            }
+            continue;
+        }
+        if (child.settings && 'x' in child.settings && 'y' in child.settings) {
+            pushUnique(emptyBucket, child.settings);
+        }
+    }
+    // Harvest Saved Grid Settings into "" only when they are not already under a
+    // file-pattern key. File-bound saves (Save to Config) live under their pattern;
+    // re-exporting them under "" would stack into every grid open via global merge.
+    const patternGridJsons = new Set<string>();
+    for (const [pattern, bucket] of Object.entries(mergedConfig)) {
+        if (pattern === '' || !Array.isArray(bucket)) {
+            continue;
+        }
+        for (const settings of bucket) {
+            if (GridSettings.isValid(settings)) {
+                patternGridJsons.add(JSON.stringify(toPlainSettings(settings)));
+            }
+        }
+    }
+    for (const child of provider.gridSettingsRoot.children) {
+        if (child.settings && GridSettings.isValid(child.settings)) {
+            const plainJson = JSON.stringify(toPlainSettings(child.settings));
+            if (!patternGridJsons.has(plainJson)) {
+                pushUnique(emptyBucket, child.settings);
+            }
+        }
+    }
+    if (emptyBucket.length === 0) {
+        delete mergedConfig[''];
+    }
+
+    // Authoritative workspace dashboards / templates (safe serialize)
+    if (dashboards.length > 0) {
+        const dashMap: Record<string, unknown> = {
+            ...((mergedConfig[VS_DASHBOARDS_CONFIG_KEY] as Record<string, unknown>) || {})
+        };
+        for (const def of dashboards) {
+            dashMap[def.name] = dashboardDefToConfigValue(def);
+        }
+        mergedConfig[VS_DASHBOARDS_CONFIG_KEY] = dashMap;
+    }
+    if (templates.length > 0) {
+        const tmplMap: Record<string, unknown> = {
+            ...((mergedConfig[VS_TEMPLATES_CONFIG_KEY] as Record<string, unknown>) || {})
+        };
+        for (const def of templates) {
+            const { name, ...rest } = def;
+            tmplMap[name] = rest;
+        }
+        mergedConfig[VS_TEMPLATES_CONFIG_KEY] = tmplMap;
+    }
+
+    return mergedConfig;
+}
+
 export function applySavedPlotSettingsUpdate(
     itemJson: string,
     updated: PlotSettings,
@@ -2694,6 +2850,8 @@ export async function activate(context: vscode.ExtensionContext) {
             };
 
             activeGridPanel = panel;
+            /** JSON snapshot of the grid settings this panel was opened from (for in-place config replace). */
+            let sourceGridSettingsJson: string | undefined = gridSettings?.json;
             panel.onDidDispose(() => { if (activeGridPanel === panel) { activeGridPanel = undefined; } });
             panel.onDidDispose(() => { liveRefreshService.onConfigurationOrPanelsChanged(); });
             panel.onDidChangeViewState(e => { if (e.webviewPanel.active) { activeGridPanel = panel; } });
@@ -2829,8 +2987,9 @@ export async function activate(context: vscode.ExtensionContext) {
                                     const settingsTitle = loadedSettings.title || path.basename(fileUri[0].fsPath, '.json');
                                     
                                     // Create GridSettings object and add to tree
-                                    const gridSettings = new GridSettings(gridOptions, gridUserOptions, settingsTitle);
-                                    plotTreeDataProvider.addGridItem(filePath, gridSettings);
+                                    const loadedGridSettings = new GridSettings(gridOptions, gridUserOptions, settingsTitle);
+                                    plotTreeDataProvider.addGridItem(filePath, loadedGridSettings);
+                                    sourceGridSettingsJson = loadedGridSettings.json;
                                     
                                     const gridInfo = withGridLiveRefreshPayload({
                                         data: fileData,
@@ -2884,6 +3043,152 @@ export async function activate(context: vscode.ExtensionContext) {
                             vscode.window.showErrorMessage(`Error saving grid settings: ${errorMessage}`);
                         }
                         break;
+                    case 'saveGridSettingsToConfig': {
+                        try {
+                            if (!filePath || filePath.length < 1) {
+                                panel.webview.postMessage({
+                                    command: 'gridSettingsSaveResult',
+                                    ok: false,
+                                    error: 'No file associated with this grid'
+                                });
+                                vscode.window.showWarningMessage(
+                                    'Cannot save grid view to auto-plot config: no file is associated with this grid.'
+                                );
+                                break;
+                            }
+
+                            const raw = message.data?.settings;
+                            if (!raw || !GridSettings.isValid(raw)) {
+                                panel.webview.postMessage({
+                                    command: 'gridSettingsSaveResult',
+                                    ok: false,
+                                    error: 'Invalid grid settings'
+                                });
+                                vscode.window.showErrorMessage('Invalid grid settings; nothing was saved.');
+                                break;
+                            }
+
+                            const defaultTitle =
+                                (typeof raw.title === 'string' &&
+                                    raw.title.trim() &&
+                                    raw.title.trim() !== 'Grid Settings')
+                                    ? raw.title.trim()
+                                    : `${path.basename(filePath, path.extname(filePath))} grid`;
+                            const titleInput = await vscode.window.showInputBox({
+                                prompt: 'Name for this grid view in the auto-plot config',
+                                value: defaultTitle,
+                                placeHolder: 'e.g. Live refresh demo columns',
+                                validateInput: (v) =>
+                                    v.trim().length === 0 ? 'Name cannot be empty' : undefined
+                            });
+                            if (titleInput === undefined) {
+                                panel.webview.postMessage({
+                                    command: 'gridSettingsSaveResult',
+                                    ok: false,
+                                    error: 'Save cancelled'
+                                });
+                                break;
+                            }
+
+                            const userOptions = {
+                                ...(raw.userOptions || {}),
+                                // Always persist view state so later merges overwrite earlier
+                                // earlier auto-config merges (omitted visibleColumns would leave stale ones).
+                                visibleColumns: Array.isArray(raw.userOptions?.visibleColumns)
+                                    ? raw.userOptions.visibleColumns
+                                    : undefined,
+                                columnFilters:
+                                    raw.userOptions?.columnFilters &&
+                                    typeof raw.userOptions.columnFilters === 'object'
+                                        ? raw.userOptions.columnFilters
+                                        : {}
+                            };
+                            const next = new GridSettings(
+                                raw.gridOptions,
+                                userOptions,
+                                titleInput.trim()
+                            );
+                            let previous: GridSettings | undefined;
+                            if (sourceGridSettingsJson) {
+                                try {
+                                    const prevRaw = JSON.parse(sourceGridSettingsJson);
+                                    if (GridSettings.isValid(prevRaw)) {
+                                        previous = new GridSettings(
+                                            prevRaw.gridOptions,
+                                            prevRaw.userOptions,
+                                            prevRaw.title
+                                        );
+                                    }
+                                } catch {
+                                    // ignore malformed snapshot
+                                }
+                            }
+
+                            plotTreeDataProvider.upsertGridInAutoPlotConfigs(filePath, next, previous);
+                            sourceGridSettingsJson = next.json;
+
+                            const merged = assembleMergedAutoPlotConfig(plotTreeDataProvider);
+                            const workspaceConfigPath = getWorkspaceVsplotterConfigPath();
+
+                            if (workspaceConfigPath) {
+                                await writeWorkspaceVsplotterConfigAndReload(workspaceConfigPath, merged);
+                                vscode.window.setStatusBarMessage(
+                                    `Grid view "${titleInput.trim()}" saved to auto-plot config`,
+                                    3000
+                                );
+                                panel.webview.postMessage({
+                                    command: 'gridSettingsSaveResult',
+                                    ok: true
+                                });
+                            } else {
+                                // No workspace folder — fall back to Save dialog
+                                const uri = await vscode.window.showSaveDialog({
+                                    defaultUri: vscode.Uri.file('vsplotter.json'),
+                                    filters: {
+                                        'JSON Files': ['json'],
+                                        'All Files': ['*']
+                                    },
+                                    saveLabel: 'Save Auto-Plot Configuration'
+                                });
+                                if (uri) {
+                                    const configJson = JSON.stringify(merged, null, 2) + '\n';
+                                    try {
+                                        fs.mkdirSync(path.dirname(uri.fsPath), { recursive: true });
+                                    } catch {
+                                        // directory may already exist
+                                    }
+                                    await vscode.workspace.fs.writeFile(
+                                        uri,
+                                        new TextEncoder().encode(configJson)
+                                    );
+                                    vscode.window.showInformationMessage(
+                                        `Grid view saved to ${uri.fsPath} (no workspace folder for auto-reload)`
+                                    );
+                                    panel.webview.postMessage({
+                                        command: 'gridSettingsSaveResult',
+                                        ok: true
+                                    });
+                                } else {
+                                    panel.webview.postMessage({
+                                        command: 'gridSettingsSaveResult',
+                                        ok: false,
+                                        error: 'Save cancelled'
+                                    });
+                                }
+                            }
+                        } catch (error) {
+                            const errorMessage = error instanceof Error ? error.message : String(error);
+                            vscode.window.showErrorMessage(
+                                `Error saving grid view to auto-plot config: ${errorMessage}`
+                            );
+                            panel.webview.postMessage({
+                                command: 'gridSettingsSaveResult',
+                                ok: false,
+                                error: errorMessage
+                            });
+                        }
+                        break;
+                    }
                     case 'copyToClipboard':
                         try {
                             vscode.env.clipboard.writeText(message.data.text);
@@ -3043,131 +3348,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     return;
                 }
 
-                /** Plain JSON value for a plot/grid settings object (avoids circular tooltip fields). */
-                const toPlainSettings = (settings: any): unknown => {
-                    if (settings && typeof settings.toJSON === 'function') {
-                        return settings.toJSON();
-                    }
-                    return settings;
-                };
-
-                const pushUnique = (bucket: unknown[], settings: unknown): void => {
-                    const plain = toPlainSettings(settings);
-                    const settingsJson = JSON.stringify(plain);
-                    const alreadyExists = bucket.some(
-                        existing => JSON.stringify(existing) === settingsJson
-                    );
-                    if (!alreadyExists) {
-                        bucket.push(plain);
-                    }
-                };
-
-                // Merge all configurations into a single object and deduplicate settings
-                // (same algorithm as main, plus reserved-key handling for dashboards/templates).
-                const mergedConfig: Record<string, unknown> = {};
-                for (const config of currentConfigs || []) {
-                    for (const [pattern, value] of Object.entries(config)) {
-                        if (
-                            pattern === VS_DASHBOARDS_CONFIG_KEY ||
-                            pattern === VS_TEMPLATES_CONFIG_KEY
-                        ) {
-                            if (
-                                value &&
-                                typeof value === 'object' &&
-                                !Array.isArray(value)
-                            ) {
-                                const existing =
-                                    mergedConfig[pattern] &&
-                                    typeof mergedConfig[pattern] === 'object' &&
-                                    !Array.isArray(mergedConfig[pattern])
-                                        ? { ...(mergedConfig[pattern] as Record<string, unknown>) }
-                                        : {};
-                                mergedConfig[pattern] = {
-                                    ...existing,
-                                    ...(value as Record<string, unknown>)
-                                };
-                            }
-                            continue;
-                        }
-
-                        if (!Array.isArray(value)) {
-                            continue;
-                        }
-
-                        if (!Array.isArray(mergedConfig[pattern])) {
-                            mergedConfig[pattern] = [];
-                        }
-                        const bucket = mergedConfig[pattern] as unknown[];
-                        for (const settings of value) {
-                            pushUnique(bucket, settings);
-                        }
-                    }
-                }
-
-                // Include Saved Plot Settings / Saved Grid Settings tree presets under "".
-                // Creating a plot mirrors into Saved Plot Settings; those entries must round-trip
-                // even when they only exist as global (empty-filename) tree nodes.
-                if (!Array.isArray(mergedConfig[''])) {
-                    mergedConfig[''] = [];
-                }
-                const emptyBucket = mergedConfig[''] as unknown[];
-                for (const child of plotTreeDataProvider.settingsRoot.children) {
-                    if (child.contextValue === 'savedOverlaysGroup') {
-                        if (!Array.isArray(mergedConfig[VS_OVERLAYS_CONFIG_KEY])) {
-                            mergedConfig[VS_OVERLAYS_CONFIG_KEY] = [];
-                        }
-                        const overlayBucket = mergedConfig[VS_OVERLAYS_CONFIG_KEY] as unknown[];
-                        for (const overlayChild of child.children) {
-                            if (
-                                overlayChild.settings &&
-                                'x' in overlayChild.settings &&
-                                'y' in overlayChild.settings
-                            ) {
-                                const ps = overlayChild.settings as PlotSettings;
-                                if (PlotSettings.isOverlay(ps)) {
-                                    // Concrete multi-file overlays → __overlays__
-                                    pushUnique(overlayBucket, ps);
-                                } else {
-                                    // Templates (no paths) → "" so validation still accepts the file
-                                    pushUnique(emptyBucket, PlotSettings.asOverlayTemplate(ps));
-                                }
-                            }
-                        }
-                        continue;
-                    }
-                    if (child.settings && 'x' in child.settings && 'y' in child.settings) {
-                        pushUnique(emptyBucket, child.settings);
-                    }
-                }
-                for (const child of plotTreeDataProvider.gridSettingsRoot.children) {
-                    if (child.settings && GridSettings.isValid(child.settings)) {
-                        pushUnique(emptyBucket, child.settings);
-                    }
-                }
-                if (emptyBucket.length === 0) {
-                    delete mergedConfig[''];
-                }
-
-                // Authoritative workspace dashboards / templates (safe serialize)
-                if (dashboards.length > 0) {
-                    const dashMap: Record<string, unknown> = {
-                        ...((mergedConfig[VS_DASHBOARDS_CONFIG_KEY] as Record<string, unknown>) || {})
-                    };
-                    for (const def of dashboards) {
-                        dashMap[def.name] = dashboardDefToConfigValue(def);
-                    }
-                    mergedConfig[VS_DASHBOARDS_CONFIG_KEY] = dashMap;
-                }
-                if (templates.length > 0) {
-                    const tmplMap: Record<string, unknown> = {
-                        ...((mergedConfig[VS_TEMPLATES_CONFIG_KEY] as Record<string, unknown>) || {})
-                    };
-                    for (const def of templates) {
-                        const { name, ...rest } = def;
-                        tmplMap[name] = rest;
-                    }
-                    mergedConfig[VS_TEMPLATES_CONFIG_KEY] = tmplMap;
-                }
+                const mergedConfig = assembleMergedAutoPlotConfig(plotTreeDataProvider);
 
                 const workspaceConfigPath = getWorkspaceVsplotterConfigPath();
                 const defaultUri = workspaceConfigPath

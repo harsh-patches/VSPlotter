@@ -3335,26 +3335,44 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     }
 
     /**
-     * Collects grid presets from auto-config: global (`""`) entries first, then file-pattern matches.
+     * Collects file-pattern grid presets from auto-config that match `filePath`.
+     * Global (`""`) entries are intentionally excluded — they are Saved Grid Settings
+     * tree presets only (click to apply), matching how plot presets under `""` work.
      */
     collectAutoConfigGridSettings(filePath: string): GridSettings[] {
-        const results: GridSettings[] = [];
-        const appendGridSettings = (settingsArray: AutoConfigSettings[]) => {
+        return this.collectAutoConfigGridSettingsSplit(filePath).patterned;
+    }
+
+    /**
+     * Separates global (`""`) tree presets from file-pattern matches.
+     * Prefer {@link collectAutoConfigGridSettings} for auto-apply merges.
+     */
+    collectAutoConfigGridSettingsSplit(filePath: string): {
+        globals: GridSettings[];
+        patterned: GridSettings[];
+    } {
+        const globals: GridSettings[] = [];
+        const patterned: GridSettings[] = [];
+        const appendGridSettings = (target: GridSettings[], settingsArray: AutoConfigSettings[]) => {
             for (const object of settingsArray) {
                 const objAny = object as any;
                 if (GridSettings.isValid(objAny)) {
-                    results.push(new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title));
+                    target.push(new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title));
                 }
             }
         };
 
         for (const config of this._autoPlotConfigs) {
             for (const [pattern, settingsArray] of Object.entries(config)) {
-                if (pattern === VS_OVERLAYS_CONFIG_KEY) {
+                if (
+                    pattern === VS_OVERLAYS_CONFIG_KEY ||
+                    pattern === VS_DASHBOARDS_CONFIG_KEY ||
+                    pattern === VS_TEMPLATES_CONFIG_KEY
+                ) {
                     continue;
                 }
                 if (pattern === '') {
-                    appendGridSettings(settingsArray);
+                    appendGridSettings(globals, settingsArray);
                 }
             }
         }
@@ -3362,13 +3380,18 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         if (filePath) {
             for (const config of this._autoPlotConfigs) {
                 for (const [pattern, settingsArray] of Object.entries(config)) {
-                    if (pattern === '' || pattern === VS_OVERLAYS_CONFIG_KEY) {
+                    if (
+                        pattern === '' ||
+                        pattern === VS_OVERLAYS_CONFIG_KEY ||
+                        pattern === VS_DASHBOARDS_CONFIG_KEY ||
+                        pattern === VS_TEMPLATES_CONFIG_KEY
+                    ) {
                         continue;
                     }
                     try {
                         const regex = new RegExp(pattern);
                         if (regex.test(filePath)) {
-                            appendGridSettings(settingsArray);
+                            appendGridSettings(patterned, settingsArray);
                         }
                     } catch (error) {
                         console.warn(`Invalid regex pattern "${pattern}":`, error);
@@ -3377,11 +3400,15 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             }
         }
 
-        return results;
+        return { globals, patterned };
     }
 
     /**
-     * Resolves effective grid options for a file: workspace defaults → global auto-config → file-pattern auto-config → explicit preset.
+     * Resolves effective grid options for a file: workspace defaults → file-pattern
+     * auto-config → explicit preset.
+     *
+     * Global (`""`) grid entries are **not** auto-merged (tree-only, like plot presets
+     * under `""`). Click a Saved Grid Settings node to apply one explicitly.
      *
      * Pass `{ includeAutoConfig: false }` for embedded dashboard grids so demo / file-pattern
      * presets (e.g. pagination) do not override `vsplotter.gridOptions.*` or widget `gridOptions`.
@@ -3450,6 +3477,72 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             };
             this._autoPlotConfigs.push(newConfig);
         }
+    }
+
+    private gridSettingsJsonKey(s: any): string {
+        if (s && typeof s.json === 'string') {
+            return s.json;
+        }
+        if (GridSettings.isValid(s)) {
+            return new GridSettings(s.gridOptions, s.userOptions, s.title).json;
+        }
+        return JSON.stringify(s);
+    }
+
+    /**
+     * Upserts a grid configuration into the auto-plot configs under the file's generated pattern.
+     * When `previous` is provided, that entry is replaced in place; otherwise a duplicate of
+     * `next` (by JSON) is avoided. Plot entries in the same pattern bucket are left untouched.
+     * Also syncs the tree / `_gridSettingsMap` via {@link addGridItem}.
+     */
+    upsertGridInAutoPlotConfigs(filename: string, next: GridSettings, previous?: GridSettings): void {
+        if (!filename || !next || !GridSettings.isValid(next)) {
+            return;
+        }
+
+        const filePattern = this.generateFilePattern(filename);
+        let existingConfig = this._autoPlotConfigs.find(config =>
+            Object.prototype.hasOwnProperty.call(config, filePattern)
+        );
+
+        if (!existingConfig) {
+            existingConfig = { [filePattern]: [] };
+            this._autoPlotConfigs.push(existingConfig);
+        }
+
+        const bucket = existingConfig[filePattern];
+        const nextJson = next.json;
+        const previousJson = previous ? previous.json : undefined;
+
+        const filtered = bucket.filter(s => {
+            if (!GridSettings.isValid(s)) {
+                return true; // keep plot / non-grid entries
+            }
+            const key = this.gridSettingsJsonKey(s);
+            if (previousJson !== undefined && key === previousJson) {
+                return false;
+            }
+            if (previousJson === undefined && key === nextJson) {
+                return false;
+            }
+            // When replacing, also drop an identical next that already exists (avoid dupes)
+            if (previousJson !== undefined && key === nextJson) {
+                return false;
+            }
+            return true;
+        });
+
+        filtered.push(next);
+        existingConfig[filePattern] = filtered;
+
+        if (previous && GridSettings.isValid(previous)) {
+            this.fileExplorerRoot.removeSavedGrid(filename, previous);
+            this.gridSettingsRoot.children = this.gridSettingsRoot.children.filter(
+                child => child.settings?.json !== previous.json
+            );
+        }
+
+        this.addGridItem(filename, next);
     }
 
     /**
