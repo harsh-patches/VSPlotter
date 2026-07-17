@@ -16,6 +16,7 @@ import {
     mergeDashboardDef,
     substituteExtensionPaths,
     prepareManifestForWorkspace,
+    defaultBundledTemplateFiles,
     buildAdHocDashboardDef,
     parseTemplates,
     isValidTemplate,
@@ -359,26 +360,56 @@ suite('dashboard: embedded manifest', () => {
         assert.strictEqual(out[1], '/abs/a.csv');
     });
 
-    test('prepareManifestForWorkspace drops files and adds match', () => {
+    test('defaultBundledTemplateFiles covers non-blank starters only', () => {
+        assert.strictEqual(defaultBundledTemplateFiles('blank'), undefined);
+        assert.ok(defaultBundledTemplateFiles('run-report')?.some(f => f.includes('run_001.csv')));
+        assert.ok(defaultBundledTemplateFiles('split-run')?.some(f => f.includes('telemetry.csv')));
+        assert.ok(defaultBundledTemplateFiles('finance-dashboard')?.some(f => f.includes('GOOG.csv')));
+        assert.ok(defaultBundledTemplateFiles('feature-showcase')?.some(f => f.includes('sampledata.csv')));
+        // split-run must not be classified as run-report
+        assert.ok(!defaultBundledTemplateFiles('split-run')?.some(f => f.includes('/runs/')));
+    });
+
+    test('prepareManifestForWorkspace keeps EXTENSION files for showcase', () => {
         const html = `<script type="application/vnd.vsplotter+json">
-{"title":"Showcase","mode":"composite","files":["{{EXTENSION}}/a.csv"]}
+{"title":"Showcase","mode":"composite","x":"Time","files":[
+  "{{EXTENSION}}/media/data/dashboards/split/telemetry.csv",
+  "{{EXTENSION}}/media/data/dashboards/split/process.csv",
+  "{{EXTENSION}}/media/data/sampledata.csv"
+]}
 </script><div>body</div>`;
         const out = prepareManifestForWorkspace(html, 'feature-showcase');
+        const { config } = parseEmbeddedDashboardManifest(out);
         assert.ok(out.includes('application/vnd.vsplotter+json'));
-        assert.ok(!out.includes('{{EXTENSION}}'));
-        assert.ok(out.includes('"match"'));
+        assert.ok(config?.files?.some(f => f.includes('{{EXTENSION}}') && f.includes('telemetry.csv')));
+        assert.ok(config?.files?.some(f => f.includes('sampledata.csv')));
+        assert.strictEqual(config?.mode, 'composite');
         assert.ok(out.includes('<div>body</div>'));
     });
 
-    test('prepareManifestForWorkspace keeps blank template match', () => {
+    test('prepareManifestForWorkspace restores bundled files when stripped', () => {
         const html = `<script type="application/vnd.vsplotter+json">
-{"title":"Blank Dashboard","match":".*\\\\.(csv|tsv)$","mode":"per-file"}
+{"title":"Run Report","mode":"per-file","x":"Time","files":["/abs/machine/a.csv"]}
+</script><div>body</div>`;
+        const out = prepareManifestForWorkspace(html, 'run-report');
+        const { config } = parseEmbeddedDashboardManifest(out);
+        assert.ok(!out.includes('/abs/machine'));
+        assert.ok(config?.files?.length === 4);
+        assert.ok(config?.files?.every(f => f.includes('{{EXTENSION}}') && f.includes('/runs/')));
+        assert.strictEqual(config?.mode, 'per-file');
+        assert.strictEqual(config?.x, 'Time');
+    });
+
+    test('prepareManifestForWorkspace blank keeps match and drops files', () => {
+        const html = `<script type="application/vnd.vsplotter+json">
+{"title":"Blank Dashboard","match":".*\\\\.(csv|tsv)$","mode":"per-file","files":["{{EXTENSION}}/media/data/sampledata.csv"]}
 </script><div>body</div>`;
         const out = prepareManifestForWorkspace(html, 'blank');
         const { config } = parseEmbeddedDashboardManifest(out);
         assert.strictEqual(config?.title, 'Blank Dashboard');
         assert.strictEqual(config?.match, '.*\\.(csv|tsv)$');
         assert.strictEqual(config?.mode, 'per-file');
+        assert.ok(!config?.files);
         assert.ok(out.includes('<div>body</div>'));
     });
 

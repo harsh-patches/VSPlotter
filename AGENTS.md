@@ -31,13 +31,22 @@ Use **short imperative subjects** that describe the change precisely, and **vary
 
 ### Versioning
 
-Always record what changed in `CHANGELOG.md`. **Bump the extension version only when `CHANGELOG.md` had no local edits before you document this work** (nothing unstaged or staged for that file—check `git status`). That keeps one semver bump per release batch instead of inflating the version on every small follow-up.
+Always record what changed in `CHANGELOG.md`. Before bumping the extension version, **check whether the current `package.json` version has already been released** — do not assume a clean `CHANGELOG.md` means you should open a new semver section.
 
-1. **`CHANGELOG.md` already modified** in the working directory or staging area: **merge** your new bullets into the **existing top** `## [version]` section (same heading as the in-progress release). Do **not** add a second heading for the same version, and **do not** bump `package.json` / `package-lock.json`.
+**Release check (required before any bump):**
 
-2. **`CHANGELOG.md` was clean** (no unstaged or staged changes to it before your edits): add a new `## [x.y.z]` section (semver bump from the current `package.json` as appropriate), list the changes there, and bump **`package.json`** and **`package-lock.json`** in **both** places (root and `packages[""]`).
+```bash
+git tag -l 'v*' --sort=-v:refname | head -20
+# also compare to package.json version, e.g. 1.10.0 → look for v1.10.0
+```
 
-3. Never leave duplicate `## [x.y.z]` blocks for one version; consolidate under a single heading.
+1. **Current `package.json` version is not tagged yet** (e.g. `1.10.0` in package.json but no `v1.10.0` tag): treat that version as the **in-progress release**. **Merge** new bullets into the existing top `## [that-version]` section. **Do not** bump `package.json` / `package-lock.json`, and **do not** add a newer `## [x.y.z]` heading.
+
+2. **`CHANGELOG.md` already modified** in the working directory or staging area (even if a tag exists for an older release): **merge** into the **existing top** `## [version]` section. Do **not** add a second heading for the same version, and **do not** bump version files.
+
+3. **Only when both are true** — (a) `CHANGELOG.md` was clean before your edits, **and** (b) the current `package.json` version **already has** a matching git tag (`vX.Y.Z`) — add a new `## [x.y.z]` section (semver bump), list the changes there, and bump **`package.json`** and **`package-lock.json`** in **both** places (root and `packages[""]`).
+
+4. Never leave duplicate `## [x.y.z]` blocks for one version; consolidate under a single heading.
 
 ### Project structure
 

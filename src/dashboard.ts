@@ -776,31 +776,94 @@ export function substituteExtensionPaths(files: string[], extensionPath: string)
 }
 
 /**
+ * Default `{{EXTENSION}}` sample files for a bundled template slug.
+ * Blank (and unknown) slugs return undefined — those use workspace `match` instead.
+ */
+export function defaultBundledTemplateFiles(slug: string): string[] | undefined {
+    const ext = EXTENSION_PATH_PLACEHOLDER;
+    if (/blank/i.test(slug)) {
+        return undefined;
+    }
+    // More specific slugs first (`split-run` contains "run").
+    if (/showcase|feature/i.test(slug)) {
+        return [
+            `${ext}/media/data/dashboards/runs/run_001.csv`,
+            `${ext}/media/data/dashboards/split/telemetry.csv`,
+            `${ext}/media/data/dashboards/split/process.csv`,
+            `${ext}/media/data/sampledata.csv`
+        ];
+    }
+    if (/split/i.test(slug)) {
+        return [
+            `${ext}/media/data/dashboards/split/telemetry.csv`,
+            `${ext}/media/data/dashboards/split/process.csv`
+        ];
+    }
+    if (/finance/i.test(slug)) {
+        return [`${ext}/media/data/finance/GOOG.csv`];
+    }
+    if (/run/i.test(slug) || /report/i.test(slug)) {
+        return [1, 2, 3, 4].map(
+            n => `${ext}/media/data/dashboards/runs/run_00${n}.csv`
+        );
+    }
+    return undefined;
+}
+
+function applyBundledTemplateModeDefaults(next: EmbeddedDashboardConfig, slug: string): void {
+    if (/showcase|feature/i.test(slug)) {
+        next.mode = next.mode || 'composite';
+        next.x = next.x || 'Time';
+    } else if (/split/i.test(slug)) {
+        next.mode = next.mode || 'composite';
+        next.x = next.x || 'Time';
+    } else if (/finance/i.test(slug)) {
+        next.mode = next.mode || 'per-file';
+        next.x = next.x || 'Date';
+    } else if (/run/i.test(slug) || /report/i.test(slug)) {
+        next.mode = next.mode || 'per-file';
+        next.x = next.x || 'Time';
+    }
+}
+
+/**
  * Rewrite a bundled template's embedded manifest for workspace use:
- * drop absolute `files` / `{{EXTENSION}}` entries and supply a sensible `match` when missing.
+ * keep / restore `{{EXTENSION}}` sample `files` for every non-blank starter so
+ * demos resolve against bundled CSVs; drop other absolute `files`; blank keeps
+ * workspace `match` only.
  */
 export function prepareManifestForWorkspace(html: string, slug: string): string {
     const { config, body } = parseEmbeddedDashboardManifest(html);
     const next: EmbeddedDashboardConfig = { ...(config || {}) };
-    delete next.files;
+    const isBlank = /blank/i.test(slug);
 
-    if (!next.match && !next.glob) {
-        if (/run/i.test(slug) || /report/i.test(slug)) {
-            next.match = '.*runs/run_.*\\.csv$';
-            next.mode = next.mode || 'per-file';
-            next.x = next.x || 'Time';
-        } else if (/finance/i.test(slug)) {
-            next.match = 'GOOG\\.csv|FB\\.csv|.*finance.*\\.csv$';
-            next.mode = next.mode || 'per-file';
-            next.x = next.x || 'Date';
-        } else if (/split/i.test(slug)) {
-            next.match = '.*split/(telemetry|process)\\.csv$';
-            next.mode = next.mode || 'composite';
-            next.x = next.x || 'Time';
-        } else if (/showcase|feature/i.test(slug)) {
-            next.match = '.*\\.(csv|tsv)$';
-            next.mode = next.mode || 'per-file';
+    if (next.files) {
+        const extFiles = next.files.filter(
+            f => typeof f === 'string' && f.includes(EXTENSION_PATH_PLACEHOLDER)
+        );
+        if (extFiles.length > 0) {
+            next.files = extFiles;
         } else {
+            delete next.files;
+        }
+    }
+
+    if (!isBlank && (!next.files || next.files.length === 0)) {
+        const bundled = defaultBundledTemplateFiles(slug);
+        if (bundled) {
+            next.files = bundled;
+        }
+    }
+
+    if (isBlank) {
+        delete next.files;
+        if (!next.match && !next.glob) {
+            next.match = '.*\\.(csv|tsv)$';
+        }
+        next.mode = next.mode || 'per-file';
+    } else {
+        applyBundledTemplateModeDefaults(next, slug);
+        if ((!next.files || next.files.length === 0) && !next.match && !next.glob) {
             next.match = '.*\\.(csv|tsv)$';
             next.mode = next.mode || 'per-file';
         }

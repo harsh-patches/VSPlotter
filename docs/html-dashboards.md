@@ -143,7 +143,7 @@ Put optional metadata in the template itself (stripped before the fragment is in
 }
 ```
 
-File resolution order: `files` (after `{{EXTENSION}}`) → `match` / `glob` → CSV picker.
+File resolution order: `files` (after `{{EXTENSION}}`) → `match` / `glob` → multi-select workspace QuickPick (or folder scan → multi-select when the workspace has no data files / via Browse folder…).
 
 ### Bundled templates & New Dashboard from Template
 
@@ -152,17 +152,17 @@ File resolution order: `files` (after `{{EXTENSION}}`) → `match` / `glob` → 
 - **Bundled** starters from [`media/data/dashboards/templates/`](../media/data/dashboards/templates/)
 - **Workspace** entries from **`__templates__`** in `.vscode/vsplotter.json`
 
-It copies the HTML into `.vscode/dashboards/`, rewrites bundled absolute `files` / `{{EXTENSION}}` into workspace-friendly `match` patterns, registers the new file under **`__dashboards__`** in `.vscode/vsplotter.json` (so it appears in the Plots tree), and opens the file for editing.
+It copies the HTML into `.vscode/dashboards/`. Every non-blank starter keeps (or restores) bundled `{{EXTENSION}}` sample `files` so the dashboard opens against extension sample CSVs immediately — including `source=` bindings like `telemetry.csv`, `process.csv`, and `sampledata.csv`. Other absolute `files` paths are dropped. **Blank** stays on workspace `match` only. It then registers the new file under **`__dashboards__`** in `.vscode/vsplotter.json` (so it appears in the Plots tree) and opens the file for editing.
 
 Use the **copy** icon on a dashboard leaf to **Duplicate Dashboard** — clones the `__dashboards__` entry under a new unique name (keeps the same `html` / `hook` path; does not copy the file). For JSON or JS-hook dashboards (no `html` field), the context menu also offers **Copy JSON Settings to Clipboard** (a single-entry `__dashboards__` snippet ready to paste into `.vscode/vsplotter.json`). Use the **trash** icon to remove a leaf: choose **Delete File** (unregister + delete the HTML) or **Remove from Tree** (unregister only). Export remains available from an open dashboard's toolbar / **VSPlotter: Export Dashboard**, not from the tree.
 
-| Template | Intended data |
+| Template | Default data |
 |---|---|
-| **Blank** | Any CSV/TSV — minimal live shell plus commented `<vsp-*>` examples to uncomment |
-| **Run Report** | `runs/run_*.csv` — `Time`, `Temp`, `Pressure`, `State` |
-| **Split Run** | `telemetry.csv` + `process.csv` (composite `source`) |
-| **Finance Dashboard** | `Date`, `Adj Close` (optional `Volume`); sample at [`media/data/finance/GOOG.csv`](../media/data/finance/GOOG.csv) |
-| **Feature Showcase** | Manager-view walkthrough of all `<vsp-*>` tags against bundled sample CSVs, including a dedicated declarative-limits section (max/min/band, FAIL demo, check↔plot corridors) |
+| **Blank** | Workspace `match` for any CSV/TSV — minimal shell + commented `<vsp-*>` examples (no bundled samples) |
+| **Run Report** | Bundled `runs/run_001…004.csv` via `{{EXTENSION}}` (`Time`, `Temp`, `Pressure`, `State`) |
+| **Split Run** | Bundled `telemetry.csv` + `process.csv` via `{{EXTENSION}}` (composite `source`) |
+| **Finance Dashboard** | Bundled [`media/data/finance/GOOG.csv`](../media/data/finance/GOOG.csv) via `{{EXTENSION}}` |
+| **Feature Showcase** | Bundled run / split / `sampledata.csv` via `{{EXTENSION}}` — full `<vsp-*>` + declarative-limits walkthrough |
 
 Register your own polished starters:
 
@@ -220,7 +220,7 @@ Every **live** dashboard — HTML, JSON, or JS — lives under the reserved **`_
 | `columns` | optional | Column count for `layout: "grid"` (JSON); integer ≥ 1. |
 | `title` | optional | Display title; the map key is the dashboard name. |
 
-If neither `files` nor `match`/`glob` finds files, VSPlotter prompts you to pick them. Right-clicking a folder restricts a `match`/`glob` dashboard to files under that folder.
+If neither `files` nor `match`/`glob` finds files, VSPlotter opens a multi-select QuickPick of workspace data files (same checkbox UI as plot/grid pickers). Empty workspaces (or **Browse folder…**) use a folder picker, then the same multi-select over files found under that folder. Right-clicking a folder restricts a `match`/`glob` dashboard to files under that folder.
 
 **Path tip:** put templates and hooks under `.vscode/dashboards/` and reference them as `.vscode/dashboards/report.html` so they travel with the project.
 

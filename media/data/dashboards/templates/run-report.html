@@ -1,9 +1,15 @@
 <script type="application/vnd.vsplotter+json" id="vsp-dashboard">
 {
   "title": "Run Report",
-  "match": ".*runs/run_.*\\.csv$",
   "mode": "per-file",
-  "x": "Time"
+  "x": "Time",
+  "files": [
+    "{{EXTENSION}}/media/data/dashboards/runs/run_001.csv",
+    "{{EXTENSION}}/media/data/dashboards/runs/run_002.csv",
+    "{{EXTENSION}}/media/data/dashboards/runs/run_003.csv",
+    "{{EXTENSION}}/media/data/dashboards/runs/run_004.csv"
+  ],
+  "match": ".*runs/run_.*\\.csv$"
 }
 </script>
 

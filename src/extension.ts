@@ -972,16 +972,117 @@ export async function activate(context: vscode.ExtensionContext) {
         };
     }
 
-    async function promptDashboardFiles(): Promise<string[] | undefined> {
-        const picked = await vscode.window.showOpenDialog({
-            canSelectMany: true,
-            openLabel: 'Open in dashboard',
-            filters: { Data: ['csv', 'tsv', 'json'] }
+    /** Recursively list dashboard data files under a directory (csv/tsv/json). */
+    function listDashboardDataFilesUnder(dir: string): string[] {
+        const out: string[] = [];
+        const walk = (d: string) => {
+            let entries: fs.Dirent[];
+            try {
+                entries = fs.readdirSync(d, { withFileTypes: true });
+            } catch {
+                return;
+            }
+            for (const ent of entries) {
+                if (ent.name === 'node_modules' || ent.name === '.git' || ent.name === 'out') {
+                    continue;
+                }
+                const p = path.join(d, ent.name);
+                if (ent.isDirectory()) {
+                    walk(p);
+                } else if (/\.(csv|tsv|json)$/i.test(ent.name)) {
+                    out.push(p);
+                }
+            }
+        };
+        walk(dir);
+        return out.sort();
+    }
+
+    /**
+     * Pick a folder (native dialog), then multi-select data files under it via QuickPick.
+     * Used when the workspace has no data files, or via Browse… — avoids the native
+     * multi-file open dialog, which often cannot multi-select in remote/simple UI.
+     */
+    async function promptDashboardFilesFromFolder(): Promise<string[] | undefined> {
+        const folders = await vscode.window.showOpenDialog({
+            canSelectMany: false,
+            canSelectFiles: false,
+            canSelectFolders: true,
+            openLabel: 'Scan folder'
+        });
+        if (!folders || folders.length === 0) {
+            return undefined;
+        }
+        const found = listDashboardDataFilesUnder(folders[0].fsPath);
+        if (found.length === 0) {
+            vscode.window.showWarningMessage('No CSV/TSV/JSON files found in that folder.');
+            return undefined;
+        }
+        if (found.length === 1) {
+            return found;
+        }
+        const items = found.map(filename => ({
+            label: path.basename(filename),
+            description: filename,
+            filename
+        }));
+        const picked = await vscode.window.showQuickPick(items, {
+            placeHolder: 'Select one or more files for this dashboard',
+            canPickMany: true,
+            matchOnDescription: true
         });
         if (!picked || picked.length === 0) {
             return undefined;
         }
-        return picked.map(u => u.fsPath);
+        return picked.map(p => p.filename);
+    }
+
+    /**
+     * Fallback when match/glob/files resolve to nothing: multi-select workspace QuickPick
+     * (same pattern as plot/grid/overlay pickers). Includes Browse… to scan a folder
+     * outside the workspace (folder pick → checkbox multi-select).
+     */
+    async function promptDashboardFiles(): Promise<string[] | undefined> {
+        type FilePick = vscode.QuickPickItem & { filename?: string; browse?: boolean };
+        const filenames = await getWorkspaceFilenames(vscode);
+        if (filenames.length === 0) {
+            return promptDashboardFilesFromFolder();
+        }
+
+        const items: FilePick[] = [
+            {
+                label: '$(folder-opened) Browse folder…',
+                description: 'Scan a folder outside the workspace, then multi-select files',
+                browse: true,
+                alwaysShow: true
+            },
+            ...filenames.map(filename => ({
+                label: path.basename(filename),
+                description: filename,
+                filename
+            }))
+        ];
+        const picked = await vscode.window.showQuickPick(items, {
+            placeHolder: 'Select one or more files for this dashboard',
+            canPickMany: true,
+            matchOnDescription: true
+        });
+        if (!picked || picked.length === 0) {
+            return undefined;
+        }
+
+        const fromWorkspace = picked
+            .filter((p): p is FilePick & { filename: string } => typeof p.filename === 'string')
+            .map(p => p.filename);
+        if (!picked.some(p => p.browse)) {
+            return fromWorkspace;
+        }
+
+        const browsed = await promptDashboardFilesFromFolder();
+        if (!browsed && fromWorkspace.length === 0) {
+            return undefined;
+        }
+        return [...new Set([...fromWorkspace, ...(browsed || [])])];
     }
 
     function listDashboardSampleFiles(dir: string): string[] {

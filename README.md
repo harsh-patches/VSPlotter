@@ -243,7 +243,7 @@ Define dashboards under the reserved **`__dashboards__`** key in `.vscode/vsplot
 
 - **`match`**: a regular expression tested against workspace file paths (use `/` separators).
 - **`glob`**: an alternative glob passed to VS Code's file search.
-- If neither matches (or you right-click a folder), VSPlotter prompts you to pick files. Right-clicking a folder restricts a `match`/`glob` dashboard to files under that folder.
+- If neither matches (or you right-click a folder), VSPlotter prompts with a multi-select QuickPick of workspace data files. If the workspace has none (or you choose **Browse folder…**), pick a folder to scan, then multi-select files under it. Right-clicking a folder restricts a `match`/`glob` dashboard to files under that folder.
 
 ### Folder modes (`mode`)
 
