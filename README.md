@@ -43,7 +43,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - `VSPlotter: Overlay Plot from Multiple Files`: Select multiple files and overlay their data on a single chart for comparison
 - `VSPlotter: Open Dashboard`: Open a dashboard defined under `__dashboards__` in `.vscode/vsplotter.json` (also listed under **Dashboards** in the Plots tree, on the Plots view title bar, and a folder's right-click menu)
 - `VSPlotter: Open as Dashboard`: Open an HTML dashboard template from the Explorer or editor (right-click a `.html` file). Uses registered `__dashboards__` config when the path matches, otherwise an embedded manifest or CSV picker
-- `VSPlotter: New Dashboard from Template`: Scaffold a new HTML dashboard from bundled starters (Blank, Run Report, Split Run, Finance, Feature Showcase) or workspace `__templates__` entries; registers it under `__dashboards__` (also available as **+** on the Dashboards tree section)
+- `VSPlotter: New Dashboard from Template`: Scaffold a new HTML dashboard from bundled starters (Blank, Gate Card, Run Report, Split Run, Finance, Feature Showcase) or workspace `__templates__` entries; registers it under `__dashboards__` (also available as **+** on the Dashboards tree section)
 - `VSPlotter: Delete Dashboard`: Remove a dashboard from the Plots tree (optionally delete its HTML file) via the trash icon on a dashboard leaf
 - `VSPlotter: Duplicate Dashboard`: Clone a `__dashboards__` entry under a new name (same `html` / `hook` paths) via the copy icon on a dashboard leaf
 - `VSPlotter: Copy JSON Settings to Clipboard`: On JSON/hook dashboard leaves (no `html`), copy a paste-ready `__dashboards__` snippet (same command as for plots/grids)
@@ -295,13 +295,16 @@ All widgets accept an optional **`span`** (1–4) for grid layout and an optiona
 
 A `File:` / `Files:` bar under the toolbar shows the current source file (it follows the **File** switcher) or, in `aggregate` / `sections` / `composite`, lists all source basenames (full paths in the tooltip). The toolbar **Open in Grid** button opens that file in a full AG Grid table; for multi-file modes it opens a multi-select quick pick so you can choose which files to open. The toolbar **Export** button (also **VSPlotter: Export Dashboard**) saves a self-contained HTML snapshot of the rendered dashboard — charts become images, grids become static tables — that you can open in a browser and print to PDF. For `per-file` / `both` dashboards with multiple files, you are asked whether to export the current file or all files.
 
-#### Pass/fail checks
+#### Pass / warn / fail checks
 
-Use `check` widgets for boolean expressions, or declarative **`limits`** for column min/max gates (same object shape as plot `limits`):
+Use `check` widgets for boolean expressions, declarative **`limits`** (optional `warnMin`/`warnMax`), **`timing`** (enter/hold/sequence/gap), or cross-file **`when`** (window+measure). Precedence: `when` > `timing` > `limits` > `value`. Freeform expr may return `'pass'|'warn'|'fail'` or use `severity: "warn"`.
 
 ```json
 { "type": "check", "label": "Peak temp ≤ 125°",
-  "limits": { "column": "Temp", "max": 125 }, "format": "1" }
+  "limits": { "column": "Temp", "max": 125, "warnMax": 120 }, "format": "1" }
+
+{ "type": "check", "label": "Enter RUN within 50",
+  "timing": { "column": "State", "enter": "RUN", "within": 50 } }
 
 { "type": "check", "label": "Ends in COOLDOWN",
   "value": "col('State')[data.rowCount - 1] === 'COOLDOWN'" }
@@ -309,11 +312,11 @@ Use `check` widgets for boolean expressions, or declarative **`limits`** for col
 
 #### Spec limits on plots
 
-Add `limits` so a plot shares the same min/max as a check — dashed bound lines, green in-spec / red out-of-spec Y zones, and red vertical bands over out-of-spec episodes:
+Add `limits` so a plot shares the same min/max as a check — dashed bound lines, green/amber/red Y corridors by status, and red vertical bands over **hard** out-of-spec episodes:
 
 ```json
 { "type": "plot", "x": "Time", "y": ["Temp"],
-  "limits": { "column": "Temp", "max": 125, "label": "max" } }
+  "limits": { "column": "Temp", "max": 125, "warnMax": 120, "label": "max" } }
 ```
 
 #### ±σ bands
@@ -351,13 +354,14 @@ Add `referenceLines` to draw horizontal dashed lines at a column's global `min` 
 - **`col(name)`** / **`x(name)`** — a column's values (numbers, or raw strings for categorical columns).
 - **`file`** (`{ path, basename, dir }`), **`data`** (`{ rowCount, headers }`).
 - **Scalars**: `min`, `max`, `mean`, `median`, `std`, `sum`, `count`.
+- **`src(basename)`** (composite mode) — handle for another matched file (`col` / stats / events).
 - **Event detectors** (bound to the dashboard's `x` column, falling back to the row index):
   - `crossings(series, level, dir?)`, `firstCross(...)`, `lastCross(...)` — threshold crossings (`dir` = `rising` | `falling` | `both`), returning points with an interpolated `.x`.
   - `transitions(series)` — one event per `A → B` change (`from`/`to`), including enum/string columns.
   - `pulses(series, level)` — above-threshold intervals with `width`/`area`.
-  - `peaks(series, opts?)`, `plateaus(series, tol)`, `outliers(series, kSigma?)`, `dwell(series, value)`.
-  - `countWhere(series, predicate)` — count samples meeting an arbitrary condition, e.g. `countWhere(col('Temp'), v => v > 110)` or `countWhere(col('State'), v => v === 'RUN')`.
-  - `regions(series, predicate)` — one event per contiguous episode where the condition holds; `regions(col('Temp'), v => v > 100).length` is the episode count.
+  - `peaks(series, opts?)`, `plateaus(series, tol)`, `outliers(series, kSigma?)`, `dwell(series, value)` (total **x-duration**).
+  - `countWhere(series, predicate)` / `regions(series, predicate)` — sample counts and contiguous episodes.
+  - Temporal: `timeWhen`, `maxDwell`, `timeUntil`, `matchesSequence`; series-shape: `uniformStep` / `isMonotonic` (optional `modulus`); implication: `implies` / `violationCount`.
 
 ### HTML templates (`html`)
 

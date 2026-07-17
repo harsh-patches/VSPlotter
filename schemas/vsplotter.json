@@ -917,7 +917,7 @@
     },
     "LimitSpec": {
       "type": "object",
-      "description": "Declarative min/max acceptance / plot limit. Pass when series min ≥ min (if set) and series max ≤ max (if set). At least one of min/max required. HTML: limits-column / limits-min / limits-max / limits-label.",
+      "description": "Declarative min/max acceptance / plot limit. Pass when series min ≥ min (if set) and series max ≤ max (if set). Optional warnMin/warnMax form a soft band inside the hard bounds (WARN when hard OK but soft breached). At least one of min/max required. HTML: limits-column / limits-min / limits-max / limits-warn-min / limits-warn-max / limits-label.",
       "additionalProperties": false,
       "properties": {
         "column": {
@@ -933,6 +933,14 @@
           "type": "number",
           "description": "Upper bound (inclusive)"
         },
+        "warnMin": {
+          "type": "number",
+          "description": "Soft lower bound (inclusive); must be ≥ min when both set"
+        },
+        "warnMax": {
+          "type": "number",
+          "description": "Soft upper bound (inclusive); must be ≤ max when both set"
+        },
         "label": {
           "type": "string",
           "description": "Optional caption drawn near the limit line(s)"
@@ -940,6 +948,67 @@
         "scale": {
           "type": "string",
           "description": "Optional uPlot scale key (defaults to numeric for non-enum Y; overlays/subplots may use y)"
+        }
+      }
+    },
+    "TimingSpec": {
+      "type": "object",
+      "description": "Declarative timing / state-path gate. Require at least one of: enter+within/warnWithin, hold bounds (with hold or enter value), non-empty sequence, or from+to+gapMax/warnGapMax. HTML: timing-* attributes.",
+      "additionalProperties": false,
+      "required": ["column"],
+      "properties": {
+        "column": { "type": "string", "minLength": 1 },
+        "enter": { "description": "Value that must appear (gated by within/warnWithin)" },
+        "within": { "type": "number", "description": "Max elapsed from series start x0 to first enter" },
+        "warnWithin": { "type": "number", "description": "Soft twin of within (WARN when warnWithin < elapsed ≤ within)" },
+        "hold": { "description": "Value for hold gates (defaults to enter)" },
+        "holdMin": { "type": "number" },
+        "holdMax": { "type": "number" },
+        "warnHoldMin": { "type": "number" },
+        "sequence": {
+          "type": "array",
+          "minItems": 1,
+          "items": {},
+          "description": "Contiguous subsequence of the state path"
+        },
+        "from": {},
+        "to": {},
+        "gapMax": { "type": "number" },
+        "warnGapMax": { "type": "number" },
+        "label": { "type": "string" }
+      }
+    },
+    "WindowMeasureSpec": {
+      "type": "object",
+      "description": "Cross-file window+measure gate: aggregate a measure column over x-intervals where a window column equals a value. HTML: when-* attributes.",
+      "additionalProperties": false,
+      "required": ["window", "measure"],
+      "properties": {
+        "window": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["source", "column", "equals"],
+          "properties": {
+            "source": { "type": "string", "minLength": 1 },
+            "column": { "type": "string", "minLength": 1 },
+            "equals": {},
+            "x": { "type": "string", "minLength": 1 }
+          }
+        },
+        "measure": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["source", "column", "agg"],
+          "properties": {
+            "source": { "type": "string", "minLength": 1 },
+            "column": { "type": "string", "minLength": 1 },
+            "x": { "type": "string", "minLength": 1 },
+            "agg": { "type": "string", "enum": ["min", "max", "mean"] },
+            "min": { "type": "number" },
+            "max": { "type": "number" },
+            "warnMin": { "type": "number" },
+            "warnMax": { "type": "number" }
+          }
         }
       }
     },
@@ -999,7 +1068,7 @@
     },
     "CheckWidget": {
       "type": "object",
-      "description": "Pass/fail gate: boolean value expression and/or a declarative LimitSpec (at least one required; truthy / in-bounds → PASS).",
+      "description": "Acceptance gate: freeform value expr and/or declarative limits / timing / when (at least one required). Precedence: when > timing > limits > value. Graded status: pass | warn | fail.",
       "required": ["type", "label"],
       "additionalProperties": false,
       "properties": {
@@ -1008,15 +1077,28 @@
         "value": {
           "type": "string",
           "minLength": 1,
-          "description": "Boolean expression (truthy = PASS, falsy = FAIL). Optional when limits is set."
+          "description": "Expression: truthy = PASS, falsy = FAIL (or WARN when severity=warn), or explicit 'pass'|'warn'|'fail' string."
         },
         "limits": {
           "$ref": "#/definitions/LimitSpec",
-          "description": "Declarative column min/max gate (alternative to value). column and at least one of min/max required."
+          "description": "Declarative column min/max gate (optional warnMin/warnMax)."
+        },
+        "timing": {
+          "$ref": "#/definitions/TimingSpec",
+          "description": "Declarative timing / state-path gate."
+        },
+        "when": {
+          "$ref": "#/definitions/WindowMeasureSpec",
+          "description": "Declarative cross-file window+measure gate."
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["error", "warn"],
+          "description": "Soft-fail for boolean value only: falsy → WARN instead of FAIL."
         },
         "detail": {
           "type": "string",
-          "description": "Optional expression shown as supporting text (often the measured value); when omitted with limits, measured extrema are shown"
+          "description": "Optional expression shown as supporting text (often the measured value); when omitted with limits/timing/when, measured metrics are shown"
         },
         "format": {
           "type": "string",

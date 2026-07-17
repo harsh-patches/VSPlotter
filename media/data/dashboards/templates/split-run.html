@@ -124,6 +124,7 @@
       <li><a href="#sec-telemetry">Telemetry summary</a></li>
       <li><a href="#sec-profile">Temperature &amp; pressure</a></li>
       <li><a href="#sec-process">Process state</a></li>
+      <li><a href="#sec-cross">Cross-file gates</a></li>
       <li><a href="#sec-raw">Raw slices</a></li>
     </ol>
   </nav>
@@ -181,6 +182,22 @@
     </div>
     <div class="report-block">
       <vsp-events source="process.csv" title="State transitions" expr="transitions(col('State'))"></vsp-events>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+
+  <section class="report-section" id="sec-cross">
+    <h2>Cross-file gates</h2>
+    <p class="lead">Expr <code>src('basename')</code> (composite prefetches both CSVs) and declarative <code>when-*</code> window+measure — max Temp while process State is RUN.</p>
+    <div class="check-row">
+      <vsp-check label="src(): peak OK and ends COOLDOWN"
+        expr="max(src('telemetry.csv').col('Temp')) <= 125 &amp;&amp; src('process.csv').col('State')[src('process.csv').data.rowCount - 1] === 'COOLDOWN'"></vsp-check>
+      <vsp-check label="Temp during RUN ≤ 125"
+        when-window-source="process.csv" when-window-column="State" when-window-equals="RUN"
+        when-measure-source="telemetry.csv" when-measure-column="Temp"
+        when-measure-agg="max" when-measure-max="125" format="1"></vsp-check>
+      <vsp-check source="process.csv" label="Enter RUN within 50"
+        timing-column="State" timing-enter="RUN" timing-within="50"></vsp-check>
     </div>
     <a class="back-top" href="#report-top">↑ Back to top</a>
   </section>

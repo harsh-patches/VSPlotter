@@ -159,10 +159,11 @@ Use the **copy** icon on a dashboard leaf to **Duplicate Dashboard** — clones 
 | Template | Default data |
 |---|---|
 | **Blank** | Workspace `match` for any CSV/TSV — minimal shell + commented `<vsp-*>` examples (no bundled samples) |
+| **Gate Card** | Bundled `runs/run_001.csv` via `{{EXTENSION}}` — copy-paste check↔plot recipe cards (limits / warn / fail demos) |
 | **Run Report** | Bundled `runs/run_001…004.csv` via `{{EXTENSION}}` (`Time`, `Temp`, `Pressure`, `State`) |
 | **Split Run** | Bundled `telemetry.csv` + `process.csv` via `{{EXTENSION}}` (composite `source`) |
 | **Finance Dashboard** | Bundled [`media/data/finance/GOOG.csv`](../media/data/finance/GOOG.csv) via `{{EXTENSION}}` |
-| **Feature Showcase** | Bundled run / split / `sampledata.csv` via `{{EXTENSION}}` — full `<vsp-*>` + declarative-limits walkthrough |
+| **Feature Showcase** | Bundled run / split / `sampledata.csv` via `{{EXTENSION}}` — gallery-style `<vsp-*>` walkthrough (limits/warn, timing, series gates, implies, `src()` / `when`) |
 
 Register your own polished starters:
 
@@ -338,47 +339,63 @@ Every `<vsp-*>` tag also accepts an optional **`source`** attribute: a matched C
 <vsp-stat label="Episodes above 100°" expr="regions(col('Temp'), v => v > 100).length"></vsp-stat>
 ```
 
-#### `<vsp-check>` — PASS / FAIL gate
+#### `<vsp-check>` — PASS / WARN / FAIL gate
+
+At least one gate among `expr` / `limits-*` / `timing-*` / `when-*` is required. **Precedence:** `when` > `timing` > `limits` > `value`/`expr`.
 
 | Attribute | Required | Description |
 |---|---|---|
 | `label` | yes | Gate name |
-| `expr` / `value` | one of expr or limits | **Boolean** expression (truthy → green PASS, falsy → red FAIL) |
+| `expr` / `value` | one of the gates | Expression: truthy → PASS, falsy → FAIL (or WARN when `severity="warn"`), or `'pass'`/`'warn'`/`'fail'` string |
 | `limits-column` | with limits | Column to gate (required when using declarative limits) |
-| `limits-min` | with limits | Lower bound (inclusive); at least one of min/max required |
-| `limits-max` | with limits | Upper bound (inclusive) |
-| `limits-label` | no | Optional caption (unused on the check card; useful when mirrored on a plot) |
-| `detail` | no | Expression shown as supporting text; when omitted with limits, measured extrema are shown |
-| `format` | no | Decimal places when `detail` (or limit extrema) resolves to a number |
-| `source` | no | Bind to a matched CSV |
+| `limits-min` / `limits-max` | with limits | Hard bounds (inclusive); at least one required |
+| `limits-warn-min` / `limits-warn-max` | no | Soft band inside the hard bounds → amber WARN when hard OK but soft breached |
+| `limits-label` | no | Optional caption (mirrored on plots) |
+| `timing-column` | with timing | Categorical/state column |
+| `timing-enter` | with enter gate | Value that must appear |
+| `timing-within` / `timing-warn-within` | with enter gate | Max / soft max elapsed from series start x0 to first enter |
+| `timing-hold` | with hold gate | Value for hold (defaults to enter) |
+| `timing-hold-min` / `timing-hold-max` / `timing-warn-hold-min` | with hold gate | Contiguous hold width bounds (via `maxDwell`) |
+| `timing-sequence` | with sequence | Comma-separated contiguous state-path subsequence |
+| `timing-from` / `timing-to` / `timing-gap-max` / `timing-warn-gap-max` | with gap gate | Leave→enter gap via `timeUntil` |
+| `when-window-source` / `when-window-column` / `when-window-equals` | with when | Window file + column + equals value |
+| `when-measure-source` / `when-measure-column` / `when-measure-agg` | with when | Measure file + column + `min`/`max`/`mean` |
+| `when-measure-min` / `when-measure-max` / `when-measure-warn-min` / `when-measure-warn-max` | with when | Aggregate bounds (at least one hard bound) |
+| `severity` | no | `error` (default) or `warn` — soft-fail for boolean `expr` only |
+| `detail` | no | Expression shown as supporting text; when omitted with limits/timing/when, measured metrics are shown |
+| `format` | no | Decimal places when `detail` (or gate metrics) resolves to a number |
+| `source` | no | Bind to a matched CSV (default table for `expr` / `limits` / `timing`) |
 
-**Declarative limits** pass when `(min omitted || seriesMin ≥ min) && (max omitted || seriesMax ≤ max)`. Prefer this for column min/max gates so the same bounds can drive a plot corridor (see below). Freeform `expr` remains for everything else.
+**Declarative limits** pass when hard bounds hold; optional warn band grades to WARN. Prefer limits for column min/max so the same bounds can drive a plot corridor. **Timing** covers boot/dwell/sequence/leave→enter. **When** aggregates a measure while a window state holds (especially cross-file). Freeform `expr` covers counters, `implies`, and compounds — including `src('file.csv')` in composite mode.
 
 ```html
-<!-- Declarative limit (preferred for min/max specs) -->
+<!-- Declarative limit (+ optional warn band) -->
 <vsp-check
-  label="Peak temp ≤ 125°"
+  label="Peak temp ≤ 125° (warn at 120°)"
   limits-column="Temp"
   limits-max="125"
+  limits-warn-max="120"
   format="1"></vsp-check>
 
-<!-- Freeform boolean (state / counts / compound logic) -->
+<!-- Timing: enter RUN within 50 time units -->
+<vsp-check
+  label="Enter RUN within 50"
+  timing-column="State"
+  timing-enter="RUN"
+  timing-within="50"></vsp-check>
+
+<!-- Cross-file when: max Temp during RUN -->
+<vsp-check
+  label="Temp during RUN ≤ 125"
+  when-window-source="process.csv" when-window-column="State" when-window-equals="RUN"
+  when-measure-source="telemetry.csv" when-measure-column="Temp"
+  when-measure-agg="max" when-measure-max="125" format="1"></vsp-check>
+
+<!-- Freeform boolean / soft severity -->
 <vsp-check
   label="Ends in COOLDOWN"
   expr="col('State')[data.rowCount - 1] === 'COOLDOWN'"
   detail="'final state: ' + col('State')[data.rowCount - 1]"></vsp-check>
-```
-
-Combine gates into an overall acceptance check (still freeform — limits are per-column):
-
-```html
-<vsp-check
-  label="Overall acceptance (all gates pass)"
-  expr="max(col('Temp')) <= 125
-     && crossings(col('Temp'), 100).length <= 5
-     && max(col('Pressure')) <= 3.0
-     && col('State')[data.rowCount - 1] === 'COOLDOWN'"
-  detail="'Evaluated against ' + data.rowCount + ' samples'"></vsp-check>
 ```
 
 #### `<vsp-plot>` — interactive chart
@@ -397,12 +414,12 @@ Combine gates into an overall acceptance check (still freeform — limits are pe
 | `refline-label` | no | Caption drawn near the line (applied when `refline` has a single token) |
 | `refline-color` | no | CSS stroke color override |
 | `limits-column` | with limits | Column for the spec corridor (defaults to first Y) |
-| `limits-min` | with limits | Lower bound (inclusive); at least one of min/max required |
-| `limits-max` | with limits | Upper bound (inclusive) |
+| `limits-min` / `limits-max` | with limits | Hard bounds (inclusive); at least one required |
+| `limits-warn-min` / `limits-warn-max` | no | Soft band → amber corridor when warn-only (no fail-interval bands) |
 | `limits-label` | no | Caption drawn near the limit line(s) |
 | `source` | no | Bind to a matched CSV |
 
-**Declarative `limits-*`** draw a green in-spec / red out-of-spec **Y corridor**, dashed min/max lines colored by the overall gate (pass/fail), and red vertical bands over contiguous out-of-spec episodes. Limits are additive with `annotations`, `sigma`, and `refline` — you can drop a duplicate `refline="125"` when using `limits-max="125"`. In **aggregate/overlay** mode, constant min/max lines and Y zones still draw; per-series fail-interval bands are skipped.
+**Declarative `limits-*`** draw a green in-spec / red out-of-spec **Y corridor** (amber when status is warn-only), dashed min/max lines colored by the gate, and red vertical bands over contiguous **hard** out-of-spec episodes only. Limits are additive with `annotations`, `sigma`, and `refline`. In **aggregate/overlay** mode, constant min/max lines and Y zones still draw; per-series fail-interval bands are skipped.
 
 ```html
 <!-- Spec corridor shared with a check -->
@@ -661,6 +678,66 @@ A gradient header with the run name plus a headline **verdict** check and a row 
 ```
 
 All three patterns above are combined in the bundled [`report.html`](../media/data/dashboards/report.html) sample.
+
+#### Gate / recipe card (check ↔ plot)
+
+Pair one or more `<vsp-check>` gates with a matching annotated `<vsp-plot>` in a two-column card. Pure authoring CSS — no new widget type. Scaffold **Gate Card** from **New Dashboard from Template**, or copy the `.recipe` rules from [`gate-card.html`](../media/data/dashboards/templates/gate-card.html).
+
+After hydration, each check’s `.dash-widget` gets `check-pass` / `check-warn` / `check-fail`. The card accent and optional `.recipe-status` chip follow that live state with CSS `:has()` (worst status wins when a card has several checks).
+
+```html
+<style>
+  .recipe {
+    display: grid;
+    grid-template-columns: minmax(200px, 0.9fr) minmax(0, 1.6fr);
+    gap: 14px; align-items: stretch;
+    margin: 0 0 16px; padding: 14px;
+    border: 1px solid var(--vscode-panel-border, #454545);
+    border-radius: 12px;
+    background: var(--vscode-editorWidget-background, rgba(255,255,255,0.03));
+    border-left: 3px solid #5ec8c0;
+  }
+  .recipe-meta { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .recipe-kicker {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase;
+    color: #5ec8c0;
+  }
+  .recipe-note { font-size: 11px; color: #999; margin: 0; }
+  .recipe-plot { min-width: 0; }
+  .recipe-status { display: none; font-size: 10px; font-weight: 700; letter-spacing: 0.06em;
+    text-transform: uppercase; padding: 2px 8px; border-radius: 6px; width: fit-content; }
+  .recipe:has(.check-pass) { border-left-color: #4EC9B0; }
+  .recipe:has(.check-pass) .recipe-status { display: inline-flex; color: #4EC9B0;
+    background: rgba(78,201,176,0.14); border: 1px solid rgba(78,201,176,0.45); }
+  .recipe:has(.check-pass) .recipe-status::before { content: "PASS"; }
+  .recipe:has(.check-warn) { border-left-color: #d7ba7d; }
+  .recipe:has(.check-warn) .recipe-status { display: inline-flex; color: #d7ba7d;
+    background: rgba(215,186,125,0.12); border: 1px solid rgba(215,186,125,0.4); }
+  .recipe:has(.check-warn) .recipe-status::before { content: "WARN"; }
+  .recipe:has(.check-fail) { border-left-color: #f14c4c; }
+  .recipe:has(.check-fail) .recipe-status { display: inline-flex; color: #f14c4c;
+    background: rgba(241,76,76,0.12); border: 1px solid rgba(241,76,76,0.4); }
+  .recipe:has(.check-fail) .recipe-status::before { content: "FAIL"; }
+  @media (max-width: 720px) { .recipe { grid-template-columns: 1fr; } }
+</style>
+
+<article class="recipe">
+  <div class="recipe-meta">
+    <div class="recipe-kicker">Max-only</div>
+    <span class="recipe-status" aria-live="polite"></span>
+    <p class="recipe-note">Peak gate paired with a plot corridor.</p>
+    <vsp-check label="Peak temp ≤ 125°"
+      limits-column="Temp" limits-max="125" format="1"></vsp-check>
+  </div>
+  <div class="recipe-plot">
+    <vsp-plot x="Time" y="Temp"
+      limits-column="Temp" limits-max="125" limits-label="max"
+      title="Temp with max=125 corridor"></vsp-plot>
+  </div>
+</article>
+```
+
+Plot-only cards (no check) can use a static theme class such as `tone-sigma`. The Feature Showcase **Declarative limits** section uses the same live-status pattern at scale.
 
 ### Complete HTML examples
 
@@ -989,9 +1066,9 @@ Use `widgets: […]` when you want a fast grid layout without writing HTML. The 
 |---|---|---|
 | `markdown` | `text`, `span?`, `source?` | Headings/paragraphs; supports `{{file.*}}` / `{{data.*}}` tokens. |
 | `stat` | `label`, `value`, `format?`, `span?`, `source?` | Scalar expression; `format` is a decimal count. |
-| `check` | `label`, `value?`, `limits?`, `detail?`, `format?`, `span?`, `source?` | Boolean `value` **or** declarative `limits: { column, min?, max?, label? }` → green **PASS** / red **FAIL**; at least one of `value` / `limits` required. |
+| `check` | `label`, `value?`, `limits?`, `timing?`, `when?`, `severity?`, `detail?`, `format?`, `span?`, `source?` | Freeform `value` and/or declarative `limits` / `timing` / `when` → **PASS** / **WARN** / **FAIL** (precedence: when > timing > limits > value). |
 | `events` | `title`, `value`, `span?`, `source?` | Expression returning event points, rendered as a table. (`title` is required in JSON.) |
-| `plot` | `x?`, `y?`, `annotations?`, `sigmaBounds?`, `referenceLines?`, `limits?`, `span?`, `source?`, plus plot fields (`opts`, `subplots`, `overlayAlignMode`, `xColumnType`, …) | Chart; `annotations` overlay events; `sigmaBounds` is `{ column?, k?, scale?, mode? }` (`mode`: `control` \| `series`); `referenceLines` is `{ column?, stat?, value?, scale?, label?, color? }` or an array; `limits` is `{ column?, min?, max?, label?, scale? }` or an array (spec corridor + fail regions). |
+| `plot` | `x?`, `y?`, `annotations?`, `sigmaBounds?`, `referenceLines?`, `limits?`, `span?`, `source?`, plus plot fields (`opts`, `subplots`, `overlayAlignMode`, `xColumnType`, …) | Chart; `annotations` overlay events; `sigmaBounds` is `{ column?, k?, scale?, mode? }` (`mode`: `control` \| `series`); `referenceLines` is `{ column?, stat?, value?, scale?, label?, color? }` or an array; `limits` is `{ column?, min?, max?, warnMin?, warnMax?, label?, scale? }` or an array (spec corridor + fail regions). |
 | `grid` | `title?`, `gridOptions?`, `userOptions?`, `span?`, `source?` | Embedded AG Grid. `gridOptions` / `userOptions` merge on top of workspace `vsplotter.gridOptions.*` / `vsplotter.gridUserOptions.*` (auto-config file presets are skipped for embedded grids). |
 
 All widgets accept optional **`span`** (integer 1–4) for grid layout and optional **`source`** (basename / path suffix / absolute path of a matched CSV). Use `layout` / `columns` on the dashboard def to control the overall grid.
@@ -1013,7 +1090,9 @@ JSON limit examples:
 |---|---|---|
 | `<vsp-stat>` | `{ "type": "stat", … }` | `expr` ↔ `value`; optional `source` |
 | `<vsp-check>` | `{ "type": "check", … }` | `expr` ↔ `value`; optional `source` |
-| `<vsp-check limits-column="Temp" limits-max="125">` | `"limits": { "column": "Temp", "max": 125 }` | declarative gate; `value` optional |
+| `<vsp-check limits-column="Temp" limits-max="125">` | `"limits": { "column": "Temp", "max": 125 }` | declarative gate; optional `warnMax` / `limits-warn-max` |
+| `<vsp-check timing-column="State" timing-enter="RUN" timing-within="50">` | `"timing": { "column": "State", "enter": "RUN", "within": 50 }` | TimingSpec |
+| `<vsp-check when-window-source="…" …>` | `"when": { "window": {…}, "measure": {…} }` | WindowMeasureSpec |
 | `<vsp-events>` | `{ "type": "events", … }` | same |
 | `<vsp-plot y="A,B">` | `{ "type": "plot", "y": ["A","B"] }` | HTML uses comma-separated `y`; JSON uses an array |
 | `<vsp-plot sigma="2" sigma-column="Temp">` | `"sigmaBounds": { "column": "Temp", "k": 2 }` | omit `mode` / `sigma-mode` → horizontal control band |
@@ -1150,11 +1229,12 @@ const t = await api.load(files[0]);
 const n = api.events.crossings(t.col('Time'), t.col('Temp'), 100).length;
 ```
 
-`api.events` exposes: `crossings`, `firstCross`, `lastCross`, `transitions`, `pulses`, `peaks`, `plateaus`, `outliers`, `dwell`. For `countWhere` / `regions`, use `api.analysis`:
+`api.events` exposes the full detector set with `(x, y, …)` arity: `crossings`, `firstCross`, `lastCross`, `transitions`, `pulses`, `peaks`, `plateaus`, `outliers`, `dwell`, `countWhere`, `regions`, temporal helpers (`firstWhere`, `timeWhen`, `maxDwell`, `timeUntil`, `statePath`, `matchesSequence`), series-shape (`uniformStep`, `stepViolations`, `isMonotonic`, `monotonicViolations`), and implication (`implies`, `violationCount`, `violations`). The same functions also live on `api.analysis`.
 
 ```js
-api.analysis.countWhere(t.col('Temp'), v => v > 110);
-api.analysis.regions(t.col('Time'), t.col('Temp'), v => v > 100);
+api.events.countWhere(t.col('Temp'), v => v > 110);
+api.events.regions(t.col('Time'), t.col('Temp'), v => v > 100);
+api.events.timeWhen(t.col('Time'), t.col('State'), v => v === 'RUN');
 ```
 
 ### `ui` — builders (computed values, not expressions)
@@ -1165,16 +1245,21 @@ Unlike HTML/JSON, hook UI helpers take **already-computed** values:
 |---|---|---|
 | `ui.markdown(text)` | string | Simple markdown |
 | `ui.stat(label, value, format?)` | value already computed | |
-| `ui.check(label, passOrLimits, detail?)` | boolean `pass`, **or** a `LimitSpec` object `{ column, min?, max? }` (async when limits — prefer `await`); not an expr | |
+| `ui.check(label, passOrSpec, detail?)` | boolean / `'pass'\|'warn'\|'fail'`, **or** LimitSpec / TimingSpec / when-spec objects (async when loading tables — prefer `await`); not an expr | |
 | `ui.events(title, eventPoints[])` | array of points | |
 | `ui.plot({ x, y, annotations?, limits?, title?, file? })` | `y` is a string array; `annotations` may still be an **expression string**; `limits` is a `LimitSpec` (or array); `file` defaults to last `api.load` | |
 
 ```js
-await ui.check('Peak temp ≤ 125°', { column: 'Temp', max: 125 });
+await ui.check('Peak temp ≤ 125°', { column: 'Temp', max: 125, warnMax: 120 });
+await ui.check('Enter RUN within 50', { column: 'State', enter: 'RUN', within: 50 });
+await ui.check('Temp during RUN', {
+  window: { source: 'process.csv', column: 'State', equals: 'RUN' },
+  measure: { source: 'telemetry.csv', column: 'Temp', agg: 'max', max: 125 }
+});
 await ui.plot({
   x: 'Time',
   y: ['Temp'],
-  limits: { column: 'Temp', max: 125, label: 'max' }
+  limits: { column: 'Temp', max: 125, warnMax: 120, label: 'max' }
 });
 ```
 
@@ -1261,9 +1346,16 @@ Scalars and detectors are available both as top-level names and under `stats.*` 
 | `peaks(series, opts?)` | points | Local maxima |
 | `plateaus(series, tol)` | intervals | Flat regions |
 | `outliers(series, kSigma?)` | points | σ outliers (default 3) |
-| `dwell(series, value)` | number | Samples equal to `value` |
+| `dwell(series, value)` | number | **Total x-duration** where `y === value` (sum of forward Δx intervals) |
 | `countWhere(series, predicate)` | number | Arbitrary sample counts |
 | `regions(series, predicate)` | intervals | Contiguous episodes; `.length` = episode count |
+| `firstWhere(series, pred)` / `timeWhen(series, pred)` | point / x | First sample matching a predicate |
+| `maxDwell(series, value)` / `maxRegionWidth(series, pred)` | number | Longest contiguous episode width (no `minDwell` — use `Math.min(...regions(…).map(r => r.width))` for shortest) |
+| `timeUntil(series, from, to)` | number or `null` | Elapsed from leaving `from` to entering `to` |
+| `statePath(series)` / `matchesSequence(series, seq)` | path / boolean | Contiguous state-path subsequence match |
+| `uniformStep(series, step, opts?)` / `stepViolations(...)` | boolean / points | Constant forward step (`opts.modulus` for uint wrap) |
+| `isMonotonic(series, opts?)` / `monotonicViolations(...)` | boolean / points | Monotonicity (`direction`, optional `modulus`) |
+| `implies(n, ante, cons)` / `violationCount` / `violations` | boolean / number / points | Per-sample “if A then B” |
 
 ```html
 <!-- Snippets -->
@@ -1271,7 +1363,21 @@ Scalars and detectors are available both as top-level names and under `stats.*` 
 <vsp-stat label="Rising only" expr="crossings(col('Temp'), 100, 'rising').length"></vsp-stat>
 <vsp-stat label="In RUN" expr="countWhere(col('State'), v => v === 'RUN')"></vsp-stat>
 <vsp-stat label="Hot episodes" expr="regions(col('Temp'), v => v > 100).length"></vsp-stat>
+<vsp-stat label="Enter RUN (t)" expr="timeWhen(col('State'), v => v === 'RUN')" format="1"></vsp-stat>
 ```
+
+### Cross-file `src(basename)`
+
+In **`mode: "composite"`**, all matched files are prefetched so expressions can call `src('telemetry.csv')` synchronously. The handle exposes `col`, `file`, `data`, plus the same stats/events helpers bound to that table’s x. Resolve rules match widget `source` (exact path → suffix → basename). Unresolved/unloaded `src()` throws (check shows ERROR) with a hint to use composite mode.
+
+```html
+<vsp-check
+  label="Telemetry peak OK and process ends COOLDOWN"
+  expr="max(src('telemetry.csv').col('Temp')) <= 125
+     && src('process.csv').col('State')[src('process.csv').data.rowCount - 1] === 'COOLDOWN'"></vsp-check>
+```
+
+**`when` vs `implies`:** declarative `when` answers aggregate/cross-file questions (“max Temp during RUN”). `implies` answers per-sample gated requirements in one file (equal row counts if combining `src()` series by index).
 
 ### Indexing rows and combining checks
 
@@ -1287,9 +1393,32 @@ Scalars and detectors are available both as top-level names and under `stats.*` 
   label="Temp &amp; pressure OK"
   expr="max(col('Temp')) <= 125 && max(col('Pressure')) < 3.0"
   detail="max(col('Temp'))" format="1"></vsp-check>
+
+<!-- Per-sample implication -->
+<vsp-check
+  label="RUN ⇒ Temp ≤ 120"
+  expr="implies(data.rowCount,
+    i => col('State')[i] === 'RUN',
+    i => col('Temp')[i] <= 120)"
+  detail="violationCount(data.rowCount,
+    i => col('State')[i] === 'RUN',
+    i => col('Temp')[i] <= 120) + ' violations'"></vsp-check>
 ```
 
 `detail` is itself an expression: return a number (optionally `format`ed) or build a string with `+`.
+
+### Verifying requirements (recipe map)
+
+| Requirement shape | Mechanism |
+|---|---|
+| Amplitude band / peak | Declarative `limits` (+ `limits-warn-*`) |
+| Boot / dwell / sequence / leave→enter | Declarative `timing-*` or temporal helpers |
+| Counter +N / monotonic (optional uint wrap) | `uniformStep` / `isMonotonic` (+ violation annotations) |
+| If state/condition A then property B (per sample) | `implies` / `violationCount` |
+| Aggregate metric while in a state (esp. cross-file) | Declarative `when-*` |
+| Multi-file boolean compound | `src('…')` in expr |
+| Soft vs hard fail | `warn*` thresholds / `severity="warn"` / expr `'warn'` |
+| Escape hatch | JS hook + `api.analysis` / `ui.check` |
 
 ---
 

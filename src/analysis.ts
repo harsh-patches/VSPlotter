@@ -18,7 +18,7 @@ export interface EventPoint {
     x: number;
     /** Y value at the event, when meaningful (e.g. peak height, outlier value). */
     y?: number;
-    /** Discriminator: 'rising' | 'falling' | 'transition' | 'pulse' | 'peak' | 'plateau' | 'outlier'. */
+    /** Discriminator: rising|falling|transition|pulse|peak|plateau|outlier|region|where|step|mono|violation|… */
     kind: string;
     /** Previous value for a transition. */
     from?: number | string | null;
@@ -480,4 +480,341 @@ export function median(y: NumericSeries): number {
     }
     const mid = n.length >> 1;
     return n.length % 2 ? n[mid] : (n[mid - 1] + n[mid]) / 2;
+}
+
+// ---- temporal / state helpers -----------------------------------------------
+
+/** First sample where `pred(y[i], i)` is truthy, or null. */
+export function firstWhere(
+    x: NumericSeries | undefined,
+    y: AnySeries,
+    pred: SeriesPredicate
+): EventPoint | null {
+    for (let i = 0; i < y.length; i++) {
+        if (pred(y[i], i)) {
+            const yi = y[i];
+            return {
+                index: i,
+                x: xAt(x, i),
+                y: isFiniteNum(yi) ? yi : undefined,
+                kind: 'where'
+            };
+        }
+    }
+    return null;
+}
+
+/** X of {@link firstWhere}, or null. */
+export function timeWhen(
+    x: NumericSeries | undefined,
+    y: AnySeries,
+    pred: SeriesPredicate
+): number | null {
+    return firstWhere(x, y, pred)?.x ?? null;
+}
+
+/**
+ * Longest contiguous episode width where `y === value` (via {@link regions}).
+ * Returns 0 when the value never appears.
+ */
+export function maxDwell(
+    x: NumericSeries | undefined,
+    y: AnySeries,
+    value: number | string
+): number {
+    return maxRegionWidth(x, y, v => v === value);
+}
+
+/** `Math.max(0, …regions(…).map(r => r.width))`. */
+export function maxRegionWidth(
+    x: NumericSeries | undefined,
+    y: AnySeries,
+    pred: SeriesPredicate
+): number {
+    const rs = regions(x, y, pred);
+    let best = 0;
+    for (const r of rs) {
+        const w = r.width ?? 0;
+        if (w > best) {
+            best = w;
+        }
+    }
+    return best;
+}
+
+/**
+ * Elapsed x from leaving `from` to entering `to`: first index that is no longer
+ * `from` (after having been `from`), then the first index at/after that equal to
+ * `to`. Handles indirect paths (e.g. RUN → X → COOLDOWN). Null if never entered,
+ * never left, or never reached `to`.
+ */
+export function timeUntil(
+    x: NumericSeries | undefined,
+    y: AnySeries,
+    from: number | string,
+    to: number | string
+): number | null {
+    let beenFrom = false;
+    let leaveIdx = -1;
+    for (let i = 0; i < y.length; i++) {
+        const v = y[i];
+        if (v === null || v === undefined) {
+            continue;
+        }
+        if (v === from) {
+            beenFrom = true;
+        } else if (beenFrom) {
+            leaveIdx = i;
+            break;
+        }
+    }
+    if (leaveIdx < 0) {
+        return null;
+    }
+    for (let i = leaveIdx; i < y.length; i++) {
+        if (y[i] === to) {
+            return xAt(x, i) - xAt(x, leaveIdx);
+        }
+    }
+    return null;
+}
+
+/**
+ * Initial non-null value followed by each {@link transitions} `to`
+ * (the state path through the series).
+ */
+export function statePath(y: AnySeries): Array<string | number> {
+    let initial: string | number | null = null;
+    for (let i = 0; i < y.length; i++) {
+        const v = y[i];
+        if (v !== null && v !== undefined) {
+            initial = v;
+            break;
+        }
+    }
+    if (initial === null) {
+        return [];
+    }
+    const path: Array<string | number> = [initial];
+    for (const t of transitions(undefined, y)) {
+        if (t.to !== null && t.to !== undefined) {
+            path.push(t.to);
+        }
+    }
+    return path;
+}
+
+/**
+ * True when `sequence` appears as a contiguous subsequence of {@link statePath}.
+ * Extra states before/after are OK; gaps inside the expected sequence fail.
+ */
+export function matchesSequence(y: AnySeries, sequence: ReadonlyArray<string | number>): boolean {
+    if (!sequence.length) {
+        return true;
+    }
+    const path = statePath(y);
+    if (sequence.length > path.length) {
+        return false;
+    }
+    for (let i = 0; i <= path.length - sequence.length; i++) {
+        let ok = true;
+        for (let j = 0; j < sequence.length; j++) {
+            if (path[i + j] !== sequence[j]) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// ---- series-shape helpers ---------------------------------------------------
+
+export interface StepOptions {
+    /** Unsigned wrap modulus (e.g. 65536 for uint16). */
+    modulus?: number;
+    /** Absolute tolerance on the forward delta vs `step` (default 0). */
+    tol?: number;
+}
+
+export type MonoDirection = 'increasing' | 'nondecreasing' | 'decreasing' | 'nonincreasing';
+
+export interface MonoOptions {
+    direction?: MonoDirection;
+    /** Unsigned wrap modulus; forward gaps compared modularly. */
+    modulus?: number;
+    /** Float noise tolerance on the non-modular path (default 0). */
+    tol?: number;
+}
+
+/** `next - prev`, or `(next - prev + modulus) % modulus` when modulus is finite and > 0. */
+export function forwardDelta(prev: number, next: number, modulus?: number): number {
+    if (typeof modulus === 'number' && Number.isFinite(modulus) && modulus > 0) {
+        return ((next - prev) % modulus + modulus) % modulus;
+    }
+    return next - prev;
+}
+
+/**
+ * Every consecutive finite pair has {@link forwardDelta} equal to `step`
+ * (within `tol`). Empty / single-point series → true. Skips pairs involving
+ * non-finite values.
+ */
+export function uniformStep(y: NumericSeries, step: number, opts: StepOptions = {}): boolean {
+    return stepViolations(undefined, y, step, opts).length === 0;
+}
+
+/**
+ * One event per bad step (`kind: 'step'`, `index` = next sample, `y` = actual
+ * forward delta).
+ */
+export function stepViolations(
+    x: NumericSeries | undefined,
+    y: NumericSeries,
+    step: number,
+    opts: StepOptions = {}
+): EventPoint[] {
+    const out: EventPoint[] = [];
+    if (!isFiniteNum(step)) {
+        return out;
+    }
+    const tol = opts.tol ?? 0;
+    const modulus = opts.modulus;
+    let prev: number | null = null;
+    for (let i = 0; i < y.length; i++) {
+        const yi = y[i];
+        if (!isFiniteNum(yi)) {
+            continue;
+        }
+        if (prev !== null) {
+            const d = forwardDelta(prev, yi, modulus);
+            if (Math.abs(d - step) > tol) {
+                out.push({
+                    index: i,
+                    x: xAt(x, i),
+                    y: d,
+                    kind: 'step',
+                    from: prev,
+                    to: yi
+                });
+            }
+        }
+        prev = yi;
+    }
+    return out;
+}
+
+function monoOk(delta: number, direction: MonoDirection, modulus: number | undefined, tol: number): boolean {
+    if (typeof modulus === 'number' && Number.isFinite(modulus) && modulus > 0) {
+        // Modular: forward delta in [0, modulus/2] is forward; larger is backwards.
+        const half = modulus / 2;
+        switch (direction) {
+            case 'increasing':
+                return delta > 0 && delta <= half;
+            case 'nondecreasing':
+                return delta >= 0 && delta <= half;
+            case 'decreasing':
+                // Backwards modular step: delta > half (or treat as modulus - forward).
+                return delta > half;
+            case 'nonincreasing':
+                return delta === 0 || delta > half;
+            default:
+                return false;
+        }
+    }
+    switch (direction) {
+        case 'increasing':
+            return delta > tol;
+        case 'nondecreasing':
+            return delta >= -tol;
+        case 'decreasing':
+            return delta < -tol;
+        case 'nonincreasing':
+            return delta <= tol;
+        default:
+            return false;
+    }
+}
+
+/** Whether consecutive finite samples obey a monotonicity direction (optional wrap). */
+export function isMonotonic(y: NumericSeries, opts: MonoOptions = {}): boolean {
+    return monotonicViolations(undefined, y, opts).length === 0;
+}
+
+/** One event per violating pair (`kind: 'mono'`). */
+export function monotonicViolations(
+    x: NumericSeries | undefined,
+    y: NumericSeries,
+    opts: MonoOptions = {}
+): EventPoint[] {
+    const out: EventPoint[] = [];
+    const direction: MonoDirection = opts.direction ?? 'nondecreasing';
+    const tol = opts.tol ?? 0;
+    const modulus = opts.modulus;
+    let prev: number | null = null;
+    for (let i = 0; i < y.length; i++) {
+        const yi = y[i];
+        if (!isFiniteNum(yi)) {
+            continue;
+        }
+        if (prev !== null) {
+            const d = forwardDelta(prev, yi, modulus);
+            if (!monoOk(d, direction, modulus, tol)) {
+                out.push({
+                    index: i,
+                    x: xAt(x, i),
+                    y: d,
+                    kind: 'mono',
+                    from: prev,
+                    to: yi
+                });
+            }
+        }
+        prev = yi;
+    }
+    return out;
+}
+
+// ---- implication helpers ----------------------------------------------------
+
+export type IndexPredicate = (index: number) => unknown;
+
+/**
+ * Sample-wise implication: for every `i ∈ [0, n)`, `!ante(i) || cons(i)`.
+ * Vacuously true when the antecedent never holds.
+ */
+export function implies(n: number, ante: IndexPredicate, cons: IndexPredicate): boolean {
+    return violationCount(n, ante, cons) === 0;
+}
+
+/** Count of indices where antecedent holds and consequent does not. */
+export function violationCount(n: number, ante: IndexPredicate, cons: IndexPredicate): number {
+    let c = 0;
+    const lim = Math.max(0, Math.floor(n));
+    for (let i = 0; i < lim; i++) {
+        if (ante(i) && !cons(i)) {
+            c++;
+        }
+    }
+    return c;
+}
+
+/** One {@link EventPoint} per implication violation (`kind: 'violation'`). */
+export function violations(
+    x: NumericSeries | undefined,
+    n: number,
+    ante: IndexPredicate,
+    cons: IndexPredicate
+): EventPoint[] {
+    const out: EventPoint[] = [];
+    const lim = Math.max(0, Math.floor(n));
+    for (let i = 0; i < lim; i++) {
+        if (ante(i) && !cons(i)) {
+            out.push({ index: i, x: xAt(x, i), kind: 'violation' });
+        }
+    }
+    return out;
 }

@@ -7,7 +7,17 @@
  * expressions in its sandbox.
  */
 
-import type { EventPoint } from './analysis';
+import {
+    maxDwell,
+    matchesSequence,
+    max as seriesMaxOf,
+    mean as seriesMeanOf,
+    min as seriesMinOf,
+    regions,
+    timeUntil,
+    timeWhen,
+    type EventPoint
+} from './analysis';
 
 /** Reserved top-level key in `.vscode/vsplotter.json` for dashboard definitions. */
 export const VS_DASHBOARDS_CONFIG_KEY = '__dashboards__';
@@ -87,11 +97,15 @@ export interface PlotWidget {
     source?: WidgetSource;
 }
 
+/** Graded gate outcome used by limits / timing / when checks. */
+export type GateStatus = 'pass' | 'warn' | 'fail';
+
 /**
  * Declarative acceptance / plot limit for a numeric column.
  * Pass when series min ≥ `min` (if set) and series max ≤ `max` (if set).
+ * Optional `warnMin` / `warnMax` form a soft band inside the hard bounds.
  * At least one of `min` / `max` is required. HTML: `limits-column` / `limits-min` /
- * `limits-max` / `limits-label`.
+ * `limits-max` / `limits-warn-min` / `limits-warn-max` / `limits-label`.
  */
 export interface LimitSpec {
     /** Column to gate (required on checks; defaults to first Y on plots). */
@@ -100,6 +114,10 @@ export interface LimitSpec {
     min?: number;
     /** Upper bound (inclusive). */
     max?: number;
+    /** Soft lower bound (inclusive); warn when seriesMin < warnMin but hard still OK. */
+    warnMin?: number;
+    /** Soft upper bound (inclusive); warn when seriesMax > warnMax but hard still OK. */
+    warnMax?: number;
     /** Optional caption drawn near the limit line(s). */
     label?: string;
     /** uPlot scale key; defaults to `numeric` (shared non-enum Y). */
@@ -108,11 +126,83 @@ export interface LimitSpec {
 
 /** Result of evaluating a {@link LimitSpec} against a numeric series. */
 export interface LimitGateResult {
+    /** Graded status; `passed` is true only when status is `pass`. */
+    status: GateStatus;
     passed: boolean;
     seriesMin: number;
     seriesMax: number;
     /** Default detail string (measured extrema). */
     detail: string;
+}
+
+/**
+ * Declarative timing / state-path gate for a categorical (or numeric enum) column.
+ * HTML: `timing-column`, `timing-enter`, `timing-within`, `timing-hold-*`,
+ * `timing-sequence`, `timing-from` / `timing-to` / `timing-gap-max`, plus soft `timing-warn-*`.
+ */
+export interface TimingSpec {
+    column: string;
+    /** Value that must appear; gated by `within` / `warnWithin` when set. */
+    enter?: string | number;
+    /** Max elapsed from series start x0 to first enter. */
+    within?: number;
+    /** Soft twin of `within` → WARN if warnWithin < elapsed ≤ within (hard still OK). */
+    warnWithin?: number;
+    /** Value for continuous-hold gates (defaults to `enter` when hold bounds are set). */
+    hold?: string | number;
+    holdMin?: number;
+    holdMax?: number;
+    warnHoldMin?: number;
+    /** Contiguous subsequence of the state path. */
+    sequence?: Array<string | number>;
+    /** After leaving `from`, must reach `to` within `gapMax` (see {@link timeUntil}). */
+    from?: string | number;
+    to?: string | number;
+    gapMax?: number;
+    warnGapMax?: number;
+    label?: string;
+}
+
+/** Result of evaluating a {@link TimingSpec}. */
+export interface TimingGateResult {
+    status: GateStatus;
+    passed: boolean;
+    detail: string;
+    metrics: Record<string, number | string | boolean | null | undefined>;
+}
+
+/**
+ * Cross-file (or dual-column) window+measure gate: aggregate a measure column
+ * over x-intervals where a window column equals a value, then apply limit-like bounds.
+ */
+export interface WindowMeasureSpec {
+    window: {
+        source: string;
+        column: string;
+        equals: string | number;
+        /** X column; defaults to the dashboard `x`. */
+        x?: string;
+    };
+    measure: {
+        source: string;
+        column: string;
+        x?: string;
+        agg: 'min' | 'max' | 'mean';
+        min?: number;
+        max?: number;
+        warnMin?: number;
+        warnMax?: number;
+    };
+}
+
+/** Result of evaluating a {@link WindowMeasureSpec} against resolved series. */
+export interface WhenGateResult {
+    status: GateStatus;
+    passed: boolean;
+    detail: string;
+    value: number;
+    regionCount: number;
+    sampleCount: number;
 }
 
 /**
@@ -161,16 +251,25 @@ export interface GridWidget {
 }
 
 /**
- * Pass/fail acceptance check: either a boolean `value` expression (truthy = pass)
- * or a declarative {@link LimitSpec} (`limits`). At least one is required.
+ * Acceptance check: freeform `value` expr and/or declarative `limits` / `timing` / `when`.
+ * Evaluation precedence: `when` > `timing` > `limits` > `value`. At least one gate required.
  */
 export interface CheckWidget {
     type: 'check';
     label: string;
-    /** Sandboxed boolean expression (evaluated in the webview); truthy = PASS. */
+    /** Sandboxed expression: truthy = PASS, or `'pass'|'warn'|'fail'` string. */
     value?: string;
-    /** Declarative column min/max gate (alternative to `value`). */
+    /** Declarative column min/max gate. */
     limits?: LimitSpec;
+    /** Declarative timing / state-path gate. */
+    timing?: TimingSpec;
+    /** Declarative cross-file window+measure gate. */
+    when?: WindowMeasureSpec;
+    /**
+     * Soft-fail for boolean `value` only: falsy results become WARN instead of FAIL.
+     * Ignored when the expression returns an explicit `'pass'|'warn'|'fail'` string.
+     */
+    severity?: 'error' | 'warn';
     /** Optional expression rendered as supporting detail (e.g. the measured value). */
     detail?: string;
     /** Optional number format applied to `detail` when it resolves to a number. */
@@ -251,6 +350,10 @@ function isValidFilesArray(v: unknown): v is string[] {
     return Array.isArray(v) && v.length > 0 && v.every(f => typeof f === 'string' && f.length > 0);
 }
 
+function isFiniteBound(v: unknown): v is number {
+    return typeof v === 'number' && Number.isFinite(v);
+}
+
 /**
  * Validate a {@link LimitSpec}. When `requireColumn` is true (checks), `column` must
  * be a non-empty string; plots may omit it and default to the first Y series.
@@ -264,13 +367,31 @@ export function isValidLimitSpec(v: unknown, requireColumn = false): v is LimitS
     if (!hasMin && !hasMax) {
         return false;
     }
-    if (hasMin && (typeof v.min !== 'number' || !Number.isFinite(v.min))) {
+    if (hasMin && !isFiniteBound(v.min)) {
         return false;
     }
-    if (hasMax && (typeof v.max !== 'number' || !Number.isFinite(v.max))) {
+    if (hasMax && !isFiniteBound(v.max)) {
         return false;
     }
     if (hasMin && hasMax && (v.min as number) > (v.max as number)) {
+        return false;
+    }
+    const hasWarnMin = v.warnMin !== undefined;
+    const hasWarnMax = v.warnMax !== undefined;
+    if (hasWarnMin && !isFiniteBound(v.warnMin)) {
+        return false;
+    }
+    if (hasWarnMax && !isFiniteBound(v.warnMax)) {
+        return false;
+    }
+    if (hasWarnMin && hasWarnMax && (v.warnMin as number) > (v.warnMax as number)) {
+        return false;
+    }
+    // Soft band must lie inside the hard band when both are set.
+    if (hasWarnMin && hasMin && (v.warnMin as number) < (v.min as number)) {
+        return false;
+    }
+    if (hasWarnMax && hasMax && (v.warnMax as number) > (v.max as number)) {
         return false;
     }
     if (v.column !== undefined && (typeof v.column !== 'string' || v.column.length === 0)) {
@@ -290,7 +411,7 @@ export function isValidLimitSpec(v: unknown, requireColumn = false): v is LimitS
 
 /**
  * Evaluate a limit against a numeric series (NaN / non-finite values ignored).
- * Pass when `(min == null || seriesMin >= min) && (max == null || seriesMax <= max)`.
+ * Hard fail outside `min`/`max`; warn when hard OK but outside `warnMin`/`warnMax`.
  */
 export function evalLimitGate(
     limit: LimitSpec,
@@ -321,23 +442,407 @@ export function evalLimitGate(
         seriesMin = NaN;
         seriesMax = NaN;
     }
-    const hasMin = typeof limit.min === 'number' && Number.isFinite(limit.min);
-    const hasMax = typeof limit.max === 'number' && Number.isFinite(limit.max);
+    const hasMin = isFiniteBound(limit.min);
+    const hasMax = isFiniteBound(limit.max);
+    const hasWarnMin = isFiniteBound(limit.warnMin);
+    const hasWarnMax = isFiniteBound(limit.warnMax);
     const minOk = !hasMin || (Number.isFinite(seriesMin) && seriesMin >= (limit.min as number));
     const maxOk = !hasMax || (Number.isFinite(seriesMax) && seriesMax <= (limit.max as number));
-    const passed = minOk && maxOk;
+    let status: GateStatus = minOk && maxOk ? 'pass' : 'fail';
+    if (status === 'pass') {
+        const warnMinOk = !hasWarnMin || (Number.isFinite(seriesMin) && seriesMin >= (limit.warnMin as number));
+        const warnMaxOk = !hasWarnMax || (Number.isFinite(seriesMax) && seriesMax <= (limit.warnMax as number));
+        if (!warnMinOk || !warnMaxOk) {
+            status = 'warn';
+        }
+    }
     const parts: string[] = [];
-    if (hasMin) {
+    if (hasMin || hasWarnMin) {
         parts.push(`min=${Number.isFinite(seriesMin) ? seriesMin : 'n/a'}`);
     }
-    if (hasMax) {
+    if (hasMax || hasWarnMax) {
         parts.push(`max=${Number.isFinite(seriesMax) ? seriesMax : 'n/a'}`);
     }
     return {
-        passed,
+        status,
+        passed: status === 'pass',
         seriesMin,
         seriesMax,
         detail: parts.length ? parts.join(', ') : `min=${seriesMin}, max=${seriesMax}`
+    };
+}
+
+function isScalarValue(v: unknown): v is string | number {
+    return typeof v === 'string' || typeof v === 'number';
+}
+
+/** Validate a {@link TimingSpec}. */
+export function isValidTimingSpec(v: unknown): v is TimingSpec {
+    if (!isPlainObject(v)) {
+        return false;
+    }
+    if (typeof v.column !== 'string' || v.column.length === 0) {
+        return false;
+    }
+    if (v.label !== undefined && typeof v.label !== 'string') {
+        return false;
+    }
+    if (v.enter !== undefined && !isScalarValue(v.enter)) {
+        return false;
+    }
+    if (v.hold !== undefined && !isScalarValue(v.hold)) {
+        return false;
+    }
+    if (v.from !== undefined && !isScalarValue(v.from)) {
+        return false;
+    }
+    if (v.to !== undefined && !isScalarValue(v.to)) {
+        return false;
+    }
+    for (const key of ['within', 'warnWithin', 'holdMin', 'holdMax', 'warnHoldMin', 'gapMax', 'warnGapMax'] as const) {
+        if (v[key] !== undefined && !isFiniteBound(v[key])) {
+            return false;
+        }
+    }
+    if (v.sequence !== undefined) {
+        if (!Array.isArray(v.sequence) || v.sequence.length === 0) {
+            return false;
+        }
+        if (!v.sequence.every(isScalarValue)) {
+            return false;
+        }
+    }
+    if (
+        isFiniteBound(v.within) &&
+        isFiniteBound(v.warnWithin) &&
+        (v.warnWithin as number) > (v.within as number)
+    ) {
+        return false;
+    }
+    if (
+        isFiniteBound(v.holdMin) &&
+        isFiniteBound(v.warnHoldMin) &&
+        (v.warnHoldMin as number) < (v.holdMin as number)
+    ) {
+        return false;
+    }
+    if (
+        isFiniteBound(v.gapMax) &&
+        isFiniteBound(v.warnGapMax) &&
+        (v.warnGapMax as number) > (v.gapMax as number)
+    ) {
+        return false;
+    }
+    if (isFiniteBound(v.holdMin) && isFiniteBound(v.holdMax) && (v.holdMin as number) > (v.holdMax as number)) {
+        return false;
+    }
+
+    const hasEnterGate =
+        v.enter !== undefined && (isFiniteBound(v.within) || isFiniteBound(v.warnWithin));
+    const holdValue = v.hold !== undefined ? v.hold : v.enter;
+    const hasHoldGate =
+        holdValue !== undefined &&
+        (isFiniteBound(v.holdMin) || isFiniteBound(v.holdMax) || isFiniteBound(v.warnHoldMin));
+    const hasSequence = Array.isArray(v.sequence) && v.sequence.length > 0;
+    const hasGapGate =
+        v.from !== undefined &&
+        v.to !== undefined &&
+        (isFiniteBound(v.gapMax) || isFiniteBound(v.warnGapMax));
+    return hasEnterGate || hasHoldGate || hasSequence || hasGapGate;
+}
+
+function firstFiniteX(xSeries: Array<number | null | undefined | string> | undefined, len: number): number {
+    if (xSeries) {
+        for (let i = 0; i < len; i++) {
+            const raw = xSeries[i];
+            if (raw === null || raw === undefined || raw === '') {
+                continue;
+            }
+            const n = typeof raw === 'number' ? raw : Number(raw);
+            if (Number.isFinite(n)) {
+                return n;
+            }
+        }
+    }
+    return 0;
+}
+
+function toNumericSeries(
+    series: Array<number | null | undefined | string> | undefined,
+    len: number
+): Array<number | null | undefined> {
+    const out: Array<number | null | undefined> = [];
+    for (let i = 0; i < len; i++) {
+        const raw = series ? series[i] : i;
+        if (raw === null || raw === undefined || raw === '') {
+            out.push(null);
+            continue;
+        }
+        const n = typeof raw === 'number' ? raw : Number(raw);
+        out.push(Number.isFinite(n) ? n : null);
+    }
+    return out;
+}
+
+function worseStatus(a: GateStatus, b: GateStatus): GateStatus {
+    const rank = { pass: 0, warn: 1, fail: 2 };
+    return rank[b] > rank[a] ? b : a;
+}
+
+/**
+ * Evaluate a {@link TimingSpec} against aligned x/y series.
+ * Fail beats warn beats pass across present constraints.
+ */
+export function evalTimingGate(
+    spec: TimingSpec,
+    xSeries: Array<number | null | undefined | string> | undefined,
+    ySeries: Array<number | null | undefined | string>
+): TimingGateResult {
+    const y = ySeries as Array<string | number | null | undefined>;
+    const xNum = toNumericSeries(xSeries, y.length);
+    const x0 = firstFiniteX(xSeries, y.length);
+    let status: GateStatus = 'pass';
+    const parts: string[] = [];
+    const metrics: TimingGateResult['metrics'] = {};
+
+    if (spec.enter !== undefined && (isFiniteBound(spec.within) || isFiniteBound(spec.warnWithin))) {
+        const t = timeWhen(xNum, y, v => v === spec.enter);
+        metrics.enterAt = t;
+        if (t === null) {
+            status = worseStatus(status, 'fail');
+            parts.push(`enter ${String(spec.enter)}: missing`);
+        } else {
+            const elapsed = t - x0;
+            metrics.enterElapsed = elapsed;
+            parts.push(`enter@${elapsed}`);
+            if (isFiniteBound(spec.within) && elapsed > (spec.within as number)) {
+                status = worseStatus(status, 'fail');
+            } else if (isFiniteBound(spec.warnWithin) && elapsed > (spec.warnWithin as number)) {
+                status = worseStatus(status, 'warn');
+            }
+        }
+    }
+
+    const holdValue = spec.hold !== undefined ? spec.hold : spec.enter;
+    if (
+        holdValue !== undefined &&
+        (isFiniteBound(spec.holdMin) || isFiniteBound(spec.holdMax) || isFiniteBound(spec.warnHoldMin))
+    ) {
+        const dwell = maxDwell(xNum, y, holdValue);
+        metrics.maxDwell = dwell;
+        parts.push(`hold(${String(holdValue)})=${dwell}`);
+        if (isFiniteBound(spec.holdMin) && dwell < (spec.holdMin as number)) {
+            status = worseStatus(status, 'fail');
+        } else if (isFiniteBound(spec.warnHoldMin) && dwell < (spec.warnHoldMin as number)) {
+            status = worseStatus(status, 'warn');
+        }
+        if (isFiniteBound(spec.holdMax) && dwell > (spec.holdMax as number)) {
+            status = worseStatus(status, 'fail');
+        }
+    }
+
+    if (Array.isArray(spec.sequence) && spec.sequence.length > 0) {
+        const ok = matchesSequence(y, spec.sequence);
+        metrics.sequenceOk = ok;
+        parts.push(ok ? `sequence ok` : `sequence miss`);
+        if (!ok) {
+            status = worseStatus(status, 'fail');
+        }
+    }
+
+    if (
+        spec.from !== undefined &&
+        spec.to !== undefined &&
+        (isFiniteBound(spec.gapMax) || isFiniteBound(spec.warnGapMax))
+    ) {
+        const gap = timeUntil(xNum, y, spec.from, spec.to);
+        metrics.gap = gap;
+        if (gap === null) {
+            status = worseStatus(status, 'fail');
+            parts.push(`gap ${String(spec.from)}→${String(spec.to)}: n/a`);
+        } else {
+            parts.push(`gap=${gap}`);
+            if (isFiniteBound(spec.gapMax) && gap > (spec.gapMax as number)) {
+                status = worseStatus(status, 'fail');
+            } else if (isFiniteBound(spec.warnGapMax) && gap > (spec.warnGapMax as number)) {
+                status = worseStatus(status, 'warn');
+            }
+        }
+    }
+
+    return {
+        status,
+        passed: status === 'pass',
+        detail: parts.length ? parts.join('; ') : (spec.label || 'timing'),
+        metrics
+    };
+}
+
+const WHEN_AGGS = new Set(['min', 'max', 'mean']);
+
+/** Validate a {@link WindowMeasureSpec}. */
+export function isValidWindowMeasureSpec(v: unknown): v is WindowMeasureSpec {
+    if (!isPlainObject(v)) {
+        return false;
+    }
+    if (!isPlainObject(v.window) || !isPlainObject(v.measure)) {
+        return false;
+    }
+    const w = v.window;
+    const m = v.measure;
+    if (typeof w.source !== 'string' || !w.source.length) {
+        return false;
+    }
+    if (typeof w.column !== 'string' || !w.column.length) {
+        return false;
+    }
+    if (!isScalarValue(w.equals)) {
+        return false;
+    }
+    if (w.x !== undefined && (typeof w.x !== 'string' || !w.x.length)) {
+        return false;
+    }
+    if (typeof m.source !== 'string' || !m.source.length) {
+        return false;
+    }
+    if (typeof m.column !== 'string' || !m.column.length) {
+        return false;
+    }
+    if (m.x !== undefined && (typeof m.x !== 'string' || !m.x.length)) {
+        return false;
+    }
+    if (typeof m.agg !== 'string' || !WHEN_AGGS.has(m.agg)) {
+        return false;
+    }
+    const hasMin = m.min !== undefined;
+    const hasMax = m.max !== undefined;
+    if (!hasMin && !hasMax) {
+        return false;
+    }
+    if (hasMin && !isFiniteBound(m.min)) {
+        return false;
+    }
+    if (hasMax && !isFiniteBound(m.max)) {
+        return false;
+    }
+    if (hasMin && hasMax && (m.min as number) > (m.max as number)) {
+        return false;
+    }
+    if (m.warnMin !== undefined && !isFiniteBound(m.warnMin)) {
+        return false;
+    }
+    if (m.warnMax !== undefined && !isFiniteBound(m.warnMax)) {
+        return false;
+    }
+    if (
+        m.warnMin !== undefined &&
+        m.warnMax !== undefined &&
+        (m.warnMin as number) > (m.warnMax as number)
+    ) {
+        return false;
+    }
+    if (m.warnMin !== undefined && hasMin && (m.warnMin as number) < (m.min as number)) {
+        return false;
+    }
+    if (m.warnMax !== undefined && hasMax && (m.warnMax as number) > (m.max as number)) {
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Core window+measure evaluation against already-resolved series.
+ * Empty windows or empty masked samples → fail.
+ */
+export function evalWhenGate(
+    spec: WindowMeasureSpec,
+    windowX: Array<number | null | undefined | string> | undefined,
+    windowY: Array<number | null | undefined | string>,
+    measureX: Array<number | null | undefined | string> | undefined,
+    measureY: Array<number | null | undefined | string>
+): WhenGateResult {
+    const wY = windowY as Array<string | number | null | undefined>;
+    const wX = toNumericSeries(windowX, wY.length);
+    const wins = regions(wX, wY, v => v === spec.window.equals);
+    if (!wins.length) {
+        return {
+            status: 'fail',
+            passed: false,
+            detail: `no windows where ${spec.window.column}=${String(spec.window.equals)}`,
+            value: NaN,
+            regionCount: 0,
+            sampleCount: 0
+        };
+    }
+    const mY = measureY;
+    const mX = toNumericSeries(measureX, mY.length);
+    const masked: number[] = [];
+    for (let i = 0; i < mY.length; i++) {
+        const xv = mX[i];
+        if (xv === null || xv === undefined || !Number.isFinite(xv)) {
+            continue;
+        }
+        let inWin = false;
+        for (const r of wins) {
+            const lo = r.x;
+            const hi = r.xEnd ?? r.x;
+            if (xv >= lo && xv <= hi) {
+                inWin = true;
+                break;
+            }
+        }
+        if (!inWin) {
+            continue;
+        }
+        const raw = mY[i];
+        if (raw === null || raw === undefined || raw === '') {
+            continue;
+        }
+        const n = typeof raw === 'number' ? raw : Number(raw);
+        if (Number.isFinite(n)) {
+            masked.push(n);
+        }
+    }
+    if (!masked.length) {
+        return {
+            status: 'fail',
+            passed: false,
+            detail: `no measure samples in ${wins.length} window(s)`,
+            value: NaN,
+            regionCount: wins.length,
+            sampleCount: 0
+        };
+    }
+    let value: number;
+    if (spec.measure.agg === 'min') {
+        value = seriesMinOf(masked);
+    } else if (spec.measure.agg === 'mean') {
+        value = seriesMeanOf(masked);
+    } else {
+        value = seriesMaxOf(masked);
+    }
+    // Gate on the aggregate (not masked extrema) for min/max/mean semantics.
+    const hasMin = isFiniteBound(spec.measure.min);
+    const hasMax = isFiniteBound(spec.measure.max);
+    const hasWarnMin = isFiniteBound(spec.measure.warnMin);
+    const hasWarnMax = isFiniteBound(spec.measure.warnMax);
+    let status: GateStatus = 'pass';
+    if ((hasMin && !(value >= (spec.measure.min as number))) ||
+        (hasMax && !(value <= (spec.measure.max as number)))) {
+        status = 'fail';
+    } else if (
+        (hasWarnMin && !(value >= (spec.measure.warnMin as number))) ||
+        (hasWarnMax && !(value <= (spec.measure.warnMax as number)))
+    ) {
+        status = 'warn';
+    }
+    return {
+        status,
+        passed: status === 'pass',
+        detail: `${spec.measure.agg}=${value} (${masked.length} samples, ${wins.length} window(s))`,
+        value,
+        regionCount: wins.length,
+        sampleCount: masked.length
     };
 }
 
@@ -379,7 +884,18 @@ export function isValidWidget(w: unknown): w is DashboardWidget {
             if (w.limits !== undefined && !hasLimits) {
                 return false;
             }
-            return hasValue || hasLimits;
+            const hasTiming = w.timing !== undefined && isValidTimingSpec(w.timing);
+            if (w.timing !== undefined && !hasTiming) {
+                return false;
+            }
+            const hasWhen = w.when !== undefined && isValidWindowMeasureSpec(w.when);
+            if (w.when !== undefined && !hasWhen) {
+                return false;
+            }
+            if (w.severity !== undefined && w.severity !== 'error' && w.severity !== 'warn') {
+                return false;
+            }
+            return hasValue || hasLimits || hasTiming || hasWhen;
         }
         default:
             return false;
@@ -785,6 +1301,9 @@ export function defaultBundledTemplateFiles(slug: string): string[] | undefined 
         return undefined;
     }
     // More specific slugs first (`split-run` contains "run").
+    if (/gate.?card|recipe.?card/i.test(slug)) {
+        return [`${ext}/media/data/dashboards/runs/run_001.csv`];
+    }
     if (/showcase|feature/i.test(slug)) {
         return [
             `${ext}/media/data/dashboards/runs/run_001.csv`,
@@ -811,7 +1330,10 @@ export function defaultBundledTemplateFiles(slug: string): string[] | undefined 
 }
 
 function applyBundledTemplateModeDefaults(next: EmbeddedDashboardConfig, slug: string): void {
-    if (/showcase|feature/i.test(slug)) {
+    if (/gate.?card|recipe.?card/i.test(slug)) {
+        next.mode = next.mode || 'per-file';
+        next.x = next.x || 'Time';
+    } else if (/showcase|feature/i.test(slug)) {
         next.mode = next.mode || 'composite';
         next.x = next.x || 'Time';
     } else if (/split/i.test(slug)) {

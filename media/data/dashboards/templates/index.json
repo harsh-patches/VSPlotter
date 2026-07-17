@@ -8,6 +8,13 @@
       "category": "Starter"
     },
     {
+      "id": "gate-card",
+      "label": "Gate Card",
+      "description": "Check ↔ plot recipe cards — copy-paste shell for paired limits gates and corridors",
+      "file": "gate-card.html",
+      "category": "Starter"
+    },
+    {
       "id": "run-report",
       "label": "Run Report",
       "description": "Per-file run summary with KPIs, checks, plot, events, and grid",
@@ -31,7 +38,7 @@
     {
       "id": "feature-showcase",
       "label": "Feature Showcase",
-      "description": "All dashboard HTML features against bundled sample data, including declarative limits",
+      "description": "All dashboard HTML features against bundled sample data — limits/warn, timing, series gates, implies, src()/when cross-file checks",
       "file": "feature-showcase.html",
       "category": "Reference"
     }

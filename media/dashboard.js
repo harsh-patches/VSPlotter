@@ -247,14 +247,8 @@
     }
 
     // ---- sandbox context ----------------------------------------------------
-    function buildCtx(table) {
-        const defaultXName = payload.x;
-        const defaultX = defaultXName && table.cols[defaultXName]
-            ? table.cols[defaultXName].map(toNum)
-            : null;
-        const col = name => (table.cols[name] ? table.cols[name] : []);
-        const stats = { min: A.min, max: A.max, mean: A.mean, median: A.median, std: A.std, sum: A.sum, count: A.count };
-        const events = {
+    function bindEvents(defaultX) {
+        return {
             crossings: (y, level, dir) => A.crossings(defaultX, y, level, dir),
             firstCross: (y, level, dir) => A.firstCross(defaultX, y, level, dir),
             lastCross: (y, level, dir) => A.lastCross(defaultX, y, level, dir),
@@ -265,8 +259,52 @@
             outliers: (y, k) => A.outliers(defaultX, y, k),
             dwell: (y, value) => A.dwell(defaultX, y, value),
             countWhere: (y, pred) => A.countWhere(y, pred),
-            regions: (y, pred) => A.regions(defaultX, y, pred)
+            regions: (y, pred) => A.regions(defaultX, y, pred),
+            firstWhere: (y, pred) => A.firstWhere(defaultX, y, pred),
+            timeWhen: (y, pred) => A.timeWhen(defaultX, y, pred),
+            maxDwell: (y, value) => A.maxDwell(defaultX, y, value),
+            maxRegionWidth: (y, pred) => A.maxRegionWidth(defaultX, y, pred),
+            timeUntil: (y, from, to) => A.timeUntil(defaultX, y, from, to),
+            statePath: y => A.statePath(y),
+            matchesSequence: (y, seq) => A.matchesSequence(y, seq),
+            forwardDelta: A.forwardDelta,
+            uniformStep: (y, step, opts) => A.uniformStep(y, step, opts),
+            stepViolations: (y, step, opts) => A.stepViolations(defaultX, y, step, opts),
+            isMonotonic: (y, opts) => A.isMonotonic(y, opts),
+            monotonicViolations: (y, opts) => A.monotonicViolations(defaultX, y, opts),
+            implies: (n, ante, cons) => A.implies(n, ante, cons),
+            violationCount: (n, ante, cons) => A.violationCount(n, ante, cons),
+            violations: (n, ante, cons) => A.violations(defaultX, n, ante, cons)
         };
+    }
+
+    function buildSrcHandle(table) {
+        const defaultXName = payload.x;
+        const defaultX = defaultXName && table.cols[defaultXName]
+            ? table.cols[defaultXName].map(toNum)
+            : null;
+        const col = name => (table.cols[name] ? table.cols[name] : []);
+        const stats = { min: A.min, max: A.max, mean: A.mean, median: A.median, std: A.std, sum: A.sum, count: A.count };
+        const events = bindEvents(defaultX);
+        const handle = {
+            col: col,
+            file: { path: table.file, basename: basenameOf(table.file), dir: dirOf(table.file) },
+            data: { rowCount: table.rows.length, headers: table.headers },
+            stats: stats,
+            events: events
+        };
+        Object.assign(handle, stats, events);
+        return handle;
+    }
+
+    function buildCtx(table) {
+        const defaultXName = payload.x;
+        const defaultX = defaultXName && table.cols[defaultXName]
+            ? table.cols[defaultXName].map(toNum)
+            : null;
+        const col = name => (table.cols[name] ? table.cols[name] : []);
+        const stats = { min: A.min, max: A.max, mean: A.mean, median: A.median, std: A.std, sum: A.sum, count: A.count };
+        const events = bindEvents(defaultX);
         const ctx = {
             col: col,
             x: col,
@@ -274,7 +312,23 @@
             data: { rowCount: table.rows.length, headers: table.headers },
             stats: stats,
             events: events,
-            Math: Math
+            Math: Math,
+            src: name => {
+                const file = resolveFile(name);
+                if (!file) {
+                    throw new Error(
+                        "src('" + name + "'): unresolved file — include it in the dashboard files " +
+                        'and prefer mode: "composite" so tables are prefetched'
+                    );
+                }
+                const cached = tableCache[file];
+                if (!cached) {
+                    throw new Error(
+                        "src('" + name + "'): table not loaded — use mode: \"composite\" to prefetch all files"
+                    );
+                }
+                return buildSrcHandle(cached);
+            }
         };
         Object.assign(ctx, stats, events);
         return ctx;
@@ -391,13 +445,27 @@
             (typeof v.min === 'number' || typeof v.max === 'number');
     }
 
+    function isTimingLike(v) {
+        return v && typeof v === 'object' && !Array.isArray(v) && typeof v.column === 'string' && (
+            v.enter !== undefined || v.holdMin != null || v.holdMax != null ||
+            v.warnHoldMin != null || (Array.isArray(v.sequence) && v.sequence.length) ||
+            v.from !== undefined
+        );
+    }
+
+    function isWhenLike(v) {
+        return v && typeof v === 'object' && !Array.isArray(v) &&
+            v.window && typeof v.window === 'object' &&
+            v.measure && typeof v.measure === 'object';
+    }
+
     function formatLimitDetail(gate, limit, format) {
         const parts = [];
         const fmt = v => (Number.isFinite(v) ? formatValue(v, format) : 'n/a');
-        if (limit.min != null) {
+        if (limit.min != null || limit.warnMin != null) {
             parts.push('min=' + fmt(gate.seriesMin));
         }
-        if (limit.max != null) {
+        if (limit.max != null || limit.warnMax != null) {
             parts.push('max=' + fmt(gate.seriesMax));
         }
         return parts.length ? parts.join(', ') : gate.detail;
@@ -427,8 +495,19 @@
         }
         const minOk = limit.min == null || (Number.isFinite(seriesMin) && seriesMin >= limit.min);
         const maxOk = limit.max == null || (Number.isFinite(seriesMax) && seriesMax <= limit.max);
+        let status = minOk && maxOk ? 'pass' : 'fail';
+        if (status === 'pass') {
+            const warnMinOk = limit.warnMin == null ||
+                (Number.isFinite(seriesMin) && seriesMin >= limit.warnMin);
+            const warnMaxOk = limit.warnMax == null ||
+                (Number.isFinite(seriesMax) && seriesMax <= limit.warnMax);
+            if (!warnMinOk || !warnMaxOk) {
+                status = 'warn';
+            }
+        }
         return {
-            passed: minOk && maxOk,
+            status: status,
+            passed: status === 'pass',
             seriesMin: seriesMin,
             seriesMax: seriesMax,
             detail: formatLimitDetail(
@@ -439,31 +518,225 @@
         };
     }
 
-    function evalCheck(widget, ctx) {
+    function firstFiniteXLocal(xSeries, len) {
+        if (xSeries) {
+            for (let i = 0; i < len; i++) {
+                const n = toNum(xSeries[i]);
+                if (Number.isFinite(n)) {
+                    return n;
+                }
+            }
+        }
+        return 0;
+    }
+
+    function worseStatus(a, b) {
+        const rank = { pass: 0, warn: 1, fail: 2 };
+        return (rank[b] || 0) > (rank[a] || 0) ? b : a;
+    }
+
+    function evalTimingGateLocal(spec, xSeries, ySeries) {
+        // Mirrors src/dashboard.ts evalTimingGate; series math via VSPlotterAnalysis.
+        const y = ySeries || [];
+        const x0 = firstFiniteXLocal(xSeries, y.length);
+        let status = 'pass';
+        const parts = [];
+
+        if (spec.enter !== undefined && (spec.within != null || spec.warnWithin != null)) {
+            const t = A.timeWhen(xSeries, y, v => v === spec.enter);
+            if (t == null) {
+                status = worseStatus(status, 'fail');
+                parts.push('enter ' + String(spec.enter) + ': missing');
+            } else {
+                const elapsed = t - x0;
+                parts.push('enter@' + elapsed);
+                if (spec.within != null && elapsed > spec.within) {
+                    status = worseStatus(status, 'fail');
+                } else if (spec.warnWithin != null && elapsed > spec.warnWithin) {
+                    status = worseStatus(status, 'warn');
+                }
+            }
+        }
+
+        const holdValue = spec.hold !== undefined ? spec.hold : spec.enter;
+        if (holdValue !== undefined &&
+            (spec.holdMin != null || spec.holdMax != null || spec.warnHoldMin != null)) {
+            const dwell = A.maxDwell(xSeries, y, holdValue);
+            parts.push('hold(' + String(holdValue) + ')=' + dwell);
+            if (spec.holdMin != null && dwell < spec.holdMin) {
+                status = worseStatus(status, 'fail');
+            } else if (spec.warnHoldMin != null && dwell < spec.warnHoldMin) {
+                status = worseStatus(status, 'warn');
+            }
+            if (spec.holdMax != null && dwell > spec.holdMax) {
+                status = worseStatus(status, 'fail');
+            }
+        }
+
+        if (Array.isArray(spec.sequence) && spec.sequence.length) {
+            const ok = A.matchesSequence(y, spec.sequence);
+            parts.push(ok ? 'sequence ok' : 'sequence miss');
+            if (!ok) {
+                status = worseStatus(status, 'fail');
+            }
+        }
+
+        if (spec.from !== undefined && spec.to !== undefined &&
+            (spec.gapMax != null || spec.warnGapMax != null)) {
+            const gap = A.timeUntil(xSeries, y, spec.from, spec.to);
+            if (gap == null) {
+                status = worseStatus(status, 'fail');
+                parts.push('gap ' + String(spec.from) + '→' + String(spec.to) + ': n/a');
+            } else {
+                parts.push('gap=' + gap);
+                if (spec.gapMax != null && gap > spec.gapMax) {
+                    status = worseStatus(status, 'fail');
+                } else if (spec.warnGapMax != null && gap > spec.warnGapMax) {
+                    status = worseStatus(status, 'warn');
+                }
+            }
+        }
+
+        return {
+            status: status,
+            passed: status === 'pass',
+            detail: parts.length ? parts.join('; ') : (spec.label || 'timing')
+        };
+    }
+
+    async function evalWhenGateLocal(spec) {
+        // Loads both sources via getTable; core mask/agg mirrors src/dashboard.ts.
+        const winFile = resolveFile(spec.window.source);
+        const measFile = resolveFile(spec.measure.source);
+        if (!winFile) {
+            throw new Error('when.window.source unresolved: ' + spec.window.source);
+        }
+        if (!measFile) {
+            throw new Error('when.measure.source unresolved: ' + spec.measure.source);
+        }
+        const winTable = await getTable(winFile);
+        const measTable = await getTable(measFile);
+        const winXName = spec.window.x || payload.x;
+        const measXName = spec.measure.x || payload.x;
+        const winX = winXName && winTable.cols[winXName]
+            ? winTable.cols[winXName].map(toNum)
+            : null;
+        const measX = measXName && measTable.cols[measXName]
+            ? measTable.cols[measXName].map(toNum)
+            : null;
+        const winY = winTable.cols[spec.window.column] || [];
+        const measY = measTable.cols[spec.measure.column] || [];
+        const wins = A.regions(winX, winY, v => v === spec.window.equals);
+        if (!wins.length) {
+            return {
+                status: 'fail',
+                detail: 'no windows where ' + spec.window.column + '=' + String(spec.window.equals)
+            };
+        }
+        const masked = [];
+        for (let i = 0; i < measY.length; i++) {
+            const xv = measX ? toNum(measX[i]) : i;
+            if (!Number.isFinite(xv)) {
+                continue;
+            }
+            let inWin = false;
+            for (const r of wins) {
+                const lo = r.x;
+                const hi = r.xEnd != null ? r.xEnd : r.x;
+                if (xv >= lo && xv <= hi) {
+                    inWin = true;
+                    break;
+                }
+            }
+            if (!inWin) {
+                continue;
+            }
+            const n = toNum(measY[i]);
+            if (Number.isFinite(n)) {
+                masked.push(n);
+            }
+        }
+        if (!masked.length) {
+            return {
+                status: 'fail',
+                detail: 'no measure samples in ' + wins.length + ' window(s)'
+            };
+        }
+        let value;
+        if (spec.measure.agg === 'min') {
+            value = A.min(masked);
+        } else if (spec.measure.agg === 'mean') {
+            value = A.mean(masked);
+        } else {
+            value = A.max(masked);
+        }
+        let status = 'pass';
+        if ((spec.measure.min != null && !(value >= spec.measure.min)) ||
+            (spec.measure.max != null && !(value <= spec.measure.max))) {
+            status = 'fail';
+        } else if (
+            (spec.measure.warnMin != null && !(value >= spec.measure.warnMin)) ||
+            (spec.measure.warnMax != null && !(value <= spec.measure.warnMax))
+        ) {
+            status = 'warn';
+        }
+        return {
+            status: status,
+            detail: spec.measure.agg + '=' + value +
+                ' (' + masked.length + ' samples, ' + wins.length + ' window(s))'
+        };
+    }
+
+    async function evalCheck(widget, ctx) {
         const out = { state: 'fail', detail: null };
-        if (widget.limits && isLimitLike(widget.limits)) {
-            try {
+        try {
+            if (widget.when && isWhenLike(widget.when)) {
+                const gate = await evalWhenGateLocal(widget.when);
+                out.state = gate.status;
+                if (!widget.detail) {
+                    out.detail = gate.detail;
+                }
+            } else if (widget.timing && isTimingLike(widget.timing)) {
+                const colName = widget.timing.column;
+                if (!colName || !ctx) {
+                    out.state = 'err';
+                    out.detail = 'timing.column required';
+                } else {
+                    const defaultXName = payload.x;
+                    const xSeries = defaultXName && ctx.col(defaultXName)
+                        ? ctx.col(defaultXName).map(toNum)
+                        : null;
+                    const gate = evalTimingGateLocal(widget.timing, xSeries, ctx.col(colName));
+                    out.state = gate.status;
+                    if (!widget.detail) {
+                        out.detail = gate.detail;
+                    }
+                }
+            } else if (widget.limits && isLimitLike(widget.limits)) {
                 const colName = widget.limits.column;
                 if (!colName || !ctx) {
                     out.state = 'err';
                     out.detail = 'limits.column required';
                 } else {
                     const gate = evalLimitGateLocal(widget.limits, ctx.col(colName));
-                    out.state = gate.passed ? 'pass' : 'fail';
+                    out.state = gate.status;
                     if (!widget.detail) {
                         out.detail = formatLimitDetail(gate, widget.limits, widget.format);
                     }
                 }
-            } catch (e) {
-                out.state = 'err';
-                out.detail = 'err: ' + e.message;
+            } else {
+                const v = evalExpr(widget.value, ctx);
+                if (v === 'pass' || v === 'warn' || v === 'fail') {
+                    out.state = v;
+                } else if (v) {
+                    out.state = 'pass';
+                } else {
+                    out.state = widget.severity === 'warn' ? 'warn' : 'fail';
+                }
             }
-        } else {
-            try {
-                out.state = evalExpr(widget.value, ctx) ? 'pass' : 'fail';
-            } catch (e) {
-                out.state = 'err';
-            }
+        } catch (e) {
+            out.state = 'err';
+            out.detail = 'err: ' + e.message;
         }
         if (widget.detail) {
             try {
@@ -475,10 +748,33 @@
         return out;
     }
 
+    function attrNum(node, name) {
+        const a = node.getAttribute(name);
+        if (a == null || a === '') {
+            return undefined;
+        }
+        const n = Number(a);
+        return Number.isFinite(n) ? n : undefined;
+    }
+
+    function attrScalar(node, name) {
+        const a = node.getAttribute(name);
+        if (a == null || a === '') {
+            return undefined;
+        }
+        const n = Number(a);
+        if (Number.isFinite(n) && String(n) === a.trim()) {
+            return n;
+        }
+        return a;
+    }
+
     function limitsFromNode(node) {
         const col = node.getAttribute('limits-column');
         const minAttr = node.getAttribute('limits-min');
         const maxAttr = node.getAttribute('limits-max');
+        const warnMinAttr = node.getAttribute('limits-warn-min');
+        const warnMaxAttr = node.getAttribute('limits-warn-max');
         const label = node.getAttribute('limits-label') || undefined;
         if ((minAttr == null || minAttr === '') && (maxAttr == null || maxAttr === '')) {
             return undefined;
@@ -499,6 +795,18 @@
                 limits.max = n;
             }
         }
+        if (warnMinAttr != null && warnMinAttr !== '') {
+            const n = Number(warnMinAttr);
+            if (Number.isFinite(n)) {
+                limits.warnMin = n;
+            }
+        }
+        if (warnMaxAttr != null && warnMaxAttr !== '') {
+            const n = Number(warnMaxAttr);
+            if (Number.isFinite(n)) {
+                limits.warnMax = n;
+            }
+        }
         if (label) {
             limits.label = label;
         }
@@ -508,13 +816,133 @@
         return limits;
     }
 
-    function checkBadgeLabel(state) {
-        return state === 'pass' ? 'PASS' : (state === 'err' ? 'ERROR' : 'FAIL');
+    function timingFromNode(node) {
+        const column = node.getAttribute('timing-column');
+        if (!column) {
+            return undefined;
+        }
+        const timing = { column: column };
+        const enter = attrScalar(node, 'timing-enter');
+        if (enter !== undefined) {
+            timing.enter = enter;
+        }
+        const within = attrNum(node, 'timing-within');
+        if (within !== undefined) {
+            timing.within = within;
+        }
+        const warnWithin = attrNum(node, 'timing-warn-within');
+        if (warnWithin !== undefined) {
+            timing.warnWithin = warnWithin;
+        }
+        const hold = attrScalar(node, 'timing-hold');
+        if (hold !== undefined) {
+            timing.hold = hold;
+        }
+        const holdMin = attrNum(node, 'timing-hold-min');
+        if (holdMin !== undefined) {
+            timing.holdMin = holdMin;
+        }
+        const holdMax = attrNum(node, 'timing-hold-max');
+        if (holdMax !== undefined) {
+            timing.holdMax = holdMax;
+        }
+        const warnHoldMin = attrNum(node, 'timing-warn-hold-min');
+        if (warnHoldMin !== undefined) {
+            timing.warnHoldMin = warnHoldMin;
+        }
+        const seqAttr = node.getAttribute('timing-sequence');
+        if (seqAttr != null && seqAttr !== '') {
+            timing.sequence = seqAttr.split(',').map(s => {
+                const t = s.trim();
+                const n = Number(t);
+                return Number.isFinite(n) && String(n) === t ? n : t;
+            }).filter(s => s !== '');
+        }
+        const from = attrScalar(node, 'timing-from');
+        if (from !== undefined) {
+            timing.from = from;
+        }
+        const to = attrScalar(node, 'timing-to');
+        if (to !== undefined) {
+            timing.to = to;
+        }
+        const gapMax = attrNum(node, 'timing-gap-max');
+        if (gapMax !== undefined) {
+            timing.gapMax = gapMax;
+        }
+        const warnGapMax = attrNum(node, 'timing-warn-gap-max');
+        if (warnGapMax !== undefined) {
+            timing.warnGapMax = warnGapMax;
+        }
+        // Mirror host validation: need at least one constraint.
+        const hasEnter = timing.enter !== undefined &&
+            (timing.within != null || timing.warnWithin != null);
+        const holdValue = timing.hold !== undefined ? timing.hold : timing.enter;
+        const hasHold = holdValue !== undefined &&
+            (timing.holdMin != null || timing.holdMax != null || timing.warnHoldMin != null);
+        const hasSeq = Array.isArray(timing.sequence) && timing.sequence.length > 0;
+        const hasGap = timing.from !== undefined && timing.to !== undefined &&
+            (timing.gapMax != null || timing.warnGapMax != null);
+        if (!hasEnter && !hasHold && !hasSeq && !hasGap) {
+            return undefined;
+        }
+        return timing;
     }
 
-    function renderCheck(widget, ctx) {
+    function whenFromNode(node) {
+        const wSrc = node.getAttribute('when-window-source');
+        const wCol = node.getAttribute('when-window-column');
+        const wEq = node.getAttribute('when-window-equals');
+        const mSrc = node.getAttribute('when-measure-source');
+        const mCol = node.getAttribute('when-measure-column');
+        const agg = node.getAttribute('when-measure-agg') || 'max';
+        if (!wSrc || !wCol || wEq == null || wEq === '' || !mSrc || !mCol) {
+            return undefined;
+        }
+        const measure = { source: mSrc, column: mCol, agg: agg };
+        const min = attrNum(node, 'when-measure-min');
+        if (min !== undefined) {
+            measure.min = min;
+        }
+        const max = attrNum(node, 'when-measure-max');
+        if (max !== undefined) {
+            measure.max = max;
+        }
+        const warnMin = attrNum(node, 'when-measure-warn-min');
+        if (warnMin !== undefined) {
+            measure.warnMin = warnMin;
+        }
+        const warnMax = attrNum(node, 'when-measure-warn-max');
+        if (warnMax !== undefined) {
+            measure.warnMax = warnMax;
+        }
+        if (measure.min == null && measure.max == null) {
+            return undefined;
+        }
+        const eqNum = Number(wEq);
+        const equals = Number.isFinite(eqNum) && String(eqNum) === wEq.trim() ? eqNum : wEq;
+        return {
+            window: { source: wSrc, column: wCol, equals: equals },
+            measure: measure
+        };
+    }
+
+    function checkBadgeLabel(state) {
+        if (state === 'pass') {
+            return 'PASS';
+        }
+        if (state === 'warn') {
+            return 'WARN';
+        }
+        if (state === 'err') {
+            return 'ERROR';
+        }
+        return 'FAIL';
+    }
+
+    async function renderCheck(widget, ctx) {
         const w = widgetShell(widget);
-        const res = evalCheck(widget, ctx);
+        const res = await evalCheck(widget, ctx);
         w.classList.add('check-' + res.state);
         const card = el('div', 'check-card');
         const head = el('div', 'check-head');
@@ -788,8 +1216,10 @@
     }
 
     const LIMIT_PASS_STROKE = 'rgba(73,180,106,0.95)';
+    const LIMIT_WARN_STROKE = 'rgba(226,192,141,0.95)';
     const LIMIT_FAIL_STROKE = 'rgba(241,76,76,0.95)';
     const LIMIT_IN_FILL = 'rgba(73,180,106,0.10)';
+    const LIMIT_WARN_FILL = 'rgba(226,192,141,0.10)';
     const LIMIT_OUT_FILL = 'rgba(241,76,76,0.10)';
 
     function drawLimitOverlay(u, overlay, scaleKey) {
@@ -803,33 +1233,37 @@
         const c = u.ctx;
         const left = u.bbox.left;
         const width = u.bbox.width;
-        const stroke = overlay.passed ? LIMIT_PASS_STROKE : LIMIT_FAIL_STROKE;
+        const status = overlay.status || (overlay.passed ? 'pass' : 'fail');
+        const stroke = status === 'fail'
+            ? LIMIT_FAIL_STROKE
+            : (status === 'warn' ? LIMIT_WARN_STROKE : LIMIT_PASS_STROKE);
         const yAt = v => u.valToPos(v, scaleKey, true);
 
         c.save();
 
-        // Out-of-spec: above max
-        if (Number.isFinite(overlay.max) && overlay.max < scale.max) {
-            const y0 = yAt(overlay.max);
-            const y1 = yAt(scale.max);
-            c.fillStyle = LIMIT_OUT_FILL;
-            c.fillRect(left, Math.min(y0, y1), width, Math.abs(y1 - y0));
+        // Hard out-of-spec bands only on fail; warn uses amber corridor without fail bands.
+        if (status === 'fail') {
+            if (Number.isFinite(overlay.max) && overlay.max < scale.max) {
+                const y0 = yAt(overlay.max);
+                const y1 = yAt(scale.max);
+                c.fillStyle = LIMIT_OUT_FILL;
+                c.fillRect(left, Math.min(y0, y1), width, Math.abs(y1 - y0));
+            }
+            if (Number.isFinite(overlay.min) && overlay.min > scale.min) {
+                const y0 = yAt(overlay.min);
+                const y1 = yAt(scale.min);
+                c.fillStyle = LIMIT_OUT_FILL;
+                c.fillRect(left, Math.min(y0, y1), width, Math.abs(y1 - y0));
+            }
         }
-        // Out-of-spec: below min
-        if (Number.isFinite(overlay.min) && overlay.min > scale.min) {
-            const y0 = yAt(overlay.min);
-            const y1 = yAt(scale.min);
-            c.fillStyle = LIMIT_OUT_FILL;
-            c.fillRect(left, Math.min(y0, y1), width, Math.abs(y1 - y0));
-        }
-        // In-spec corridor
+        // In-spec / warn corridor
         {
             const lo = Number.isFinite(overlay.min) ? Math.max(overlay.min, scale.min) : scale.min;
             const hi = Number.isFinite(overlay.max) ? Math.min(overlay.max, scale.max) : scale.max;
             if (hi > lo) {
                 const y0 = yAt(lo);
                 const y1 = yAt(hi);
-                c.fillStyle = LIMIT_IN_FILL;
+                c.fillStyle = status === 'warn' ? LIMIT_WARN_FILL : LIMIT_IN_FILL;
                 c.fillRect(left, Math.min(y0, y1), width, Math.abs(y1 - y0));
             }
         }
@@ -837,7 +1271,8 @@
         c.lineWidth = Math.round(devicePixelRatio || 1);
         c.strokeStyle = stroke;
         c.setLineDash([5, 4]);
-        for (const bound of [overlay.min, overlay.max]) {
+        const hardBounds = [overlay.min, overlay.max];
+        for (const bound of hardBounds) {
             if (!Number.isFinite(bound)) {
                 continue;
             }
@@ -846,6 +1281,23 @@
             c.moveTo(left, yy);
             c.lineTo(left + width, yy);
             c.stroke();
+        }
+        // Soft warn lines (amber) when present and not already drawn as hard.
+        if (status !== 'fail') {
+            c.strokeStyle = LIMIT_WARN_STROKE;
+            for (const bound of [overlay.warnMin, overlay.warnMax]) {
+                if (!Number.isFinite(bound)) {
+                    continue;
+                }
+                if (bound === overlay.min || bound === overlay.max) {
+                    continue;
+                }
+                const yy = yAt(bound);
+                c.beginPath();
+                c.moveTo(left, yy);
+                c.lineTo(left + width, yy);
+                c.stroke();
+            }
         }
         c.setLineDash([]);
         if (overlay.label) {
@@ -886,15 +1338,20 @@
             }
             const min = Number.isFinite(cfg.min) ? cfg.min : undefined;
             const max = Number.isFinite(cfg.max) ? cfg.max : undefined;
+            const warnMin = Number.isFinite(cfg.warnMin) ? cfg.warnMin : undefined;
+            const warnMax = Number.isFinite(cfg.warnMax) ? cfg.warnMax : undefined;
             if (min == null && max == null) {
                 continue;
             }
             const colName = cfg.column || (Array.isArray(widget.y) ? widget.y[0] : widget.y);
-            let passed = true;
+            let status = 'pass';
             if (ctx && colName) {
-                const gate = evalLimitGateLocal({ min: min, max: max }, ctx.col(colName));
-                passed = gate.passed;
-                if (!aggregate) {
+                const gate = evalLimitGateLocal({
+                    min: min, max: max, warnMin: warnMin, warnMax: warnMax
+                }, ctx.col(colName));
+                status = gate.status;
+                // Fail-interval bands only on hard fail (not warn-only).
+                if (!aggregate && status === 'fail') {
                     const vals = ctx.col(colName);
                     const outOfSpec = (v) => {
                         const n = toNum(v);
@@ -927,9 +1384,12 @@
             overlays.push({
                 min: min,
                 max: max,
+                warnMin: warnMin,
+                warnMax: warnMax,
                 label: cfg.label || undefined,
                 scale: cfg.scale || 'numeric',
-                passed: passed
+                status: status,
+                passed: status === 'pass'
             });
         }
         return { overlays: overlays, failEvents: failEvents };
@@ -1282,7 +1742,7 @@
             } else if (widget.type === 'stat') {
                 node = renderStat(widget, ctx);
             } else if (widget.type === 'check') {
-                node = renderCheck(widget, ctx);
+                node = await renderCheck(widget, ctx);
             } else if (widget.type === 'events') {
                 node = renderEvents(widget, ctx);
             } else if (widget.type === 'plot') {
@@ -1341,14 +1801,14 @@
 
         if (statWidgets.length || eventWidgets.length || checkWidgets.length) {
             const summary = widgetShell({ span: payload.columns || 2 }, 'Per-file summary');
-            summary.appendChild(buildSummaryTable(tables, statWidgets, eventWidgets, checkWidgets));
+            summary.appendChild(await buildSummaryTable(tables, statWidgets, eventWidgets, checkWidgets));
             container.appendChild(summary);
         }
         section.appendChild(container);
         return section;
     }
 
-    function buildSummaryTable(tables, statWidgets, eventWidgets, checkWidgets) {
+    async function buildSummaryTable(tables, statWidgets, eventWidgets, checkWidgets) {
         checkWidgets = checkWidgets || [];
         const scroll = el('div', 'events-scroll');
         const table = el('table', 'dash-table');
@@ -1381,7 +1841,7 @@
                 tr.appendChild(el('td', null, cell));
             }
             for (const c of checkWidgets) {
-                const res = evalCheck(c, ctx);
+                const res = await evalCheck(c, ctx);
                 const td = el('td');
                 td.appendChild(el('span', 'check-cell badge-' + res.state, checkBadgeLabel(res.state)));
                 tr.appendChild(td);
@@ -1526,16 +1986,28 @@
             const expr = node.getAttribute('expr') || node.getAttribute('value') || '';
             const detail = node.getAttribute('detail') || undefined;
             const format = node.getAttribute('format') || undefined;
+            const severity = node.getAttribute('severity') || undefined;
             const limits = limitsFromNode(node);
+            const timing = timingFromNode(node);
+            const when = whenFromNode(node);
             const checkWidget = { type: 'check', label, detail, format };
             if (limits) {
                 checkWidget.limits = limits;
             }
+            if (timing) {
+                checkWidget.timing = timing;
+            }
+            if (when) {
+                checkWidget.when = when;
+            }
             if (expr) {
                 checkWidget.value = expr;
             }
+            if (severity === 'warn' || severity === 'error') {
+                checkWidget.severity = severity;
+            }
             node.textContent = '';
-            node.appendChild(renderCheck(checkWidget, buildCtx(resolved.table)));
+            node.appendChild(await renderCheck(checkWidget, buildCtx(resolved.table)));
         }
 
         const plotNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-plot'));
@@ -1652,7 +2124,7 @@
                 w.appendChild(Array.isArray(evs) && evs.length ? renderEventsTable(evs) : el('div', 'stat-label', 'No events'));
                 layout.appendChild(w);
             },
-            check: (label, passOrLimits, detail) => {
+            check: (label, passOrSpec, detail) => {
                 const mount = (state, detailText) => {
                     const w = widgetShell({});
                     w.classList.add('check-' + state);
@@ -1667,14 +2139,12 @@
                     w.appendChild(card);
                     layout.appendChild(w);
                 };
-                if (isLimitLike(passOrLimits)) {
+                if (isWhenLike(passOrSpec)) {
                     return (async () => {
-                        const file = (passOrLimits && passOrLimits.file) || hookState.currentFile;
                         try {
-                            const table = await getTable(file);
-                            const res = evalCheck(
-                                { type: 'check', label: label, limits: passOrLimits },
-                                buildCtx(table)
+                            const res = await evalCheck(
+                                { type: 'check', label: label, when: passOrSpec },
+                                null
                             );
                             mount(res.state, detail != null ? detail : res.detail);
                         } catch (e) {
@@ -1682,7 +2152,29 @@
                         }
                     })();
                 }
-                mount(passOrLimits ? 'pass' : 'fail', detail);
+                if (isTimingLike(passOrSpec) || isLimitLike(passOrSpec)) {
+                    return (async () => {
+                        const file = (passOrSpec && passOrSpec.file) || hookState.currentFile;
+                        try {
+                            const table = await getTable(file);
+                            const widget = { type: 'check', label: label };
+                            if (isTimingLike(passOrSpec)) {
+                                widget.timing = passOrSpec;
+                            } else {
+                                widget.limits = passOrSpec;
+                            }
+                            const res = await evalCheck(widget, buildCtx(table));
+                            mount(res.state, detail != null ? detail : res.detail);
+                        } catch (e) {
+                            mount('err', 'err: ' + e.message);
+                        }
+                    })();
+                }
+                if (passOrSpec === 'pass' || passOrSpec === 'warn' || passOrSpec === 'fail') {
+                    mount(passOrSpec, detail);
+                    return;
+                }
+                mount(passOrSpec ? 'pass' : 'fail', detail);
             },
             plot: async (widget) => {
                 const file = (widget && widget.file) || hookState.currentFile;
@@ -1710,7 +2202,16 @@
             events: {
                 crossings: A.crossings, firstCross: A.firstCross, lastCross: A.lastCross,
                 transitions: A.transitions, pulses: A.pulses, peaks: A.peaks,
-                plateaus: A.plateaus, outliers: A.outliers, dwell: A.dwell
+                plateaus: A.plateaus, outliers: A.outliers, dwell: A.dwell,
+                countWhere: A.countWhere, regions: A.regions,
+                firstWhere: A.firstWhere, timeWhen: A.timeWhen,
+                maxDwell: A.maxDwell, maxRegionWidth: A.maxRegionWidth,
+                timeUntil: A.timeUntil, statePath: A.statePath,
+                matchesSequence: A.matchesSequence,
+                forwardDelta: A.forwardDelta, uniformStep: A.uniformStep,
+                stepViolations: A.stepViolations,
+                isMonotonic: A.isMonotonic, monotonicViolations: A.monotonicViolations,
+                implies: A.implies, violationCount: A.violationCount, violations: A.violations
             }
         };
         const ui = makeHookUi(container);
@@ -1778,9 +2279,15 @@
         }
     }
 
+    async function prefetchAllTables() {
+        await Promise.all((payload.files || []).map(f => getTable(f)));
+    }
+
     async function renderCompositeMode() {
         switcherWrap.style.display = 'none';
         renderSourceList();
+        // Prefetch every matched file so expr src('basename') can resolve synchronously.
+        await prefetchAllTables();
         const defaultFile = payload.files[0];
         const table = await getTable(defaultFile);
         const section = el('div', 'dash-section');

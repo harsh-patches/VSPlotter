@@ -116,6 +116,7 @@
         .stat-card .stat-value { font-size: 22px; font-weight: 600; color: #4FC1FF; }
         .stat-card .stat-value.error { font-size: 12px; color: #f48771; font-weight: 400; }
         .dash-widget.check-pass { border-left: 3px solid #4EC9B0; }
+        .dash-widget.check-warn { border-left: 3px solid #d7ba7d; }
         .dash-widget.check-fail { border-left: 3px solid #f14c4c; }
         .dash-widget.check-err { border-left: 3px solid #e2c08d; }
         .check-card { display: flex; flex-direction: column; gap: 6px; }
@@ -128,10 +129,14 @@
         }
         .check-cell { font-weight: 700; font-size: 10px; letter-spacing: 0.04em; }
         .badge-pass { color: #4EC9B0; background: rgba(78,201,176,0.14); border: 1px solid rgba(78,201,176,0.45); }
+        .badge-warn { color: #d7ba7d; background: rgba(215,186,125,0.14); border: 1px solid rgba(215,186,125,0.45); }
         .badge-fail { color: #f14c4c; background: rgba(241,76,76,0.14); border: 1px solid rgba(241,76,76,0.45); }
         .badge-err { color: #e2c08d; background: rgba(226,192,141,0.14); border: 1px solid rgba(226,192,141,0.45); }
-        .check-cell.badge-pass, .check-cell.badge-fail, .check-cell.badge-err { background: transparent; border: none; padding: 0; }
+        .check-cell.badge-pass, .check-cell.badge-warn, .check-cell.badge-fail, .check-cell.badge-err {
+            background: transparent; border: none; padding: 0;
+        }
         .check-cell.badge-pass { color: #4EC9B0; }
+        .check-cell.badge-warn { color: #d7ba7d; }
         .check-cell.badge-fail { color: #f14c4c; }
         .check-cell.badge-err { color: #e2c08d; }
         table.dash-table { width: 100%; border-collapse: collapse; font-size: 11px;

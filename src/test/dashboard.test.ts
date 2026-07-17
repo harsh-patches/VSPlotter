@@ -25,6 +25,10 @@ import {
     EXTENSION_PATH_PLACEHOLDER,
     isValidLimitSpec,
     evalLimitGate,
+    isValidTimingSpec,
+    evalTimingGate,
+    isValidWindowMeasureSpec,
+    evalWhenGate,
     uniqueDashboardName,
     dashboardDefToConfigValue,
     duplicateDashboardDef
@@ -44,6 +48,20 @@ suite('dashboard: widget validation', () => {
         }));
         assert.ok(isValidWidget({ type: 'check', label: 'Peak', value: 'max(col("T")) < 100' }));
         assert.ok(isValidWidget({ type: 'check', label: 'Peak', limits: { column: 'Temp', max: 125 } }));
+        assert.ok(isValidWidget({
+            type: 'check',
+            label: 'Enter RUN',
+            timing: { column: 'State', enter: 'RUN', within: 50 }
+        }));
+        assert.ok(isValidWidget({
+            type: 'check',
+            label: 'Temp during RUN',
+            when: {
+                window: { source: 'process.csv', column: 'State', equals: 'RUN' },
+                measure: { source: 'telemetry.csv', column: 'Temp', agg: 'max', max: 125 }
+            }
+        }));
+        assert.ok(isValidWidget({ type: 'check', label: 'Soft', value: 'false', severity: 'warn' }));
         assert.ok(isValidWidget({
             type: 'plot',
             x: 'T',
@@ -80,9 +98,11 @@ suite('dashboard: LimitSpec helpers', () => {
         assert.ok(isValidLimitSpec({ max: 125 }));
         assert.ok(isValidLimitSpec({ min: 0, max: 10 }));
         assert.ok(isValidLimitSpec({ column: 'Temp', max: 125 }, true));
+        assert.ok(isValidLimitSpec({ max: 125, warnMax: 120 }));
         assert.ok(!isValidLimitSpec({ column: 'Temp' }));
         assert.ok(!isValidLimitSpec({ max: 125 }, true));
         assert.ok(!isValidLimitSpec({ min: 10, max: 5 }));
+        assert.ok(!isValidLimitSpec({ max: 100, warnMax: 110 })); // warn outside hard
         assert.ok(!isValidLimitSpec({ max: Number.NaN }));
         assert.ok(!isValidLimitSpec(null));
     });
@@ -90,11 +110,13 @@ suite('dashboard: LimitSpec helpers', () => {
     test('evalLimitGate passes when series stays within bounds', () => {
         const pass = evalLimitGate({ column: 'Temp', max: 125 }, [100, 110, 120]);
         assert.strictEqual(pass.passed, true);
+        assert.strictEqual(pass.status, 'pass');
         assert.strictEqual(pass.seriesMax, 120);
         assert.ok(pass.detail.includes('max=120'));
 
         const fail = evalLimitGate({ column: 'Temp', max: 125 }, [100, 130]);
         assert.strictEqual(fail.passed, false);
+        assert.strictEqual(fail.status, 'fail');
         assert.strictEqual(fail.seriesMax, 130);
 
         const band = evalLimitGate({ min: 0.5, max: 3 }, [0.4, 1, 2]);
@@ -103,6 +125,141 @@ suite('dashboard: LimitSpec helpers', () => {
 
         const empty = evalLimitGate({ max: 10 }, [null, undefined, 'x'] as Array<number | null | undefined | string>);
         assert.strictEqual(empty.passed, false);
+        assert.strictEqual(empty.status, 'fail');
+    });
+
+    test('evalLimitGate grades warn inside hard bounds', () => {
+        const warn = evalLimitGate({ max: 125, warnMax: 115 }, [100, 120]);
+        assert.strictEqual(warn.status, 'warn');
+        assert.strictEqual(warn.passed, false);
+
+        const hard = evalLimitGate({ max: 125, warnMax: 115 }, [100, 130]);
+        assert.strictEqual(hard.status, 'fail');
+
+        const ok = evalLimitGate({ min: 0, max: 100, warnMin: 10, warnMax: 90 }, [20, 80]);
+        assert.strictEqual(ok.status, 'pass');
+        assert.strictEqual(ok.passed, true);
+    });
+});
+
+suite('dashboard: TimingSpec helpers', () => {
+    const x = [0, 10, 40, 50, 90, 100];
+    const y = ['IDLE', 'WARMUP', 'RUN', 'RUN', 'COOLDOWN', 'COOLDOWN'];
+
+    test('isValidTimingSpec requires column and a constraint', () => {
+        assert.ok(isValidTimingSpec({ column: 'State', enter: 'RUN', within: 50 }));
+        assert.ok(isValidTimingSpec({ column: 'State', hold: 'RUN', holdMin: 10 }));
+        assert.ok(isValidTimingSpec({ column: 'State', sequence: ['IDLE', 'RUN'] }));
+        assert.ok(isValidTimingSpec({ column: 'State', from: 'RUN', to: 'COOLDOWN', gapMax: 5 }));
+        assert.ok(!isValidTimingSpec({ column: 'State' }));
+        assert.ok(!isValidTimingSpec({ column: 'State', enter: 'RUN' })); // needs within/warnWithin
+        assert.ok(!isValidTimingSpec({ enter: 'RUN', within: 50 })); // needs column
+        assert.ok(!isValidTimingSpec({ column: 'State', within: 10, warnWithin: 20 })); // soft outside hard
+    });
+
+    test('evalTimingGate enter/hold/sequence/gap', () => {
+        const enter = evalTimingGate({ column: 'State', enter: 'RUN', within: 50 }, x, y);
+        assert.strictEqual(enter.status, 'pass');
+        assert.strictEqual(enter.metrics.enterElapsed, 40);
+
+        const late = evalTimingGate({ column: 'State', enter: 'RUN', within: 30 }, x, y);
+        assert.strictEqual(late.status, 'fail');
+
+        const warnEnter = evalTimingGate(
+            { column: 'State', enter: 'RUN', within: 50, warnWithin: 30 },
+            x,
+            y
+        );
+        assert.strictEqual(warnEnter.status, 'warn');
+
+        const hold = evalTimingGate({ column: 'State', enter: 'RUN', holdMin: 10 }, x, y);
+        assert.strictEqual(hold.status, 'pass');
+        assert.strictEqual(hold.metrics.maxDwell, 10);
+
+        const seq = evalTimingGate(
+            { column: 'State', sequence: ['IDLE', 'WARMUP', 'RUN', 'COOLDOWN'] },
+            x,
+            y
+        );
+        assert.strictEqual(seq.status, 'pass');
+
+        const gap = evalTimingGate(
+            { column: 'State', from: 'RUN', to: 'COOLDOWN', gapMax: 0 },
+            x,
+            y
+        );
+        assert.strictEqual(gap.status, 'pass');
+        assert.strictEqual(gap.metrics.gap, 0);
+    });
+});
+
+suite('dashboard: WindowMeasureSpec helpers', () => {
+    test('isValidWindowMeasureSpec', () => {
+        assert.ok(isValidWindowMeasureSpec({
+            window: { source: 'process.csv', column: 'State', equals: 'RUN' },
+            measure: { source: 'telemetry.csv', column: 'Temp', agg: 'max', max: 125 }
+        }));
+        assert.ok(!isValidWindowMeasureSpec({
+            window: { source: 'process.csv', column: 'State', equals: 'RUN' },
+            measure: { source: 'telemetry.csv', column: 'Temp', agg: 'max' }
+        }));
+    });
+
+    test('evalWhenGate aggregates measure samples inside window regions', () => {
+        const wX = [0, 1, 2, 3, 4, 5];
+        const wY = ['IDLE', 'RUN', 'RUN', 'IDLE', 'RUN', 'IDLE'];
+        const mX = [0, 1, 2, 3, 4, 5];
+        const mY = [10, 100, 110, 50, 120, 40];
+        const pass = evalWhenGate(
+            {
+                window: { source: 'p', column: 'State', equals: 'RUN' },
+                measure: { source: 't', column: 'Temp', agg: 'max', max: 125 }
+            },
+            wX,
+            wY,
+            mX,
+            mY
+        );
+        assert.strictEqual(pass.status, 'pass');
+        assert.strictEqual(pass.value, 120);
+        assert.strictEqual(pass.regionCount, 2);
+
+        const fail = evalWhenGate(
+            {
+                window: { source: 'p', column: 'State', equals: 'RUN' },
+                measure: { source: 't', column: 'Temp', agg: 'max', max: 105 }
+            },
+            wX,
+            wY,
+            mX,
+            mY
+        );
+        assert.strictEqual(fail.status, 'fail');
+
+        const warn = evalWhenGate(
+            {
+                window: { source: 'p', column: 'State', equals: 'RUN' },
+                measure: { source: 't', column: 'Temp', agg: 'max', max: 125, warnMax: 115 }
+            },
+            wX,
+            wY,
+            mX,
+            mY
+        );
+        assert.strictEqual(warn.status, 'warn');
+
+        const empty = evalWhenGate(
+            {
+                window: { source: 'p', column: 'State', equals: 'MISSING' },
+                measure: { source: 't', column: 'Temp', agg: 'max', max: 125 }
+            },
+            wX,
+            wY,
+            mX,
+            mY
+        );
+        assert.strictEqual(empty.status, 'fail');
+        assert.strictEqual(empty.regionCount, 0);
     });
 });
 
