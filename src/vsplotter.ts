@@ -1925,12 +1925,14 @@ export class SavedPlotsRootItem extends PlotTreeItem {
     }
 
     /**
-     * Adds a saved plot to the hierarchical structure
+     * Adds a saved plot to the hierarchical structure.
+     * @returns true if the tree changed.
      */
-    addSavedPlot(filename: string, settings: PlotSettings): void {
+    addSavedPlot(filename: string, settings: PlotSettings): boolean {
         if (PlotSettings.isOverlay(settings)) {
-            return;
+            return false;
         }
+        let changed = false;
         // Get or create file node
         let fileNode = this._fileNodes.get(filename);
         if (!fileNode) {
@@ -1942,6 +1944,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
             fileNode.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
             this.addChild(fileNode);
             this._fileNodes.set(filename, fileNode);
+            changed = true;
         }
 
         // Check if plot already exists in this file
@@ -1953,7 +1956,9 @@ export class SavedPlotsRootItem extends PlotTreeItem {
             const plotItem = new PlotTreeItem(settings.title, filename, settings, TreeIdScope.SavedPlots);
             plotItem.contextValue = 'plot'; // Make it deletable
             fileNode.addChild(plotItem);
+            changed = true;
         }
+        return changed;
     }
 
     /**
@@ -2373,12 +2378,14 @@ export class FileExplorerRootItem extends PlotTreeItem {
     }
 
     /**
-     * Adds a saved plot under its associated file
+     * Adds a saved plot under its associated file.
+     * @returns true if the tree changed.
      */
-    addSavedPlot(filePath: string, settings: PlotSettings): void {
+    addSavedPlot(filePath: string, settings: PlotSettings): boolean {
         if (PlotSettings.isOverlay(settings)) {
-            return;
+            return false;
         }
+        let changed = false;
         let fileItem = this.findFileItem(filePath);
         
         // Create file item if it doesn't exist
@@ -2391,6 +2398,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
             fileItem.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
             this.addChild(fileItem);
             this._fileItemMap.set(filePath, fileItem);
+            changed = true;
         }
         
         // Check if plot already exists
@@ -2401,7 +2409,9 @@ export class FileExplorerRootItem extends PlotTreeItem {
         if (!existingPlot) {
             const plotItem = new PlotTreeItem(settings.title, filePath, settings, TreeIdScope.Explorer);
             fileItem.addChild(plotItem);
+            changed = true;
         }
+        return changed;
     }
 
     /**
@@ -2424,9 +2434,11 @@ export class FileExplorerRootItem extends PlotTreeItem {
     }
 
     /**
-     * Adds a saved grid settings under its associated file
+     * Adds a saved grid settings under its associated file.
+     * @returns true if the tree changed.
      */
-    addSavedGrid(filePath: string, settings: GridSettings): void {
+    addSavedGrid(filePath: string, settings: GridSettings): boolean {
+        let changed = false;
         let fileItem = this.findFileItem(filePath);
         
         // Create file item if it doesn't exist
@@ -2439,6 +2451,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
             fileItem.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
             this.addChild(fileItem);
             this._fileItemMap.set(filePath, fileItem);
+            changed = true;
         }
         
         // Check if grid settings already exists
@@ -2449,6 +2462,27 @@ export class FileExplorerRootItem extends PlotTreeItem {
         if (!existingGrid) {
             const gridItem = new PlotTreeItem(settings.title || 'Grid Settings', filePath, settings, TreeIdScope.Explorer);
             fileItem.addChild(gridItem);
+            changed = true;
+        }
+        return changed;
+    }
+
+    /**
+     * Removes orphan file nodes created by {@link addSavedPlot}/{@link addSavedGrid} when the
+     * path was missing from the workspace scan. Scanned files (nested under folders) are kept.
+     */
+    private removeOrphanFileNodeIfEmpty(filePath: string, fileItem: PlotTreeItem): void {
+        if (fileItem.children.length > 0) {
+            return;
+        }
+        // Orphans are direct File Explorer children with contextValue "file".
+        // Nested scan results must stay in the tree and _fileItemMap so a later
+        // addSavedPlot does not create a duplicate explorer:: path id at the root.
+        const isOrphanRootFile =
+            fileItem.contextValue === 'file' && this.children.includes(fileItem);
+        if (isOrphanRootFile) {
+            this.children = this.children.filter(child => child !== fileItem);
+            this._fileItemMap.delete(filePath);
         }
     }
 
@@ -2461,12 +2495,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
             fileItem.children = fileItem.children.filter(child => 
                 child.settings?.json !== settings.json
             );
-            
-            // If no more plots for this file, remove the file item
-            if (fileItem.children.length === 0) {
-                this.children = this.children.filter(child => child !== fileItem);
-                this._fileItemMap.delete(filePath);
-            }
+            this.removeOrphanFileNodeIfEmpty(filePath, fileItem);
         }
     }
 
@@ -2479,12 +2508,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
             fileItem.children = fileItem.children.filter(child => 
                 child.settings?.json !== settings.json
             );
-            
-            // If no more settings for this file, remove the file item
-            if (fileItem.children.length === 0) {
-                this.children = this.children.filter(child => child !== fileItem);
-                this._fileItemMap.delete(filePath);
-            }
+            this.removeOrphanFileNodeIfEmpty(filePath, fileItem);
         }
     }
 
@@ -2745,15 +2769,39 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     private _suppressConfigWatcherDepth = 0;
     /** Serializes config reloads so concurrent watcher + explicit reloads do not race TreeItem ids. */
     private _configReloadChain: Promise<void> = Promise.resolve();
+    /** When > 0, {@link fireTreeDataChanged} is a no-op (bulk reload applies many nodes then fires once). */
+    private _suspendTreeRefreshDepth = 0;
 
     constructor() {
         this.settingsRoot = new SettingsRootItem();
         this.gridSettingsRoot = new GridSettingsRootItem();
         this.savedPlotsRoot = new SavedPlotsRootItem();
         this.fileExplorerRoot = new FileExplorerRootItem(() => {
-            this._onDidChangeTreeData.fire();
+            this.fireTreeDataChanged();
         });
         this.dashboardsRoot = new DashboardsRootItem();
+    }
+
+    /**
+     * Fires {@link onDidChangeTreeData} unless refreshes are suspended for a bulk update.
+     */
+    private fireTreeDataChanged(): void {
+        if (this._suspendTreeRefreshDepth > 0) {
+            return;
+        }
+        this._onDidChangeTreeData.fire();
+    }
+
+    /**
+     * Runs `fn` without intermediate tree refreshes; callers that need a refresh should fire after.
+     */
+    withTreeRefreshSuspended<T>(fn: () => T): T {
+        this._suspendTreeRefreshDepth++;
+        try {
+            return fn();
+        } finally {
+            this._suspendTreeRefreshDepth = Math.max(0, this._suspendTreeRefreshDepth - 1);
+        }
     }
 
     /**
@@ -2906,9 +2954,13 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     async reloadAutoPlotConfigs(vscode: any = require('vscode')): Promise<void> {
         const run = async () => {
             await this.loadAutoPlotConfigs(vscode);
-            this.syncFileMetadata(vscode);
-            this.applyOverlayAutoConfigs();
-            this._onDidChangeTreeData.fire();
+            // Batch node updates into a single refresh — per-plot addItem fires used to race
+            // VS Code tree registration ("Element with id explorer::… is already registered").
+            this.withTreeRefreshSuspended(() => {
+                this.syncFileMetadata(vscode);
+                this.applyOverlayAutoConfigs();
+            });
+            this.fireTreeDataChanged();
         };
         // Serialize so an explicit reload and a config-watcher reload cannot rebuild
         // TreeItem ids concurrently ("Element with id … is already registered").
@@ -2944,7 +2996,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                                 if (PlotSettings.isOverlay(ps)) {
                                     this.addOverlayToTree(ps);
                                 } else {
-                                    this.addItem('', ps);
+                                    this.addItem('', ps, { updateAutoConfig: false });
                                 }
                             }
                         }
@@ -2960,7 +3012,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                                     // Overlays are not tied to one path: use "" or __overlays__ instead of file-regex keys.
                                     continue;
                                 } else {
-                                    this.addItem(filePath, PlotSettings.fromJSON(objAny));
+                                    this.addItem(filePath, PlotSettings.fromJSON(objAny), { updateAutoConfig: false });
                                 }
                             }
                         }
@@ -2982,15 +3034,16 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         // Initialize file explorer (this will also set up file watchers if enabled)
         await this.fileExplorerRoot.initializeExplorer(vscode);
         
-        // Sync metadata (saved plots, grid settings, auto-configs) onto file nodes
-        this.syncFileMetadata(vscode);
+        // Sync metadata without a refresh storm; one fire at the end.
+        this.withTreeRefreshSuspended(() => {
+            this.syncFileMetadata(vscode);
+            this.applyOverlayAutoConfigs();
+        });
 
         // Set up config file watchers
         this.setupConfigWatchers(vscode);
 
-        this.applyOverlayAutoConfigs();
-        
-        this._onDidChangeTreeData.fire();
+        this.fireTreeDataChanged();
     }
 
     /**
@@ -3132,8 +3185,10 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
      * If a file node doesn't exist for the given filename, it creates one.
      * @param filename - The full path of the file associated with the plot. Empty string for global settings.
      * @param settings - The PlotSettings for the new plot.
+     * @param options.updateAutoConfig - When false, skip mirroring into `_autoPlotConfigs` (config reload apply).
      */
-    addItem(filename: string, settings : PlotSettings) {
+    addItem(filename: string, settings : PlotSettings, options?: { updateAutoConfig?: boolean }) {
+        const updateAutoConfig = options?.updateAutoConfig !== false;
 
         if (settings && PlotSettings.isOverlay(settings)) {
             this.addOverlayPlot(settings);
@@ -3145,7 +3200,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             if (!templateNode) {
                 templateNode = new PlotTreeItem(settings.title, undefined, settings, TreeIdScope.Settings);
                 this.settingsRoot.addOverlayTemplateItem(templateNode);
-                this._onDidChangeTreeData.fire();
+                this.fireTreeDataChanged();
             }
             return;
         }
@@ -3162,17 +3217,21 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
         // Add saved plot under its associated file in the file explorer (only if filename is not empty)
         if (settings && PlotSettings.isValid(settings) && filename !== '') {
-            this.fileExplorerRoot.addSavedPlot(filename, settings);
-            // Also add to the flat saved plots structure
-            this.savedPlotsRoot.addSavedPlot(filename, settings);
-            changed = true;
+            if (this.fileExplorerRoot.addSavedPlot(filename, settings)) {
+                changed = true;
+            }
+            if (this.savedPlotsRoot.addSavedPlot(filename, settings)) {
+                changed = true;
+            }
             
             // Add to auto-plot configs for easy saving to JSON files
-            this.addToAutoPlotConfigs(filename, settings);
+            if (updateAutoConfig) {
+                this.addToAutoPlotConfigs(filename, settings);
+            }
         }
 
         if (changed) {
-            this._onDidChangeTreeData.fire();
+            this.fireTreeDataChanged();
         }
     }
 
@@ -3195,7 +3254,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         this.addToOverlaysAutoPlotConfigs(settings);
         changed = true;
         if (changed) {
-            this._onDidChangeTreeData.fire();
+            this.fireTreeDataChanged();
         }
     }
 
@@ -3216,7 +3275,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         }
         this.savedPlotsRoot.addOverlayPlot(settings);
         if (changed) {
-            this._onDidChangeTreeData.fire();
+            this.fireTreeDataChanged();
         }
     }
 
@@ -3253,13 +3312,18 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
         // Add saved grid settings under its associated file in the file explorer (only if filename is not empty)
         if (settings && GridSettings.isValid(settings) && filename !== '') {
-            this.fileExplorerRoot.addSavedGrid(filename, settings);
-            this._gridSettingsMap.set(filename, settings);
-            changed = true;
+            if (this.fileExplorerRoot.addSavedGrid(filename, settings)) {
+                changed = true;
+            }
+            const prev = this._gridSettingsMap.get(filename);
+            if (!prev || prev.json !== settings.json) {
+                this._gridSettingsMap.set(filename, settings);
+                changed = true;
+            }
         }
 
         if (changed) {
-            this._onDidChangeTreeData.fire();
+            this.fireTreeDataChanged();
         }
     }
 
@@ -3545,7 +3609,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             }
         }
 
-        this._onDidChangeTreeData.fire();
+        this.fireTreeDataChanged();
     }
 
 
@@ -3553,7 +3617,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
      * Triggers a tree data update
      */
     refresh(): void {
-        this._onDidChangeTreeData.fire();
+        this.fireTreeDataChanged();
     }
 
     /**

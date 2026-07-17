@@ -3096,6 +3096,55 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(settingsArray.length, 1);
         });
 
+        test('addItem does not fire tree refresh when plot already exists', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const settings = new vsplotter.PlotSettings('Time', ['Temperature']);
+            provider.addItem(testCsvPath, settings);
+
+            let fireCount = 0;
+            provider.onDidChangeTreeData(() => { fireCount++; });
+            provider.addItem(testCsvPath, settings);
+            assert.strictEqual(fireCount, 0);
+        });
+
+        test('reloadAutoPlotConfigs fires a single tree refresh for bulk apply', async () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const filePath = '/workspace/runs/run_004.csv';
+            const settings = new vsplotter.PlotSettings('Time', ['Temp']);
+
+            // Seed a nested file like the workspace scanner would
+            const wsPath = '/workspace';
+            const wsFolder = new vsplotter.PlotTreeItem('workspace', wsPath, undefined, vsplotter.TreeIdScope.Explorer);
+            wsFolder.contextValue = 'workspace-folder';
+            provider.fileExplorerRoot.addChild(wsFolder);
+            provider.fileExplorerRoot.workspaceFolders.set(wsPath, wsFolder);
+            const runsFolder = new vsplotter.PlotTreeItem('runs', '/workspace/runs', undefined, vsplotter.TreeIdScope.Explorer);
+            runsFolder.contextValue = 'folder';
+            wsFolder.addChild(runsFolder);
+            const fileItem = new vsplotter.PlotTreeItem('run_004.csv', filePath, undefined, vsplotter.TreeIdScope.Explorer);
+            fileItem.contextValue = 'file';
+            runsFolder.addChild(fileItem);
+            provider.fileExplorerRoot.getFileItemMap().set(filePath, fileItem);
+
+            (provider as any)._autoPlotConfigs = [{
+                '.*run_004.*\\.csv$': [settings.toJSON()],
+                '': [settings.toJSON()]
+            }];
+
+            let fireCount = 0;
+            provider.onDidChangeTreeData(() => { fireCount++; });
+
+            // Simulate the sync+apply phase of reload (without reading disk)
+            (provider as any).withTreeRefreshSuspended(() => {
+                provider.syncFileMetadata({});
+            });
+            provider.refresh();
+
+            assert.strictEqual(fireCount, 1);
+            assert.strictEqual(fileItem.children.length, 1);
+            assert.strictEqual(provider.fileExplorerRoot.findFileItem(filePath), fileItem);
+        });
+
         test('addItem should group multiple settings under same file pattern', async () => {
             const provider = new vsplotter.PlotTreeDataProvider();
             const settings1 = new vsplotter.PlotSettings('Time', ['Temperature']);
@@ -3371,6 +3420,57 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(reconstructed2.x, 'Time');
             assert.deepStrictEqual(reconstructed2.y, ['Pressure']);
             assert.strictEqual(reconstructed2.opts, undefined);
+        });
+
+        test('Saved Plot Settings tree entries serialize under empty pattern for save', async () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const settings1 = new vsplotter.PlotSettings('Time', ['Temperature']);
+            const settings2 = new vsplotter.PlotSettings('Time', ['Pressure']);
+            provider.addItem(testCsvPath, settings1);
+            provider.addItem(testCsvPath, settings2);
+
+            // Mirror saveConfigToFile harvest: _autoPlotConfigs + settingsRoot → ""
+            const mergedConfig: Record<string, unknown> = {};
+            const toPlain = (s: any) => (typeof s?.toJSON === 'function' ? s.toJSON() : s);
+            const pushUnique = (bucket: unknown[], settings: unknown) => {
+                const plain = toPlain(settings);
+                const json = JSON.stringify(plain);
+                if (!bucket.some(e => JSON.stringify(e) === json)) {
+                    bucket.push(plain);
+                }
+            };
+            for (const config of (provider as any)._autoPlotConfigs) {
+                for (const [pattern, value] of Object.entries(config)) {
+                    if (!Array.isArray(value)) {
+                        continue;
+                    }
+                    if (!Array.isArray(mergedConfig[pattern])) {
+                        mergedConfig[pattern] = [];
+                    }
+                    for (const s of value as any[]) {
+                        pushUnique(mergedConfig[pattern] as unknown[], s);
+                    }
+                }
+            }
+            if (!Array.isArray(mergedConfig[''])) {
+                mergedConfig[''] = [];
+            }
+            for (const child of provider.settingsRoot.children) {
+                if (child.settings && 'x' in child.settings) {
+                    pushUnique(mergedConfig[''] as unknown[], child.settings);
+                }
+            }
+
+            const emptyArr = mergedConfig[''] as any[];
+            assert.strictEqual(emptyArr.length, 2);
+            assert.strictEqual(emptyArr[0].x, 'Time');
+            assert.deepStrictEqual(emptyArr[0].y, ['Temperature']);
+            assert.deepStrictEqual(emptyArr[1].y, ['Pressure']);
+
+            // File-pattern bucket from addToAutoPlotConfigs still present (main behavior)
+            const patternKeys = Object.keys(mergedConfig).filter(k => k !== '');
+            assert.ok(patternKeys.length >= 1);
+            assert.strictEqual((mergedConfig[patternKeys[0]] as any[]).length, 2);
         });
 
         /**
@@ -3887,6 +3987,47 @@ suite('VSPlotter Test Suite', () => {
             assert.notStrictEqual(fileItem, undefined);
             assert.strictEqual(fileItem!.children.length, 1);
             assert.strictEqual(fileItem!.children[0].label, settings2.title);
+        });
+
+        test('removeSavedPlot on nested scanned file keeps map entry (no duplicate explorer id)', () => {
+            const wsPath = '/workspace';
+            const filePath = '/workspace/runs/run_004.csv';
+            const settings = new vsplotter.PlotSettings('Time', ['Temp']);
+
+            const wsFolder = new vsplotter.PlotTreeItem('workspace', wsPath, undefined, vsplotter.TreeIdScope.Explorer);
+            wsFolder.contextValue = 'workspace-folder';
+            fileExplorerRoot.addChild(wsFolder);
+            fileExplorerRoot.workspaceFolders.set(wsPath, wsFolder);
+
+            const runsFolder = new vsplotter.PlotTreeItem('runs', '/workspace/runs', undefined, vsplotter.TreeIdScope.Explorer);
+            runsFolder.contextValue = 'folder';
+            wsFolder.addChild(runsFolder);
+
+            const fileItem = new vsplotter.PlotTreeItem('run_004.csv', filePath, undefined, vsplotter.TreeIdScope.Explorer);
+            fileItem.contextValue = 'file';
+            runsFolder.addChild(fileItem);
+            fileExplorerRoot.getFileItemMap().set(filePath, fileItem);
+
+            assert.strictEqual(fileExplorerRoot.addSavedPlot(filePath, settings), true);
+            fileExplorerRoot.removeSavedPlot(filePath, settings);
+
+            // Nested scanned file must remain in the map so a later add does not create a root duplicate
+            assert.strictEqual(fileExplorerRoot.findFileItem(filePath), fileItem);
+            assert.strictEqual(fileItem.children.length, 0);
+            assert.strictEqual(fileExplorerRoot.addSavedPlot(filePath, settings), true);
+
+            const collectIds = (item: vsplotter.PlotTreeItem, ids: string[] = []): string[] => {
+                if (item.id) {
+                    ids.push(item.id);
+                }
+                for (const child of item.children) {
+                    collectIds(child, ids);
+                }
+                return ids;
+            };
+            const ids = collectIds(fileExplorerRoot);
+            const fileIds = ids.filter(id => id === `${vsplotter.TreeIdScope.Explorer}::${filePath}`);
+            assert.strictEqual(fileIds.length, 1, `duplicate explorer ids: ${ids.join(', ')}`);
         });
 
         test('Map should handle multiple files efficiently', () => {

@@ -27,12 +27,36 @@
     const exportBtn = document.getElementById('export-btn');
 
     let currentFile = null;
-    /** @type {{ host: HTMLElement, chart: object }[]} */
+    /** @type {{ host: HTMLElement, chart: object, observer?: ResizeObserver }[]} */
     const plotCharts = [];
+    /** @type {{ host: HTMLElement, api: object, timer?: ReturnType<typeof setTimeout> }[]} */
+    const gridInstances = [];
     let dashSyncSeq = 0;
+    /** Bumped on every top-level / file-section render to drop stale async work. */
+    let renderGeneration = 0;
+
+    function destroyPlotEntry(entry) {
+        if (!entry) {
+            return;
+        }
+        try {
+            if (entry.observer) {
+                entry.observer.disconnect();
+            }
+        } catch (_) { /* ignore */ }
+        try {
+            if (entry.chart && typeof entry.chart.destroy === 'function') {
+                entry.chart.destroy();
+            }
+        } catch (_) { /* ignore */ }
+    }
 
     function clearPlotCharts() {
+        for (let i = 0; i < plotCharts.length; i++) {
+            destroyPlotEntry(plotCharts[i]);
+        }
         plotCharts.length = 0;
+        clearGridInstances();
     }
 
     function clearPlotChartsIn(container) {
@@ -42,8 +66,52 @@
         }
         for (let i = plotCharts.length - 1; i >= 0; i--) {
             if (container.contains(plotCharts[i].host)) {
+                destroyPlotEntry(plotCharts[i]);
                 plotCharts.splice(i, 1);
             }
+        }
+        clearGridInstancesIn(container);
+    }
+
+    function clearGridInstances() {
+        for (let i = 0; i < gridInstances.length; i++) {
+            const g = gridInstances[i];
+            if (g.timer != null) {
+                clearTimeout(g.timer);
+            }
+            try {
+                if (g.api && typeof g.api.destroy === 'function') {
+                    g.api.destroy();
+                }
+            } catch (_) { /* ignore */ }
+        }
+        gridInstances.length = 0;
+    }
+
+    function clearGridInstancesIn(container) {
+        for (let i = gridInstances.length - 1; i >= 0; i--) {
+            const g = gridInstances[i];
+            if (container.contains(g.host)) {
+                if (g.timer != null) {
+                    clearTimeout(g.timer);
+                }
+                try {
+                    if (g.api && typeof g.api.destroy === 'function') {
+                        g.api.destroy();
+                    }
+                } catch (_) { /* ignore */ }
+                gridInstances.splice(i, 1);
+            }
+        }
+    }
+
+    function cancelPendingRequests() {
+        for (const id of Object.keys(pending)) {
+            const p = pending[id];
+            delete pending[id];
+            try {
+                p.reject(new Error('cancelled'));
+            } catch (_) { /* ignore */ }
         }
     }
 
@@ -233,17 +301,23 @@
         rootEl.appendChild(box);
     }
 
-    async function getTable(file) {
+    async function getTable(file, generation) {
         if (tableCache[file]) {
             return tableCache[file];
         }
         const t = await request('table', { file });
+        if (generation != null && generation !== renderGeneration) {
+            throw new Error('cancelled');
+        }
         const cols = {};
         for (const h of t.headers) {
             cols[h] = t.rows.map(r => r[h]);
         }
         const cached = { file, headers: t.headers, rows: t.rows, cols };
-        tableCache[file] = cached;
+        // Only cache if this render is still current (live refresh may have cleared the cache)
+        if (generation == null || generation === renderGeneration) {
+            tableCache[file] = cached;
+        }
         return cached;
     }
 
@@ -341,6 +415,15 @@
         return fn(ctx);
     }
 
+    function escapeHtml(s) {
+        return String(s)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
     function templateVars(table) {
         return {
             'file.path': table.file,
@@ -354,7 +437,7 @@
     function interpolate(text, vars) {
         return text.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (match, key) => {
             const v = vars[key];
-            return v === undefined || v === null ? match : String(v);
+            return v === undefined || v === null ? match : escapeHtml(String(v));
         });
     }
 
@@ -528,7 +611,7 @@
                 }
             }
         }
-        return 0;
+        return null;
     }
 
     function worseStatus(a, b) {
@@ -543,6 +626,10 @@
         let status = 'pass';
         const parts = [];
 
+        if (x0 == null && (spec.enter !== undefined || spec.hold !== undefined || spec.gapMax != null ||
+            spec.warnHold != null || (spec.from !== undefined && spec.to !== undefined))) {
+            return { status: 'fail', detail: 'no finite X' };
+        }
         if (spec.enter !== undefined && (spec.within != null || spec.warnWithin != null)) {
             const t = A.timeWhen(xSeries, y, v => v === spec.enter);
             if (t == null) {
@@ -1465,7 +1552,12 @@
 
     function mountUplot(host, resolvedLike, data, annotations, bands, refLines, limitOverlays, syncCtx) {
         let chart = null;
+        let observer = null;
+        const entry = { host: host, chart: null, observer: null };
         const build = () => {
+            if (!host.isConnected) {
+                return;
+            }
             const rect = host.getBoundingClientRect();
             const width = Math.max(220, Math.floor(rect.width || host.clientWidth || 600) - 2);
             if (chart) {
@@ -1505,7 +1597,7 @@
             try {
                 // eslint-disable-next-line no-undef
                 chart = new uPlot(opts, data, host);
-                plotCharts.push({ host: host, chart: chart });
+                entry.chart = chart;
                 if (syncCtx && syncCtx.peers) {
                     syncCtx.peers.push(chart);
                 }
@@ -1516,8 +1608,11 @@
         // Build after layout so we measure the real (post-grid) width, then track resizes.
         requestAnimationFrame(build);
         if (typeof ResizeObserver !== 'undefined') {
-            new ResizeObserver(() => build()).observe(host);
+            observer = new ResizeObserver(() => build());
+            observer.observe(host);
+            entry.observer = observer;
         }
+        plotCharts.push(entry);
     }
 
     function renderPlotInto(w, resolved, annotations, bands, refLines, limitOverlays) {
@@ -1559,12 +1654,14 @@
                 resolved = await request('plot', { file: ctx.file.path, widget: sanitizePlotWidget(widget) });
             }
             let annotations = [];
+            let annotationError = null;
             if (widget.annotations) {
                 if (typeof widget.annotations === 'string' && ctx) {
                     try {
                         annotations = evalExpr(widget.annotations, ctx) || [];
                     } catch (e) {
                         annotations = [];
+                        annotationError = e && e.message ? e.message : String(e);
                     }
                 } else if (Array.isArray(widget.annotations)) {
                     annotations = widget.annotations;
@@ -1580,6 +1677,9 @@
                 annotations = annotations.concat(limitInfo.failEvents);
             }
             renderPlotInto(w, resolved, annotations, bands, refLines, limitInfo.overlays);
+            if (annotationError) {
+                w.appendChild(el('div', 'dash-error', 'annotation error: ' + annotationError));
+            }
         } catch (e) {
             w.appendChild(el('div', 'dash-error', 'plot error: ' + e.message));
         }
@@ -1744,11 +1844,17 @@
                 fromHost.defaultColDef || {}
             )
         });
+        const tracked = { host: host, api: null, timer: null };
+        gridInstances.push(tracked);
         // Defer until attached to the DOM so AG Grid can size itself.
-        setTimeout(() => {
+        tracked.timer = setTimeout(() => {
+            tracked.timer = null;
+            if (!host.isConnected) {
+                return;
+            }
             try {
                 // eslint-disable-next-line no-undef
-                agGrid.createGrid(host, options);
+                tracked.api = agGrid.createGrid(host, options);
             } catch (e) {
                 host.appendChild(el('div', 'dash-error', 'grid error: ' + e.message));
             }
@@ -2349,6 +2455,8 @@
     }
 
     async function renderSelectedFileSection() {
+        const generation = ++renderGeneration;
+        cancelPendingRequests();
         const holder = document.getElementById('perfile-holder');
         clearPlotChartsIn(holder);
         const file = switcherEl.value || payload.files[0];
@@ -2358,7 +2466,18 @@
             labelEl.textContent = 'File:';
         }
         holder.innerHTML = '';
-        const table = await getTable(file);
+        let table;
+        try {
+            table = await getTable(file, generation);
+        } catch (e) {
+            if (generation !== renderGeneration || (e && e.message === 'cancelled')) {
+                return;
+            }
+            throw e;
+        }
+        if (generation !== renderGeneration) {
+            return;
+        }
         const section = el('div', 'dash-section');
         section.appendChild(sectionHeading(basenameOf(file)));
         if (payload.hook) {
@@ -2367,6 +2486,9 @@
             section.appendChild(await renderHtmlTemplate(table));
         } else {
             section.appendChild(await renderWidgetsForFile(table));
+        }
+        if (generation !== renderGeneration) {
+            return;
         }
         holder.appendChild(section);
     }
@@ -2417,6 +2539,8 @@
     }
 
     async function renderDashboard() {
+        const generation = ++renderGeneration;
+        cancelPendingRequests();
         // Fresh data on every (re)render, e.g. live refresh.
         for (const k of Object.keys(tableCache)) {
             delete tableCache[k];
@@ -2433,6 +2557,9 @@
         setCurrentFile(payload.files[0]);
 
         if (mode === 'sections') {
+            if (generation !== renderGeneration) {
+                return;
+            }
             await renderSectionsMode();
             return;
         }

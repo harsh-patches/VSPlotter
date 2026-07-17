@@ -149,6 +149,10 @@ export function transitions(x: NumericSeries | undefined, y: AnySeries): EventPo
         if (v === null || v === undefined) {
             continue;
         }
+        // Skip NaN / ±Infinity — NaN !== NaN would otherwise emit a spurious transition each sample
+        if (typeof v === 'number' && !Number.isFinite(v)) {
+            continue;
+        }
         if (havePrev && v !== prev) {
             out.push({
                 index: i,
@@ -371,6 +375,10 @@ export function countWhere(y: AnySeries, pred: SeriesPredicate): number {
 /**
  * Contiguous intervals where a condition holds (one {@link EventPoint} per episode).
  * The number of episodes is `regions(...).length`; each carries start/end x and width.
+ *
+ * `width` uses the same forward-interval semantics as {@link dwell}: from the first
+ * matching sample to the first sample after the episode (or to the last sample when
+ * the episode runs to the end of the series).
  */
 export function regions(x: NumericSeries | undefined, y: AnySeries, pred: SeriesPredicate): EventPoint[] {
     const out: EventPoint[] = [];
@@ -381,12 +389,14 @@ export function regions(x: NumericSeries | undefined, y: AnySeries, pred: Series
             start = i;
         } else if (!on && start >= 0) {
             const endIdx = i - 1;
+            // Align with dwell: include the step out of the region when a next sample exists
+            const xEndExclusive = endIdx + 1 < y.length ? xAt(x, endIdx + 1) : xAt(x, endIdx);
             out.push({
                 index: start,
                 x: xAt(x, start),
                 endIndex: endIdx,
                 xEnd: xAt(x, endIdx),
-                width: xAt(x, endIdx) - xAt(x, start),
+                width: xEndExclusive - xAt(x, start),
                 kind: 'region'
             });
             start = -1;

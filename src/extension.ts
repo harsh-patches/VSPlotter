@@ -12,6 +12,7 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, cre
          OVERLAY_ALIGN_INDEX, OVERLAY_ALIGN_INTERPOLATE, resolveOverlayAlignMode,
          plotSettingsSupportSubplotLayout, plotSettingsWithSubplotLayout, SUBPLOT_LAYOUT_QUICK_PICK_OPTIONS,
          applyColumnTypesToPlotFileData,
+         VS_OVERLAYS_CONFIG_KEY,
          type OverlayAlignMode,
          type PlotComputedColumnDef,
          type XColumnType,
@@ -24,6 +25,7 @@ import {
     type GridWidget,
     type BundledTemplateCatalogEntry,
     VS_DASHBOARDS_CONFIG_KEY,
+    VS_TEMPLATES_CONFIG_KEY,
     parseDashboards,
     parseEmbeddedDashboardManifest,
     isExportedDashboardHtml,
@@ -916,14 +918,32 @@ export async function activate(context: vscode.ExtensionContext) {
             files = uris.map(u => u.fsPath);
         } else if (def.match) {
             const all = await getWorkspaceFilenames();
-            const re = new RegExp(def.match);
-            files = all.filter(f => re.test(f.replace(/\\/g, '/')));
+            try {
+                const re = new RegExp(def.match);
+                files = all.filter(f => re.test(f.replace(/\\/g, '/')));
+            } catch (err) {
+                console.warn(`Invalid dashboard match regex "${def.match}":`, err);
+                vscode.window.showWarningMessage(
+                    `Dashboard match pattern is not a valid regular expression: ${def.match}`
+                );
+                files = [];
+            }
         }
         if (folderFilter) {
-            const norm = normalizePanelFilePath(folderFilter);
-            files = files.filter(f => normalizePanelFilePath(f).startsWith(norm));
+            files = files.filter(f => pathIsUnderOrEqual(f, folderFilter));
         }
         return files.sort();
+    }
+
+    /** True when `filePath` is `folder` or a descendant (separator-bounded; avoids `/ws/data` matching `/ws/data2`). */
+    function pathIsUnderOrEqual(filePath: string, folder: string): boolean {
+        const f = normalizePanelFilePath(filePath);
+        const dir = normalizePanelFilePath(folder);
+        if (f === dir) {
+            return true;
+        }
+        const prefix = dir.endsWith(path.sep) ? dir : dir + path.sep;
+        return f.startsWith(prefix);
     }
 
     /**
@@ -945,9 +965,8 @@ export async function activate(context: vscode.ExtensionContext) {
             });
             if (existing.length > 0) {
                 if (folderFilter) {
-                    const norm = normalizePanelFilePath(folderFilter);
                     return existing
-                        .filter(f => normalizePanelFilePath(f).startsWith(norm))
+                        .filter(f => pathIsUnderOrEqual(f, folderFilter))
                         .sort();
                 }
                 return existing.sort();
@@ -1107,8 +1126,13 @@ export async function activate(context: vscode.ExtensionContext) {
     function resolveDashboardSampleFiles(def: DashboardDef, dataDir: string): string[] {
         const all = listDashboardSampleFiles(dataDir);
         if (def.match) {
-            const re = new RegExp(def.match);
-            return all.filter(f => re.test(f.replace(/\\/g, '/')));
+            try {
+                const re = new RegExp(def.match);
+                return all.filter(f => re.test(f.replace(/\\/g, '/')));
+            } catch (err) {
+                console.warn(`Invalid dashboard match regex "${def.match}":`, err);
+                return [];
+            }
         }
         const sample = path.join(dataDir, 'sampledata.csv');
         return fs.existsSync(sample) ? [sample] : all.slice(0, 1);
@@ -1367,6 +1391,23 @@ export async function activate(context: vscode.ExtensionContext) {
         }
 
         let deletedFile: string | undefined;
+        // Update config first so a failed write does not leave a dangling __dashboards__ entry
+        // after the HTML file was already removed.
+        delete dashboards[def.name];
+        if (Object.keys(dashboards).length === 0) {
+            delete config[VS_DASHBOARDS_CONFIG_KEY];
+        } else {
+            config[VS_DASHBOARDS_CONFIG_KEY] = dashboards;
+        }
+        try {
+            await writeWorkspaceVsplotterConfigAndReload(configPath, config);
+        } catch (err) {
+            return {
+                removed: false,
+                error: err instanceof Error ? err.message : String(err)
+            };
+        }
+
         if (deleteHtmlFile && def.html) {
             const absHtml = normalizeDashboardHtmlPath(def.html, workspaceRoot);
             try {
@@ -1376,22 +1417,15 @@ export async function activate(context: vscode.ExtensionContext) {
                 const code = (err as { code?: string })?.code;
                 if (code !== 'FileNotFound' && code !== 'ENOENT') {
                     return {
-                        removed: false,
+                        removed: true,
                         error:
-                            'Could not delete HTML file: ' +
+                            'Dashboard removed from config, but could not delete HTML file: ' +
                             (err instanceof Error ? err.message : String(err))
                     };
                 }
             }
         }
 
-        delete dashboards[def.name];
-        if (Object.keys(dashboards).length === 0) {
-            delete config[VS_DASHBOARDS_CONFIG_KEY];
-        } else {
-            config[VS_DASHBOARDS_CONFIG_KEY] = dashboards;
-        }
-        await writeWorkspaceVsplotterConfigAndReload(configPath, config);
         return { removed: true, deletedFile };
     }
 
@@ -1493,8 +1527,13 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
 
-            const workspaceRoot =
-                vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || path.dirname(pick.sourcePath);
+            const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+            if (!workspaceRoot) {
+                vscode.window.showErrorMessage(
+                    'Open a workspace folder before creating a dashboard from a template.'
+                );
+                return;
+            }
             const defaultDir = path.join(workspaceRoot, '.vscode', 'dashboards');
             try {
                 fs.mkdirSync(defaultDir, { recursive: true });
@@ -2984,49 +3023,197 @@ export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.saveConfigToFile', async () => {
             try {
-                // Get current auto-plot configurations
-                const currentConfigs = (plotTreeDataProvider as any)._autoPlotConfigs;
-                
-                if (!currentConfigs || currentConfigs.length === 0) {
+                // Get current auto-plot configurations (same source as main)
+                const currentConfigs = (plotTreeDataProvider as any)._autoPlotConfigs as AutoPlotConfig[];
+                const dashboards = plotTreeDataProvider.getDashboards();
+                const templates = plotTreeDataProvider.getTemplates();
+                const hasSettingsRootPlots = plotTreeDataProvider.settingsRoot.children.some(
+                    c => c.settings && 'x' in c.settings
+                );
+                const hasGridSettings = plotTreeDataProvider.gridSettingsRoot.children.length > 0;
+
+                if (
+                    (!currentConfigs || currentConfigs.length === 0) &&
+                    dashboards.length === 0 &&
+                    templates.length === 0 &&
+                    !hasSettingsRootPlots &&
+                    !hasGridSettings
+                ) {
                     vscode.window.showWarningMessage('No auto-plot configurations found to save.');
                     return;
                 }
 
+                /** Plain JSON value for a plot/grid settings object (avoids circular tooltip fields). */
+                const toPlainSettings = (settings: any): unknown => {
+                    if (settings && typeof settings.toJSON === 'function') {
+                        return settings.toJSON();
+                    }
+                    return settings;
+                };
+
+                const pushUnique = (bucket: unknown[], settings: unknown): void => {
+                    const plain = toPlainSettings(settings);
+                    const settingsJson = JSON.stringify(plain);
+                    const alreadyExists = bucket.some(
+                        existing => JSON.stringify(existing) === settingsJson
+                    );
+                    if (!alreadyExists) {
+                        bucket.push(plain);
+                    }
+                };
+
                 // Merge all configurations into a single object and deduplicate settings
-                const mergedConfig: AutoPlotConfig = {};
-                for (const config of currentConfigs) {
-                    for (const [pattern, settingsArray] of Object.entries(config)) {
-                        if (!mergedConfig[pattern]) {
+                // (same algorithm as main, plus reserved-key handling for dashboards/templates).
+                const mergedConfig: Record<string, unknown> = {};
+                for (const config of currentConfigs || []) {
+                    for (const [pattern, value] of Object.entries(config)) {
+                        if (
+                            pattern === VS_DASHBOARDS_CONFIG_KEY ||
+                            pattern === VS_TEMPLATES_CONFIG_KEY
+                        ) {
+                            if (
+                                value &&
+                                typeof value === 'object' &&
+                                !Array.isArray(value)
+                            ) {
+                                const existing =
+                                    mergedConfig[pattern] &&
+                                    typeof mergedConfig[pattern] === 'object' &&
+                                    !Array.isArray(mergedConfig[pattern])
+                                        ? { ...(mergedConfig[pattern] as Record<string, unknown>) }
+                                        : {};
+                                mergedConfig[pattern] = {
+                                    ...existing,
+                                    ...(value as Record<string, unknown>)
+                                };
+                            }
+                            continue;
+                        }
+
+                        if (!Array.isArray(value)) {
+                            continue;
+                        }
+
+                        if (!Array.isArray(mergedConfig[pattern])) {
                             mergedConfig[pattern] = [];
                         }
-                        
-                        // Add settings that don't already exist (deduplicate by JSON string)
-                        for (const settings of settingsArray as any[]) {
-                            const settingsJson = JSON.stringify(settings);
-                            const alreadyExists = mergedConfig[pattern].some(existing => 
-                                JSON.stringify(existing) === settingsJson
-                            );
-                            
-                            if (!alreadyExists) {
-                                mergedConfig[pattern].push(settings);
-                            }
+                        const bucket = mergedConfig[pattern] as unknown[];
+                        for (const settings of value) {
+                            pushUnique(bucket, settings);
                         }
                     }
                 }
 
-                // Show save dialog
+                // Include Saved Plot Settings / Saved Grid Settings tree presets under "".
+                // Creating a plot mirrors into Saved Plot Settings; those entries must round-trip
+                // even when they only exist as global (empty-filename) tree nodes.
+                if (!Array.isArray(mergedConfig[''])) {
+                    mergedConfig[''] = [];
+                }
+                const emptyBucket = mergedConfig[''] as unknown[];
+                for (const child of plotTreeDataProvider.settingsRoot.children) {
+                    if (child.contextValue === 'savedOverlaysGroup') {
+                        if (!Array.isArray(mergedConfig[VS_OVERLAYS_CONFIG_KEY])) {
+                            mergedConfig[VS_OVERLAYS_CONFIG_KEY] = [];
+                        }
+                        const overlayBucket = mergedConfig[VS_OVERLAYS_CONFIG_KEY] as unknown[];
+                        for (const overlayChild of child.children) {
+                            if (
+                                overlayChild.settings &&
+                                'x' in overlayChild.settings &&
+                                'y' in overlayChild.settings
+                            ) {
+                                const ps = overlayChild.settings as PlotSettings;
+                                if (PlotSettings.isOverlay(ps)) {
+                                    // Concrete multi-file overlays → __overlays__
+                                    pushUnique(overlayBucket, ps);
+                                } else {
+                                    // Templates (no paths) → "" so validation still accepts the file
+                                    pushUnique(emptyBucket, PlotSettings.asOverlayTemplate(ps));
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if (child.settings && 'x' in child.settings && 'y' in child.settings) {
+                        pushUnique(emptyBucket, child.settings);
+                    }
+                }
+                for (const child of plotTreeDataProvider.gridSettingsRoot.children) {
+                    if (child.settings && GridSettings.isValid(child.settings)) {
+                        pushUnique(emptyBucket, child.settings);
+                    }
+                }
+                if (emptyBucket.length === 0) {
+                    delete mergedConfig[''];
+                }
+
+                // Authoritative workspace dashboards / templates (safe serialize)
+                if (dashboards.length > 0) {
+                    const dashMap: Record<string, unknown> = {
+                        ...((mergedConfig[VS_DASHBOARDS_CONFIG_KEY] as Record<string, unknown>) || {})
+                    };
+                    for (const def of dashboards) {
+                        dashMap[def.name] = dashboardDefToConfigValue(def);
+                    }
+                    mergedConfig[VS_DASHBOARDS_CONFIG_KEY] = dashMap;
+                }
+                if (templates.length > 0) {
+                    const tmplMap: Record<string, unknown> = {
+                        ...((mergedConfig[VS_TEMPLATES_CONFIG_KEY] as Record<string, unknown>) || {})
+                    };
+                    for (const def of templates) {
+                        const { name, ...rest } = def;
+                        tmplMap[name] = rest;
+                    }
+                    mergedConfig[VS_TEMPLATES_CONFIG_KEY] = tmplMap;
+                }
+
+                const workspaceConfigPath = getWorkspaceVsplotterConfigPath();
+                const defaultUri = workspaceConfigPath
+                    ? vscode.Uri.file(workspaceConfigPath)
+                    : vscode.Uri.file('vsplotter.json');
+
+                // Show save dialog (defaults to workspace .vscode/vsplotter.json)
                 const uri = await vscode.window.showSaveDialog({
-                    defaultUri: vscode.Uri.file('vsplotter.json'),
+                    defaultUri,
                     filters: {
                         'JSON Files': ['json'],
                         'All Files': ['*']
-                    }
+                    },
+                    saveLabel: 'Save Auto-Plot Configuration'
                 });
 
                 if (uri) {
-                    const configJson = JSON.stringify(mergedConfig, null, 2);
-                    await vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(configJson));
-                    vscode.window.showInformationMessage(`Auto-plot configuration saved to ${path.basename(uri.fsPath)}`);
+                    const configJson = JSON.stringify(mergedConfig, null, 2) + '\n';
+                    try {
+                        fs.mkdirSync(path.dirname(uri.fsPath), { recursive: true });
+                    } catch {
+                        // directory may already exist
+                    }
+                    const writingWorkspaceConfig =
+                        !!workspaceConfigPath &&
+                        path.normalize(uri.fsPath) === path.normalize(workspaceConfigPath);
+
+                    if (writingWorkspaceConfig) {
+                        // Suppress the file watcher and reload once so applying auto-plots
+                        // does not race tree registration (explorer::… already registered).
+                        await plotTreeDataProvider.withConfigWatcherSuppressed(async () => {
+                            await vscode.workspace.fs.writeFile(
+                                uri,
+                                new TextEncoder().encode(configJson)
+                            );
+                            await plotTreeDataProvider.reloadAutoPlotConfigs();
+                        });
+                    } else {
+                        await vscode.workspace.fs.writeFile(
+                            uri,
+                            new TextEncoder().encode(configJson)
+                        );
+                    }
+                    vscode.window.showInformationMessage(
+                        `Auto-plot configuration saved to ${uri.fsPath}`
+                    );
                 }
             } catch (error) {
                 vscode.window.showErrorMessage(`Failed to save configuration: ${error}`);
@@ -3059,14 +3246,13 @@ export async function activate(context: vscode.ExtensionContext) {
                     if (provider.validateAutoPlotConfig && provider.validateAutoPlotConfig(config)) {
                         // Load the configuration
                         provider._autoPlotConfigs = [config];
-                        
-                        // Re-apply configurations to all files
-                        provider.applyAutoPlotConfigsToAllFiles(require('vscode'));
-                        provider.applyOverlayAutoConfigs();
-                        
-                        // Refresh the tree view
-                        provider._onDidChangeTreeData.fire();
-                        
+
+                        plotTreeDataProvider.withTreeRefreshSuspended(() => {
+                            provider.applyAutoPlotConfigsToAllFiles(require('vscode'));
+                            provider.applyOverlayAutoConfigs();
+                        });
+                        plotTreeDataProvider.refresh();
+
                         vscode.window.setStatusBarMessage(`Auto-plot configuration loaded from ${path.basename(fileUri.fsPath)}`, 3000);
                     } else {
                         vscode.window.setStatusBarMessage('Invalid configuration file format. Please check the JSON structure.', 3000);

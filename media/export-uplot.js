@@ -62,8 +62,10 @@
                 cv.parentNode.replaceChild(placeholder, cv);
             });
 
-            const htmlContent = clone.innerHTML;
-            const cssContent = getUPlotExportCss();
+            // foreignObject requires well-formed XML; escape bare & in cloned HTML/CSS.
+            const xmlEscapeAmp = (s) => s.replace(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[\da-fA-F]+);)/g, '&amp;');
+            const htmlContent = xmlEscapeAmp(clone.innerHTML);
+            const cssContent = xmlEscapeAmp(getUPlotExportCss());
             const w = Math.ceil(rootRect.width * pxRatio);
             const h = Math.ceil(rootRect.height * pxRatio);
             const svgNs = 'http://www.w3.org/2000/svg';

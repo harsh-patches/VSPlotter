@@ -174,7 +174,7 @@ suite('dashboard: TimingSpec helpers', () => {
 
         const hold = evalTimingGate({ column: 'State', enter: 'RUN', holdMin: 10 }, x, y);
         assert.strictEqual(hold.status, 'pass');
-        assert.strictEqual(hold.metrics.maxDwell, 10);
+        assert.strictEqual(hold.metrics.maxDwell, 50);
 
         const seq = evalTimingGate(
             { column: 'State', sequence: ['IDLE', 'WARMUP', 'RUN', 'COOLDOWN'] },
@@ -285,6 +285,10 @@ suite('dashboard: definition validation', () => {
         assert.ok(!isValidDashboard({ mode: 'bogus', widgets: [] }));
         assert.ok(!isValidDashboard({ widgets: [{ type: 'stat', label: 'x' }] }));
         assert.ok(!isValidDashboard({ html: 5 }));
+        assert.ok(!isValidDashboard({ html: 'a.html', title: 1 as any }));
+        assert.ok(!isValidDashboard({ html: 'a.html', x: 3 as any }));
+        assert.ok(!isValidDashboard({ html: 'a.html', columns: '3' as any }));
+        assert.ok(isValidDashboard({ html: 'a.html', title: 'T', x: 'Time', columns: 2 }));
     });
 });
 

@@ -460,10 +460,11 @@ suite('FileExplorerRootItem Test Suite', () => {
         
         fileExplorerRoot.removeSavedPlot(filePath, settings);
         
-        // After removing the plot, the file item should be removed from the map
-        // because it has no children
+        // Scanned workspace files stay in the explorer (and map) after the last plot is removed.
+        // Only orphan root file nodes created by addSavedPlot are torn down when empty.
         fileItem = fileExplorerRoot.findFileItem(filePath);
-        assert.strictEqual(fileItem, undefined);
+        assert.notStrictEqual(fileItem, undefined);
+        assert.strictEqual(fileItem!.children.length, 0);
     });
 
     test('removeSavedPlot should handle non-existent file', () => {

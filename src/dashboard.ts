@@ -907,6 +907,9 @@ export function isValidDashboard(obj: unknown): boolean {
     if (!isPlainObject(obj)) {
         return false;
     }
+    if (obj.title !== undefined && typeof obj.title !== 'string') {
+        return false;
+    }
     if (obj.html !== undefined && typeof obj.html !== 'string') {
         return false;
     }
@@ -926,6 +929,12 @@ export function isValidDashboard(obj: unknown): boolean {
         return false;
     }
     if (obj.layout !== undefined && !VALID_LAYOUTS.has(obj.layout as string)) {
+        return false;
+    }
+    if (obj.x !== undefined && typeof obj.x !== 'string') {
+        return false;
+    }
+    if (obj.columns !== undefined && (typeof obj.columns !== 'number' || !Number.isFinite(obj.columns))) {
         return false;
     }
     if (obj.widgets !== undefined) {
@@ -1188,7 +1197,12 @@ export function normalizeDashboardHtmlPath(p: string, baseDir?: string): string 
 }
 
 function isAbsolutePath(p: string): boolean {
-    return p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p);
+    // Cover POSIX, Windows drive letters, and UNC (\\server\share\...)
+    return (
+        p.startsWith('/') ||
+        /^[A-Za-z]:[\\/]/.test(p) ||
+        /^\\\\[^\\\/]+[\\\/]/.test(p)
+    );
 }
 
 function joinPath(base: string, rel: string): string {
@@ -1198,6 +1212,11 @@ function joinPath(base: string, rel: string): string {
 }
 
 function normalizePathSeparators(p: string): string {
+    // Preserve UNC prefix (\\server\share) so collapsing slashes does not turn it relative
+    if (/^\\\\[^\\\/]+[\\\/]/.test(p) || /^\/\/[^\\\/]+[\\\/]/.test(p)) {
+        const rest = p.replace(/^[/\\]+/, '').replace(/\\/g, '/');
+        return '//' + rest.replace(/\/+/g, '/');
+    }
     return p.replace(/\\/g, '/').replace(/\/+/g, '/');
 }
 
