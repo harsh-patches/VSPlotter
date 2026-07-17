@@ -29,6 +29,7 @@
     let currentFile = null;
     /** @type {{ host: HTMLElement, chart: object }[]} */
     const plotCharts = [];
+    let dashSyncSeq = 0;
 
     function clearPlotCharts() {
         plotCharts.length = 0;
@@ -1458,7 +1459,7 @@
         return opts;
     }
 
-    function mountUplot(host, resolvedLike, data, annotations, bands, refLines, limitOverlays) {
+    function mountUplot(host, resolvedLike, data, annotations, bands, refLines, limitOverlays, syncCtx) {
         let chart = null;
         const build = () => {
             const rect = host.getBoundingClientRect();
@@ -1470,10 +1471,40 @@
                 return;
             }
             const opts = buildUplotOpts(resolvedLike, width, annotations, bands, refLines, limitOverlays);
+            if (syncCtx && syncCtx.key) {
+                opts.cursor = Object.assign({}, opts.cursor || {}, {
+                    sync: {
+                        key: syncCtx.key,
+                        setSeries: true
+                    }
+                });
+                const peers = syncCtx.peers;
+                if (peers) {
+                    const prevHooks = opts.hooks || {};
+                    const prevSetScale = prevHooks.setScale
+                        ? (Array.isArray(prevHooks.setScale) ? prevHooks.setScale.slice() : [prevHooks.setScale])
+                        : [];
+                    prevSetScale.push((u, key) => {
+                        if (key !== 'x') {
+                            return;
+                        }
+                        for (let i = 0; i < peers.length; i++) {
+                            const other = peers[i];
+                            if (other && other !== u && other.setScale) {
+                                other.setScale('x', { min: u.scales.x.min, max: u.scales.x.max });
+                            }
+                        }
+                    });
+                    opts.hooks = Object.assign({}, prevHooks, { setScale: prevSetScale });
+                }
+            }
             try {
                 // eslint-disable-next-line no-undef
                 chart = new uPlot(opts, data, host);
                 plotCharts.push({ host: host, chart: chart });
+                if (syncCtx && syncCtx.peers) {
+                    syncCtx.peers.push(chart);
+                }
             } catch (e) {
                 host.appendChild(el('div', 'dash-error', 'plot error: ' + e.message));
             }
@@ -1488,6 +1519,11 @@
     function renderPlotInto(w, resolved, annotations, bands, refLines, limitOverlays) {
         const subplots = resolved.subplots;
         if (subplots && subplots.length) {
+            // eslint-disable-next-line no-undef
+            const sync = typeof uPlot !== 'undefined' && uPlot.sync
+                ? uPlot.sync('dash-subplots-' + (++dashSyncSeq))
+                : null;
+            const syncCtx = sync ? { key: sync.key, peers: [] } : null;
             for (const sp of subplots) {
                 const host = el('div', 'dash-plot');
                 w.appendChild(host);
@@ -1498,13 +1534,14 @@
                     annotations,
                     bands,
                     refLines,
-                    limitOverlays
+                    limitOverlays,
+                    syncCtx
                 );
             }
         } else {
             const host = el('div', 'dash-plot');
             w.appendChild(host);
-            mountUplot(host, resolved, resolved.data, annotations, bands, refLines, limitOverlays);
+            mountUplot(host, resolved, resolved.data, annotations, bands, refLines, limitOverlays, null);
         }
     }
 
@@ -1932,9 +1969,32 @@
         return widget;
     }
 
+    /** Wire Expand all / Collapse all buttons in HTML templates (`data-folds="expand|collapse"`). */
+    function wireFoldControls(root) {
+        const buttons = root.querySelectorAll('[data-folds]');
+        for (let i = 0; i < buttons.length; i++) {
+            const btn = buttons[i];
+            if (btn.__vspFoldsWired) {
+                continue;
+            }
+            btn.__vspFoldsWired = true;
+            btn.addEventListener('click', function (ev) {
+                ev.preventDefault();
+                const action = (btn.getAttribute('data-folds') || '').toLowerCase();
+                const open = action === 'expand';
+                const scopeRoot = btn.closest('[data-folds-root]') || root;
+                const folds = scopeRoot.querySelectorAll('details.showcase-fold, details[data-fold]');
+                for (let j = 0; j < folds.length; j++) {
+                    folds[j].open = open;
+                }
+            });
+        }
+    }
+
     async function renderHtmlTemplate(table) {
         const container = el('div');
         container.innerHTML = interpolate(payload.html, templateVars(table));
+        wireFoldControls(container);
 
         const stats = Array.prototype.slice.call(container.querySelectorAll('vsp-stat'));
         for (const node of stats) {
@@ -2024,6 +2084,21 @@
                 annotations: node.getAttribute('annotations') || undefined,
                 title: node.getAttribute('title') || undefined
             };
+            const subplotsAttr = node.getAttribute('subplots');
+            if (subplotsAttr) {
+                widget.subplots = subplotsAttr.trim();
+            }
+            const groupsAttr = node.getAttribute('subplot-groups');
+            if (groupsAttr != null && groupsAttr !== '') {
+                // "Temp|Pressure" or "Temp,Pressure|State" → [["Temp"],["Pressure"]] / [["Temp","Pressure"],["State"]]
+                widget.subplotGroups = groupsAttr.split('|').map(g =>
+                    g.split(',').map(s => s.trim()).filter(Boolean)
+                ).filter(g => g.length);
+            }
+            const overlayAlign = node.getAttribute('overlay-align-mode') || node.getAttribute('overlay-align');
+            if (overlayAlign) {
+                widget.overlayAlignMode = overlayAlign.trim();
+            }
             const sigma = node.getAttribute('sigma');
             if (sigma != null && sigma !== '') {
                 const sigmaMode = node.getAttribute('sigma-mode');
@@ -2069,8 +2144,44 @@
             if (limits) {
                 widget.limits = limits;
             }
+            // overlay-sources="a.csv,b.csv" → multi-file overlay (same as JSON mode: aggregate)
+            let plotFiles = [resolved.table.file];
+            let aggregate = false;
+            const overlaySources = node.getAttribute('overlay-sources');
+            if (overlaySources != null && overlaySources !== '') {
+                const names = overlaySources.split(',').map(s => s.trim()).filter(Boolean);
+                const resolvedFiles = [];
+                const missing = [];
+                for (let i = 0; i < names.length; i++) {
+                    const f = resolveFile(names[i]);
+                    if (f) {
+                        if (resolvedFiles.indexOf(f) < 0) {
+                            resolvedFiles.push(f);
+                        }
+                    } else {
+                        missing.push(names[i]);
+                    }
+                }
+                if (missing.length) {
+                    node.textContent = '';
+                    node.appendChild(el('div', 'dash-error',
+                        'overlay-sources not found: ' + missing.join(', ')));
+                    continue;
+                }
+                if (resolvedFiles.length >= 2) {
+                    plotFiles = resolvedFiles;
+                    aggregate = true;
+                } else if (resolvedFiles.length === 1) {
+                    plotFiles = resolvedFiles;
+                }
+            }
             node.textContent = '';
-            const rendered = await renderPlot(widget, buildCtx(resolved.table), [resolved.table.file], false);
+            const rendered = await renderPlot(
+                widget,
+                aggregate ? null : buildCtx(resolved.table),
+                plotFiles,
+                aggregate
+            );
             while (rendered.firstChild) {
                 node.appendChild(rendered.firstChild);
             }

@@ -38,7 +38,7 @@
     {
       "id": "feature-showcase",
       "label": "Feature Showcase",
-      "description": "All dashboard HTML features against bundled sample data — limits/warn, timing, series gates, implies, src()/when cross-file checks",
+      "description": "All dashboard HTML features against bundled sample data — limits/warn, timing, multi-Y / subplots / EnumTest grid, series gates, implies, src()/when cross-file checks",
       "file": "feature-showcase.html",
       "category": "Reference"
     }

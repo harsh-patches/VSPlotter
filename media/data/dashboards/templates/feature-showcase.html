@@ -5,6 +5,9 @@
   "x": "Time",
   "files": [
     "{{EXTENSION}}/media/data/dashboards/runs/run_001.csv",
+    "{{EXTENSION}}/media/data/dashboards/runs/run_002.csv",
+    "{{EXTENSION}}/media/data/dashboards/runs/run_003.csv",
+    "{{EXTENSION}}/media/data/dashboards/runs/run_004.csv",
     "{{EXTENSION}}/media/data/dashboards/split/telemetry.csv",
     "{{EXTENSION}}/media/data/dashboards/split/process.csv",
     "{{EXTENSION}}/media/data/sampledata.csv"
@@ -16,12 +19,12 @@
   Product-gallery showcase of VSPlotter HTML dashboard capabilities.
   Opens against bundled sample CSVs via {{EXTENSION}} paths — no workspace layout required.
 
-  Demonstrates: hero, grouped TOC, KPI band, vsp-stat, vsp-check (freeform + limits + timing + when),
-  warn severity (limits-warn-* / severity / expr 'warn'), temporal helpers (incl. maxDwell +
-  shortest-episode via regions), series-shape (uniformStep / isMonotonic), implies,
-  src() cross-file expr, when window+measure, vsp-plot (annotations / refline / sigma /
-  limits corridors incl. amber warn), vsp-events, composite source bindings, countWhere /
-  regions, vsp-grid, vsp-markdown.
+  Demonstrates: hero, grouped TOC, KPI band, collapsible folds, vsp-stat, vsp-check
+  (freeform + limits + timing + when), warn severity, temporal helpers, series-shape,
+  implies, src()/when, vsp-plot (multi-Y, linked subplots + cursor/zoom sync, multi-file
+  overlay-sources, sample-style grid with EnumTest enum labels, annotations / refline /
+  sigma / limits), vsp-events, composite source bindings, countWhere / regions, vsp-grid,
+  vsp-markdown.
 
   Full guide: docs/html-dashboards.md
 -->
@@ -364,6 +367,61 @@
     color: var(--sx-multi); margin-bottom: 8px;
   }
 
+  /* --- Collapsible folds --------------------------------------------------- */
+  .showcase-fold {
+    margin: 10px 0 14px;
+    border: 1px solid var(--sx-border);
+    border-radius: 10px;
+    background: var(--sx-surface);
+    overflow: hidden;
+  }
+  .showcase-fold > summary {
+    cursor: pointer;
+    list-style: none;
+    padding: 10px 14px;
+    font-size: 12px; font-weight: 650;
+    color: var(--vscode-foreground, #ddd);
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    user-select: none;
+  }
+  .showcase-fold > summary::-webkit-details-marker { display: none; }
+  .showcase-fold > summary::before {
+    content: "▸";
+    color: var(--sx-accent);
+    font-size: 11px;
+    transition: transform 0.15s ease;
+  }
+  .showcase-fold[open] > summary::before { transform: rotate(90deg); }
+  .showcase-fold > summary .fold-hint {
+    font-weight: 500; font-size: 11px; color: var(--sx-muted);
+  }
+  .showcase-fold-body { padding: 4px 14px 14px; }
+  .showcase-fold + .showcase-fold { margin-top: 8px; }
+
+  .fold-controls {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    margin-left: auto;
+  }
+  .fold-controls .fold-controls-label {
+    font-size: 9px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase;
+    color: var(--sx-muted); margin-right: 2px;
+  }
+  .fold-controls button {
+    font: inherit; font-size: 11px; font-weight: 500;
+    color: var(--vscode-foreground, #ccc);
+    background: rgba(255,255,255,0.04);
+    border: 1px solid var(--sx-border);
+    border-radius: 999px;
+    padding: 3px 10px;
+    cursor: pointer;
+    transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+  }
+  .fold-controls button:hover {
+    color: var(--sx-accent);
+    border-color: var(--sx-accent-line);
+    background: var(--sx-accent-soft);
+  }
+
   /* --- Appendix ------------------------------------------------------------ */
   .report-section.tone-appendix {
     opacity: 0.92;
@@ -382,13 +440,15 @@
     .showcase-hero h1 { font-size: 22px; }
   }
   @media print {
-    .showcase-toc, .back-top { display: none !important; }
+    .showcase-toc, .back-top, .fold-controls { display: none !important; }
     .showcase { background: none; max-width: none; }
     .showcase-hero, .recipe, .split-col { break-inside: avoid; }
+    .showcase-fold > summary { display: none !important; }
+    .showcase-fold-body { display: block !important; padding: 0; }
   }
 </style>
 
-<div class="showcase" id="report-top">
+<div class="showcase" id="report-top" data-folds-root>
   <header class="showcase-hero">
     <div class="hero-main">
       <div class="hero-eyebrow">VSPlotter · Feature Showcase</div>
@@ -436,7 +496,9 @@
     <div class="toc-group toc-group--plots">
       <span class="toc-group-label">Plots</span>
       <ol>
-        <li><a href="#sec-series">Time series</a></li>
+        <li><a href="#sec-series">Multi-Y</a></li>
+        <li><a href="#sec-subplots">Linked subplots</a></li>
+        <li><a href="#sec-overlay">Overlay</a></li>
         <li><a href="#sec-sigma">Variability</a></li>
         <li><a href="#sec-events">Events</a></li>
       </ol>
@@ -448,6 +510,11 @@
         <li><a href="#sec-signal">Signal</a></li>
         <li><a href="#sec-raw">Appendix</a></li>
       </ol>
+    </div>
+    <div class="fold-controls" role="group" aria-label="Collapsible sections">
+      <span class="fold-controls-label">Folds</span>
+      <button type="button" data-folds="expand">Expand all</button>
+      <button type="button" data-folds="collapse">Collapse all</button>
     </div>
   </nav>
 
@@ -494,7 +561,10 @@
 
   <section class="report-section tone-gates" id="sec-limits">
     <h2>Declarative limits</h2>
-    <p class="lead">Shared <code>limits-*</code> on checks and plots — corridor, in/out-of-spec zones, fail-interval bands. Each recipe pairs the gate with its chart. Need only the card shell? Scaffold the <strong>Gate Card</strong> template (or copy its <code>.recipe</code> CSS).</p>
+    <p class="lead">Shared <code>limits-*</code> on checks and plots. Recipe cards below start expanded (use <strong>Expand all</strong> / <strong>Collapse all</strong> in the TOC). Scaffold <strong>Gate Card</strong> for the card shell alone.</p>
+    <details class="showcase-fold" open>
+      <summary>Recipe cards <span class="fold-hint">max · min · band · fail · warn · sigma</span></summary>
+      <div class="showcase-fold-body">
 
     <article class="recipe">
       <div class="recipe-meta">
@@ -595,6 +665,9 @@
           title="Temp ±2σ control band + max=125 limit"></vsp-plot>
       </div>
     </article>
+
+      </div>
+    </details>
     <a class="back-top" href="#report-top">↑ Back to top</a>
   </section>
 
@@ -617,6 +690,9 @@
         timing-column="State" timing-from="RUN" timing-to="COOLDOWN" timing-gap-max="0"></vsp-check>
     </div>
     <p class="lead" style="margin-top:4px;"><code>timeWhen</code> = first x matching; <code>maxDwell</code> = longest episode; shortest uses <code>regions</code> (no <code>minDwell</code>); <code>timeUntil</code> = gap after leaving <em>from</em> until entering <em>to</em>.</p>
+    <details class="showcase-fold" open>
+      <summary>Expr equivalents <span class="fold-hint">timeWhen · maxDwell · regions · timeUntil</span></summary>
+      <div class="showcase-fold-body">
     <div class="check-row">
       <vsp-check source="run_001.csv" label="First RUN by t≤50 (timeWhen)"
         expr="timeWhen(col('State'), v => v === 'RUN') <= 50"
@@ -631,6 +707,8 @@
         expr="timeUntil(col('State'), 'RUN', 'COOLDOWN') <= 0"
         detail="'leave RUN → COOLDOWN gap = ' + timeUntil(col('State'), 'RUN', 'COOLDOWN')"></vsp-check>
     </div>
+      </div>
+    </details>
 
     <article class="recipe">
       <div class="recipe-meta">
@@ -677,28 +755,86 @@
   </section>
 
   <section class="report-section tone-plots" id="sec-series">
-    <h2>Time series</h2>
-    <p class="lead">Dual-series plot with crossing annotations and the Peak temp ≤ 125° corridor on Temp.</p>
+    <h2>Multi-Y series</h2>
+    <p class="lead">Comma-separated <code>y="Temp,Pressure"</code> draws multiple series on one shared axes chart. Limits apply to <code>limits-column</code> (here Temp); crossing annotations are independent.</p>
     <div class="report-block">
       <vsp-plot source="run_001.csv" x="Time" y="Temp,Pressure"
         annotations="crossings(col('Temp'), 100)"
         limits-column="Temp" limits-max="125" limits-label="max"
-        title="Temperature &amp; Pressure"></vsp-plot>
+        title="Temperature &amp; Pressure (multi-Y)"></vsp-plot>
     </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+
+  <section class="report-section tone-plots" id="sec-subplots">
+    <h2>Linked subplots</h2>
+    <p class="lead">
+      <code>subplots="grid|vertical|horizontal"</code> splits Y columns into panels (default: one series per panel).
+      Optional <code>subplot-groups="Temp|Pressure"</code> packs series into panels (<code>|</code> between groups, commas within).
+      Cursor and X-zoom stay linked across panels (same sync as the main chart view).
+    </p>
+    <div class="report-block">
+      <vsp-plot source="run_001.csv" x="Time" y="Temp,Pressure"
+        subplots="grid"
+        title="Temp | Pressure — grid layout (linked cursor + zoom)"></vsp-plot>
+    </div>
+    <details class="showcase-fold" open>
+      <summary>Vertical stack with explicit groups <span class="fold-hint">subplot-groups</span></summary>
+      <div class="showcase-fold-body">
+        <div class="report-block">
+          <vsp-plot source="run_001.csv" x="Time" y="Temp,Pressure,State"
+            subplots="vertical"
+            subplot-groups="Temp,Pressure|State"
+            title="Temp+Pressure stacked above State (grouped)"></vsp-plot>
+        </div>
+      </div>
+    </details>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+
+  <section class="report-section tone-plots" id="sec-overlay">
+    <h2>Multi-file overlay</h2>
+    <p class="lead">
+      <code>overlay-sources="run_001.csv,run_002.csv,…"</code> stacks the same Y across peer CSVs (like JSON <code>mode: "aggregate"</code> plots).
+      Optional <code>overlay-align-mode="interpolate|truncation|…"</code>. Files must be listed in the dashboard manifest.
+    </p>
+    <div class="report-block">
+      <vsp-plot x="Time" y="Temp"
+        overlay-sources="run_001.csv,run_002.csv,run_003.csv,run_004.csv"
+        overlay-align-mode="interpolate"
+        title="Temp overlay — run_001…004"></vsp-plot>
+    </div>
+    <details class="showcase-fold" open>
+      <summary>Overlay + linked subplots <span class="fold-hint">Temp | Pressure per run</span></summary>
+      <div class="showcase-fold-body">
+        <div class="report-block">
+          <vsp-plot x="Time" y="Temp,Pressure"
+            overlay-sources="run_001.csv,run_002.csv,run_003.csv,run_004.csv"
+            overlay-align-mode="interpolate"
+            subplots="vertical"
+            title="Overlay runs with Temp / Pressure subplots"></vsp-plot>
+        </div>
+      </div>
+    </details>
     <a class="back-top" href="#report-top">↑ Back to top</a>
   </section>
 
   <section class="report-section tone-plots" id="sec-sigma">
     <h2>Process variability</h2>
     <p class="lead">Control band (μ±kσ) and series tube (y±kσ).</p>
-    <div class="report-block">
-      <vsp-plot source="run_001.csv" x="Time" y="Temp" sigma="2" sigma-column="Temp"
-        title="Temp ±2σ control band"></vsp-plot>
-    </div>
-    <div class="report-block">
-      <vsp-plot source="run_001.csv" x="Time" y="Temp" sigma="2" sigma-column="Temp" sigma-mode="series"
-        title="Temp ±2σ series tube"></vsp-plot>
-    </div>
+    <details class="showcase-fold" open>
+      <summary>±σ bands <span class="fold-hint">control · series tube</span></summary>
+      <div class="showcase-fold-body">
+        <div class="report-block">
+          <vsp-plot source="run_001.csv" x="Time" y="Temp" sigma="2" sigma-column="Temp"
+            title="Temp ±2σ control band"></vsp-plot>
+        </div>
+        <div class="report-block">
+          <vsp-plot source="run_001.csv" x="Time" y="Temp" sigma="2" sigma-column="Temp" sigma-mode="series"
+            title="Temp ±2σ series tube"></vsp-plot>
+        </div>
+      </div>
+    </details>
     <a class="back-top" href="#report-top">↑ Back to top</a>
   </section>
 
@@ -777,7 +913,7 @@
 
   <section class="report-section tone-multi" id="sec-signal">
     <h2>Signal analysis <span class="source-tag">sampledata.csv</span></h2>
-    <p class="lead"><code>countWhere</code> counts samples; <code>regions</code> counts contiguous episodes. Amplitude band on <code>Sin(x)</code> uses the same <code>limits-*</code> corridor pattern.</p>
+    <p class="lead"><code>countWhere</code> counts samples; <code>regions</code> counts contiguous episodes. Amplitude band on <code>Sin(x)</code> uses the same <code>limits-*</code> corridor pattern. The grid plot mirrors <strong>Show Sample Plot</strong>: numeric series share a panel; <code>EnumTest</code> gets its own panel with enumerated string tick labels.</p>
     <div class="stat-row">
       <vsp-stat source="sampledata.csv" label="Max Sin(x)" expr="max(col('Sin(x)'))" format="3"></vsp-stat>
       <vsp-stat source="sampledata.csv" label="Sin ≥ 0.5" expr="countWhere(col('Sin(x)'), v => v >= 0.5)"></vsp-stat>
@@ -796,12 +932,24 @@
         detail="crossings(col('Sin(x)'), 0).length + ' crossings'"></vsp-check>
     </div>
     <div class="report-block">
-      <vsp-plot source="sampledata.csv" x="X" y="Sin(x),Cos(x)"
+      <vsp-plot source="sampledata.csv" x="X" y="Sin(x),Cos(x),EnumTest"
+        subplots="grid"
+        subplot-groups="Sin(x),Cos(x)|EnumTest"
         annotations="crossings(col('Sin(x)'), 0)"
-        limits-column="Sin(x)" limits-min="-1.01" limits-max="1.01"
-        limits-label="amplitude"
-        title="Sin(x) / Cos(x) with ±1.01 band on Sin(x)"></vsp-plot>
+        title="Sample-style grid — Sin+Cos | EnumTest (enum labels)"></vsp-plot>
     </div>
+    <details class="showcase-fold" open>
+      <summary>Shared-axis multi-Y (no subplots) <span class="fold-hint">Sin / Cos only</span></summary>
+      <div class="showcase-fold-body">
+        <div class="report-block">
+          <vsp-plot source="sampledata.csv" x="X" y="Sin(x),Cos(x)"
+            annotations="crossings(col('Sin(x)'), 0)"
+            limits-column="Sin(x)" limits-min="-1.01" limits-max="1.01"
+            limits-label="amplitude"
+            title="Sin(x) / Cos(x) with ±1.01 band on Sin(x)"></vsp-plot>
+        </div>
+      </div>
+    </details>
     <a class="back-top" href="#report-top">↑ Back to top</a>
   </section>
 

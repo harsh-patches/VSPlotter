@@ -23,9 +23,11 @@
         {
           "type": "plot",
           "span": 3,
-          "title": "Sin(x) / Cos(x)",
+          "title": "Sin+Cos | EnumTest (sample-style grid)",
           "x": "X",
-          "y": ["Sin(x)", "Cos(x)"],
+          "y": ["Sin(x)", "Cos(x)", "EnumTest"],
+          "subplots": "grid",
+          "subplotGroups": [["Sin(x)", "Cos(x)"], ["EnumTest"]],
           "annotations": "crossings(col('Sin(x)'), 0)"
         },
         {
@@ -271,6 +273,12 @@
     "Split run (HTML)": {
       "title": "Split run — HTML composite",
       "html": "split-report.html"
+    },
+
+    "Feature Showcase": {
+      "title": "Feature Showcase — HTML gallery",
+      "mode": "composite",
+      "html": "templates/feature-showcase.html"
     }
   },
 

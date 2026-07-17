@@ -1307,6 +1307,9 @@ export function defaultBundledTemplateFiles(slug: string): string[] | undefined 
     if (/showcase|feature/i.test(slug)) {
         return [
             `${ext}/media/data/dashboards/runs/run_001.csv`,
+            `${ext}/media/data/dashboards/runs/run_002.csv`,
+            `${ext}/media/data/dashboards/runs/run_003.csv`,
+            `${ext}/media/data/dashboards/runs/run_004.csv`,
             `${ext}/media/data/dashboards/split/telemetry.csv`,
             `${ext}/media/data/dashboards/split/process.csv`,
             `${ext}/media/data/sampledata.csv`
