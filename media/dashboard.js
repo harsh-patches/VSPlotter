@@ -1413,6 +1413,7 @@
                     }
                 }
                 if (Array.isArray(opts.series) && cfg.labels) {
+                    const showIndex = !payload || payload.enumLegendShowIndex !== false;
                     const valueFmt = (u, v, si, idx) => {
                         if (idx == null) {
                             return '--';
@@ -1425,7 +1426,10 @@
                         if (label == null || label === '') {
                             return String(v);
                         }
-                        return label + ' (' + i + ')';
+                        if (showIndex) {
+                            return label + ' (' + i + ')';
+                        }
+                        return label;
                     };
                     for (let i = 1; i < opts.series.length; i++) {
                         const s = opts.series[i];

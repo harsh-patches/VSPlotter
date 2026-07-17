@@ -518,6 +518,11 @@
           "default": true,
           "description": "Enable enumeration of non-numeric data. Disabling may increase performance but will not plot string data"
         },
+        "vsplotter.enumLegendShowIndex": {
+          "type": "boolean",
+          "default": true,
+          "description": "When true, the live legend for enumerated (string) series shows LABEL (index) (e.g. PASS (2)). When false, shows the label only (e.g. PASS). Axis ticks always show the label only."
+        },
         "vsplotter.datetimeColumns.enabled": {
           "type": "boolean",
           "default": true,

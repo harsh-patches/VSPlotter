@@ -530,8 +530,10 @@
             }
             return k;
         }
-        /** Workspace vsplotter.liveRefresh.enabled (per-plot xColumnType: datetime overrides when off). */
+        /** Workspace vsplotter.datetimeColumns.enabled (per-plot xColumnType: datetime overrides when off). */
         let datetimeColumnsEnabledFromHost = true;
+        /** Workspace vsplotter.enumLegendShowIndex — live legend LABEL (index) vs label only. */
+        let enumLegendShowIndexFromHost = true;
         let liveRefreshWorkspaceEnabled = false;
         let liveRefreshPanelEnabled = undefined;
 
@@ -607,6 +609,7 @@
             delete copy.plotComputedColumnPrefixDefault;
             delete copy.defaultOverlayAlignMode;
             delete copy.datetimeColumnsEnabled;
+            delete copy.enumLegendShowIndex;
             delete copy.liveRefreshEnabled;
             delete copy.liveRefreshPanelEnabled;
             return copy;
@@ -2322,7 +2325,7 @@
             info.opts.axes[0].values = convertFunc;
         }
 
-        /** Live legend formatter: "PASS (2)" instead of raw enum index. */
+        /** Live legend formatter: "PASS (2)" or just "PASS" per vsplotter.enumLegendShowIndex. */
         function formatEnumLegendValue(labels) {
             return (u, v, si, idx) => {
                 if (idx == null) {
@@ -2336,7 +2339,10 @@
                 if (label == null || label === '') {
                     return String(v);
                 }
-                return label + ' (' + i + ')';
+                if (enumLegendShowIndexFromHost) {
+                    return label + ' (' + i + ')';
+                }
+                return label;
             };
         }
 
@@ -2851,6 +2857,11 @@ ${htmlContent}
                 datetimeColumnsEnabledFromHost = false;
             } else if (raw.datetimeColumnsEnabled !== undefined) {
                 datetimeColumnsEnabledFromHost = true;
+            }
+            if (raw.enumLegendShowIndex === false) {
+                enumLegendShowIndexFromHost = false;
+            } else if (raw.enumLegendShowIndex !== undefined) {
+                enumLegendShowIndexFromHost = true;
             }
             if (raw.liveRefreshEnabled === true) {
                 liveRefreshWorkspaceEnabled = true;

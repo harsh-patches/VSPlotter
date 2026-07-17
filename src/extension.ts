@@ -311,6 +311,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
                 defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode,
                 datetimeColumnsEnabled: userSettings.datetimeColumnsEnabled,
+                enumLegendShowIndex: userSettings.enumLegendShowIndex,
                 liveRefreshEnabled: userSettings.liveRefreshEnabled,
                 liveRefreshPanelEnabled: state.liveRefreshEnabled
             }
@@ -731,7 +732,8 @@ export async function activate(context: vscode.ExtensionContext) {
             widgets: def.widgets,
             html: htmlBody,
             hook: def.hook ? readDashboardTemplateRaw(def.hook, baseDir) : undefined,
-            liveRefreshEnabled: userSettings.liveRefreshEnabled
+            liveRefreshEnabled: userSettings.liveRefreshEnabled,
+            enumLegendShowIndex: userSettings.enumLegendShowIndex
         };
     }
 
@@ -1792,6 +1794,7 @@ export async function activate(context: vscode.ExtensionContext) {
                                 plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
                                 defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode,
                                 datetimeColumnsEnabled: userSettings.datetimeColumnsEnabled,
+                                enumLegendShowIndex: userSettings.enumLegendShowIndex,
                                 liveRefreshEnabled: userSettings.liveRefreshEnabled,
                                 liveRefreshPanelEnabled: state.liveRefreshEnabled
                             }

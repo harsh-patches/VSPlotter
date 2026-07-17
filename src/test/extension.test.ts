@@ -2184,6 +2184,12 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(typeof userSettings.autoOpenAfterEdit, 'boolean');
 	});
 
+	test('UserSettings should include enumLegendShowIndex setting', () => {
+		const userSettings = new vsplotter.UserSettings();
+		assert.strictEqual(userSettings.enumLegendShowIndex, true);
+		assert.strictEqual(typeof userSettings.enumLegendShowIndex, 'boolean');
+	});
+
 	test('FileExplorerRootItem should respect autoRefreshFileExplorer setting', async () => {
 		const rootItem = new vsplotter.FileExplorerRootItem();
 		let watchersCreated = 0;

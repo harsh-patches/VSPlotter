@@ -118,7 +118,7 @@ For data grid visualizations, [AG Grid](https://www.ag-grid.com/) is used for a 
 
 > Plot enumerated (string) data
 
-String data is automatically detected and enumerated for plotting. Axis ticks show the string labels; the live legend hover preview shows `LABEL (index)` (e.g. `PASS (2)`).
+String data is automatically detected and enumerated for plotting. Axis ticks show the string labels; the live legend hover preview shows `LABEL (index)` (e.g. `PASS (2)`) by default. Set `vsplotter.enumLegendShowIndex` to `false` to show the label only (e.g. `PASS`).
 
 ![Plot enumerated data](media/gifs/create-plot-enum.gif)
 

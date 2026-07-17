@@ -4004,6 +4004,8 @@ export class UserSettings {
     public readonly seriesColors: SeriesColor[];
     public readonly fileExtensions: string[];
     public readonly enumerateStrings: boolean;
+    /** When true, enum series live legend shows LABEL (index); when false, label only. */
+    public readonly enumLegendShowIndex: boolean;
     public readonly autoRefreshFileExplorer: boolean;
     public readonly fileExplorerIncludePattern: string;
     public readonly fileExplorerExcludePattern: string;
@@ -4045,6 +4047,7 @@ export class UserSettings {
         this.seriesColors = this.getConfigurationValue(vscode, 'seriesColors', DEFAULT_COLORS);
         this.fileExtensions = this.getConfigurationValue(vscode, 'fileExtensions', SUPPORTED_FILE_TYPES);
         this.enumerateStrings = this.getConfigurationValue(vscode, 'enumerateStrings', true);
+        this.enumLegendShowIndex = this.getConfigurationValue(vscode, 'enumLegendShowIndex', true);
         this.autoRefreshFileExplorer = this.getConfigurationValue(vscode, 'autoRefreshFileExplorer', false);
         this.fileExplorerIncludePattern = this.getConfigurationValue(vscode, 'fileExplorerIncludePattern', '');
         this.fileExplorerExcludePattern = this.getConfigurationValue(vscode, 'fileExplorerExcludePattern', '');
