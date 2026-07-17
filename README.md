@@ -1,46 +1,46 @@
 # VSPlotter
 
-VSPlotter is a lightweight, high-performance plotting extension for Visual Studio Code. It allows you to quickly create and visualize plots from CSV files directly within your VS Code environment.
+VSPlotter is a lightweight, high-performance plotting extension for Visual Studio Code. It lets you create plots, grids, and dashboards from CSV/TSV/JSON — and from other formats (Parquet, HDF5, …) via workspace converters — directly in the editor.
 
 ## Features
 
-- ✅ **Live plot refresh**: Toolbar **Refresh** / **Live** on charts; **`vsplotter.liveRefresh.enabled`** for automatic updates when data files change on disk
-- ✅ **Live plot refresh**: Chart toolbar **Refresh** / **Live**; **`vsplotter.liveRefresh.enabled`** for automatic updates when data files change on disk
+- ✅ **VSPlotter sidebar**: Dedicated **VSPlotter** activity-bar container for the Plots tree (File Explorer, Saved Plots, Settings, Dashboards) — no longer nested under Explorer
+- ✅ **Live plot refresh**: Chart/grid toolbar **Refresh** / **Live**; **`vsplotter.liveRefresh.enabled`** for automatic updates when data files change on disk
 - ✅ **Datetime X columns**: ISO dates (`2004-09-01`) and timestamps plot on real time axes (uPlot `time` scale); **`vsplotter.datetimeColumns.enabled`** toggles auto-detection; per-plot **`xColumnType`** / **`datetimeTimezone`** in chart Settings and JSON
-- ✅ Supported file types: CSV, TSV, JSON (with custom delimiter support)
-- ✅ Create plots from CSV files within VS Code
-- ✅ Create AG Grid Tables from CSV files
+- ✅ **File types**: CSV, TSV, JSON out of the box (custom delimiters); Parquet, HDF5, and other formats via **Custom file formats** (`__formats__` / `vsplotter.formatHandlers`)
+- ✅ Create plots and AG Grid tables from supported files within VS Code
 - ✅ Lightweight and high-performance plotting using [uPlot](https://github.com/leeoniya/uPlot)
-- ✅ Interactive selection of x-axis and y-axis columns
-- ✅ Support for multiple y-axis columns against a single x-axis
+- ✅ Interactive selection of x-axis and y-axis columns (including multiple Y columns)
 - ✅ Automatic row numbering for default x-axis
-- ✅ Automatic handling of non-numeric data with enum label generation
-- ✅ Saved plot settings to easily recreate plots for multiple CSV files
-- ✅ Auto-plot configuration support with JSON file import/export
+- ✅ Automatic handling of non-numeric data with enum labels; optional **`vsplotter.enumLegendShowIndex`** for `LABEL (index)` in the live legend
+- ✅ Saved plot settings to easily recreate plots for multiple files
+- ✅ Auto-plot configuration with JSON import/export; **Save grid view to auto-plot config** from an open grid
 - ✅ File Explorer integration with automatic file discovery
 - ✅ **Chart Export**: Copy charts to clipboard or save as PNG
 - ✅ **Plot settings dialog**: Edit X/Y columns (including **Select all** / **Unselect all** for Y and per subplot group), layout, uPlot series/axes/scales, legend/cursor, and raw `opts` JSON from the chart toolbar (**Settings**, gear icon); **Save** updates the plot tree like **Edit Plot Settings** and refreshes the open chart. Charts created with **Plot** from a **grid** stay linked to that grid: the Data tab uses displayed grid columns (not CSV-only names), chart-side **Computed columns** are hidden (use grid columns instead), and **Save** replots from the live grid so row filters and `valueGetter` columns stay in sync.
 - ✅ **Plot computed columns** (synthetic ids): Default prefix is `__vp:` (VS Code setting **`vsplotter.plotComputedColumnPrefix`**, non-empty; per-plot JSON may set **`plotComputedColumnPrefix`**). The chart legend, default axis labels, auto title, and tab title show the id **without** that prefix (full ids stay in JSON, settings UI, and quick picks). In the chart **Settings** dialog, **Add** / **Edit** opens a dedicated modal (shared with the grid’s **Insert Custom Column…** flow) for expression vs source, optional **dependsOn**, and post-transform presets. Expressions are compile-checked (extension host); **`dependsOn`** is filled from detected references in **`params.data["col"]`**, **`getValue("…")`**, and **`params.getValue("…")`** (bracket form — dot access like **`params.data.A`** is not auto-detected). The modal offers **Ctrl+Space** (Windows/Linux), **Cmd+Space** (macOS), and **`@`** filtering for column/snippet insertions. **Edit Plot Settings → Computed columns & transforms** uses the same Expression vs Source split with validation and an editable comma-separated **dependsOn** step prefilled from those references. Each entry is either a row **`expr`** (same idea as grid formulas: `params.data`, `params.getValue`, `params.prev` = previous **file** row raw fields) or a **`source`** column/id copy, plus optional built-in **`transform`**: `delta` / alias **`diff`** (same behavior), unary **`log`**, **`log10`**, **`log1p`**, **`sqrt`**, **`abs`**, **`exp`**, **`sin`**, **`cos`**, **`tan`** (radians), **`min`** / **`max`** / **`mean`** (average) / **`std`** (population standard deviation over finite values, same as NumPy `std` default) — each fills every row with that scalar (all `null` if no finite values). Use **`dependsOn`** for raw headers and other synthetic ids so evaluation order is defined; cycles are rejected. Later columns see **post-transform** values when using **`params.getValue`** on earlier synthetics (e.g. **`mean`** / **`std`** then an **`expr`** for μ±kσ bands). **Delta/diff** on Y: first point is `0` (synthetic anchor for stable uPlot Y scaling), then differences. **X** **delta/diff** drops the first chart row so the first plotted X is the first real step and stays numeric for uPlot. Plot transforms use **file row order**; the grid’s **Formula preset** (column editor) and context-menu transform actions use the same ids, with delta/diff on **AG Grid display order** (sort/filter) and min/max/mean/std as constants over **filtered** visible rows.
 - ✅ **Overlay Plots**: Compare data from multiple files on one chart
-- ✅ **Dashboards**: Summarize one or many CSVs in a customizable panel (`per-file` / `aggregate` / `both` / `sections` / `composite`); optional per-widget **`source`** binds tags/widgets to different files without joining; **Export** saves a print-to-PDF-ready HTML snapshot — see the [Dashboards authoring guide](https://gitlab.com/rafyarvelo/vsplotter/-/blob/main/docs/html-dashboards.md)
-- ✅ **Custom file formats**: Declare workspace converters under `__formats__` (or `vsplotter.formatHandlers`) so Parquet, HDF5, and other formats convert to CSV/JSON and open in the same plot/grid/dashboard pipeline — see [Custom file formats](https://gitlab.com/rafyarvelo/vsplotter/-/blob/main/docs/custom-formats.md)
+- ✅ **Dashboards**: Summarize one or many files in a customizable panel (`per-file` / `aggregate` / `both` / `sections` / `composite`); JSON widgets, HTML `<vsp-*>` templates, or JS hooks; PASS/WARN/FAIL checks; **Export** to print-ready HTML — see the [Dashboards authoring guide](https://gitlab.com/rafyarvelo/vsplotter/-/blob/main/docs/html-dashboards.md)
+- ✅ **Custom file formats**: Workspace converters under `__formats__` (or `vsplotter.formatHandlers`) turn Parquet, HDF5, and other formats into CSV/JSON for the same plot/grid/dashboard pipeline — see [Custom file formats](https://gitlab.com/rafyarvelo/vsplotter/-/blob/main/docs/custom-formats.md)
 - ✅ **Summary Statistics**: View min/max/mean/median/std dev per column in grids
 - ✅ **Custom Delimiters**: Auto-detect or manually select CSV delimiters (comma, tab, semicolon, pipe)
 - ✅ Seamless integration with VS Code's interface
 
 ## Quick Start
 
-1. Open a `.csv` file in VS Code
-2. Run the command `VSPlotter: Create plot from file`
+1. Open the **VSPlotter** icon in the activity bar (Plots tree), or open a `.csv` file in the editor
+2. Run `VSPlotter: Create Plot from file` (or `Ctrl+Alt+P`)
 3. Select your x-axis and y-axis column(s)
 4. View your plot in a new VS Code tab
+
+Try **VSPlotter: Show Sample Dashboard** or **VSPlotter: Show Sample Plot** for bundled demos. For Parquet/HDF5, see [Custom file formats](#custom-file-formats) below.
 
 ## Commands
 
 - `VSPlotter: Show Sample Grid Table`: Displays a sample grid to show the extension's capabilities
 - `VSPlotter: Show Sample Plot`: Opens `media/data/sampledata.csv` with **Sin(x)** + **Cos(x)** in one subplot group, **EnumTest** (enumerated strings) in another, **vertical** layout, and saved **opts** so the plot-settings dialog demonstrates subgroups, enums, and the Series / Legend / Cursor tabs
-- `VSPlotter: Create Plot from file`: Creates a plot from the selected CSV file
-- `VSPlotter: Create Grid Table from file`: Creates a grid table from the selected CSV file
+- `VSPlotter: Create Plot from file`: Creates a plot from the selected data file
+- `VSPlotter: Create Grid Table from file`: Creates a grid table from the selected data file
 - `VSPlotter: Overlay Plot from Multiple Files`: Select multiple files and overlay their data on a single chart for comparison
 - `VSPlotter: Open Dashboard`: Open a dashboard defined under `__dashboards__` in `.vscode/vsplotter.json` (also listed under **Dashboards** in the Plots tree, on the Plots view title bar, and a folder's right-click menu)
 - `VSPlotter: Open as Dashboard`: Open an HTML dashboard template from the Explorer or editor (right-click a `.html` file). Uses registered `__dashboards__` config when the path matches, otherwise an embedded manifest or CSV picker
@@ -61,9 +61,9 @@ All shortcuts use `Ctrl+Alt` (`⌃⌥` on Mac) to avoid conflicts with VS Code d
 
 | Shortcut | Command | Context |
 |---|---|---|
-| `Ctrl+Alt+P` | Create Plot from file | Active CSV/JSON file |
+| `Ctrl+Alt+P` | Create Plot from file | Active supported data file |
 | `Ctrl+Alt+P` | Plot Selected Grid Columns | Active Grid Table panel |
-| `Ctrl+Alt+G` | Create Grid Table from file | Active CSV/JSON file |
+| `Ctrl+Alt+G` | Create Grid Table from file | Active supported data file |
 | `Ctrl+Alt+O` | Overlay Plot from Multiple Files | Any |
 | `Ctrl+Alt+D` | Show Sample Chart | Any |
 | `Ctrl+Alt+T` | Show Sample Grid Table | Any |
@@ -206,7 +206,7 @@ You can also configure groups interactively via `Edit Plot Settings` → `Subplo
 
 ## Dashboards
 
-Dashboards compose the existing plot and grid primitives into a single customizable panel that can summarize **one or many** CSV files — a report of the "interesting" data points with interactive plots. They appear under a **Dashboards** section in the **VSPlotter Plots** tree (one-click open). Use **+** on that section (or **VSPlotter: New Dashboard from Template**) to scaffold from a bundled/workspace template and register it under `__dashboards__`; use the **copy** icon to duplicate a tree entry (same HTML/hook file, new `__dashboards__` key); use the **trash** icon to delete the HTML file or only remove the tree entry. JSON/hook dashboards (no `html`) also offer **Copy JSON Settings** from the context menu. You can also open one with **VSPlotter: Open Dashboard** (`Ctrl+Alt+B`), the button on the **VSPlotter Plots** title bar, or by right-clicking a folder in the Explorer. Right-click an HTML template → **Open as Dashboard**. Try the bundled examples first with **VSPlotter: Show Sample Dashboard**.
+Dashboards compose plot and grid primitives into a single customizable panel that can summarize **one or many** data files — a report of the interesting points with interactive plots. They appear under **Dashboards** in the **VSPlotter** activity-bar Plots tree (one-click open). Use **+** on that section (or **VSPlotter: New Dashboard from Template**) to scaffold from a bundled/workspace template and register it under `__dashboards__`; use the **copy** icon to duplicate a tree entry (same HTML/hook file, new `__dashboards__` key); use the **trash** icon to delete the HTML file or only remove the tree entry. JSON/hook dashboards (no `html`) also offer **Copy JSON Settings** from the context menu. You can also open one with **VSPlotter: Open Dashboard** (`Ctrl+Alt+B`), the button on the **VSPlotter Plots** title bar, or by right-clicking a folder in the Explorer. Right-click an HTML template → **Open as Dashboard**. Try the bundled examples first with **VSPlotter: Show Sample Dashboard**.
 
 > **Authoring guide (Marketplace-safe link):** [Dashboards — HTML, JSON & JS](https://gitlab.com/rafyarvelo/vsplotter/-/blob/main/docs/html-dashboards.md) — cookbook recipes, tag/widget reference, expression language, and layout patterns.
 
@@ -284,7 +284,7 @@ Joining rows across CSVs is not required (and not provided). Use **`sections`** 
 |---|---|---|
 | `markdown` | `text` | Headings/paragraphs; supports `{{file.*}}` / `{{data.*}}` value tokens. |
 | `stat` | `label`, `value`, `format?` | Evaluates a scalar expression; `format` is a decimal count. |
-| `check` | `label`, `value?`, `limits?`, `detail?`, `format?` | Boolean `value` **or** declarative `limits: { column, min?, max? }` → green **PASS** / red **FAIL**; `detail` is optional supporting text (defaults to measured extrema when using `limits`). |
+| `check` | `label`, `value?`, `limits?`, `timing?`, `when?`, `detail?`, `format?` | Boolean `value`, declarative `limits` / `timing` / `when` → green **PASS** / amber **WARN** / red **FAIL**; `detail` is optional supporting text. |
 | `events` | `title`, `value` | Expression returning event points, rendered as a table. |
 | `plot` | `x`, `y`, `annotations?`, `sigmaBounds?`, `referenceLines?`, `limits?`, plus the usual `PlotSettings` fields | A chart; `annotations` overlays detected events; `sigmaBounds` shades a ±k·σ band; `referenceLines` draws horizontal lines at a column min/max/mean/median or constant; `limits` draws a green/red min–max spec corridor with fail-interval bands. |
 | `grid` | `gridOptions?`, `userOptions?` | An AG Grid table. Options merge on top of `vsplotter.gridOptions.*` (file auto-config presets are not applied to embedded dashboard grids). |
@@ -406,9 +406,34 @@ For programmatic dashboards, point at a module that default-exports `async ({ fi
 
 ## Custom file formats
 
-VSPlotter can plot non-CSV/JSON files without a separate VS Code extension. Declare a converter under `__formats__` in `.vscode/vsplotter.json` (or `vsplotter.formatHandlers` in settings): a command that writes CSV/JSON to a configured `${output}` path. VSPlotter runs it when the output is stale, then parses through the normal pipeline. Bundled examples for **Parquet** and **HDF5** live under `media/data/formats/`.
+VSPlotter can open non-CSV/JSON files (Parquet, HDF5, lab-specific binaries, …) without a separate extension. Declare a converter under **`__formats__`** in `.vscode/vsplotter.json` (or **`vsplotter.formatHandlers`** in settings): a command that writes CSV/JSON to a configured **`${output}`** path. VSPlotter runs it when the output is stale, then parses through the normal plot / grid / dashboard pipeline. Handler extensions are merged into discovery menus automatically (`vsplotter.supportedExtensions`).
 
-Full contract, variables, security notes, and examples: **[Custom file formats](https://gitlab.com/rafyarvelo/vsplotter/-/blob/main/docs/custom-formats.md)**.
+**Quick start (Parquet)** — requires `pip install pyarrow`:
+
+```json
+{
+  "__formats__": {
+    "parquet": {
+      "extensions": [".parquet"],
+      "command": "python",
+      "args": [
+        "${extensionPath}/media/data/formats/parquet_to_csv.py",
+        "${file}",
+        "${output}"
+      ],
+      "output": "${workspaceFolder}/.vsplotter/converted/${fileBasenameNoExt}.csv"
+    }
+  }
+}
+```
+
+Then open `media/data/sample.parquet` (or any `.parquet`) and use **Create Plot** / **Create Grid** as usual. Add `.vsplotter/` to `.gitignore`. Bundled HDF5 and Parquet scripts live under `media/data/formats/`.
+
+- Outputs are cached by mtime + sidecar; set `vsplotter.formats.deleteOutputAfterLoad` (or per-handler `deleteOutputAfterLoad`) to reconvert every open.
+- **VSPlotter: Clean Converted Outputs** deletes recorded `${output}` paths only.
+- Workspace-declared converters require a trusted workspace and first-run **Allow** consent (same class of risk as `tasks.json`).
+
+Full contract, variables, security notes, and HDF5 multi-dataset examples: **[Custom file formats](https://gitlab.com/rafyarvelo/vsplotter/-/blob/main/docs/custom-formats.md)**.
 
 ## Chart Export
 
