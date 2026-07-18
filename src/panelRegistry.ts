@@ -50,6 +50,8 @@ export type RegisteredDashboard = {
     pendingExportScope?: 'current' | 'all';
     /** Format for a deferred programmatic export triggered on renderComplete. */
     pendingExportFormat?: 'interactive' | 'static';
+    /** Ask the webview for an interactive-export size estimate (command-palette path). */
+    requestExportEstimate?: () => Promise<number>;
 };
 
 /**

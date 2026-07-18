@@ -57,6 +57,10 @@ git tag -l 'v*' --sort=-v:refname | head -20
 
 4. Never leave duplicate `## [x.y.z]` blocks for one version; consolidate under a single heading.
 
+### Release preparation
+
+See [`docs/releasing.md`](docs/releasing.md) for the agent preparation checklist and the human publication checklist. Agents may prepare and verify a release; they must not tag, push, publish, or create an external release unless a human explicitly requests it.
+
 ### Project structure
 
 - `src/extension.ts` — extension entry point

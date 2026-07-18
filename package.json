@@ -1,7 +1,7 @@
 {
   "name": "vsplotter",
   "displayName": "VS Plotter",
-  "description": "Lightweight, high-performance CSV Plotting extension for Visual Studio Code",
+  "description": "Lightweight, high-performance plots, grids, and multi-file dashboards for CSV/JSON and convertible formats in Visual Studio Code",
   "version": "1.10.0",
   "publisher": "RafaelArvelo",
   "engines": {
@@ -15,7 +15,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "Custom format converters (commands declared in __formats__ / formatHandlers) do not run in Restricted Mode. Dashboard expressions and JS hooks (stat/events/check/compare widgets) are also disabled in Restricted Mode; JSON plots, grids, and markdown still render."
+      "description": "Custom format converters (commands declared in __formats__ / formatHandlers) do not run in Restricted Mode. Dashboard expressions, JS hooks, and unsanitized HTML scripts/handlers are also disabled in Restricted Mode; JSON plots, grids, and markdown still render, and HTML templates are stripped of <script> tags and inline event handlers."
     }
   },
   "contributes": {
@@ -587,7 +587,7 @@
         },
         "vsplotter.fileExtensions": {
           "type": "array",
-          "default": [".csv"],
+          "default": [".csv", ".json"],
           "description": "List of file extensions to use for plotting. Format-handler extensions from __formats__ / formatHandlers are merged in automatically."
         },
         "vsplotter.formatHandlers": {
@@ -763,7 +763,7 @@
         "vsplotter.gridUserOptions.columnTypes": {
           "type": "object",
           "default": null,
-          "description": "Default column type overrides for grids. Keys are exact column names or regex patterns (when not an exact header). Values are \"number\" or \"text\". Also supported in .vscode/vsplotter.json grid presets (global \"\" and file-pattern keys); file-specific presets override globals when opening a grid.",
+          "description": "Default column type overrides for grids (workspace-wide). Keys are exact column names or regex patterns (when not an exact header). Values are \"number\" or \"text\". Also supported in .vscode/vsplotter.json grid presets: use a file-path pattern for auto-apply on open, or the global \"\" key for Saved Grid Settings presets that apply only when clicked (not silently merged).",
           "additionalProperties": {
             "type": "string",
             "enum": ["number", "text"]

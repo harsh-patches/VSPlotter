@@ -107,17 +107,20 @@ export type GateStatus = 'pass' | 'warn' | 'fail';
  * At least one of `min` / `max` is required. HTML: `limits-column` / `limits-min` /
  * `limits-max` / `limits-warn-min` / `limits-warn-max` / `limits-label`.
  */
+/** Number or `{{params.name}}` reference used in limit bounds. */
+export type LimitBound = number | string;
+
 export interface LimitSpec {
     /** Column to gate (required on checks; defaults to first Y on plots). */
     column?: string;
-    /** Lower bound (inclusive). */
-    min?: number;
-    /** Upper bound (inclusive). */
-    max?: number;
+    /** Lower bound (inclusive). May be `{{params.name}}`. */
+    min?: LimitBound;
+    /** Upper bound (inclusive). May be `{{params.name}}`. */
+    max?: LimitBound;
     /** Soft lower bound (inclusive); warn when seriesMin < warnMin but hard still OK. */
-    warnMin?: number;
+    warnMin?: LimitBound;
     /** Soft upper bound (inclusive); warn when seriesMax > warnMax but hard still OK. */
-    warnMax?: number;
+    warnMax?: LimitBound;
     /** Optional caption drawn near the limit line(s). */
     label?: string;
     /** uPlot scale key; defaults to `numeric` (shared non-enum Y). */
@@ -428,9 +431,21 @@ function isFiniteBound(v: unknown): v is number {
     return typeof v === 'number' && Number.isFinite(v);
 }
 
+/** True when `v` is a `{{params.name}}` template reference. */
+export function isParamBoundRef(v: unknown): v is string {
+    return typeof v === 'string' && /^\s*\{\{\s*params\.[\w-]+\s*\}\}\s*$/.test(v);
+}
+
+/** True when `v` is a finite number or a `{{params.name}}` reference. */
+export function isLimitBound(v: unknown): v is LimitBound {
+    return isFiniteBound(v) || isParamBoundRef(v);
+}
+
 /**
  * Validate a {@link LimitSpec}. When `requireColumn` is true (checks), `column` must
  * be a non-empty string; plots may omit it and default to the first Y series.
+ * Bounds may be numbers or `{{params.name}}` strings; numeric ordering is checked
+ * only when both sides of a comparison are numbers.
  */
 export function isValidLimitSpec(v: unknown, requireColumn = false): v is LimitSpec {
     if (!isPlainObject(v)) {
@@ -441,31 +456,37 @@ export function isValidLimitSpec(v: unknown, requireColumn = false): v is LimitS
     if (!hasMin && !hasMax) {
         return false;
     }
-    if (hasMin && !isFiniteBound(v.min)) {
+    if (hasMin && !isLimitBound(v.min)) {
         return false;
     }
-    if (hasMax && !isFiniteBound(v.max)) {
+    if (hasMax && !isLimitBound(v.max)) {
         return false;
     }
-    if (hasMin && hasMax && (v.min as number) > (v.max as number)) {
+    if (hasMin && hasMax && isFiniteBound(v.min) && isFiniteBound(v.max) && v.min > v.max) {
         return false;
     }
     const hasWarnMin = v.warnMin !== undefined;
     const hasWarnMax = v.warnMax !== undefined;
-    if (hasWarnMin && !isFiniteBound(v.warnMin)) {
+    if (hasWarnMin && !isLimitBound(v.warnMin)) {
         return false;
     }
-    if (hasWarnMax && !isFiniteBound(v.warnMax)) {
+    if (hasWarnMax && !isLimitBound(v.warnMax)) {
         return false;
     }
-    if (hasWarnMin && hasWarnMax && (v.warnMin as number) > (v.warnMax as number)) {
+    if (
+        hasWarnMin &&
+        hasWarnMax &&
+        isFiniteBound(v.warnMin) &&
+        isFiniteBound(v.warnMax) &&
+        v.warnMin > v.warnMax
+    ) {
         return false;
     }
-    // Soft band must lie inside the hard band when both are set.
-    if (hasWarnMin && hasMin && (v.warnMin as number) < (v.min as number)) {
+    // Soft band must lie inside the hard band when both sides are numeric.
+    if (hasWarnMin && hasMin && isFiniteBound(v.warnMin) && isFiniteBound(v.min) && v.warnMin < v.min) {
         return false;
     }
-    if (hasWarnMax && hasMax && (v.warnMax as number) > (v.max as number)) {
+    if (hasWarnMax && hasMax && isFiniteBound(v.warnMax) && isFiniteBound(v.max) && v.warnMax > v.max) {
         return false;
     }
     if (v.column !== undefined && (typeof v.column !== 'string' || v.column.length === 0)) {
@@ -1531,11 +1552,29 @@ export const EXPORT_MANIFEST_MARKER = 'application/vnd.vsplotter.dashboard+json'
 /** MIME type for the interactive widget payload embedded in interactive exports. */
 export const EXPORT_PAYLOAD_MARKER = 'application/vnd.vsplotter.export+json';
 
-/**
- * Prefer interactive export when the estimated payload is at or below this size.
- * Above it, Export defaults to static and warns if interactive is still chosen.
- */
+/** Prefer interactive export when the estimated payload is at or below this size. */
 export const INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Strip `<script>` tags and inline event-handler attributes from HTML so it is safer
+ * to inject in Restricted Mode (expressions/hooks already refuse to run).
+ * Does not attempt a full HTML sanitizer — removes the highest-risk vectors only.
+ */
+export function sanitizeHtmlForUntrusted(html: string): string {
+    if (!html) {
+        return html;
+    }
+    let out = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+    out = out.replace(/<script\b[^>]*\/>/gi, '');
+    // Remove on*="..." / on*='...' / on*=unquoted
+    out = out.replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+    // Neutralize javascript: URLs in href/src
+    out = out.replace(
+        /\s(href|src|xlink:href)\s*=\s*(["'])\s*javascript:[\s\S]*?\2/gi,
+        ' $1=$2#$2'
+    );
+    return out;
+}
 
 /**
  * Payload embedded in exported dashboard HTML so an export can be re-opened live.
@@ -1550,6 +1589,16 @@ export interface ExportedDashboardManifest {
     params?: Record<string, number | string>;
     /** How the HTML body was produced. */
     mode?: 'interactive' | 'static';
+    /**
+     * Sanitized HTML template body for re-open when `def.html` cannot be resolved
+     * (ad-hoc / bundled templates). Present for HTML-authored dashboards.
+     */
+    htmlBody?: string;
+    /**
+     * JS hook module source for re-open when `def.hook` cannot be resolved.
+     * Present for hook-authored dashboards. Still disabled in Restricted Mode.
+     */
+    hookBody?: string;
 }
 
 const EXPORT_MANIFEST_RE = new RegExp(
@@ -1616,6 +1665,12 @@ export function parseExportedDashboardManifest(html: string): ExportedDashboardM
     }
     if (parsed.mode === 'interactive' || parsed.mode === 'static') {
         manifest.mode = parsed.mode;
+    }
+    if (typeof parsed.htmlBody === 'string' && parsed.htmlBody.length > 0) {
+        manifest.htmlBody = parsed.htmlBody;
+    }
+    if (typeof parsed.hookBody === 'string' && parsed.hookBody.length > 0) {
+        manifest.hookBody = parsed.hookBody;
     }
     return manifest;
 }
@@ -1779,6 +1834,26 @@ function normalizePathSeparators(p: string): string {
         return '//' + rest.replace(/\/+/g, '/');
     }
     return p.replace(/\\/g, '/').replace(/\/+/g, '/');
+}
+
+/**
+ * True when `candidate` is `root` or a descendant. Both paths should already be
+ * absolute with `..` collapsed (e.g. via `path.resolve`). Used to gate local
+ * `report.logo` reads so exports cannot embed arbitrary filesystem images.
+ */
+export function isPathUnderRoot(candidate: string, root: string): boolean {
+    const c = normalizePathSeparators(candidate).replace(/\/+$/, '');
+    const r = normalizePathSeparators(root).replace(/\/+$/, '');
+    if (!c || !r) {
+        return false;
+    }
+    if (c === r) {
+        return true;
+    }
+    // Windows drive letters: compare case-insensitively for the root prefix.
+    const cCmp = /^[A-Za-z]:/.test(c) ? c.toLowerCase() : c;
+    const rCmp = /^[A-Za-z]:/.test(r) ? r.toLowerCase() : r;
+    return cCmp.startsWith(rCmp + '/');
 }
 
 /** Whether two html paths refer to the same file (relative vs absolute, slash style). */

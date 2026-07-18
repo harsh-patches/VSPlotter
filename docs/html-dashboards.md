@@ -480,7 +480,7 @@ Use the **copy** icon on a dashboard leaf to **Duplicate Dashboard** — clones 
 | **Run Report** | Bundled `runs/run_001…004.csv` via `{{EXTENSION}}` (`Time`, `Temp`, `Pressure`, `State`) |
 | **Split Run** | Bundled `telemetry.csv` + `process.csv` via `{{EXTENSION}}` (composite `source`) |
 | **Finance Dashboard** | Bundled [`media/data/finance/GOOG.csv`](../media/data/finance/GOOG.csv) via `{{EXTENSION}}` |
-| **Feature Showcase** | Bundled runs `run_001…004` / split / `sampledata.csv` via `{{EXTENSION}}` — gallery-style `<vsp-*>` walkthrough (limits/warn, timing, multi-Y / linked subplots / overlay, sample-style Sin+Cos\|EnumTest grid, series gates, implies, `src()` / `when`) |
+| **Feature Showcase** | Bundled runs / split / `sampledata.csv` via `{{EXTENSION}}` — statistics helpers (`percentile` / `rolling` / `corr` / `linfit`), toolbar params, baseline `delta`/`pct`, report header + verdict, limits/warn, timing, multi-Y / subplots / EnumTest grid, series gates, implies, `src()` / `when` |
 
 Register your own polished starters:
 
@@ -510,7 +510,7 @@ If interactive would exceed the size threshold, Export defaults to static and sh
 
 CSS is inlined, and report metadata + pass/fail verdict appear in the header. For `per-file` / `both` dashboards with more than one matched file, a quick pick asks whether to export the **current file** or **all files** (one page-break section each; `both` mode also includes the aggregate block once). Live dashboards also ship print CSS, so **Ctrl+P** on an open panel is usable.
 
-Exports embed a live manifest (`application/vnd.vsplotter.dashboard+json`, **version 2**) with `mode: "interactive" | "static"`. **Open as Dashboard** on such a file offers **Re-open live** when the source CSVs are still available.
+Exports embed a live manifest (`application/vnd.vsplotter.dashboard+json`, **version 2**) with `mode: "interactive" | "static"`. HTML dashboards embed the template path plus a sanitized `htmlBody`; JS-hook dashboards embed the hook path plus `hookBody` (source). **Open as Dashboard → Re-open live** uses the embedded bodies when the original paths are unavailable. Hooks still do not run in Restricted Mode. Source CSVs still need to be resolvable (or pickable) for a useful live re-open.
 
 For tasks/CI (requires VS Code), run `vsplotter.exportDashboardTo` with args `{ "name": "Gate Card", "output": "${workspaceFolder}/out/gate.html", "scope": "all", "format": "static" }`. Omit `format` to use the size-aware default; pass `"interactive"` or `"static"` to force a mode.
 
@@ -535,8 +535,8 @@ Optional `report: { runId, subtitle, fields, logo }` appears in the live header 
 
 ### Performance settings
 
-- `vsplotter.dashboard.maxTableRows` (default 100000) — truncates dashboard table/grid RPC payloads.
-- `vsplotter.dashboard.maxPlotPoints` (default 50000) — downsamples dashboard plot display payloads.
+- `vsplotter.dashboard.maxTableRows` (default 100000) — truncates dashboard table/grid payloads from the host.
+- `vsplotter.dashboard.maxPlotPoints` (default 50000) — downsamples dashboard plot series (stride) when longer.
 - Dashboard live refresh honors `vsplotter.liveRefresh.maxFileSizeMb` like charts/grids.
 
 ---
@@ -1623,6 +1623,9 @@ Expressions are JavaScript evaluated with a fixed sandbox context. Used by **HTM
 | `x('Name')` | Alias of `col` |
 | `file` | `{ path, basename, dir }` |
 | `data` | `{ rowCount, headers }` |
+| `params` | Toolbar parameter map (`params.name`); also `{{params.name}}` in limits/text |
+| `baseline` | Handle for the designated baseline file (same shape as `src()`), when set |
+| `src('file.csv')` | Handle for another matched file (`col` / stats / events) — typically composite mode |
 | `Math` | Standard `Math` object |
 
 Scalars and detectors are available both as top-level names and under `stats.*` / `events.*`.

@@ -48,6 +48,8 @@ import {
     assembleInteractiveExportHtml,
     formatExportByteSize,
     INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES,
+    sanitizeHtmlForUntrusted,
+    isPathUnderRoot,
     findDashboardDefsForHtmlPath,
     mergeDashboardDef,
     substituteExtensionPaths,
@@ -1085,22 +1087,40 @@ export async function activate(context: vscode.ExtensionContext) {
 
     async function handleDashboardRequest(
         panel: vscode.WebviewPanel,
-        message: { requestId?: string; kind?: string; file?: string; files?: string[]; widget?: unknown }
+        message: { requestId?: string; kind?: string; file?: string; files?: string[]; widget?: unknown },
+        allowedFiles: string[]
     ): Promise<void> {
         const requestId = message.requestId;
         try {
+            const assertAllowed = (file: string | undefined) => {
+                if (!file || typeof file !== 'string') {
+                    throw new Error('Dashboard request missing file path');
+                }
+                const target = normalizePanelFilePath(file);
+                if (!allowedFiles.some(f => normalizePanelFilePath(f) === target)) {
+                    throw new Error('File is not part of this dashboard: ' + path.basename(file));
+                }
+            };
             let result: unknown;
             switch (message.kind) {
                 case 'table':
+                    assertAllowed(message.file);
                     result = await readDashboardTable(message.file as string);
                     break;
                 case 'plot':
+                    assertAllowed(message.file);
                     result = await buildDashboardPlot(message.file as string, message.widget as PlotWidget);
                     break;
-                case 'overlayPlot':
-                    result = await buildDashboardOverlayPlot(message.files as string[], message.widget as PlotWidget);
+                case 'overlayPlot': {
+                    const list = Array.isArray(message.files) ? message.files : [];
+                    for (const f of list) {
+                        assertAllowed(f);
+                    }
+                    result = await buildDashboardOverlayPlot(list as string[], message.widget as PlotWidget);
                     break;
+                }
                 case 'grid':
+                    assertAllowed(message.file);
                     result = await buildDashboardGrid(message.file as string, message.widget as GridWidget);
                     break;
                 default:
@@ -1136,21 +1156,104 @@ export async function activate(context: vscode.ExtensionContext) {
         return { raw, body, config };
     }
 
+    /** Resolve report.logo to a displayable src (http(s)/data URL, or small local file as data URL). */
+    function resolveReportLogoSrc(logo: string | undefined, baseDir: string): string | undefined {
+        if (!logo || typeof logo !== 'string') {
+            return undefined;
+        }
+        if (/^(https?:|data:)/i.test(logo)) {
+            return logo;
+        }
+        try {
+            // Collapse `..` and resolve symlinks, then require the real file to sit under
+            // the real workspace / baseDir / extension-media roots (a symlink inside an
+            // allowed root must not escape to an arbitrary target).
+            const resolved = path.resolve(path.isAbsolute(logo) ? logo : path.join(baseDir, logo));
+            let candidate: string;
+            try {
+                candidate = fs.realpathSync(resolved);
+            } catch {
+                return undefined; // missing file or broken link
+            }
+            const roots: string[] = [];
+            for (const root of [
+                path.resolve(baseDir),
+                ...(vscode.workspace.workspaceFolders || []).map(f => path.resolve(f.uri.fsPath)),
+                path.resolve(context.extensionPath, 'media')
+            ]) {
+                try {
+                    roots.push(fs.realpathSync(root));
+                } catch {
+                    // Nonexistent root cannot contain the file; skip it.
+                }
+            }
+            if (!roots.some(root => isPathUnderRoot(candidate, root))) {
+                return undefined;
+            }
+            const buf = fs.readFileSync(candidate);
+            if (buf.length === 0 || buf.length > 256 * 1024) {
+                return undefined;
+            }
+            const ext = path.extname(candidate).toLowerCase();
+            const mime =
+                ext === '.png'
+                    ? 'image/png'
+                    : ext === '.jpg' || ext === '.jpeg'
+                      ? 'image/jpeg'
+                      : ext === '.svg'
+                        ? 'image/svg+xml'
+                        : ext === '.gif'
+                          ? 'image/gif'
+                          : ext === '.webp'
+                            ? 'image/webp'
+                            : undefined;
+            if (!mime) {
+                return undefined;
+            }
+            return `data:${mime};base64,${buf.toString('base64')}`;
+        } catch {
+            return undefined;
+        }
+    }
+
     function buildDashboardPayload(
         def: DashboardDef,
         files: string[],
         baseDir: string,
-        options?: { htmlBody?: string; paramValues?: Record<string, number | string> }
+        options?: {
+            htmlBody?: string;
+            hookBody?: string;
+            paramValues?: Record<string, number | string>;
+        }
     ) {
         const userSettings = new UserSettings();
+        const trusted = vscode.workspace.isTrusted;
         let htmlBody = options?.htmlBody;
         if (htmlBody === undefined && def.html) {
             const loaded = readDashboardHtmlTemplate(def.html, baseDir);
             htmlBody = loaded?.body;
         }
+        if (htmlBody !== undefined && !trusted) {
+            htmlBody = sanitizeHtmlForUntrusted(htmlBody);
+        }
+        // Prefer embedded hook source (re-open live) when the original path is missing.
+        let hookSource = options?.hookBody;
+        if (hookSource === undefined && def.hook) {
+            hookSource = readDashboardTemplateRaw(def.hook, baseDir);
+        }
         // Start from declared defaults, then overlay any caller-supplied values (re-open live).
         const paramValues = { ...paramDefaults(def.params), ...(options?.paramValues || {}) };
         const baselineFile = resolveBaselineFile(def.baseline, files);
+        let report = def.report;
+        if (report?.logo) {
+            const logoSrc = resolveReportLogoSrc(report.logo, baseDir);
+            if (logoSrc && logoSrc !== report.logo) {
+                report = { ...report, logo: logoSrc };
+            } else if (!logoSrc && !/^(https?:|data:)/i.test(report.logo)) {
+                const { logo: _drop, ...rest } = report;
+                report = Object.keys(rest).length ? (rest as typeof report) : undefined;
+            }
+        }
         return {
             name: def.name,
             title: def.title || def.name,
@@ -1161,22 +1264,36 @@ export async function activate(context: vscode.ExtensionContext) {
             files,
             widgets: def.widgets,
             html: htmlBody,
-            hook: def.hook ? readDashboardTemplateRaw(def.hook, baseDir) : undefined,
-            report: def.report,
+            htmlPath: def.html,
+            hook: hookSource,
+            hookPath: def.hook,
+            report,
             baseline: def.baseline,
             baselineFile,
             params: def.params,
             paramValues,
-            workspaceTrusted: vscode.workspace.isTrusted,
+            workspaceTrusted: trusted,
             maxPlotPoints: userSettings.dashboardMaxPlotPoints,
             liveRefreshEnabled: userSettings.liveRefreshEnabled,
-            enumLegendShowIndex: userSettings.enumLegendShowIndex
+            enumLegendShowIndex: userSettings.enumLegendShowIndex,
+            interactiveExportSizeThresholdBytes: INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES
         };
     }
 
-    async function handleDashboardOpenInGrid(message: { file?: unknown; files?: unknown }): Promise<void> {
-        const openOne = (fp: string) =>
-            vscode.commands.executeCommand('vsplotter.createAGGrid', vscode.Uri.file(fp));
+    async function handleDashboardOpenInGrid(
+        message: { file?: unknown; files?: unknown },
+        allowedFiles: string[]
+    ): Promise<void> {
+        const allowed = new Set(allowedFiles.map(f => normalizePanelFilePath(f)));
+        const openOne = (fp: string) => {
+            if (!allowed.has(normalizePanelFilePath(fp))) {
+                vscode.window.showWarningMessage(
+                    'Open in Grid: file is not part of this dashboard: ' + path.basename(fp)
+                );
+                return Promise.resolve();
+            }
+            return vscode.commands.executeCommand('vsplotter.createAGGrid', vscode.Uri.file(fp));
+        };
 
         if (typeof message.file === 'string') {
             await openOne(message.file);
@@ -1186,11 +1303,16 @@ export async function activate(context: vscode.ExtensionContext) {
             return;
         }
         const files = message.files.filter((f): f is string => typeof f === 'string');
-        if (files.length === 1) {
-            await openOne(files[0]);
+        const allowedOnly = files.filter(f => allowed.has(normalizePanelFilePath(f)));
+        if (allowedOnly.length === 0) {
+            vscode.window.showWarningMessage('Open in Grid: no allowed dashboard files in the request.');
             return;
         }
-        const items = files.map(f => ({ label: path.basename(f), description: f, file: f }));
+        if (allowedOnly.length === 1) {
+            await openOne(allowedOnly[0]);
+            return;
+        }
+        const items = allowedOnly.map(f => ({ label: path.basename(f), description: f, file: f }));
         const picked = await vscode.window.showQuickPick(items, {
             placeHolder: 'Select one or more files to open in a grid table',
             canPickMany: true,
@@ -1208,7 +1330,11 @@ export async function activate(context: vscode.ExtensionContext) {
         def: DashboardDef,
         files: string[],
         baseDir: string,
-        options?: { htmlBody?: string; paramValues?: Record<string, number | string> }
+        options?: {
+            htmlBody?: string;
+            hookBody?: string;
+            paramValues?: Record<string, number | string>;
+        }
     ): RegisteredDashboard {
         const userSettings = new UserSettings();
         const panel = vscode.window.createWebviewPanel(
@@ -1229,12 +1355,20 @@ export async function activate(context: vscode.ExtensionContext) {
             .asWebviewUri(vscode.Uri.file(path.join(context.extensionPath, 'media')))
             .toString();
 
-        const postPayload = () => {
+        const postPayload = (sessionParams?: Record<string, number | string>) => {
             panel.webview.postMessage({
                 command: 'createDashboard',
-                data: buildDashboardPayload(def, files, baseDir, options)
+                data: buildDashboardPayload(def, files, baseDir, {
+                    ...options,
+                    paramValues: sessionParams || options?.paramValues
+                }),
+                // Always merge prior in-session values over defaults (first load prev is {}).
+                preserveParams: true
             });
         };
+
+        const baselineFile = resolveBaselineFile(def.baseline, files);
+        const allowedRpcFiles = baselineFile ? [...files, baselineFile] : files.slice();
 
         const entry: RegisteredDashboard = {
             panel,
@@ -1257,17 +1391,31 @@ export async function activate(context: vscode.ExtensionContext) {
             }
         });
 
+        let estimateResolver: ((n: number) => void) | undefined;
+
         panel.webview.onDidReceiveMessage(async message => {
             if (message.command === 'initComplete') {
                 postPayload();
                 return;
             }
             if (message.command === 'dashRequest') {
-                await handleDashboardRequest(panel, message);
+                await handleDashboardRequest(panel, message, allowedRpcFiles);
                 return;
             }
             if (message.command === 'openInGrid') {
-                await handleDashboardOpenInGrid(message);
+                await handleDashboardOpenInGrid(message, allowedRpcFiles);
+                return;
+            }
+            if (message.command === 'exportEstimate') {
+                if (estimateResolver) {
+                    const n =
+                        typeof message.estimatedInteractiveBytes === 'number'
+                            ? message.estimatedInteractiveBytes
+                            : 0;
+                    const resolve = estimateResolver;
+                    estimateResolver = undefined;
+                    resolve(n);
+                }
                 return;
             }
             if (message.command === 'requestExportScope' || message.command === 'requestExportOptions') {
@@ -1318,10 +1466,33 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
             if (message.command === 'reloadDashboard') {
-                await postPayload();
+                // Preserve in-session param values across Refresh (webview also merges).
+                const session =
+                    message.params && typeof message.params === 'object' && !Array.isArray(message.params)
+                        ? (message.params as Record<string, number | string>)
+                        : undefined;
+                postPayload(session);
                 return;
             }
         });
+
+        entry.requestExportEstimate = () =>
+            new Promise<number>(resolve => {
+                if (estimateResolver) {
+                    estimateResolver(0);
+                }
+                const timer = setTimeout(() => {
+                    if (estimateResolver) {
+                        estimateResolver = undefined;
+                        resolve(0);
+                    }
+                }, 2500);
+                estimateResolver = (n: number) => {
+                    clearTimeout(timer);
+                    resolve(n);
+                };
+                panel.webview.postMessage({ command: 'provideExportEstimate' });
+            });
 
         const htmlFilePath = path.join(context.extensionPath, 'media', 'dashboard.html');
         panel.webview.html = getWebviewContentFromFile(mediaUri, htmlFilePath, {
@@ -1332,36 +1503,57 @@ export async function activate(context: vscode.ExtensionContext) {
 
     /**
      * Persist edited parameter values back into `__dashboards__[name].params[].default`
-     * so they survive a reload. Unknown params (not declared on the def) are ignored.
+     * so they survive a reload. When the JSON entry has no `params` array (HTML-manifest
+     * params only), copy declarations from the live def onto the entry first.
      */
     async function saveDashboardParamValues(
         def: DashboardDef,
         values: unknown
     ): Promise<void> {
         if (!values || typeof values !== 'object' || Array.isArray(values)) {
+            vscode.window.showWarningMessage('Save params: no parameter values to save.');
             return;
         }
         const configPath = getWorkspaceVsplotterConfigPath();
         if (!configPath) {
+            vscode.window.showWarningMessage(
+                'Save params requires an open workspace with `.vscode/vsplotter.json`.'
+            );
             return;
         }
         const valueMap = values as Record<string, unknown>;
         const config = await readWorkspaceVsplotterConfig(configPath);
         const dashboardsRaw = config[VS_DASHBOARDS_CONFIG_KEY];
         if (!dashboardsRaw || typeof dashboardsRaw !== 'object' || Array.isArray(dashboardsRaw)) {
+            vscode.window.showWarningMessage(
+                `Save params: dashboard "${def.name}" is not registered under __dashboards__.`
+            );
             return;
         }
         const dashboards = dashboardsRaw as Record<string, unknown>;
-        const entry = dashboards[def.name];
+        let entry = dashboards[def.name];
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+            vscode.window.showWarningMessage(
+                `Save params: no __dashboards__ entry named "${def.name}".`
+            );
             return;
         }
-        const params = (entry as Record<string, unknown>).params;
+        const entryObj = entry as Record<string, unknown>;
+        let params = entryObj.params;
         if (!Array.isArray(params)) {
-            return;
+            if (Array.isArray(def.params) && def.params.length > 0) {
+                // HTML-manifest (or merged) params: copy onto the JSON entry on first save.
+                entryObj.params = JSON.parse(JSON.stringify(def.params));
+                params = entryObj.params;
+            } else {
+                vscode.window.showWarningMessage(
+                    `Save params: dashboard "${def.name}" has no params to update.`
+                );
+                return;
+            }
         }
         let changed = false;
-        for (const p of params) {
+        for (const p of params as unknown[]) {
             if (p && typeof p === 'object' && typeof (p as { name?: unknown }).name === 'string') {
                 const name = (p as { name: string }).name;
                 if (Object.prototype.hasOwnProperty.call(valueMap, name)) {
@@ -1375,6 +1567,9 @@ export async function activate(context: vscode.ExtensionContext) {
         }
         if (changed) {
             await writeWorkspaceVsplotterConfigAndReload(configPath, config);
+            vscode.window.setStatusBarMessage(`Saved params for dashboard "${def.name}"`, 4000);
+        } else {
+            vscode.window.showInformationMessage('Save params: no matching parameter values changed.');
         }
     }
 
@@ -1385,10 +1580,19 @@ export async function activate(context: vscode.ExtensionContext) {
             format?: 'interactive' | 'static';
         }
     ): Promise<void> {
-        const estimated =
+        let estimated =
             typeof options?.estimatedInteractiveBytes === 'number'
                 ? options.estimatedInteractiveBytes
-                : 0;
+                : undefined;
+        // Command palette / host paths without a toolbar estimate: ask the webview.
+        if (estimated === undefined && !options?.format) {
+            if (entry.requestExportEstimate) {
+                estimated = await entry.requestExportEstimate();
+            }
+        }
+        if (estimated === undefined) {
+            estimated = 0;
+        }
         const overThreshold = estimated > INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES;
         const sizeLabel = formatExportByteSize(estimated);
 
@@ -1396,7 +1600,9 @@ export async function activate(context: vscode.ExtensionContext) {
         if (!format) {
             const interactiveDesc = overThreshold
                 ? `~${sizeLabel} — large; static is recommended`
-                : `~${sizeLabel} — zoomable charts + filterable tables`;
+                : estimated > 0
+                  ? `~${sizeLabel} — zoomable charts + filterable tables`
+                  : 'Zoomable charts + filterable tables';
             const staticDesc = overThreshold
                 ? `Charts as images (recommended for ~${sizeLabel} interactive)`
                 : 'Charts as images — best for print/PDF fidelity';
@@ -1479,6 +1685,8 @@ export async function activate(context: vscode.ExtensionContext) {
                 def?: unknown;
                 files?: string[];
                 params?: Record<string, number | string>;
+                htmlBody?: string;
+                hookBody?: string;
             };
             outputPath?: string;
         },
@@ -1500,9 +1708,31 @@ export async function activate(context: vscode.ExtensionContext) {
                 fs.promises.readFile(path.join(mediaRoot, 'export-runtime.js'), 'utf8')
             ]);
             const manifestDef = message.manifest?.def as any;
+            const trusted = vscode.workspace.isTrusted;
+            const bodyHtml = trusted ? message.bodyHtml : sanitizeHtmlForUntrusted(message.bodyHtml);
+            const reportMetaHtml =
+                typeof message.reportMetaHtml === 'string'
+                    ? trusted
+                        ? message.reportMetaHtml
+                        : sanitizeHtmlForUntrusted(message.reportMetaHtml)
+                    : undefined;
+            const verdictHtml =
+                typeof message.verdictHtml === 'string'
+                    ? trusted
+                        ? message.verdictHtml
+                        : sanitizeHtmlForUntrusted(message.verdictHtml)
+                    : undefined;
+            const htmlBody =
+                typeof message.manifest?.htmlBody === 'string'
+                    ? sanitizeHtmlForUntrusted(message.manifest.htmlBody)
+                    : undefined;
+            const hookBody =
+                typeof message.manifest?.hookBody === 'string' && message.manifest.hookBody.length > 0
+                    ? message.manifest.hookBody
+                    : undefined;
             const html = assembleInteractiveExportHtml({
                 title: message.title || manifestDef?.title || manifestDef?.name || 'Dashboard',
-                bodyHtml: message.bodyHtml,
+                bodyHtml,
                 css: typeof message.css === 'string' ? message.css : '',
                 payloadJson: message.payloadJson,
                 manifest: {
@@ -1510,14 +1740,16 @@ export async function activate(context: vscode.ExtensionContext) {
                     mode: 'interactive',
                     def: manifestDef || { name: 'Dashboard', mode: 'per-file', widgets: [] },
                     files: message.manifest?.files,
-                    params: message.manifest?.params
+                    params: message.manifest?.params,
+                    htmlBody,
+                    hookBody
                 },
                 uPlotJs,
                 uPlotCss,
                 runtimeJs,
                 metaLine: message.metaLine,
-                reportMetaHtml: message.reportMetaHtml,
-                verdictHtml: message.verdictHtml
+                reportMetaHtml,
+                verdictHtml
             });
             await saveExportedDashboardHtml(
                 { html, suggestedName: message.suggestedName || 'dashboard.html' },
@@ -1956,6 +2188,7 @@ export async function activate(context: vscode.ExtensionContext) {
             if (isExportedDashboardHtml(raw)) {
                 const manifest = tryParseLiveDashboardFromExport(raw);
                 if (manifest) {
+                    const isInteractive = manifest.mode === 'interactive';
                     const pick = await vscode.window.showQuickPick(
                         [
                             {
@@ -1965,7 +2198,9 @@ export async function activate(context: vscode.ExtensionContext) {
                             },
                             {
                                 label: 'Open in browser',
-                                description: 'View the static snapshot (Print → Save as PDF)',
+                                description: isInteractive
+                                    ? 'Open the interactive export (zoom/pan, Print)'
+                                    : 'View the static snapshot (Print → Save as PDF)',
                                 action: 'browser' as const
                             }
                         ],
@@ -1992,8 +2227,31 @@ export async function activate(context: vscode.ExtensionContext) {
                         }
                         liveFiles = picked;
                     }
+                    // Prefer the original workspace template/hook files (they may have been
+                    // updated since export); fall back to the manifest's embedded bodies only
+                    // when the paths are missing or unreadable.
+                    let htmlBody: string | undefined;
+                    if (liveDef.html) {
+                        htmlBody = readDashboardHtmlTemplate(liveDef.html, liveBaseDir)?.body;
+                    }
+                    if (htmlBody === undefined) {
+                        htmlBody = manifest.htmlBody;
+                    }
+                    if (htmlBody !== undefined && !vscode.workspace.isTrusted) {
+                        htmlBody = sanitizeHtmlForUntrusted(htmlBody);
+                    }
+                    let hookBody: string | undefined;
+                    if (liveDef.hook) {
+                        hookBody = readDashboardTemplateRaw(liveDef.hook, liveBaseDir);
+                    }
+                    if (hookBody === undefined) {
+                        // Embedded source; the webview still refuses to run hooks when untrusted.
+                        hookBody = manifest.hookBody;
+                    }
                     openDashboardPanel(liveDef, liveFiles, liveBaseDir, {
-                        paramValues: manifest.params
+                        paramValues: manifest.params,
+                        htmlBody,
+                        hookBody
                     });
                     return;
                 }
@@ -2489,22 +2747,48 @@ export async function activate(context: vscode.ExtensionContext) {
             }
             // Merge in bundled HTML templates (except the blank starter) so every
             // template from templates/index.json is offered without hand-maintained
-            // entries in the example JSON. Skip templates it already references.
+            // entries in the example JSON. Skip templates the example JSON already
+            // references by path or shadows by name (e.g. "Split run (composite)"),
+            // so the picker never shows near-duplicate entries.
             const referencedHtml = new Set(defs.map(d => d.html).filter(Boolean));
+            const sampleNames = new Set(defs.map(d => d.name.toLowerCase()));
+            const templateItems: (vscode.QuickPickItem & { def: DashboardDef })[] = [];
             for (const t of loadBundledTemplateCatalog()) {
                 if (t.id === 'blank') {
                     continue;
                 }
                 const html = `templates/${t.file}`;
-                if (!referencedHtml.has(html)) {
-                    defs.push({ name: t.label, title: t.label, html });
+                if (referencedHtml.has(html) || sampleNames.has(t.label.toLowerCase())) {
+                    continue;
                 }
+                templateItems.push({
+                    label: t.label,
+                    description: t.category,
+                    detail: t.description,
+                    def: { name: t.label, title: t.label, html }
+                });
             }
-            if (defs.length === 0) {
+            if (defs.length === 0 && templateItems.length === 0) {
                 vscode.window.showErrorMessage('No sample dashboards found.');
                 return;
             }
-            const def = await pickDashboard(defs, 'Select a sample dashboard');
+            const items: (vscode.QuickPickItem & { def?: DashboardDef })[] = [];
+            if (defs.length > 0) {
+                items.push({ label: 'Sample dashboards', kind: vscode.QuickPickItemKind.Separator });
+                items.push(...defs.map(d => ({
+                    label: d.name,
+                    description: `${d.mode || 'per-file'}${d.html ? ' · html' : ''}${d.hook ? ' · hook' : ''}`,
+                    def: d
+                })));
+            }
+            if (templateItems.length > 0) {
+                items.push({ label: 'Bundled HTML templates', kind: vscode.QuickPickItemKind.Separator });
+                items.push(...templateItems);
+            }
+            const pick = await vscode.window.showQuickPick(items, {
+                placeHolder: 'Select a sample dashboard'
+            });
+            const def = pick?.def;
             if (!def) {
                 return;
             }

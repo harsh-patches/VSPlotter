@@ -946,7 +946,7 @@
     },
     "LimitSpec": {
       "type": "object",
-      "description": "Declarative min/max acceptance / plot limit. Pass when series min ≥ min (if set) and series max ≤ max (if set). Optional warnMin/warnMax form a soft band inside the hard bounds (WARN when hard OK but soft breached). At least one of min/max required. HTML: limits-column / limits-min / limits-max / limits-warn-min / limits-warn-max / limits-label.",
+      "description": "Declarative min/max acceptance / plot limit. Pass when series min ≥ min (if set) and series max ≤ max (if set). Optional warnMin/warnMax form a soft band inside the hard bounds (WARN when hard OK but soft breached). At least one of min/max required. Bounds may be numbers or {{params.name}} references. HTML: limits-column / limits-min / limits-max / limits-warn-min / limits-warn-max / limits-label.",
       "additionalProperties": false,
       "properties": {
         "column": {
@@ -955,20 +955,46 @@
           "description": "Column to gate (required on checks; defaults to first Y on plots)"
         },
         "min": {
-          "type": "number",
-          "description": "Lower bound (inclusive)"
+          "oneOf": [
+            { "type": "number" },
+            {
+              "type": "string",
+              "pattern": "^\\s*\\{\\{\\s*params\\.[\\w-]+\\s*\\}\\}\\s*$",
+              "description": "Parameter reference, e.g. {{params.tempLimit}}"
+            }
+          ],
+          "description": "Lower bound (inclusive); number or {{params.name}}"
         },
         "max": {
-          "type": "number",
-          "description": "Upper bound (inclusive)"
+          "oneOf": [
+            { "type": "number" },
+            {
+              "type": "string",
+              "pattern": "^\\s*\\{\\{\\s*params\\.[\\w-]+\\s*\\}\\}\\s*$",
+              "description": "Parameter reference, e.g. {{params.tempLimit}}"
+            }
+          ],
+          "description": "Upper bound (inclusive); number or {{params.name}}"
         },
         "warnMin": {
-          "type": "number",
-          "description": "Soft lower bound (inclusive); must be ≥ min when both set"
+          "oneOf": [
+            { "type": "number" },
+            {
+              "type": "string",
+              "pattern": "^\\s*\\{\\{\\s*params\\.[\\w-]+\\s*\\}\\}\\s*$"
+            }
+          ],
+          "description": "Soft lower bound (inclusive); must be ≥ min when both are numbers"
         },
         "warnMax": {
-          "type": "number",
-          "description": "Soft upper bound (inclusive); must be ≤ max when both set"
+          "oneOf": [
+            { "type": "number" },
+            {
+              "type": "string",
+              "pattern": "^\\s*\\{\\{\\s*params\\.[\\w-]+\\s*\\}\\}\\s*$"
+            }
+          ],
+          "description": "Soft upper bound (inclusive); must be ≤ max when both are numbers"
         },
         "label": {
           "type": "string",

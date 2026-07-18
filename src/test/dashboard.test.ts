@@ -45,7 +45,9 @@ import {
     formatExportByteSize,
     INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES,
     EXPORT_MANIFEST_MARKER,
-    EXPORT_PAYLOAD_MARKER
+    EXPORT_PAYLOAD_MARKER,
+    sanitizeHtmlForUntrusted,
+    isPathUnderRoot
 } from '../dashboard';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -121,6 +123,24 @@ suite('dashboard: LimitSpec helpers', () => {
         assert.ok(!isValidLimitSpec({ max: 100, warnMax: 110 })); // warn outside hard
         assert.ok(!isValidLimitSpec({ max: Number.NaN }));
         assert.ok(!isValidLimitSpec(null));
+    });
+
+    test('isValidLimitSpec accepts {{params.*}} bound references', () => {
+        assert.ok(isValidLimitSpec({ max: '{{params.tempLimit}}' }));
+        assert.ok(isValidLimitSpec({ min: '{{params.lo}}', max: '{{params.hi}}' }));
+        assert.ok(isValidLimitSpec({ column: 'Temp', max: '{{params.tempLimit}}', warnMax: 100 }, true));
+        // Numeric ordering still enforced when both sides are numbers
+        assert.ok(!isValidLimitSpec({ min: 10, max: 5 }));
+        // Param refs skip numeric ordering vs numbers
+        assert.ok(isValidLimitSpec({ min: '{{params.lo}}', max: 5 }));
+        assert.ok(!isValidLimitSpec({ max: '{{params.}}' }));
+        assert.ok(!isValidLimitSpec({ max: '{{foo.bar}}' }));
+        assert.ok(
+            isValidDashboard({
+                widgets: [{ type: 'check', label: 'T', limits: { column: 'Temp', max: '{{params.tempLimit}}' } }],
+                params: [{ name: 'tempLimit', type: 'number', default: 120 }]
+            })
+        );
     });
 
     test('evalLimitGate passes when series stays within bounds', () => {
@@ -206,6 +226,19 @@ suite('dashboard: TimingSpec helpers', () => {
         );
         assert.strictEqual(gap.status, 'pass');
         assert.strictEqual(gap.metrics.gap, 0);
+    });
+
+    test('evalTimingGate falls back to index X when X series is missing', () => {
+        // Host uses firstFiniteX → 0 and toNumericSeries index fill; must not hard-fail.
+        const y = ['IDLE', 'RUN', 'RUN', 'COOLDOWN'];
+        const enter = evalTimingGate(
+            { column: 'State', enter: 'RUN', within: 10 },
+            undefined,
+            y
+        );
+        assert.strictEqual(enter.status, 'pass');
+        assert.ok(enter.metrics.enterElapsed !== undefined);
+        assert.strictEqual(enter.metrics.enterElapsed, 1);
     });
 });
 
@@ -832,5 +865,100 @@ suite('dashboard: report, params, baseline, compare', () => {
         assert.strictEqual(parsed!.version, 2);
         assert.strictEqual(parsed!.mode, 'interactive');
         assert.ok(formatExportByteSize(INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES).endsWith('MB'));
+    });
+
+    test('HTML dashboard manifest round-trip (interactive + static) preserves html/hook/htmlBody', () => {
+        const def = {
+            name: 'Showcase',
+            title: 'Feature Showcase',
+            mode: 'per-file' as const,
+            x: 'Time',
+            html: 'templates/feature-showcase.html',
+            hook: 'hooks/optional.js',
+            params: [{ name: 'limit', type: 'number' as const, default: 10 }],
+            report: { runId: 'r1', logo: 'https://example.com/logo.png' }
+        };
+        const htmlBody = '<div class="body"><vsp-stat label="N" expr="1"></vsp-stat></div>';
+        for (const mode of ['interactive', 'static'] as const) {
+            const manifest = {
+                version: 2 as const,
+                mode,
+                def: { ...dashboardDefToConfigValue(def), name: def.name } as any,
+                files: ['/data/a.csv'],
+                params: { limit: 12 },
+                htmlBody
+            };
+            const html =
+                '<!DOCTYPE html><html><body class="export-doc">' +
+                buildExportedDashboardManifestScript(manifest) +
+                '</body></html>';
+            const parsed = parseExportedDashboardManifest(html);
+            assert.ok(parsed, mode);
+            assert.strictEqual(parsed!.mode, mode);
+            assert.strictEqual(parsed!.def.html, 'templates/feature-showcase.html');
+            assert.strictEqual(parsed!.def.hook, 'hooks/optional.js');
+            assert.strictEqual(parsed!.htmlBody, htmlBody);
+            assert.strictEqual(parsed!.params!.limit, 12);
+            const live = tryParseLiveDashboardFromExport(html);
+            assert.ok(live);
+            assert.strictEqual(live!.htmlBody, htmlBody);
+        }
+    });
+
+    test('hook dashboard manifest round-trip (interactive + static) preserves hookBody', () => {
+        const def = {
+            name: 'HookRuns',
+            title: 'Runs (JS hook)',
+            mode: 'per-file' as const,
+            x: 'Time',
+            hook: 'hooks/summary.vsplotter.js'
+        };
+        const hookBody =
+            'export default async function ({ files, api, ui }) {\n  ui.markdown("# hi");\n}\n';
+        for (const mode of ['interactive', 'static'] as const) {
+            const manifest = {
+                version: 2 as const,
+                mode,
+                def: { ...dashboardDefToConfigValue(def), name: def.name } as any,
+                files: ['/data/a.csv'],
+                hookBody
+            };
+            const html =
+                '<!DOCTYPE html><html><body class="export-doc">' +
+                buildExportedDashboardManifestScript(manifest) +
+                '</body></html>';
+            const parsed = parseExportedDashboardManifest(html);
+            assert.ok(parsed, mode);
+            assert.strictEqual(parsed!.mode, mode);
+            assert.strictEqual(parsed!.def.hook, 'hooks/summary.vsplotter.js');
+            assert.strictEqual(parsed!.hookBody, hookBody);
+            assert.strictEqual(parsed!.htmlBody, undefined);
+            const live = tryParseLiveDashboardFromExport(html);
+            assert.ok(live);
+            assert.strictEqual(live!.hookBody, hookBody);
+        }
+    });
+
+    test('isPathUnderRoot rejects traversal outside allowed roots', () => {
+        assert.ok(isPathUnderRoot('/workspace/proj/logo.png', '/workspace/proj'));
+        assert.ok(isPathUnderRoot('/workspace/proj', '/workspace/proj'));
+        assert.ok(!isPathUnderRoot('/etc/passwd', '/workspace/proj'));
+        assert.ok(!isPathUnderRoot('/workspace/other/logo.png', '/workspace/proj'));
+        // Caller collapses `..` and resolves symlinks (fs.realpath) before checking;
+        // any real path outside the allowed roots must fail.
+        assert.ok(!isPathUnderRoot('/workspace/secret.png', '/workspace/proj'));
+        assert.ok(isPathUnderRoot('C:/Users/me/proj/a.png', 'C:/Users/me/proj'));
+        assert.ok(!isPathUnderRoot('C:/Users/me/other/a.png', 'C:/Users/me/proj'));
+    });
+
+    test('sanitizeHtmlForUntrusted strips scripts and handlers', () => {
+        const dirty =
+            '<div onclick="alert(1)"><script>evil()</script><a href="javascript:alert(2)">x</a></div>';
+        const clean = sanitizeHtmlForUntrusted(dirty);
+        assert.ok(!/<script/i.test(clean));
+        assert.ok(!/onclick/i.test(clean));
+        assert.ok(!/javascript:/i.test(clean));
+        assert.ok(clean.includes('<div'));
+        assert.ok(clean.includes('>x</a>'));
     });
 });

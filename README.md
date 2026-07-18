@@ -65,7 +65,7 @@ All shortcuts use `Ctrl+Alt` (`⌃⌥` on Mac) to avoid conflicts with VS Code d
 | `Ctrl+Alt+P` | Plot Selected Grid Columns | Active Grid Table panel |
 | `Ctrl+Alt+G` | Create Grid Table from file | Active supported data file |
 | `Ctrl+Alt+O` | Overlay Plot from Multiple Files | Any |
-| `Ctrl+Alt+D` | Show Sample Chart | Any |
+| `Ctrl+Alt+D` | Show Sample Plot | Any |
 | `Ctrl+Alt+T` | Show Sample Grid Table | Any |
 | `Ctrl+Alt+B` | Open Dashboard | Any |
 | `Ctrl+Alt+R` | Refresh File Explorer | Any |
@@ -206,13 +206,11 @@ You can also configure groups interactively via `Edit Plot Settings` → `Subplo
 
 ## Dashboards
 
-Dashboards compose plot and grid primitives into a single customizable panel that can summarize **one or many** data files — a report of the interesting points with interactive plots. They appear under **Dashboards** in the **VSPlotter** activity-bar Plots tree (one-click open). Use **+** on that section (or **VSPlotter: New Dashboard from Template**) to scaffold from a bundled/workspace template and register it under `__dashboards__`; use the **copy** icon to duplicate a tree entry (same HTML/hook file, new `__dashboards__` key); use the **trash** icon to delete the HTML file or only remove the tree entry. JSON/hook dashboards (no `html`) also offer **Copy JSON Settings** from the context menu. You can also open one with **VSPlotter: Open Dashboard** (`Ctrl+Alt+B`), the button on the **VSPlotter Plots** title bar, or by right-clicking a folder in the Explorer. Right-click an HTML template → **Open as Dashboard**. Try the bundled examples first with **VSPlotter: Show Sample Dashboard**.
+Dashboards compose plots and grids into one panel over **one or many** files. Open from the **VSPlotter** activity-bar **Dashboards** tree, **VSPlotter: Open Dashboard** (`Ctrl+Alt+B`), folder right-click, **Open as Dashboard** on an HTML file, or **VSPlotter: Show Sample Dashboard**. Scaffold with **New Dashboard from Template** (tree **+**).
 
-> **Authoring guide (Marketplace-safe link):** [Dashboards — HTML, JSON & JS](https://gitlab.com/rafyarvelo/vsplotter/-/blob/main/docs/html-dashboards.md) — cookbook recipes, tag/widget reference, expression language, and layout patterns.
+Define entries under **`__dashboards__`** in `.vscode/vsplotter.json` (JSON widgets, `html` template, and/or `hook`). Modes: `per-file`, `aggregate`, `both`, `sections`, `composite`. Toolbar **Export** / **VSPlotter: Export Dashboard** / **`vsplotter.exportDashboardTo`** save size-aware interactive or static HTML; **Refresh** and **Live** follow `vsplotter.liveRefresh.*`. Settings **`vsplotter.dashboard.maxTableRows`** / **`maxPlotPoints`** cap table and plot size. In Restricted Mode, expressions/hooks are disabled and HTML scripts/handlers are stripped.
 
-HTML templates may embed a small JSON **manifest** (`<script type="application/vnd.vsplotter+json">`) for `title` / `mode` / `x` / `match` / `glob` / `files`. When you register the same file under `__dashboards__`, JSON fields you set win; fields you omit fall through to the HTML manifest (so templates stay reusable). Register workspace starters under **`__templates__`** for the template picker (scaffolding only — distinct from live `__dashboards__`).
-
-Define dashboards under the reserved **`__dashboards__`** key in `.vscode/vsplotter.json`. The value is a map of dashboard name → definition:
+Minimal JSON example:
 
 ```json
 {
@@ -220,221 +218,21 @@ Define dashboards under the reserved **`__dashboards__`** key in `.vscode/vsplot
     "Run Summary": {
       "match": ".*runs/run_.*\\.csv$",
       "mode": "per-file",
-      "layout": "grid",
-      "columns": 4,
       "x": "Time",
       "widgets": [
-        { "type": "markdown", "span": 4, "text": "# {{file.basename}} ({{data.rowCount}} rows)" },
         { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
-        { "type": "stat", "label": "First 100° (t)", "value": "firstCross(col('Temp'), 100)?.x", "format": "1" },
-        { "type": "stat", "label": "Crossings", "value": "crossings(col('Temp'), 100).length" },
-        { "type": "plot", "span": 4, "x": "Time", "y": ["Temp", "Pressure"],
-          "annotations": "crossings(col('Temp'), 100)" },
-        { "type": "events", "span": 4, "title": "State transitions", "value": "transitions(col('State'))" }
+        { "type": "plot", "span": 4, "x": "Time", "y": ["Temp", "Pressure"] }
       ]
     }
   }
 }
 ```
 
-### Selecting files
-
-- **`match`**: a regular expression tested against workspace file paths (use `/` separators).
-- **`glob`**: an alternative glob passed to VS Code's file search.
-- If neither matches (or you right-click a folder), VSPlotter prompts with a multi-select QuickPick of workspace data files. If the workspace has none (or you choose **Browse folder…**), pick a folder to scan, then multi-select files under it. Right-clicking a folder restricts a `match`/`glob` dashboard to files under that folder.
-
-### Folder modes (`mode`)
-
-- **`per-file`** (default): one section at a time with a **File** switcher in the toolbar.
-- **`aggregate`**: `plot` widgets overlay all files; `stat`/`events`/`check` widgets collapse into a one-row-per-file **summary table** (events show their count, checks show PASS/FAIL).
-- **`both`**: the aggregate section on top, plus the per-file switcher below.
-- **`sections`**: every matched file renders as its own stacked section (same widgets/HTML) on a **single pane** — no switcher. Useful for peer runs you want to scan together.
-- **`composite`**: one pane whose widgets each bind to a CSV via optional **`source`** (basename / path suffix). Ideal when a **single logical run** is split across files with different columns — **no join required**.
-
-Joining rows across CSVs is not required (and not provided). Use **`sections`** when every file should get the same widget set stacked, or **`composite`** + **`source`** when files have different columns.
-
-#### Example: split run (`composite` + `source`)
-
-```json
-{
-  "__dashboards__": {
-    "Split run": {
-      "match": ".*split/(telemetry|process)\\.csv$",
-      "mode": "composite",
-      "x": "Time",
-      "widgets": [
-        { "type": "stat", "source": "telemetry.csv", "label": "Peak Temp",
-          "value": "max(col('Temp'))", "format": "1" },
-        { "type": "stat", "source": "process.csv", "label": "State transitions",
-          "value": "transitions(col('State')).length" },
-        { "type": "plot", "source": "telemetry.csv", "span": 4,
-          "x": "Time", "y": ["Temp", "Pressure"],
-          "annotations": "crossings(col('Temp'), 100)" },
-        { "type": "events", "source": "process.csv", "span": 4,
-          "title": "State transitions", "value": "transitions(col('State'))" }
-      ]
-    }
-  }
-}
-```
-
-### Widget types
-
-| Type | Fields | Description |
-|---|---|---|
-| `markdown` | `text` | Headings/paragraphs; supports `{{file.*}}` / `{{data.*}}` value tokens. |
-| `stat` | `label`, `value`, `format?` | Evaluates a scalar expression; `format` is a decimal count. |
-| `check` | `label`, `value?`, `limits?`, `timing?`, `when?`, `detail?`, `format?`, `link?` | Boolean `value`, declarative `limits` / `timing` / `when` → green **PASS** / amber **WARN** / red **FAIL**; optional `link` drills down to a plot widget. |
-| `events` | `title`, `value` | Expression returning event points, rendered as a table. |
-| `plot` | `x`, `y`, `annotations?`, `sigmaBounds?`, `referenceLines?`, `limits?`, plus the usual `PlotSettings` fields | A chart; `annotations` overlays detected events; `sigmaBounds` shades a ±k·σ band; `referenceLines` draws horizontal lines at a column min/max/mean/median or constant; `limits` draws a green/red min–max spec corridor with fail-interval bands. |
-| `grid` | `gridOptions?`, `userOptions?` | An AG Grid table. Options merge on top of `vsplotter.gridOptions.*` (file auto-config presets are not applied to embedded dashboard grids). |
-| `compare` | `columns[{label,expr}]`, `title?`, `limits?` | Aggregate-mode comparison table (per-file values + delta vs `baseline`). |
-
-All widgets accept an optional **`span`** (1–4) for grid layout and an optional **`source`** string that binds the widget to a matched file (basename like `telemetry.csv`, path suffix, or absolute path). In `composite` mode (and optionally elsewhere), each widget evaluates against its own file.
-
-A `File:` / `Files:` bar under the toolbar shows the current source file (it follows the **File** switcher) or, in `aggregate` / `sections` / `composite`, lists all source basenames (full paths in the tooltip). Toolbar **Open in Grid**, **Export**, **Refresh**, and **Live** controls are available; **Export** (also **VSPlotter: Export Dashboard** / `vsplotter.exportDashboardTo`) saves a self-contained HTML file — **interactive** when size is reasonable (embedded chart/table data, zoom/pan, Print button), otherwise **static** (charts as images, grids as tables with current filter/sort) for print/PDF. Dashboards support optional `report` metadata, declarative `params`, and a `baseline` for multi-run deltas.
-
-#### Pass / warn / fail checks
-
-Use `check` widgets for boolean expressions, declarative **`limits`** (optional `warnMin`/`warnMax`), **`timing`** (enter/hold/sequence/gap), or cross-file **`when`** (window+measure). Precedence: `when` > `timing` > `limits` > `value`. Freeform expr may return `'pass'|'warn'|'fail'` or use `severity: "warn"`.
-
-```json
-{ "type": "check", "label": "Peak temp ≤ 125°",
-  "limits": { "column": "Temp", "max": 125, "warnMax": 120 }, "format": "1" }
-
-{ "type": "check", "label": "Enter RUN within 50",
-  "timing": { "column": "State", "enter": "RUN", "within": 50 } }
-
-{ "type": "check", "label": "Ends in COOLDOWN",
-  "value": "col('State')[data.rowCount - 1] === 'COOLDOWN'" }
-```
-
-#### Spec limits on plots
-
-Add `limits` so a plot shares the same min/max as a check — dashed bound lines, green/amber/red Y corridors by status, and red vertical bands over **hard** out-of-spec episodes:
-
-```json
-{ "type": "plot", "x": "Time", "y": ["Temp"],
-  "limits": { "column": "Temp", "max": 125, "warnMax": 120, "label": "max" } }
-```
-
-#### ±σ bands
-
-Add a `sigmaBounds` object to any `plot` widget (default `k = 2`). Omit `mode` (or use `"control"`) for a horizontal process-control band; use `"series"` for a tube that follows the column at y ± k·σ (global population σ):
-
-```json
-{ "type": "plot", "x": "Time", "y": ["Temp"],
-  "sigmaBounds": { "column": "Temp", "k": 2 } }
-
-{ "type": "plot", "x": "X", "y": ["Sin(x)"],
-  "sigmaBounds": { "column": "Sin(x)", "k": 2, "mode": "series" } }
-```
-
-#### Reference lines
-
-Add `referenceLines` to draw horizontal dashed lines at a column's global `min` / `max` / `mean` / `median`, or at an explicit constant (`value`). Defaults to the first Y series and `stat: "max"` when only a bare object is needed. Skipped in aggregate/overlay mode (same as `sigmaBounds`):
-
-```json
-{ "type": "plot", "x": "Time", "y": ["Temp", "Pressure"],
-  "referenceLines": { "column": "Temp", "stat": "max", "label": "peak" } }
-
-{ "type": "plot", "x": "Time", "y": ["Temp"],
-  "referenceLines": [
-    { "column": "Temp", "stat": "min", "label": "min" },
-    { "column": "Temp", "stat": "max", "label": "max" },
-    { "value": 125, "label": "spec limit" }
-  ] }
-```
-
-### Expressions & the analysis library
-
-`stat`, `check`, `events`, and `annotations` are JavaScript expressions evaluated in the webview sandbox (the same trust boundary as computed columns — only the extension host reads disk). Available in scope:
-
-- **`col(name)`** / **`x(name)`** — a column's values (numbers, or raw strings for categorical columns).
-- **`file`** (`{ path, basename, dir }`), **`data`** (`{ rowCount, headers }`).
-- **Scalars / series**: `min`, `max`, `mean`, `median`, `std`, `stdSample`, `variance`, `sum`, `count`, `percentile`, `quantiles`, `histogram`, `corr`, `rolling`, `cumsum`, `linfit`, `decimate`/`resample`, `numeric`, `delta`, `pct`.
-- **`src(basename)`** (composite mode) — handle for another matched file (`col` / stats / events).
-- **Event detectors** (bound to the dashboard's `x` column, falling back to the row index):
-  - `crossings(series, level, dir?)`, `firstCross(...)`, `lastCross(...)` — threshold crossings (`dir` = `rising` | `falling` | `both`), returning points with an interpolated `.x`.
-  - `transitions(series)` — one event per `A → B` change (`from`/`to`), including enum/string columns.
-  - `pulses(series, level)` — above-threshold intervals with `width`/`area`.
-  - `peaks(series, opts?)`, `plateaus(series, tol)`, `outliers(series, kSigma?)`, `dwell(series, value)` (total **x-duration**).
-  - `countWhere(series, predicate)` / `regions(series, predicate)` — sample counts and contiguous episodes.
-  - Temporal: `timeWhen`, `maxDwell`, `timeUntil`, `matchesSequence`; series-shape: `uniformStep` / `isMonotonic` (optional `modulus`); implication: `implies` / `violationCount`.
-
-### HTML templates (`html`)
-
-Point a dashboard at an HTML **fragment** for full layout control. Author normal markup/CSS and drop in `<vsp-*>` tags that hydrate into widgets. Paths are resolved from the workspace root:
-
-```json
-{ "html": ".vscode/dashboards/report.html", "mode": "per-file", "x": "Time" }
-```
-
-```html
-<vsp-stat  label="Peak Temp" expr="max(col('Temp'))" format="1"></vsp-stat>
-<vsp-stat  label="Samples > 110°" expr="countWhere(col('Temp'), v => v > 110)"></vsp-stat>
-<vsp-plot  x="Time" y="Temp,Pressure" annotations="crossings(col('Temp'), 100)"></vsp-plot>
-<vsp-plot  x="Time" y="Temp" sigma="2" sigma-column="Temp"></vsp-plot>
-<vsp-plot  x="X" y="Sin(x)" sigma="2" sigma-column="Sin(x)" sigma-mode="series"></vsp-plot>
-<vsp-plot  x="Time" y="Temp,Pressure" refline="min,max" refline-column="Temp"></vsp-plot>
-<vsp-plot  x="Time" y="Temp" refline="125" refline-label="spec limit"></vsp-plot>
-<vsp-check label="Peak temp ≤ 125°" expr="max(col('Temp')) <= 125" detail="max(col('Temp'))" format="1"></vsp-check>
-<vsp-events title="State transitions" expr="transitions(col('State'))"></vsp-events>
-<vsp-grid  visible="Time,Temp,Pressure,State" pagination="true" page-size="20"></vsp-grid>
-```
-
-For a **single run split across CSVs**, use `mode: "composite"` and bind tags with `source` (no join):
-
-```json
-{ "html": ".vscode/dashboards/split-report.html", "mode": "composite", "x": "Time",
-  "match": ".*split/(telemetry|process)\\.csv$" }
-```
-
-```html
-<vsp-stat source="telemetry.csv" label="Peak Temp" expr="max(col('Temp'))" format="1"></vsp-stat>
-<vsp-plot source="telemetry.csv" x="Time" y="Temp,Pressure"
-  annotations="crossings(col('Temp'), 100)"></vsp-plot>
-<vsp-events source="process.csv" title="State transitions" expr="transitions(col('State'))"></vsp-events>
-```
-
-Wrap tags in `<section>` / headings / CSS to make the panel read like a deliverable — a hero banner with a PASS/FAIL verdict, a KPI band, a sticky table of contents with jump links, and CSS-numbered sections are all pure authoring (only `<vsp-*>` tags are hydrated). See the bundled [`media/data/dashboards/report.html`](media/data/dashboards/report.html) and [`media/data/dashboards/split-report.html`](media/data/dashboards/split-report.html).
-
-**Full guide** (HTML-first, plus JSON widgets and JS hooks — shared config, tag/widget reference, expression language, layout patterns, and copy-paste cookbook recipes): **[Dashboards authoring guide](https://gitlab.com/rafyarvelo/vsplotter/-/blob/main/docs/html-dashboards.md)**.
-
-### JS hooks (`hook`)
-
-For programmatic dashboards, point at a module that default-exports `async ({ files, api, ui }) => { … }`. Use `api.load(path)` (the one privileged call that reads disk via the host), `api.stats` / `api.events` / `api.exprEvents`, and `ui.stat` / `ui.check` / `ui.plot` / `ui.grid` / `ui.events` / `ui.markdown` to build the view. See `media/data/dashboards/summary.vsplotter.js` for a working example — and the **JS hooks** section in the **[Dashboards authoring guide](https://gitlab.com/rafyarvelo/vsplotter/-/blob/main/docs/html-dashboards.md#js-hooks)** for the full `api` / `ui` reference.
+Full authoring guide (modes, tags, checks, params, export, trust): [`docs/html-dashboards.md`](docs/html-dashboards.md).
 
 ## Custom file formats
 
-VSPlotter can open non-CSV/JSON files (Parquet, HDF5, lab-specific binaries, …) without a separate extension. Declare a converter under **`__formats__`** in `.vscode/vsplotter.json` (or **`vsplotter.formatHandlers`** in settings): a command that writes CSV/JSON to a configured **`${output}`** path. VSPlotter runs it when the output is stale, then parses through the normal plot / grid / dashboard pipeline. Handler extensions are merged into discovery menus automatically (`vsplotter.supportedExtensions`).
-
-**Quick start (Parquet)** — requires `pip install pyarrow`:
-
-```json
-{
-  "__formats__": {
-    "parquet": {
-      "extensions": [".parquet"],
-      "command": "python",
-      "args": [
-        "${extensionPath}/media/data/formats/parquet_to_csv.py",
-        "${file}",
-        "${output}"
-      ],
-      "output": "${workspaceFolder}/.vsplotter/converted/${fileBasenameNoExt}.csv"
-    }
-  }
-}
-```
-
-Then open `media/data/sample.parquet` (or any `.parquet`) and use **Create Plot** / **Create Grid** as usual. Add `.vsplotter/` to `.gitignore`. Bundled HDF5 and Parquet scripts live under `media/data/formats/`.
-
-- Outputs are cached by mtime + sidecar; set `vsplotter.formats.deleteOutputAfterLoad` (or per-handler `deleteOutputAfterLoad`) to reconvert every open.
-- **VSPlotter: Clean Converted Outputs** deletes recorded `${output}` paths only.
-- Workspace-declared converters require a trusted workspace and first-run **Allow** consent (same class of risk as `tasks.json`).
-
-Full contract, variables, security notes, and HDF5 multi-dataset examples: **[Custom file formats](https://gitlab.com/rafyarvelo/vsplotter/-/blob/main/docs/custom-formats.md)**.
+Converters under **`__formats__`** (or **`vsplotter.formatHandlers`**) write CSV/JSON to `${output}`; VSPlotter runs them when stale and feeds the plot/grid/dashboard pipeline. Workspace converters need a trusted workspace and first-run **Allow** consent. See [`docs/custom-formats.md`](docs/custom-formats.md) for the contract, Parquet/HDF5 examples, and cleanup commands.
 
 ## Chart Export
 
@@ -543,7 +341,7 @@ VSPlotter supports CSV files with different delimiters:
 
 ## Release Notes
 
-See the [CHANGELOG](CHANGELOG.md) for details on each release.
+See the [CHANGELOG](CHANGELOG.md) for details on each release. Maintainers: publication steps are in [`docs/releasing.md`](docs/releasing.md).
 
 ## Acknowledgements
 

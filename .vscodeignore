@@ -1,11 +1,25 @@
 .vscode/**
 .vscode-test/**
+.devcontainer/**
+.vsplotter/**
 src/**
+data/**
+test/**
+out/test/**
+out/* copy.js
+out/*.backup.js
+node_modules/**
+docs/**
+scripts/**
 .gitignore
+.gitlab-ci.yml
 .yarnrc
+.vscode-test.mjs
+AGENTS.md
 vsc-extension-quickstart.md
 **/tsconfig.json
 **/.eslintrc.json
 **/*.map
 **/*.ts
+**/*.vsix
 **/.vscode-test.*

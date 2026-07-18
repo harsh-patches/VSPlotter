@@ -183,7 +183,7 @@
 
     if (refreshBtn) {
         refreshBtn.addEventListener('click', () => {
-            vscode.postMessage({ command: 'reloadDashboard' });
+            vscode.postMessage({ command: 'reloadDashboard', params: paramValues });
         });
     }
 
@@ -222,12 +222,29 @@
             return;
         }
         if (m.command === 'createDashboard') {
+            const prevParams = paramValues;
             payload = m.data;
             paramValues = Object.assign({}, (payload && payload.paramValues) || {});
+            // Keep in-session edits across Refresh / live reload unless the host
+            // already supplied explicit paramValues (e.g. re-open live, Save params).
+            if (m.preserveParams && prevParams && typeof prevParams === 'object') {
+                Object.keys(prevParams).forEach(function (k) {
+                    if (prevParams[k] !== undefined) {
+                        paramValues[k] = prevParams[k];
+                    }
+                });
+            }
             liveEnabled = !(payload && payload.liveRefreshEnabled === false);
             syncLiveButton();
             checkRollup = [];
             renderDashboard().catch(err => showFatal(err));
+            return;
+        }
+        if (m.command === 'provideExportEstimate') {
+            vscode.postMessage({
+                command: 'exportEstimate',
+                estimatedInteractiveBytes: estimateInteractiveExportBytes()
+            });
             return;
         }
         if (m.command === 'exportDashboard') {
@@ -235,9 +252,11 @@
             let format = m.format === 'interactive' || m.format === 'static' ? m.format : null;
             if (!format) {
                 // Size-aware default when the host omits format (e.g. exportDashboardTo).
-                const INTERACTIVE_THRESHOLD = 8 * 1024 * 1024;
+                const threshold =
+                    (payload && payload.interactiveExportSizeThresholdBytes) ||
+                    8 * 1024 * 1024;
                 format =
-                    estimateInteractiveExportBytes() > INTERACTIVE_THRESHOLD
+                    estimateInteractiveExportBytes() > threshold
                         ? 'static'
                         : 'interactive';
             }
@@ -555,6 +574,24 @@
             .replace(/'/g, '&#39;');
     }
 
+    /**
+     * Strip scripts / inline handlers when the workspace is untrusted.
+     * Mirrors host sanitizeHtmlForUntrusted.
+     */
+    function sanitizeHtmlForUntrustedLocal(html) {
+        if (!html) {
+            return html;
+        }
+        let out = String(html).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+        out = out.replace(/<script\b[^>]*\/>/gi, '');
+        out = out.replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+        out = out.replace(
+            /\s(href|src|xlink:href)\s*=\s*(["'])\s*javascript:[\s\S]*?\2/gi,
+            ' $1=$2#$2'
+        );
+        return out;
+    }
+
     function templateVars(table) {
         const vars = {
             'file.path': table.file,
@@ -814,7 +851,20 @@
                 }
             }
         }
-        return null;
+        // Match host evalTimingGate: fall back to index origin (0) when X is missing.
+        return 0;
+    }
+
+    /** Align with host toNumericSeries: missing X → row indices. */
+    function xSeriesOrIndex(xSeries, len) {
+        if (xSeries && xSeries.length) {
+            return xSeries;
+        }
+        const out = [];
+        for (let i = 0; i < len; i++) {
+            out.push(i);
+        }
+        return out;
     }
 
     function worseStatus(a, b) {
@@ -825,16 +875,13 @@
     function evalTimingGateLocal(spec, xSeries, ySeries) {
         // Mirrors src/dashboard.ts evalTimingGate; series math via VSPlotterAnalysis.
         const y = ySeries || [];
-        const x0 = firstFiniteXLocal(xSeries, y.length);
+        const xEff = xSeriesOrIndex(xSeries, y.length);
+        const x0 = firstFiniteXLocal(xEff, y.length);
         let status = 'pass';
         const parts = [];
 
-        if (x0 == null && (spec.enter !== undefined || spec.hold !== undefined || spec.gapMax != null ||
-            spec.warnHold != null || (spec.from !== undefined && spec.to !== undefined))) {
-            return { status: 'fail', detail: 'no finite X' };
-        }
         if (spec.enter !== undefined && (spec.within != null || spec.warnWithin != null)) {
-            const t = A.timeWhen(xSeries, y, v => v === spec.enter);
+            const t = A.timeWhen(xEff, y, v => v === spec.enter);
             if (t == null) {
                 status = worseStatus(status, 'fail');
                 parts.push('enter ' + String(spec.enter) + ': missing');
@@ -852,7 +899,7 @@
         const holdValue = spec.hold !== undefined ? spec.hold : spec.enter;
         if (holdValue !== undefined &&
             (spec.holdMin != null || spec.holdMax != null || spec.warnHoldMin != null)) {
-            const dwell = A.maxDwell(xSeries, y, holdValue);
+            const dwell = A.maxDwell(xEff, y, holdValue);
             parts.push('hold(' + String(holdValue) + ')=' + dwell);
             if (spec.holdMin != null && dwell < spec.holdMin) {
                 status = worseStatus(status, 'fail');
@@ -874,7 +921,7 @@
 
         if (spec.from !== undefined && spec.to !== undefined &&
             (spec.gapMax != null || spec.warnGapMax != null)) {
-            const gap = A.timeUntil(xSeries, y, spec.from, spec.to);
+            const gap = A.timeUntil(xEff, y, spec.from, spec.to);
             if (gap == null) {
                 status = worseStatus(status, 'fail');
                 parts.push('gap ' + String(spec.from) + '→' + String(spec.to) + ': n/a');
@@ -2453,7 +2500,11 @@
 
     async function renderHtmlTemplate(table) {
         const container = el('div');
-        container.innerHTML = interpolate(payload.html, templateVars(table));
+        let htmlSrc = payload.html || '';
+        if (!isTrusted()) {
+            htmlSrc = sanitizeHtmlForUntrustedLocal(htmlSrc);
+        }
+        container.innerHTML = interpolate(htmlSrc, templateVars(table));
         wireFoldControls(container);
 
         const stats = Array.prototype.slice.call(container.querySelectorAll('vsp-stat'));
@@ -2938,6 +2989,16 @@
         }
         const r = payload.report;
         const box = el('div', 'dash-report-header');
+        if (r.logo && typeof r.logo === 'string') {
+            const img = el('img', 'report-logo');
+            img.src = r.logo;
+            img.alt = '';
+            img.style.maxHeight = '48px';
+            img.style.maxWidth = '200px';
+            img.style.display = 'block';
+            img.style.marginBottom = '8px';
+            box.appendChild(img);
+        }
         if (r.runId) {
             box.appendChild(el('div', 'report-runid', 'Run: ' + r.runId));
         }
@@ -3422,13 +3483,19 @@
             : clone.outerHTML;
     }
 
-    /** Report metadata block (runId / subtitle / fields) for the export header. */
+    /** Report metadata block (runId / subtitle / fields / logo) for the export header. */
     function buildReportMetaHtml() {
         const report = payload && payload.report;
         if (!report) {
             return '';
         }
         let html = '';
+        if (report.logo && typeof report.logo === 'string') {
+            html +=
+                '<div class="export-meta"><img class="report-logo" src="' +
+                escapeHtml(report.logo) +
+                '" alt="" style="max-height:48px;max-width:200px;display:block;margin-bottom:8px;"></div>\n';
+        }
         if (report.runId) {
             html += '<div class="export-meta">Run: ' + escapeHtml(report.runId) + '</div>\n';
         }
@@ -3476,25 +3543,51 @@
             ' warn · ' + fail + ' fail</span></div>\n';
     }
 
+    /** Build the dashboard `def` slice for an export manifest (paths + widgets). */
+    function buildExportManifestDef() {
+        const def = {
+            name: payload.name,
+            title: payload.title,
+            mode: payload.mode,
+            x: payload.x,
+            widgets: payload.widgets,
+            report: payload.report,
+            baseline: payload.baseline,
+            params: payload.params,
+            files: payload.files
+        };
+        if (payload.htmlPath) {
+            def.html = payload.htmlPath;
+        } else if (payload.html) {
+            // Ad-hoc HTML without a path still needs a declared html field for validation.
+            def.html = 'embedded.html';
+        }
+        if (payload.hookPath) {
+            def.hook = payload.hookPath;
+        } else if (payload.hook) {
+            def.hook = 'embedded.js';
+        }
+        return def;
+    }
+
     /** Embeddable manifest so an exported HTML file can be re-opened live. */
     function buildManifestScript(exportMode) {
         const manifest = {
             version: 2,
             mode: exportMode === 'interactive' ? 'interactive' : 'static',
-            def: {
-                name: payload.name,
-                title: payload.title,
-                mode: payload.mode,
-                x: payload.x,
-                widgets: payload.widgets,
-                report: payload.report,
-                baseline: payload.baseline,
-                params: payload.params,
-                files: payload.files
-            },
+            def: buildExportManifestDef(),
             files: payload.files,
             params: paramValues
         };
+        if (payload.html) {
+            manifest.htmlBody = isTrusted()
+                ? payload.html
+                : sanitizeHtmlForUntrustedLocal(payload.html);
+        }
+        if (payload.hook) {
+            // Hook source is only executed when the workspace is trusted on re-open.
+            manifest.hookBody = payload.hook;
+        }
         // Escape `<` so a `</script>` cannot appear inside the JSON payload.
         const json = JSON.stringify(manifest).replace(/</g, '\\u003c');
         return '<script type="application/vnd.vsplotter.dashboard+json" ' +
@@ -3934,19 +4027,13 @@
                 manifest: {
                     version: 2,
                     mode: 'interactive',
-                    def: {
-                        name: payload.name,
-                        title: payload.title,
-                        mode: payload.mode,
-                        x: payload.x,
-                        widgets: payload.widgets,
-                        report: payload.report,
-                        baseline: payload.baseline,
-                        params: payload.params,
-                        files: payload.files
-                    },
+                    def: buildExportManifestDef(),
                     files: payload.files,
-                    params: paramValues
+                    params: paramValues,
+                    htmlBody: payload.html
+                        ? (isTrusted() ? payload.html : sanitizeHtmlForUntrustedLocal(payload.html))
+                        : undefined,
+                    hookBody: payload.hook || undefined
                 }
             };
             if (exportOutputPath) {
