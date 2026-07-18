@@ -159,7 +159,10 @@
 
     if (exportBtn) {
         exportBtn.addEventListener('click', () => {
-            vscode.postMessage({ command: 'requestExportScope' });
+            vscode.postMessage({
+                command: 'requestExportOptions',
+                estimatedInteractiveBytes: estimateInteractiveExportBytes()
+            });
         });
     }
 
@@ -229,7 +232,16 @@
         }
         if (m.command === 'exportDashboard') {
             exportOutputPath = m.outputPath != null ? m.outputPath : null;
-            handleExport(m.scope === 'all' ? 'all' : 'current').catch(err => {
+            let format = m.format === 'interactive' || m.format === 'static' ? m.format : null;
+            if (!format) {
+                // Size-aware default when the host omits format (e.g. exportDashboardTo).
+                const INTERACTIVE_THRESHOLD = 8 * 1024 * 1024;
+                format =
+                    estimateInteractiveExportBytes() > INTERACTIVE_THRESHOLD
+                        ? 'static'
+                        : 'interactive';
+            }
+            handleExport(m.scope === 'all' ? 'all' : 'current', format).catch(err => {
                 if (infoEl) {
                     infoEl.textContent = 'Export failed';
                 }
@@ -3465,9 +3477,10 @@
     }
 
     /** Embeddable manifest so an exported HTML file can be re-opened live. */
-    function buildManifestScript() {
+    function buildManifestScript(exportMode) {
         const manifest = {
-            version: 1,
+            version: 2,
+            mode: exportMode === 'interactive' ? 'interactive' : 'static',
             def: {
                 name: payload.name,
                 title: payload.title,
@@ -3488,12 +3501,13 @@
             'id="vsp-dashboard-manifest">\n' + json + '\n</script>';
     }
 
-    function assembleDocument(bodyHtml) {
+    function assembleDocument(bodyHtml, exportMode) {
         const title = (payload && (payload.title || payload.name)) || 'Dashboard';
         const files = (payload && payload.files) || [];
         const stamp = new Date().toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
         const fileList = files.map(basenameOf).join(', ');
         const css = collectExportCss();
+        const mode = exportMode === 'interactive' ? 'interactive' : 'static';
         return (
             '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="UTF-8">\n' +
             '<meta name="viewport" content="width=device-width, initial-scale=1.0">\n' +
@@ -3517,9 +3531,312 @@
             '<main id="dashboard-root">\n' +
             bodyHtml +
             '\n</main>\n' +
-            buildManifestScript() +
+            buildManifestScript(mode) +
             '\n</body>\n</html>\n'
         );
+    }
+
+    /** Rough size of an interactive export (assets + series + grid rows). */
+    function estimateInteractiveExportBytes() {
+        // uPlot IIFE + CSS + export-runtime + HTML chrome
+        let bytes = 70000;
+        for (let i = 0; i < plotCharts.length; i++) {
+            const chart = plotCharts[i] && plotCharts[i].chart;
+            const data = chart && chart.data;
+            if (!data || !data.length) {
+                continue;
+            }
+            const pts = (data[0] && data[0].length) || 0;
+            bytes += pts * data.length * 12;
+        }
+        for (let i = 0; i < gridInstances.length; i++) {
+            const tracked = gridInstances[i];
+            let rows = 0;
+            let cols = 1;
+            if (tracked && tracked.api && typeof tracked.api.forEachNodeAfterFilterAndSort === 'function') {
+                try {
+                    const displayed = tracked.api.getAllDisplayedColumns
+                        ? tracked.api.getAllDisplayedColumns()
+                        : [];
+                    cols = Math.max(1, displayed.length || 1);
+                    tracked.api.forEachNodeAfterFilterAndSort(function () {
+                        rows++;
+                    });
+                } catch (_) {
+                    rows = 0;
+                }
+            } else if (tracked && tracked.host && tracked.host._vsExportGrid) {
+                const info = tracked.host._vsExportGrid;
+                rows = (info.rows && info.rows.length) || 0;
+                cols = Math.max(1, (info.headers && info.headers.length) || 1);
+            }
+            bytes += rows * cols * 24;
+        }
+        // Multi-file "all" may multiply roughly by file count for per-file modes.
+        const mode = (payload && payload.mode) || 'per-file';
+        if (
+            payload &&
+            payload.files &&
+            payload.files.length > 1 &&
+            (mode === 'per-file' || mode === 'both')
+        ) {
+            bytes = Math.round(bytes * Math.min(payload.files.length, 8));
+        }
+        return bytes;
+    }
+
+    function jsonSafeClone(value) {
+        try {
+            return JSON.parse(JSON.stringify(value));
+        } catch (_) {
+            return undefined;
+        }
+    }
+
+    function sanitizeSeriesArr(series) {
+        if (!Array.isArray(series)) {
+            return [{}, {}];
+        }
+        return series.map(function (s) {
+            if (!s || typeof s !== 'object') {
+                return {};
+            }
+            const out = {};
+            const keys = [
+                'label',
+                'stroke',
+                'fill',
+                'width',
+                'spanGaps',
+                'show',
+                'scale',
+                'dash',
+                'points',
+                'value'
+            ];
+            for (let i = 0; i < keys.length; i++) {
+                const k = keys[i];
+                if (s[k] !== undefined && typeof s[k] !== 'function') {
+                    const cloned = jsonSafeClone(s[k]);
+                    if (cloned !== undefined) {
+                        out[k] = cloned;
+                    }
+                }
+            }
+            return out;
+        });
+    }
+
+    function sanitizePlotOpts(u) {
+        const raw = (u && u.opts) || {};
+        const out = {};
+        const title = raw.title;
+        if (typeof title === 'string') {
+            out.title = title;
+        }
+        out.series = sanitizeSeriesArr(raw.series);
+        if (raw.axes) {
+            const axes = jsonSafeClone(raw.axes);
+            if (axes) {
+                out.axes = axes;
+            }
+        }
+        if (raw.scales) {
+            const scales = jsonSafeClone(raw.scales);
+            if (scales) {
+                out.scales = scales;
+            }
+        }
+        if (raw.legend) {
+            const legend = jsonSafeClone(raw.legend);
+            if (legend) {
+                out.legend = legend;
+            }
+        }
+        if (raw.cursor) {
+            const cursor = jsonSafeClone(raw.cursor);
+            if (cursor) {
+                // Drop function hooks inside cursor
+                if (cursor.dataIdx && typeof cursor.dataIdx === 'function') {
+                    delete cursor.dataIdx;
+                }
+                out.cursor = cursor;
+            }
+        }
+        try {
+            const rect = u.root && u.root.getBoundingClientRect ? u.root.getBoundingClientRect() : null;
+            if (rect && rect.width) {
+                out.width = Math.round(rect.width);
+            }
+            if (rect && rect.height) {
+                out.height = Math.round(rect.height);
+            }
+        } catch (_) { /* ignore */ }
+        if (typeof u.width === 'number') {
+            out.width = u.width;
+        }
+        if (typeof u.height === 'number') {
+            out.height = u.height;
+        }
+        return out;
+    }
+
+    function readGridExportInfo(liveHost) {
+        let info = null;
+        const tracked = gridInstances.find(function (g) {
+            return g.host === liveHost;
+        });
+        if (tracked && tracked.api) {
+            try {
+                const api = tracked.api;
+                const cols = api.getAllDisplayedColumns ? api.getAllDisplayedColumns() : [];
+                const headers = cols
+                    .map(function (c) {
+                        return c.getColDef().field || c.getColDef().headerName;
+                    })
+                    .filter(Boolean);
+                const rows = [];
+                api.forEachNodeAfterFilterAndSort(function (node) {
+                    if (node.data) {
+                        rows.push(node.data);
+                    }
+                });
+                info = { headers: headers, rows: rows };
+            } catch (_) {
+                info = null;
+            }
+        }
+        if (!info) {
+            info = liveHost._vsExportGrid || null;
+        }
+        return info;
+    }
+
+    /**
+     * Clone dashboard DOM for interactive export: plots/grids become placeholders;
+     * series/grid data accumulates into `acc`.
+     */
+    function serializeInteractive(sourceRoot, acc) {
+        const clone = sourceRoot.cloneNode(true);
+        clone.querySelectorAll('.widget-actions').forEach(function (n) {
+            n.remove();
+        });
+
+        const livePlots = sourceRoot.querySelectorAll('.dash-plot');
+        const clonePlots = clone.querySelectorAll('.dash-plot');
+        for (let i = 0; i < livePlots.length; i++) {
+            const liveHost = livePlots[i];
+            const cloneHost = clonePlots[i];
+            if (!cloneHost) {
+                continue;
+            }
+            const entry = plotCharts.find(function (p) {
+                return p.host === liveHost;
+            });
+            const id = acc.plots.length;
+            cloneHost.setAttribute('data-vsp-plot', String(id));
+            cloneHost.innerHTML = '';
+            if (entry && entry.chart && entry.chart.data) {
+                const opts = sanitizePlotOpts(entry.chart);
+                if (opts.height) {
+                    cloneHost.setAttribute('data-height', String(opts.height));
+                    cloneHost.style.minHeight = opts.height + 'px';
+                }
+                acc.plots.push({
+                    id: id,
+                    data: jsonSafeClone(entry.chart.data),
+                    opts: opts
+                });
+            } else {
+                // Non-uPlot canvas: fall back to a static PNG snapshot inside the placeholder.
+                const cv = liveHost.querySelector('canvas');
+                if (cv) {
+                    try {
+                        const img = document.createElement('img');
+                        img.className = 'export-plot-img';
+                        img.alt = 'plot';
+                        img.src = cv.toDataURL('image/png');
+                        cloneHost.removeAttribute('data-vsp-plot');
+                        cloneHost.appendChild(img);
+                    } catch (_) { /* ignore */ }
+                }
+            }
+        }
+
+        const liveGrids = sourceRoot.querySelectorAll('.dash-grid-host');
+        const cloneGrids = clone.querySelectorAll('.dash-grid-host');
+        for (let i = 0; i < liveGrids.length; i++) {
+            const liveHost = liveGrids[i];
+            const cloneHost = cloneGrids[i];
+            if (!cloneHost) {
+                continue;
+            }
+            const info = readGridExportInfo(liveHost);
+            const id = acc.grids.length;
+            const placeholder = document.createElement('div');
+            placeholder.setAttribute('data-vsp-grid', String(id));
+            if (info) {
+                acc.grids.push({
+                    id: id,
+                    headers: info.headers || [],
+                    rows: info.rows || []
+                });
+            } else {
+                acc.grids.push({ id: id, headers: [], rows: [] });
+            }
+            cloneHost.parentNode.replaceChild(placeholder, cloneHost);
+        }
+
+        return sourceRoot === rootEl || (sourceRoot && sourceRoot.id === 'perfile-holder')
+            ? clone.innerHTML
+            : clone.outerHTML;
+    }
+
+    async function captureAllFileSectionsInteractive(acc) {
+        const mode = (payload && payload.mode) || 'per-file';
+        const original = switcherEl ? switcherEl.value : null;
+        const parts = [];
+
+        if (mode === 'both') {
+            const holder = document.getElementById('perfile-holder');
+            if (holder) {
+                const collected = [];
+                let sib = holder.previousElementSibling;
+                while (sib) {
+                    collected.unshift(sib);
+                    sib = sib.previousElementSibling;
+                }
+                const chunks = [];
+                for (let i = 0; i < collected.length; i++) {
+                    chunks.push(serializeInteractive(collected[i], acc));
+                }
+                if (chunks.length) {
+                    parts.push('<div class="export-page">' + chunks.join('') + '</div>');
+                }
+            }
+        }
+
+        for (let i = 0; i < payload.files.length; i++) {
+            if (infoEl) {
+                infoEl.textContent =
+                    'Exporting ' + (i + 1) + '/' + payload.files.length + '…';
+            }
+            if (switcherEl) {
+                switcherEl.value = payload.files[i];
+            }
+            await renderSelectedFileSection();
+            await settleLayout();
+            const holder = document.getElementById('perfile-holder') || rootEl;
+            const sectionHtml = serializeInteractive(holder, acc);
+            parts.push('<div class="export-page">' + sectionHtml + '</div>');
+        }
+
+        if (switcherEl && original != null) {
+            switcherEl.value = original;
+            await renderSelectedFileSection();
+            await settleLayout();
+        }
+        return parts.join('\n');
     }
 
     async function captureAllFileSections() {
@@ -3570,7 +3887,7 @@
         return parts.join('\n');
     }
 
-    async function handleExport(scope) {
+    async function handleExport(scope, format) {
         if (!payload || !rootEl) {
             throw new Error('Dashboard is not ready to export');
         }
@@ -3580,6 +3897,67 @@
         await settleLayout();
 
         const mode = payload.mode || 'per-file';
+        const exportFormat = format === 'interactive' ? 'interactive' : 'static';
+        const suggested =
+            String(payload.title || payload.name || 'dashboard')
+                .replace(/[^\w.\-]+/g, '_')
+                .replace(/^_+|_+$/g, '') || 'dashboard';
+        const stamp = new Date().toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
+        const fileList = ((payload && payload.files) || []).map(basenameOf).join(', ');
+        const metaLine =
+            'Exported ' +
+            stamp +
+            (fileList ? ' · Sources: ' + fileList : '');
+
+        if (exportFormat === 'interactive') {
+            const acc = { plots: [], grids: [] };
+            let bodyHtml;
+            if (
+                scope === 'all' &&
+                (mode === 'per-file' || mode === 'both') &&
+                payload.files.length > 1
+            ) {
+                bodyHtml = await captureAllFileSectionsInteractive(acc);
+            } else {
+                bodyHtml = serializeInteractive(rootEl, acc);
+            }
+            const exportMsg = {
+                command: 'exportDashboardInteractive',
+                bodyHtml: bodyHtml,
+                css: collectExportCss(),
+                payloadJson: JSON.stringify(acc).replace(/</g, '\\u003c'),
+                suggestedName: suggested + '.html',
+                title: (payload && (payload.title || payload.name)) || 'Dashboard',
+                metaLine: metaLine,
+                reportMetaHtml: buildReportMetaHtml(),
+                verdictHtml: buildVerdictHtml(),
+                manifest: {
+                    version: 2,
+                    mode: 'interactive',
+                    def: {
+                        name: payload.name,
+                        title: payload.title,
+                        mode: payload.mode,
+                        x: payload.x,
+                        widgets: payload.widgets,
+                        report: payload.report,
+                        baseline: payload.baseline,
+                        params: payload.params,
+                        files: payload.files
+                    },
+                    files: payload.files,
+                    params: paramValues
+                }
+            };
+            if (exportOutputPath) {
+                exportMsg.outputPath = exportOutputPath;
+            }
+            exportOutputPath = null;
+            vscode.postMessage(exportMsg);
+            restoreInfoText();
+            return;
+        }
+
         let bodyHtml;
         if (
             scope === 'all' &&
@@ -3591,13 +3969,9 @@
             bodyHtml = await flattenAndSerialize(rootEl);
         }
 
-        const suggested =
-            String(payload.title || payload.name || 'dashboard')
-                .replace(/[^\w.\-]+/g, '_')
-                .replace(/^_+|_+$/g, '') || 'dashboard';
         const exportMsg = {
             command: 'exportDashboardHtml',
-            html: assembleDocument(bodyHtml),
+            html: assembleDocument(bodyHtml, 'static'),
             suggestedName: suggested + '.html'
         };
         if (exportOutputPath) {

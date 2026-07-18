@@ -41,7 +41,11 @@ import {
     buildExportedDashboardManifestScript,
     parseExportedDashboardManifest,
     tryParseLiveDashboardFromExport,
-    EXPORT_MANIFEST_MARKER
+    assembleInteractiveExportHtml,
+    formatExportByteSize,
+    INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES,
+    EXPORT_MANIFEST_MARKER,
+    EXPORT_PAYLOAD_MARKER
 } from '../dashboard';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -766,7 +770,8 @@ suite('dashboard: report, params, baseline, compare', () => {
         };
         const files = ['/data/a.csv'];
         const manifest = {
-            version: 1 as const,
+            version: 2 as const,
+            mode: 'interactive' as const,
             def: { ...dashboardDefToConfigValue(def), name: def.name } as any,
             files,
             params: { limit: 11 }
@@ -778,7 +783,8 @@ suite('dashboard: report, params, baseline, compare', () => {
         assert.ok(isExportedDashboardHtml(html2));
         const parsed = parseExportedDashboardManifest(html2);
         assert.ok(parsed);
-        assert.strictEqual(parsed!.version, 1);
+        assert.strictEqual(parsed!.version, 2);
+        assert.strictEqual(parsed!.mode, 'interactive');
         assert.strictEqual(parsed!.def.name, 'Gate');
         const live = tryParseLiveDashboardFromExport(html2);
         assert.ok(live);
@@ -786,5 +792,45 @@ suite('dashboard: report, params, baseline, compare', () => {
         assert.deepStrictEqual(live!.files, files);
         assert.strictEqual(live!.params!.limit, 11);
         assert.ok(html2.includes(EXPORT_MANIFEST_MARKER));
+    });
+
+    test('assembleInteractiveExportHtml embeds payload, runtime markers, and print control', () => {
+        const def = {
+            name: 'Gate',
+            title: 'Gate Card',
+            mode: 'per-file' as const,
+            x: 'Time',
+            widgets: [{ type: 'stat' as const, label: 'N', value: '1' }]
+        };
+        const html = assembleInteractiveExportHtml({
+            title: 'Gate Card',
+            bodyHtml: '<div data-vsp-plot="0"></div><div data-vsp-grid="0"></div>',
+            css: '.dash-widget{margin:0;}',
+            payloadJson: JSON.stringify({
+                plots: [{ id: 0, data: [[0, 1], [1, 2]], opts: { title: 'T' } }],
+                grids: [{ id: 0, headers: ['A'], rows: [{ A: 1 }] }]
+            }),
+            manifest: {
+                version: 2,
+                mode: 'interactive',
+                def: { ...dashboardDefToConfigValue(def), name: def.name } as any,
+                files: ['/a.csv']
+            },
+            uPlotJs: '/*uplot*/',
+            uPlotCss: '.uplot{}',
+            runtimeJs: '/*runtime*/',
+            metaLine: 'Exported test'
+        });
+        assert.ok(html.includes('id="vsp-export-print"'));
+        assert.ok(html.includes(EXPORT_PAYLOAD_MARKER));
+        assert.ok(html.includes(EXPORT_MANIFEST_MARKER));
+        assert.ok(html.includes('data-vsp-plot="0"'));
+        assert.ok(html.includes('/*uplot*/'));
+        assert.ok(html.includes('/*runtime*/'));
+        const parsed = parseExportedDashboardManifest(html);
+        assert.ok(parsed);
+        assert.strictEqual(parsed!.version, 2);
+        assert.strictEqual(parsed!.mode, 'interactive');
+        assert.ok(formatExportByteSize(INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES).endsWith('MB'));
     });
 });

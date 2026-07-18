@@ -101,7 +101,8 @@ async function exportRenderedDashboard(
     await vscode.commands.executeCommand('vsplotter.exportDashboardTo', {
         name,
         output,
-        scope: 'current'
+        scope: 'current',
+        format: 'static'
     });
 
     const deadline = Date.now() + 30000;

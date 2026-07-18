@@ -1528,17 +1528,28 @@ export function isExportedDashboardHtml(html: string): boolean {
 /** MIME type for the full self-describing manifest embedded in exported dashboard HTML. */
 export const EXPORT_MANIFEST_MARKER = 'application/vnd.vsplotter.dashboard+json';
 
+/** MIME type for the interactive widget payload embedded in interactive exports. */
+export const EXPORT_PAYLOAD_MARKER = 'application/vnd.vsplotter.export+json';
+
+/**
+ * Prefer interactive export when the estimated payload is at or below this size.
+ * Above it, Export defaults to static and warns if interactive is still chosen.
+ */
+export const INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES = 8 * 1024 * 1024;
+
 /**
  * Payload embedded in exported dashboard HTML so an export can be re-opened live.
  * `version` guards future format changes; `def` is the full dashboard definition.
  */
 export interface ExportedDashboardManifest {
-    version: 1;
+    version: 2;
     def: DashboardDef;
     /** Absolute source files captured at export time. */
     files?: string[];
     /** Parameter values in effect at export time. */
     params?: Record<string, number | string>;
+    /** How the HTML body was produced. */
+    mode?: 'interactive' | 'static';
 }
 
 const EXPORT_MANIFEST_RE = new RegExp(
@@ -1548,11 +1559,16 @@ const EXPORT_MANIFEST_RE = new RegExp(
     'i'
 );
 
+/** Escape JSON so it is safe inside a `<script>` tag. */
+export function escapeJsonForScriptTag(json: string): string {
+    return json.replace(/</g, '\\u003c');
+}
+
 /** Render the embeddable `<script>` manifest tag for an exported dashboard. */
 export function buildExportedDashboardManifestScript(manifest: ExportedDashboardManifest): string {
     return (
         `<script type="${EXPORT_MANIFEST_MARKER}" id="vsp-dashboard-manifest">\n` +
-        `${JSON.stringify(manifest)}\n` +
+        `${escapeJsonForScriptTag(JSON.stringify(manifest))}\n` +
         `</script>`
     );
 }
@@ -1573,7 +1589,7 @@ export function parseExportedDashboardManifest(html: string): ExportedDashboardM
         console.warn('Invalid exported dashboard manifest JSON:', err);
         return undefined;
     }
-    if (!isPlainObject(parsed) || parsed.version !== 1) {
+    if (!isPlainObject(parsed) || parsed.version !== 2) {
         return undefined;
     }
     if (!isPlainObject(parsed.def) || !isValidDashboard(parsed.def)) {
@@ -1585,7 +1601,7 @@ export function parseExportedDashboardManifest(html: string): ExportedDashboardM
         // `name` is not part of the stored value; synthesize a placeholder so callers can override.
         def.name = def.title || 'Dashboard';
     }
-    const manifest: ExportedDashboardManifest = { version: 1, def };
+    const manifest: ExportedDashboardManifest = { version: 2, def };
     if (isValidFilesArray(parsed.files)) {
         manifest.files = parsed.files;
     }
@@ -1598,7 +1614,131 @@ export function parseExportedDashboardManifest(html: string): ExportedDashboardM
         }
         manifest.params = params;
     }
+    if (parsed.mode === 'interactive' || parsed.mode === 'static') {
+        manifest.mode = parsed.mode;
+    }
     return manifest;
+}
+
+export type InteractiveExportAssembleOptions = {
+    title: string;
+    bodyHtml: string;
+    css: string;
+    /** Already-stringified interactive widget payload (plots/grids). */
+    payloadJson: string;
+    manifest: ExportedDashboardManifest;
+    uPlotJs: string;
+    uPlotCss: string;
+    runtimeJs: string;
+    /** Optional stamp / sources line for the header meta. */
+    metaLine?: string;
+    verdictHtml?: string;
+    reportMetaHtml?: string;
+};
+
+/**
+ * Build a self-contained interactive export HTML document (offline, single file).
+ */
+export function assembleInteractiveExportHtml(opts: InteractiveExportAssembleOptions): string {
+    const title = opts.title || 'Dashboard';
+    const manifest: ExportedDashboardManifest = {
+        ...opts.manifest,
+        version: 2,
+        mode: opts.manifest.mode || 'interactive'
+    };
+    const payloadJson = escapeJsonForScriptTag(opts.payloadJson);
+    const printCss =
+        '@media print{' +
+        'body{background:#fff;color:#111;}' +
+        '.export-toolbar,.export-tip{display:none!important;}' +
+        '.export-header{border-bottom:1px solid #ccc;margin-bottom:16px;padding-bottom:8px;}' +
+        '.dash-section,.dash-widget,.export-page,[data-vsp-plot],[data-vsp-grid]{page-break-inside:avoid;}' +
+        '.export-page{page-break-after:always;}' +
+        '.export-page:last-child{page-break-after:auto;}' +
+        '}';
+    const chromeCss =
+        '.export-doc{margin:0;padding:16px;font-family:system-ui,Segoe UI,sans-serif;' +
+        'background:#1e1e1e;color:#ccc;}' +
+        '.export-toolbar{display:flex;gap:8px;align-items:center;margin-bottom:12px;}' +
+        '.export-toolbar button{padding:6px 12px;font-size:12px;cursor:pointer;' +
+        'background:#0e639c;color:#fff;border:1px solid #1177bb;border-radius:3px;}' +
+        '.export-header{margin-bottom:16px;}' +
+        '.export-header h1{font-size:18px;margin:0 0 6px 0;}' +
+        '.export-meta{font-size:12px;color:#999;}' +
+        '.export-page{margin-bottom:24px;}' +
+        '[data-vsp-plot]{min-height:240px;margin:8px 0;}' +
+        '[data-vsp-grid]{margin:8px 0;overflow:auto;}' +
+        '.vsp-export-table{width:100%;border-collapse:collapse;font-size:12px;}' +
+        '.vsp-export-table th,.vsp-export-table td{border:1px solid #444;padding:4px 8px;text-align:left;}' +
+        '.vsp-export-table th{cursor:pointer;background:#2a2a2a;user-select:none;}' +
+        '.vsp-export-table th:hover{background:#333;}' +
+        '.vsp-export-filter{margin:0 0 8px 0;padding:4px 8px;width:min(320px,100%);' +
+        'background:#2a2a2a;color:#ccc;border:1px solid #555;border-radius:3px;}' +
+        '.widget-actions{display:none!important;}';
+    return (
+        '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="UTF-8">\n' +
+        '<meta name="viewport" content="width=device-width, initial-scale=1.0">\n' +
+        '<title>' +
+        escapeHtmlText(title) +
+        '</title>\n<style>\n' +
+        opts.uPlotCss +
+        '\n' +
+        opts.css +
+        '\n' +
+        chromeCss +
+        '\n' +
+        printCss +
+        '\n</style>\n</head>\n<body class="export-doc">\n' +
+        '<div class="export-toolbar">' +
+        '<button type="button" id="vsp-export-print">Print / Save as PDF</button>' +
+        '</div>\n' +
+        '<header class="export-header">\n' +
+        '<h1>' +
+        escapeHtmlText(title) +
+        '</h1>\n' +
+        (opts.reportMetaHtml || '') +
+        (opts.metaLine
+            ? '<div class="export-meta">' + opts.metaLine + '</div>\n'
+            : '') +
+        '<div class="export-meta export-tip">Tip: use Print / Save as PDF, or your browser&apos;s Print dialog.</div>\n' +
+        '</header>\n' +
+        (opts.verdictHtml || '') +
+        '<main id="dashboard-root">\n' +
+        opts.bodyHtml +
+        '\n</main>\n' +
+        `<script type="${EXPORT_PAYLOAD_MARKER}" id="vsp-export-payload">\n` +
+        payloadJson +
+        '\n</script>\n' +
+        buildExportedDashboardManifestScript(manifest) +
+        '\n<script>\n' +
+        opts.uPlotJs +
+        '\n</script>\n<script>\n' +
+        opts.runtimeJs +
+        '\n</script>\n</body>\n</html>\n'
+    );
+}
+
+/** Minimal HTML text escape for titles embedded in export documents. */
+function escapeHtmlText(s: string): string {
+    return String(s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+/** Format a byte count for export size warnings (e.g. "2.4 MB"). */
+export function formatExportByteSize(bytes: number): string {
+    if (!Number.isFinite(bytes) || bytes < 0) {
+        return '?';
+    }
+    if (bytes < 1024) {
+        return `${Math.round(bytes)} B`;
+    }
+    if (bytes < 1024 * 1024) {
+        return `${(bytes / 1024).toFixed(1)} KB`;
+    }
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 /**

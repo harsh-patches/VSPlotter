@@ -499,13 +499,22 @@ Register your own polished starters:
 
 ### Export / print to PDF
 
-Use the toolbar **Export** button or **VSPlotter: Export Dashboard** to save a self-contained `.html` snapshot of the rendered dashboard (charts flattened to PNG images, AG Grid widgets replaced with static tables reflecting the **current filter/sort/column state**, CSS inlined, report metadata + pass/fail verdict in the header). Open the file in a browser and use **Print → Save as PDF** for a PDF. Live dashboards also ship print CSS, so **Ctrl+P** on an open panel is usable. For `per-file` / `both` dashboards with more than one matched file, a quick pick asks whether to export the **current file** or **all files** (one page-break section each; `both` mode also includes the aggregate block once).
+Use the toolbar **Export** button or **VSPlotter: Export Dashboard** to save a self-contained `.html` file. Export offers two formats (size-aware default):
 
-Exports embed a live manifest (`application/vnd.vsplotter.dashboard+json`). **Open as Dashboard** on such a file offers **Re-open live** when the source CSVs are still available.
+| Format | Behavior |
+|---|---|
+| **Interactive HTML** (default when estimated size is under ~8 MB) | Charts remount with uPlot (zoom/pan/legend); grids become lightweight sortable/filterable tables; data is embedded from the rendered snapshot. Includes a **Print / Save as PDF** button. |
+| **Static (print/PDF)** (default when interactive would be large) | Charts flattened to PNG images; AG Grid widgets replaced with static tables reflecting the **current filter/sort/column state**. Best for print fidelity and CI. |
 
-For tasks/CI (requires VS Code), run `vsplotter.exportDashboardTo` with args `{ "name": "Gate Card", "output": "${workspaceFolder}/out/gate.html", "scope": "all" }`.
+If interactive would exceed the size threshold, Export defaults to static and shows the estimated size; choosing interactive then asks for confirmation.
 
-Limitations: JS-hook dashboards export whatever DOM is currently rendered (non-uPlot canvases may not flatten). Foreign/hand-edited HTML without a valid manifest stays rejected as a live dashboard.
+CSS is inlined, and report metadata + pass/fail verdict appear in the header. For `per-file` / `both` dashboards with more than one matched file, a quick pick asks whether to export the **current file** or **all files** (one page-break section each; `both` mode also includes the aggregate block once). Live dashboards also ship print CSS, so **Ctrl+P** on an open panel is usable.
+
+Exports embed a live manifest (`application/vnd.vsplotter.dashboard+json`, **version 2**) with `mode: "interactive" | "static"`. **Open as Dashboard** on such a file offers **Re-open live** when the source CSVs are still available.
+
+For tasks/CI (requires VS Code), run `vsplotter.exportDashboardTo` with args `{ "name": "Gate Card", "output": "${workspaceFolder}/out/gate.html", "scope": "all", "format": "static" }`. Omit `format` to use the size-aware default; pass `"interactive"` or `"static"` to force a mode.
+
+Limitations: JS-hook dashboards export whatever DOM is currently rendered (non-uPlot canvases fall back to a PNG snapshot inside interactive exports). Foreign/hand-edited HTML without a valid manifest stays rejected as a live dashboard.
 
 ### Parameters
 
@@ -585,7 +594,7 @@ Joining / merging rows across CSVs is **not required** and is not provided by th
 
 - A **`File:` / `Files:`** bar shows the current source file (follows the switcher) or, in `aggregate` / `sections` / `composite`, lists all source basenames (full paths in the tooltip).
 - **Open in Grid** opens that file in a full AG Grid table; for multi-file modes it opens a multi-select quick pick.
-- **Export** saves a self-contained HTML snapshot (see [Export / print to PDF](#export--print-to-pdf)); also available as **VSPlotter: Export Dashboard** / **`vsplotter.exportDashboardTo`**.
+- **Export** saves interactive or static self-contained HTML (see [Export / print to PDF](#export--print-to-pdf)); also available as **VSPlotter: Export Dashboard** / **`vsplotter.exportDashboardTo`**.
 - **Refresh** reloads from disk; **Live** toggles per-panel auto-reload (overrides `vsplotter.liveRefresh.enabled`).
 - With `vsplotter.liveRefresh.enabled`, open dashboards reload when any source file changes (honors `maxFileSizeMb`).
 

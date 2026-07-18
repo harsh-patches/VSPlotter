@@ -48,6 +48,8 @@ export type RegisteredDashboard = {
     pendingExportOutputPath?: string;
     /** Scope for a deferred programmatic export triggered on renderComplete. */
     pendingExportScope?: 'current' | 'all';
+    /** Format for a deferred programmatic export triggered on renderComplete. */
+    pendingExportFormat?: 'interactive' | 'static';
 };
 
 /**

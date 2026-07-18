@@ -301,7 +301,7 @@ writing config, call `plotTreeDataProvider.reloadAutoPlotConfigs(vscode)` and `a
 | D10 widgets: stat/check/events/plot/grid | any Runs def | open | each widget renders; checks show PASS/WARN/FAIL | `dash-widgets` | `err: …` in widget |
 | D11 declarative limits | plot+check `limits-*` | open | green/red corridor + PASS/FAIL badge | `dash-limits` | no corridor |
 | D12 api.load custom format | dashboard whose `match` hits `run.fake` (see `format-demo/vsplotter.formats.example.json`) | register handler + open | widgets over converted `.fake` data | `dash-format` | load error |
-| D13 export | open dashboard | `executeCommand('vsplotter.exportDashboard')`; for multi-file, race+accept the current/all quick pick | self-contained `.html` snapshot written | — | no file / hang |
+| D13 export | open dashboard | `executeCommand('vsplotter.exportDashboard')`; accept format pick (interactive/static), then for multi-file race+accept current/all | self-contained `.html` written | — | no file / hang |
 | D14 new from template | — | `newDashboardFromTemplate` opens a quick pick (bundled + workspace) | scaffolds HTML into `.vscode/dashboards/` + registers | `dash-template` | quick-pick hang |
 | D15 errors | bad `col('Typo')` / missing html path | open | widget shows `err:` but rest renders; missing template → clear message | `dash-error` | whole webview blank/crash |
 

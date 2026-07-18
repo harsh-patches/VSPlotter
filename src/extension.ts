@@ -45,6 +45,9 @@ import {
     parseEmbeddedDashboardManifest,
     isExportedDashboardHtml,
     tryParseLiveDashboardFromExport,
+    assembleInteractiveExportHtml,
+    formatExportByteSize,
+    INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES,
     findDashboardDefsForHtmlPath,
     mergeDashboardDef,
     substituteExtensionPaths,
@@ -1267,8 +1270,13 @@ export async function activate(context: vscode.ExtensionContext) {
                 await handleDashboardOpenInGrid(message);
                 return;
             }
-            if (message.command === 'requestExportScope') {
-                await promptAndExportDashboard(entry);
+            if (message.command === 'requestExportScope' || message.command === 'requestExportOptions') {
+                await promptAndExportDashboard(entry, {
+                    estimatedInteractiveBytes:
+                        typeof message.estimatedInteractiveBytes === 'number'
+                            ? message.estimatedInteractiveBytes
+                            : undefined
+                });
                 return;
             }
             if (message.command === 'exportDashboardHtml') {
@@ -1277,11 +1285,26 @@ export async function activate(context: vscode.ExtensionContext) {
                 await saveExportedDashboardHtml(message, outputPath);
                 return;
             }
+            if (message.command === 'exportDashboardInteractive') {
+                const outputPath =
+                    typeof message.outputPath === 'string'
+                        ? message.outputPath
+                        : entry.pendingExportOutputPath;
+                entry.pendingExportOutputPath = undefined;
+                await saveInteractiveExportedDashboard(message, outputPath);
+                return;
+            }
             if (message.command === 'renderComplete') {
                 if (entry.pendingExportScope !== undefined) {
                     const scope = entry.pendingExportScope;
+                    const format = entry.pendingExportFormat;
                     entry.pendingExportScope = undefined;
-                    entry.panel.webview.postMessage({ command: 'exportDashboard', scope });
+                    entry.pendingExportFormat = undefined;
+                    entry.panel.webview.postMessage({
+                        command: 'exportDashboard',
+                        scope,
+                        format
+                    });
                 }
                 return;
             }
@@ -1355,7 +1378,63 @@ export async function activate(context: vscode.ExtensionContext) {
         }
     }
 
-    async function promptAndExportDashboard(entry: RegisteredDashboard): Promise<void> {
+    async function promptAndExportDashboard(
+        entry: RegisteredDashboard,
+        options?: {
+            estimatedInteractiveBytes?: number;
+            format?: 'interactive' | 'static';
+        }
+    ): Promise<void> {
+        const estimated =
+            typeof options?.estimatedInteractiveBytes === 'number'
+                ? options.estimatedInteractiveBytes
+                : 0;
+        const overThreshold = estimated > INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES;
+        const sizeLabel = formatExportByteSize(estimated);
+
+        let format: 'interactive' | 'static' | undefined = options?.format;
+        if (!format) {
+            const interactiveDesc = overThreshold
+                ? `~${sizeLabel} — large; static is recommended`
+                : `~${sizeLabel} — zoomable charts + filterable tables`;
+            const staticDesc = overThreshold
+                ? `Charts as images (recommended for ~${sizeLabel} interactive)`
+                : 'Charts as images — best for print/PDF fidelity';
+            const picks = [
+                {
+                    label: 'Interactive HTML',
+                    description: interactiveDesc,
+                    format: 'interactive' as const
+                },
+                {
+                    label: 'Static (print/PDF)',
+                    description: staticDesc,
+                    format: 'static' as const
+                }
+            ];
+            // Size-aware default: interactive when reasonable, else static.
+            const ordered = overThreshold ? [picks[1], picks[0]] : picks;
+            const formatPick = await vscode.window.showQuickPick(ordered, {
+                placeHolder: overThreshold
+                    ? `Export format (interactive ~${sizeLabel} exceeds threshold)`
+                    : 'Export format'
+            });
+            if (!formatPick) {
+                return;
+            }
+            format = formatPick.format;
+            if (format === 'interactive' && overThreshold) {
+                const confirm = await vscode.window.showWarningMessage(
+                    `Interactive export is large (~${sizeLabel}). Continue anyway?`,
+                    { modal: true },
+                    'Continue'
+                );
+                if (confirm !== 'Continue') {
+                    return;
+                }
+            }
+        }
+
         const mode = entry.def?.mode || 'per-file';
         const needsScope =
             (mode === 'per-file' || mode === 'both') && entry.files.length > 1;
@@ -1381,7 +1460,73 @@ export async function activate(context: vscode.ExtensionContext) {
             }
             scope = pick.scope;
         }
-        entry.panel.webview.postMessage({ command: 'exportDashboard', scope });
+        entry.panel.webview.postMessage({ command: 'exportDashboard', scope, format });
+    }
+
+    async function saveInteractiveExportedDashboard(
+        message: {
+            bodyHtml?: string;
+            css?: string;
+            payloadJson?: string;
+            suggestedName?: string;
+            title?: string;
+            metaLine?: string;
+            reportMetaHtml?: string;
+            verdictHtml?: string;
+            manifest?: {
+                version?: number;
+                mode?: 'interactive' | 'static';
+                def?: unknown;
+                files?: string[];
+                params?: Record<string, number | string>;
+            };
+            outputPath?: string;
+        },
+        outputPath?: string
+    ): Promise<void> {
+        try {
+            if (!message.bodyHtml || typeof message.bodyHtml !== 'string') {
+                vscode.window.showErrorMessage('Interactive dashboard export produced no HTML body.');
+                return;
+            }
+            if (!message.payloadJson || typeof message.payloadJson !== 'string') {
+                vscode.window.showErrorMessage('Interactive dashboard export produced no data payload.');
+                return;
+            }
+            const mediaRoot = path.join(context.extensionPath, 'media');
+            const [uPlotJs, uPlotCss, runtimeJs] = await Promise.all([
+                fs.promises.readFile(path.join(mediaRoot, 'lib', 'uPlot.iife.min.js'), 'utf8'),
+                fs.promises.readFile(path.join(mediaRoot, 'lib', 'uPlot.min.css'), 'utf8'),
+                fs.promises.readFile(path.join(mediaRoot, 'export-runtime.js'), 'utf8')
+            ]);
+            const manifestDef = message.manifest?.def as any;
+            const html = assembleInteractiveExportHtml({
+                title: message.title || manifestDef?.title || manifestDef?.name || 'Dashboard',
+                bodyHtml: message.bodyHtml,
+                css: typeof message.css === 'string' ? message.css : '',
+                payloadJson: message.payloadJson,
+                manifest: {
+                    version: 2,
+                    mode: 'interactive',
+                    def: manifestDef || { name: 'Dashboard', mode: 'per-file', widgets: [] },
+                    files: message.manifest?.files,
+                    params: message.manifest?.params
+                },
+                uPlotJs,
+                uPlotCss,
+                runtimeJs,
+                metaLine: message.metaLine,
+                reportMetaHtml: message.reportMetaHtml,
+                verdictHtml: message.verdictHtml
+            });
+            await saveExportedDashboardHtml(
+                { html, suggestedName: message.suggestedName || 'dashboard.html' },
+                outputPath || message.outputPath
+            );
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            vscode.window.showErrorMessage('Failed to assemble interactive export: ' + msg);
+        }
     }
 
     async function saveExportedDashboardHtml(
@@ -1725,23 +1870,37 @@ export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
         vscode.commands.registerCommand(
             'vsplotter.exportDashboardTo',
-            async (args?: { name?: string; output?: string; scope?: 'current' | 'all' }) => {
+            async (args?: {
+                name?: string;
+                output?: string;
+                scope?: 'current' | 'all';
+                format?: 'interactive' | 'static';
+            }) => {
                 const name = args?.name;
                 const output = args?.output;
                 if (!name || !output) {
                     vscode.window.showErrorMessage(
-                        'vsplotter.exportDashboardTo requires an argument { name, output, scope? }.'
+                        'vsplotter.exportDashboardTo requires an argument { name, output, scope?, format? }.'
                     );
                     return;
                 }
                 const scope: 'current' | 'all' = args?.scope === 'all' ? 'all' : 'current';
+                const format =
+                    args?.format === 'interactive' || args?.format === 'static'
+                        ? args.format
+                        : undefined;
 
                 // Reuse an already-open panel for this dashboard when possible.
                 const existing = panelRegistry.getDashboards().find(d => d.def?.name === name);
                 if (existing) {
                     existing.pendingExportOutputPath = output;
+                    existing.pendingExportFormat = format;
                     existing.panel.reveal(undefined, true);
-                    existing.panel.webview.postMessage({ command: 'exportDashboard', scope });
+                    existing.panel.webview.postMessage({
+                        command: 'exportDashboard',
+                        scope,
+                        format
+                    });
                     return;
                 }
 
@@ -1764,6 +1923,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 // Deferred: the webview posts renderComplete once the dashboard has drawn.
                 entry.pendingExportOutputPath = output;
                 entry.pendingExportScope = scope;
+                entry.pendingExportFormat = format;
             }
         )
     );

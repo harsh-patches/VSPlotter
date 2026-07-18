@@ -50,7 +50,7 @@ Try **VSPlotter: Show Sample Dashboard** or **VSPlotter: Show Sample Plot** for 
 - `VSPlotter: Duplicate Dashboard`: Clone a `__dashboards__` entry under a new name (same `html` / `hook` paths) via the copy icon on a dashboard leaf
 - `VSPlotter: Copy JSON Settings to Clipboard`: On JSON/hook dashboard leaves (no `html`), copy a paste-ready `__dashboards__` snippet (same command as for plots/grids)
 - `VSPlotter: Show Sample Dashboard`: Open a bundled example dashboard (JSON, HTML, JS hook, sections, split-run composite) or any bundled HTML template (Gate Card, Parameterized Rolling Checks, Run Report, Split Run, Finance Dashboard, **Feature Showcase**) against sample data
-- `VSPlotter: Export Dashboard`: Export the active (open) dashboard as a self-contained HTML file (open in a browser → Print → Save as PDF)
+- `VSPlotter: Export Dashboard`: Export the active (open) dashboard as self-contained HTML — **interactive** by default when size is reasonable (zoomable charts, filterable tables, Print button), or **static** (PNG charts) for large exports / print fidelity; also `vsplotter.exportDashboardTo` for tasks/CI
 - `VSPlotter: Save Auto-Plot Configuration` - Export current configurations to a JSON file
 - `VSPlotter: Load Auto-Plot Configuration` - Import configurations from a JSON file
 - `VSPlotter: Open Settings` - Quick access to VSPlotter configuration
@@ -292,7 +292,7 @@ Joining rows across CSVs is not required (and not provided). Use **`sections`** 
 
 All widgets accept an optional **`span`** (1–4) for grid layout and an optional **`source`** string that binds the widget to a matched file (basename like `telemetry.csv`, path suffix, or absolute path). In `composite` mode (and optionally elsewhere), each widget evaluates against its own file.
 
-A `File:` / `Files:` bar under the toolbar shows the current source file (it follows the **File** switcher) or, in `aggregate` / `sections` / `composite`, lists all source basenames (full paths in the tooltip). Toolbar **Open in Grid**, **Export**, **Refresh**, and **Live** controls are available; **Export** (also **VSPlotter: Export Dashboard** / `vsplotter.exportDashboardTo`) saves a self-contained HTML snapshot — charts become images, grids become static tables with current filter/sort — that you can open in a browser and print to PDF. Dashboards support optional `report` metadata, declarative `params`, and a `baseline` for multi-run deltas.
+A `File:` / `Files:` bar under the toolbar shows the current source file (it follows the **File** switcher) or, in `aggregate` / `sections` / `composite`, lists all source basenames (full paths in the tooltip). Toolbar **Open in Grid**, **Export**, **Refresh**, and **Live** controls are available; **Export** (also **VSPlotter: Export Dashboard** / `vsplotter.exportDashboardTo`) saves a self-contained HTML file — **interactive** when size is reasonable (embedded chart/table data, zoom/pan, Print button), otherwise **static** (charts as images, grids as tables with current filter/sort) for print/PDF. Dashboards support optional `report` metadata, declarative `params`, and a `baseline` for multi-run deltas.
 
 #### Pass / warn / fail checks
 
