@@ -44,6 +44,7 @@ import {
     parseDashboards,
     parseEmbeddedDashboardManifest,
     isExportedDashboardHtml,
+    tryParseLiveDashboardFromExport,
     findDashboardDefsForHtmlPath,
     mergeDashboardDef,
     substituteExtensionPaths,
@@ -54,6 +55,8 @@ import {
     uniqueDashboardName,
     dashboardDefToConfigValue,
     duplicateDashboardDef,
+    resolveBaselineFile,
+    paramDefaults,
 } from './dashboard';
 import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
@@ -455,6 +458,54 @@ export async function activate(context: vscode.ExtensionContext) {
     const chartReloadPending = new WeakSet<vscode.WebviewPanel>();
     let lastActiveChartEntry: RegisteredChart | undefined;
     let lastActiveDashboardEntry: RegisteredDashboard | undefined;
+
+    // Surface invalid `__dashboards__` entries as diagnostics on .vscode/vsplotter.json.
+    const dashboardDiagnostics = vscode.languages.createDiagnosticCollection('vsplotter-dashboards');
+    context.subscriptions.push(dashboardDiagnostics);
+
+    function refreshDashboardDiagnostics(): void {
+        dashboardDiagnostics.clear();
+        const errors = plotTreeDataProvider.getDashboardErrors();
+        if (!errors.length) {
+            return;
+        }
+        const byPath = new Map<string, vscode.Diagnostic[]>();
+        for (const err of errors) {
+            const configPath = err.path || getWorkspaceVsplotterConfigPath();
+            if (!configPath) {
+                continue;
+            }
+            let range = new vscode.Range(0, 0, 0, 1);
+            try {
+                const text = fs.readFileSync(configPath, 'utf-8');
+                const idx = text.indexOf(`"${err.name}"`);
+                if (idx >= 0) {
+                    const before = text.slice(0, idx);
+                    const line = before.split(/\r?\n/).length - 1;
+                    const col = idx - before.lastIndexOf('\n') - 1;
+                    range = new vscode.Range(line, Math.max(0, col), line, Math.max(0, col) + err.name.length + 2);
+                }
+            } catch {
+                // fall back to the file head range
+            }
+            const diag = new vscode.Diagnostic(
+                range,
+                `Dashboard "${err.name}" is invalid and was skipped: ${err.reason}`,
+                vscode.DiagnosticSeverity.Warning
+            );
+            diag.source = 'VSPlotter';
+            const list = byPath.get(configPath) || [];
+            list.push(diag);
+            byPath.set(configPath, list);
+        }
+        for (const [p, diags] of byPath) {
+            dashboardDiagnostics.set(vscode.Uri.file(p), diags);
+        }
+    }
+
+    context.subscriptions.push(
+        plotTreeDataProvider.onDidChangeTreeData(() => refreshDashboardDiagnostics())
+    );
 
     // ---- Custom format converters (host-injected state / UX) ----
     const formatsOutputChannel = vscode.window.createOutputChannel('VSPlotter Formats');
@@ -884,6 +935,9 @@ export async function activate(context: vscode.ExtensionContext) {
                 ) {
                     continue;
                 }
+                if (!(await fileWithinLiveRefreshLimit(rawPath))) {
+                    continue;
+                }
                 seenDashboards.add(dashEntry.panel);
                 try {
                     await dashEntry.reload?.();
@@ -904,10 +958,20 @@ export async function activate(context: vscode.ExtensionContext) {
 
     async function readDashboardTable(
         file: string
-    ): Promise<{ headers: string[]; rows: Record<string, string | number | null>[] }> {
+    ): Promise<{
+        headers: string[];
+        rows: Record<string, string | number | null>[];
+        totalRows: number;
+        truncated: boolean;
+    }> {
         // Dashboards must not prompt for format params (e.g. HDF5 dataset); pin interactively first.
         const fileData = await parseFile(file, { convertNumericColumns: true, allowPrompt: false });
-        return { headers: fileData.headers, rows: fileData.rowData as Record<string, string | number | null>[] };
+        const allRows = fileData.rowData as Record<string, string | number | null>[];
+        const totalRows = allRows.length;
+        const cap = new UserSettings().dashboardMaxTableRows;
+        const truncated = cap > 0 && totalRows > cap;
+        const rows = truncated ? allRows.slice(0, cap) : allRows;
+        return { headers: fileData.headers, rows, totalRows, truncated };
     }
 
     function dashboardPlotSettings(widget: PlotWidget, overlayFiles?: string[]): PlotSettings {
@@ -926,13 +990,45 @@ export async function activate(context: vscode.ExtensionContext) {
         });
     }
 
+    /**
+     * Stride-downsample uPlot series data (`[x, ...ys]`) so the longest series has at most
+     * `maxPoints` samples. Keeps the last sample so the range endpoint is preserved.
+     * Returns `{ data, downsampled, totalPoints }`.
+     */
+    function downsamplePlotData(
+        data: readonly (readonly (number | null)[])[],
+        maxPoints: number
+    ): { data: (number | null)[][]; downsampled: boolean; totalPoints: number } {
+        const totalPoints = data.length ? data[0].length : 0;
+        if (maxPoints <= 0 || totalPoints <= maxPoints) {
+            return { data: data.map(s => s.slice()), downsampled: false, totalPoints };
+        }
+        const stride = Math.ceil(totalPoints / maxPoints);
+        const out = data.map(series => {
+            const kept: (number | null)[] = [];
+            for (let i = 0; i < series.length; i += stride) {
+                kept.push(series[i]);
+            }
+            const last = series[series.length - 1];
+            if (kept.length && kept[kept.length - 1] !== last && (series.length - 1) % stride !== 0) {
+                kept.push(last);
+            }
+            return kept;
+        });
+        return { data: out, downsampled: true, totalPoints };
+    }
+
     function serializePlotInfo(info: PlotInfo) {
+        const maxPoints = new UserSettings().dashboardMaxPlotPoints;
+        const ds = downsamplePlotData(info.data as unknown as (number | null)[][], maxPoints);
         return {
-            data: info.data,
+            data: ds.data,
             opts: info.opts,
             subplots: info.subplots,
             enumAxisConfigs: info.enumAxisConfigs,
-            xIsDatetime: info.xIsDatetime
+            xIsDatetime: info.xIsDatetime,
+            downsampled: ds.downsampled,
+            totalPoints: ds.totalPoints
         };
     }
 
@@ -1041,7 +1137,7 @@ export async function activate(context: vscode.ExtensionContext) {
         def: DashboardDef,
         files: string[],
         baseDir: string,
-        options?: { htmlBody?: string }
+        options?: { htmlBody?: string; paramValues?: Record<string, number | string> }
     ) {
         const userSettings = new UserSettings();
         let htmlBody = options?.htmlBody;
@@ -1049,6 +1145,9 @@ export async function activate(context: vscode.ExtensionContext) {
             const loaded = readDashboardHtmlTemplate(def.html, baseDir);
             htmlBody = loaded?.body;
         }
+        // Start from declared defaults, then overlay any caller-supplied values (re-open live).
+        const paramValues = { ...paramDefaults(def.params), ...(options?.paramValues || {}) };
+        const baselineFile = resolveBaselineFile(def.baseline, files);
         return {
             name: def.name,
             title: def.title || def.name,
@@ -1060,6 +1159,13 @@ export async function activate(context: vscode.ExtensionContext) {
             widgets: def.widgets,
             html: htmlBody,
             hook: def.hook ? readDashboardTemplateRaw(def.hook, baseDir) : undefined,
+            report: def.report,
+            baseline: def.baseline,
+            baselineFile,
+            params: def.params,
+            paramValues,
+            workspaceTrusted: vscode.workspace.isTrusted,
+            maxPlotPoints: userSettings.dashboardMaxPlotPoints,
             liveRefreshEnabled: userSettings.liveRefreshEnabled,
             enumLegendShowIndex: userSettings.enumLegendShowIndex
         };
@@ -1099,8 +1205,8 @@ export async function activate(context: vscode.ExtensionContext) {
         def: DashboardDef,
         files: string[],
         baseDir: string,
-        options?: { htmlBody?: string }
-    ): void {
+        options?: { htmlBody?: string; paramValues?: Record<string, number | string> }
+    ): RegisteredDashboard {
         const userSettings = new UserSettings();
         const panel = vscode.window.createWebviewPanel(
             'vsplotterDashboard',
@@ -1166,13 +1272,87 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
             if (message.command === 'exportDashboardHtml') {
-                await saveExportedDashboardHtml(message);
+                const outputPath = entry.pendingExportOutputPath;
+                entry.pendingExportOutputPath = undefined;
+                await saveExportedDashboardHtml(message, outputPath);
+                return;
+            }
+            if (message.command === 'renderComplete') {
+                if (entry.pendingExportScope !== undefined) {
+                    const scope = entry.pendingExportScope;
+                    entry.pendingExportScope = undefined;
+                    entry.panel.webview.postMessage({ command: 'exportDashboard', scope });
+                }
+                return;
+            }
+            if (message.command === 'saveDashboardParams') {
+                await saveDashboardParamValues(def, message.params);
+                return;
+            }
+            if (message.command === 'setDashboardLiveRefresh') {
+                entry.liveRefreshEnabled = message.enabled === true;
+                liveRefreshService.onConfigurationOrPanelsChanged();
+                return;
+            }
+            if (message.command === 'reloadDashboard') {
+                await postPayload();
                 return;
             }
         });
 
         const htmlFilePath = path.join(context.extensionPath, 'media', 'dashboard.html');
-        panel.webview.html = getWebviewContentFromFile(mediaUri, htmlFilePath);
+        panel.webview.html = getWebviewContentFromFile(mediaUri, htmlFilePath, {
+            CSP_SOURCE: panel.webview.cspSource
+        });
+        return entry;
+    }
+
+    /**
+     * Persist edited parameter values back into `__dashboards__[name].params[].default`
+     * so they survive a reload. Unknown params (not declared on the def) are ignored.
+     */
+    async function saveDashboardParamValues(
+        def: DashboardDef,
+        values: unknown
+    ): Promise<void> {
+        if (!values || typeof values !== 'object' || Array.isArray(values)) {
+            return;
+        }
+        const configPath = getWorkspaceVsplotterConfigPath();
+        if (!configPath) {
+            return;
+        }
+        const valueMap = values as Record<string, unknown>;
+        const config = await readWorkspaceVsplotterConfig(configPath);
+        const dashboardsRaw = config[VS_DASHBOARDS_CONFIG_KEY];
+        if (!dashboardsRaw || typeof dashboardsRaw !== 'object' || Array.isArray(dashboardsRaw)) {
+            return;
+        }
+        const dashboards = dashboardsRaw as Record<string, unknown>;
+        const entry = dashboards[def.name];
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+            return;
+        }
+        const params = (entry as Record<string, unknown>).params;
+        if (!Array.isArray(params)) {
+            return;
+        }
+        let changed = false;
+        for (const p of params) {
+            if (p && typeof p === 'object' && typeof (p as { name?: unknown }).name === 'string') {
+                const name = (p as { name: string }).name;
+                if (Object.prototype.hasOwnProperty.call(valueMap, name)) {
+                    const v = valueMap[name];
+                    if (typeof v === 'number' || typeof v === 'string') {
+                        (p as Record<string, unknown>).default = v;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if (changed) {
+            await writeWorkspaceVsplotterConfigAndReload(configPath, config);
+        }
     }
 
     async function promptAndExportDashboard(entry: RegisteredDashboard): Promise<void> {
@@ -1204,19 +1384,41 @@ export async function activate(context: vscode.ExtensionContext) {
         entry.panel.webview.postMessage({ command: 'exportDashboard', scope });
     }
 
-    async function saveExportedDashboardHtml(message: {
-        html?: string;
-        suggestedName?: string;
-    }): Promise<void> {
+    async function saveExportedDashboardHtml(
+        message: {
+            html?: string;
+            suggestedName?: string;
+        },
+        outputPath?: string
+    ): Promise<void> {
         try {
             const html = message.html;
             if (!html || typeof html !== 'string') {
                 vscode.window.showErrorMessage('Dashboard export produced no HTML.');
                 return;
             }
+            let saveUri: vscode.Uri | undefined;
+            if (outputPath) {
+                // Programmatic export: skip the dialog and write to the requested path.
+                const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+                const resolved = path.isAbsolute(outputPath)
+                    ? outputPath
+                    : path.join(workspaceRoot || process.cwd(), outputPath);
+                try {
+                    fs.mkdirSync(path.dirname(resolved), { recursive: true });
+                } catch {
+                    // directory may already exist
+                }
+                saveUri = vscode.Uri.file(resolved);
+                await vscode.workspace.fs.writeFile(saveUri, Buffer.from(html, 'utf8'));
+                vscode.window.showInformationMessage(
+                    `Dashboard exported to ${path.basename(saveUri.fsPath)}.`
+                );
+                return;
+            }
             const suggested = (message.suggestedName || 'dashboard').replace(/[^\w.\-]+/g, '_');
             const defaultName = suggested.toLowerCase().endsWith('.html') ? suggested : `${suggested}.html`;
-            const saveUri = await vscode.window.showSaveDialog({
+            saveUri = await vscode.window.showSaveDialog({
                 defaultUri: vscode.Uri.file(defaultName),
                 filters: { HTML: ['html'] }
             });
@@ -1521,6 +1723,52 @@ export async function activate(context: vscode.ExtensionContext) {
     );
 
     context.subscriptions.push(
+        vscode.commands.registerCommand(
+            'vsplotter.exportDashboardTo',
+            async (args?: { name?: string; output?: string; scope?: 'current' | 'all' }) => {
+                const name = args?.name;
+                const output = args?.output;
+                if (!name || !output) {
+                    vscode.window.showErrorMessage(
+                        'vsplotter.exportDashboardTo requires an argument { name, output, scope? }.'
+                    );
+                    return;
+                }
+                const scope: 'current' | 'all' = args?.scope === 'all' ? 'all' : 'current';
+
+                // Reuse an already-open panel for this dashboard when possible.
+                const existing = panelRegistry.getDashboards().find(d => d.def?.name === name);
+                if (existing) {
+                    existing.pendingExportOutputPath = output;
+                    existing.panel.reveal(undefined, true);
+                    existing.panel.webview.postMessage({ command: 'exportDashboard', scope });
+                    return;
+                }
+
+                const defs = plotTreeDataProvider.getDashboards();
+                let def = defs.find(d => d.name === name);
+                if (!def) {
+                    vscode.window.showErrorMessage(`No dashboard named "${name}" is defined.`);
+                    return;
+                }
+                const baseDir =
+                    vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || context.extensionPath;
+                const resolved = resolveHtmlDashboardDef(def, baseDir);
+                def = resolved.def;
+                const files = await resolveDashboardFiles(def);
+                if (files.length === 0) {
+                    vscode.window.showWarningMessage(`No files matched dashboard "${name}".`);
+                    return;
+                }
+                const entry = openDashboardPanel(def, files, baseDir, { htmlBody: resolved.htmlBody });
+                // Deferred: the webview posts renderComplete once the dashboard has drawn.
+                entry.pendingExportOutputPath = output;
+                entry.pendingExportScope = scope;
+            }
+        )
+    );
+
+    context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.openHtmlAsDashboard', async (uri?: vscode.Uri) => {
             const target =
                 uri ||
@@ -1546,6 +1794,49 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
             if (isExportedDashboardHtml(raw)) {
+                const manifest = tryParseLiveDashboardFromExport(raw);
+                if (manifest) {
+                    const pick = await vscode.window.showQuickPick(
+                        [
+                            {
+                                label: 'Re-open live',
+                                description: 'Rebuild a live dashboard from the embedded definition',
+                                action: 'live' as const
+                            },
+                            {
+                                label: 'Open in browser',
+                                description: 'View the static snapshot (Print → Save as PDF)',
+                                action: 'browser' as const
+                            }
+                        ],
+                        { placeHolder: 'This export includes a live dashboard definition.' }
+                    );
+                    if (!pick) {
+                        return;
+                    }
+                    if (pick.action === 'browser') {
+                        await vscode.env.openExternal(target);
+                        return;
+                    }
+                    const workspaceFolder = vscode.workspace.getWorkspaceFolder(target);
+                    const liveBaseDir = workspaceFolder?.uri.fsPath || path.dirname(target.fsPath);
+                    const liveDef = { ...manifest.def, name: manifest.def.name || 'Dashboard' };
+                    let liveFiles = manifest.files && manifest.files.length
+                        ? manifest.files
+                        : await resolveDashboardFiles(liveDef);
+                    if (liveFiles.length === 0) {
+                        const picked = await promptDashboardFiles();
+                        if (!picked) {
+                            vscode.window.showWarningMessage('No files matched this dashboard.');
+                            return;
+                        }
+                        liveFiles = picked;
+                    }
+                    openDashboardPanel(liveDef, liveFiles, liveBaseDir, {
+                        paramValues: manifest.params
+                    });
+                    return;
+                }
                 vscode.window.showInformationMessage(
                     'This looks like an exported dashboard snapshot. Open it in a browser (Print → Save as PDF), not as a live dashboard.'
                 );
@@ -2035,6 +2326,19 @@ export async function activate(context: vscode.ExtensionContext) {
                     'Could not load sample dashboards: ' + (err instanceof Error ? err.message : String(err))
                 );
                 return;
+            }
+            // Merge in bundled HTML templates (except the blank starter) so every
+            // template from templates/index.json is offered without hand-maintained
+            // entries in the example JSON. Skip templates it already references.
+            const referencedHtml = new Set(defs.map(d => d.html).filter(Boolean));
+            for (const t of loadBundledTemplateCatalog()) {
+                if (t.id === 'blank') {
+                    continue;
+                }
+                const html = `templates/${t.file}`;
+                if (!referencedHtml.has(html)) {
+                    defs.push({ name: t.label, title: t.label, html });
+                }
             }
             if (defs.length === 0) {
                 vscode.window.showErrorMessage('No sample dashboards found.');

@@ -31,8 +31,20 @@ import {
     evalWhenGate,
     uniqueDashboardName,
     dashboardDefToConfigValue,
-    duplicateDashboardDef
+    duplicateDashboardDef,
+    isValidReportMeta,
+    isValidParamDefs,
+    parseDashboardsWithErrors,
+    resolveBaselineFile,
+    paramDefaults,
+    interpolateParamsInLimit,
+    buildExportedDashboardManifestScript,
+    parseExportedDashboardManifest,
+    tryParseLiveDashboardFromExport,
+    EXPORT_MANIFEST_MARKER
 } from '../dashboard';
+import * as fs from 'fs';
+import * as path from 'path';
 
 suite('dashboard: widget validation', () => {
     test('accepts each widget type', () => {
@@ -451,6 +463,37 @@ suite('dashboard: embedded manifest', () => {
         assert.ok(isValidEmbeddedDashboardConfig({ files: ['/a.csv'] }));
     });
 
+    test('embedded manifest carries report/baseline/params', () => {
+        const html = `<script type="application/vnd.vsplotter+json">
+{
+  "title": "Showcase",
+  "mode": "composite",
+  "report": { "runId": "r-1", "subtitle": "sub", "fields": { "Rig": "A" } },
+  "baseline": "run_001.csv",
+  "params": [
+    { "name": "tempLimit", "type": "number", "default": 125, "min": 100, "max": 140 }
+  ]
+}
+</script><div>body</div>`;
+        const { config } = parseEmbeddedDashboardManifest(html);
+        assert.ok(config);
+        assert.strictEqual(config!.report!.runId, 'r-1');
+        assert.strictEqual(config!.baseline, 'run_001.csv');
+        assert.strictEqual(config!.params!.length, 1);
+        assert.strictEqual(config!.params![0].name, 'tempLimit');
+
+        // Invalid new fields reject the whole manifest.
+        assert.ok(!isValidEmbeddedDashboardConfig({ report: { runId: 5 } }));
+        assert.ok(!isValidEmbeddedDashboardConfig({ baseline: '' }));
+        assert.ok(!isValidEmbeddedDashboardConfig({ params: [{ name: '1bad', type: 'number' }] }));
+
+        // Merge: JSON wins, omitted fields fall through to the embedded manifest.
+        const merged = mergeDashboardDef({ name: 'S', html: 's.html', baseline: 'run_002.csv' }, config);
+        assert.strictEqual(merged.baseline, 'run_002.csv');
+        assert.strictEqual(merged.report!.runId, 'r-1');
+        assert.strictEqual(merged.params![0].name, 'tempLimit');
+    });
+
     test('isExportedDashboardHtml detects snapshots', () => {
         assert.ok(isExportedDashboardHtml('<!DOCTYPE html>\n<html><body class="export-doc">'));
         assert.ok(isExportedDashboardHtml('<html><body class="export-doc"><header class="export-header">'));
@@ -524,6 +567,7 @@ suite('dashboard: embedded manifest', () => {
     test('defaultBundledTemplateFiles covers non-blank starters only', () => {
         assert.strictEqual(defaultBundledTemplateFiles('blank'), undefined);
         assert.ok(defaultBundledTemplateFiles('run-report')?.some(f => f.includes('run_001.csv')));
+        assert.ok(defaultBundledTemplateFiles('parameterized-rolling')?.some(f => f.includes('run_001.csv')));
         assert.ok(defaultBundledTemplateFiles('split-run')?.some(f => f.includes('telemetry.csv')));
         assert.ok(defaultBundledTemplateFiles('finance-dashboard')?.some(f => f.includes('GOOG.csv')));
         assert.ok(defaultBundledTemplateFiles('feature-showcase')?.some(f => f.includes('sampledata.csv')));
@@ -574,6 +618,36 @@ suite('dashboard: embedded manifest', () => {
         assert.ok(out.includes('<div>body</div>'));
     });
 
+    test('bundled feature-showcase manifest is valid and declares new features', () => {
+        const p = path.join(
+            __dirname, '..', '..',
+            'media', 'data', 'dashboards', 'templates', 'feature-showcase.html'
+        );
+        const { config, body } = parseEmbeddedDashboardManifest(fs.readFileSync(p, 'utf8'));
+        assert.ok(config, 'showcase manifest must parse and validate');
+        assert.strictEqual(config!.mode, 'composite');
+        assert.strictEqual(config!.baseline, 'run_001.csv');
+        assert.ok(config!.report && config!.report.runId);
+        assert.ok(Array.isArray(config!.params) && config!.params!.length >= 1);
+        assert.ok(config!.params!.some(pd => pd.name === 'tempLimit'));
+        assert.ok(body.includes('{{params.tempLimit}}'), 'body demos param interpolation');
+        assert.ok(/link="[^"]+"/.test(body), 'body demos check link drill-down');
+    });
+
+    test('bundled parameterized-rolling manifest is valid and focused', () => {
+        const p = path.join(
+            __dirname, '..', '..',
+            'media', 'data', 'dashboards', 'templates', 'parameterized-rolling.html'
+        );
+        const { config, body } = parseEmbeddedDashboardManifest(fs.readFileSync(p, 'utf8'));
+        assert.ok(config, 'parameterized rolling manifest must parse and validate');
+        assert.strictEqual(config!.mode, 'per-file');
+        assert.ok(config!.params?.some(pd => pd.name === 'window'));
+        assert.ok(config!.params?.some(pd => pd.name === 'maxTemp'));
+        assert.ok(body.includes("rolling(col('Temp'), params.window, 'mean')"));
+        assert.ok(body.includes('params.maxTemp'));
+    });
+
     test('buildAdHocDashboardDef uses filename stem and embedded fields', () => {
         const def = buildAdHocDashboardDef('/ws/report.html', {
             title: 'Custom',
@@ -609,5 +683,108 @@ suite('dashboard: templates registry', () => {
     test('slugifyTemplateName', () => {
         assert.strictEqual(slugifyTemplateName('Run Report'), 'run-report');
         assert.strictEqual(slugifyTemplateName('Finance Dashboard!'), 'finance-dashboard');
+    });
+});
+
+suite('dashboard: report, params, baseline, compare', () => {
+    test('isValidReportMeta', () => {
+        assert.ok(isValidReportMeta({ runId: 'build-1', subtitle: 'nightly' }));
+        assert.ok(isValidReportMeta({ fields: { Operator: 'Ada' }, logo: 'logo.png' }));
+        assert.ok(!isValidReportMeta({ runId: 1 as any }));
+        assert.ok(!isValidReportMeta({ fields: { a: 1 as any } }));
+    });
+
+    test('isValidParamDefs', () => {
+        assert.ok(isValidParamDefs([
+            { name: 'tempLimit', type: 'number', default: 100, min: 0, max: 200 },
+            { name: 'col', type: 'column' },
+            { name: 'mode', type: 'select', options: ['a', 'b'] }
+        ]));
+        assert.ok(!isValidParamDefs([{ name: '1bad', type: 'number' }]));
+        assert.ok(!isValidParamDefs([{ name: 'x', type: 'bogus' as any }]));
+    });
+
+    test('dashboard accepts report/params/baseline and compare widget', () => {
+        assert.ok(isValidDashboard({
+            report: { runId: 'r1' },
+            baseline: 'golden.csv',
+            params: [{ name: 'limit', type: 'number', default: 10 }],
+            widgets: [
+                { type: 'check', label: 'T', limits: { column: 'Temp', max: 100 }, link: 'Temp plot' },
+                { type: 'compare', title: 'Runs', columns: [{ label: 'Max T', expr: 'max(col("Temp"))' }] }
+            ]
+        }));
+        assert.ok(!isValidDashboard({
+            baseline: '',
+            widgets: [{ type: 'markdown', text: 'x' }]
+        }));
+    });
+
+    test('parseDashboardsWithErrors reports invalid entries', () => {
+        const { dashboards, errors } = parseDashboardsWithErrors({
+            Good: { html: 'a.html' },
+            Bad: { mode: 'nope' }
+        });
+        assert.strictEqual(dashboards.length, 1);
+        assert.strictEqual(errors.length, 1);
+        assert.strictEqual(errors[0].name, 'Bad');
+        assert.ok(errors[0].reason.length > 0);
+    });
+
+    test('resolveBaselineFile matches basename and path fragment', () => {
+        const files = ['/data/runs/run1.csv', '/data/runs/golden.csv', '/data/other/run2.csv'];
+        assert.strictEqual(resolveBaselineFile('golden.csv', files), '/data/runs/golden.csv');
+        assert.strictEqual(resolveBaselineFile('run1.csv', files), '/data/runs/run1.csv');
+        assert.strictEqual(resolveBaselineFile('/data/runs/run1.csv', files), '/data/runs/run1.csv');
+        assert.strictEqual(resolveBaselineFile('missing.csv', files), undefined);
+    });
+
+    test('paramDefaults and interpolateParamsInLimit', () => {
+        const params = [
+            { name: 'tempLimit', type: 'number' as const, default: 120 },
+            { name: 'lo', type: 'number' as const, default: 0 }
+        ];
+        assert.deepStrictEqual(paramDefaults(params), { tempLimit: 120, lo: 0 });
+        const limit = interpolateParamsInLimit(
+            { column: 'Temp', max: '{{params.tempLimit}}' as any, min: '{{params.lo}}' as any },
+            { tempLimit: 125, lo: 5 }
+        );
+        assert.strictEqual(limit.max, 125);
+        assert.strictEqual(limit.min, 5);
+    });
+
+    test('export manifest round-trip enables re-open live', () => {
+        const def = {
+            name: 'Gate',
+            title: 'Gate Card',
+            mode: 'per-file' as const,
+            x: 'Time',
+            widgets: [{ type: 'check' as const, label: 'Ok', value: 'true' }],
+            report: { runId: '42' },
+            baseline: 'golden.csv',
+            params: [{ name: 'limit', type: 'number' as const, default: 10 }]
+        };
+        const files = ['/data/a.csv'];
+        const manifest = {
+            version: 1 as const,
+            def: { ...dashboardDefToConfigValue(def), name: def.name } as any,
+            files,
+            params: { limit: 11 }
+        };
+        const html2 =
+            '<!DOCTYPE html><html><body class="export-doc"><header class="export-header"></header>' +
+            buildExportedDashboardManifestScript(manifest) +
+            '</body></html>';
+        assert.ok(isExportedDashboardHtml(html2));
+        const parsed = parseExportedDashboardManifest(html2);
+        assert.ok(parsed);
+        assert.strictEqual(parsed!.version, 1);
+        assert.strictEqual(parsed!.def.name, 'Gate');
+        const live = tryParseLiveDashboardFromExport(html2);
+        assert.ok(live);
+        assert.strictEqual(live!.def.name, 'Gate');
+        assert.deepStrictEqual(live!.files, files);
+        assert.strictEqual(live!.params!.limit, 11);
+        assert.ok(html2.includes(EXPORT_MANIFEST_MARKER));
     });
 });

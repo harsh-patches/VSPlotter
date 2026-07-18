@@ -12,10 +12,11 @@ import {
 } from './datetime';
 import {
     type DashboardDef,
+    type DashboardParseError,
     type DashboardTemplateDef,
     VS_DASHBOARDS_CONFIG_KEY,
     VS_TEMPLATES_CONFIG_KEY,
-    parseDashboards,
+    parseDashboardsWithErrors,
     parseTemplates,
 } from './dashboard';
 import {
@@ -2891,6 +2892,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     public readonly dashboardsRoot: DashboardsRootItem;
     private _autoPlotConfigs: AutoPlotConfig[] = [];
     private _dashboards: DashboardDef[] = [];
+    private _dashboardErrors: DashboardParseError[] = [];
     private _templates: DashboardTemplateDef[] = [];
     private _gridSettingsMap: Map<string, GridSettings> = new Map(); // Maps filename to grid settings
     private _configWatchers: vscode.FileSystemWatcher[] = [];
@@ -2939,6 +2941,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     private async loadAutoPlotConfigs(vscode: any): Promise<void> {
         this._autoPlotConfigs = [];
         this._dashboards = [];
+        this._dashboardErrors = [];
         this._templates = [];
         
         try {
@@ -2961,7 +2964,12 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                         this._autoPlotConfigs.push(config);
                         const dashboardsRaw = (config as any)[VS_DASHBOARDS_CONFIG_KEY];
                         if (dashboardsRaw) {
-                            this._dashboards.push(...parseDashboards(dashboardsRaw));
+                            const { dashboards, errors } = parseDashboardsWithErrors(
+                                dashboardsRaw,
+                                configPath.fsPath
+                            );
+                            this._dashboards.push(...dashboards);
+                            this._dashboardErrors.push(...errors);
                         }
                         const templatesRaw = (config as any)[VS_TEMPLATES_CONFIG_KEY];
                         if (templatesRaw) {
@@ -3072,6 +3080,11 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     /** Dashboard definitions loaded from `.vscode/vsplotter.json` (`__dashboards__` key). */
     getDashboards(): DashboardDef[] {
         return [...this._dashboards];
+    }
+
+    /** Structured errors for `__dashboards__` entries skipped during the last config load. */
+    getDashboardErrors(): DashboardParseError[] {
+        return [...this._dashboardErrors];
     }
 
     /** Loaded auto-plot / reserved-key configs (for format-registry sync). */
@@ -4388,6 +4401,10 @@ export class UserSettings {
     public readonly liveRefreshRefreshGrids: boolean;
     /** Skip live refresh when file size exceeds this (MB); 0 = no limit. */
     public readonly liveRefreshMaxFileSizeMb: number;
+    /** Max rows a dashboard reads per source table (0 = no limit). */
+    public readonly dashboardMaxTableRows: number;
+    /** Max points per series rendered in dashboard plots (0 = no limit). */
+    public readonly dashboardMaxPlotPoints: number;
     /** Raw `vsplotter.formatHandlers` object from settings (same shape as `__formats__`). */
     public readonly formatHandlers: Record<string, unknown>;
     /** Global default for deleting converted outputs after parse. */
@@ -4467,6 +4484,8 @@ export class UserSettings {
         this.liveRefreshThrottleMs = this.getConfigurationValue(vscode, 'liveRefresh.throttleMs', 500);
         this.liveRefreshRefreshGrids = this.getConfigurationValue(vscode, 'liveRefresh.refreshGrids', true);
         this.liveRefreshMaxFileSizeMb = this.getConfigurationValue(vscode, 'liveRefresh.maxFileSizeMb', 50);
+        this.dashboardMaxTableRows = this.getConfigurationValue(vscode, 'dashboard.maxTableRows', 100000);
+        this.dashboardMaxPlotPoints = this.getConfigurationValue(vscode, 'dashboard.maxPlotPoints', 50000);
         const formatHandlersRaw = this.getConfigurationValue(vscode, 'formatHandlers', {});
         this.formatHandlers =
             formatHandlersRaw && typeof formatHandlersRaw === 'object' && !Array.isArray(formatHandlersRaw)

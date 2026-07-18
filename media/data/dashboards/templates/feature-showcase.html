@@ -3,6 +3,42 @@
   "title": "Feature Showcase",
   "mode": "composite",
   "x": "Time",
+  "report": {
+    "runId": "showcase-001",
+    "subtitle": "Every dashboard capability against bundled sample data",
+    "fields": {
+      "Source": "Bundled sample CSVs",
+      "Baseline": "run_001.csv"
+    }
+  },
+  "baseline": "run_001.csv",
+  "params": [
+    {
+      "name": "tempLimit",
+      "type": "number",
+      "label": "Temp limit (°)",
+      "default": 125,
+      "min": 100,
+      "max": 140,
+      "step": 1
+    },
+    {
+      "name": "pctile",
+      "type": "select",
+      "label": "Percentile",
+      "default": 95,
+      "options": [90, 95, 99]
+    },
+    {
+      "name": "smoothWin",
+      "type": "range",
+      "label": "Rolling window",
+      "default": 9,
+      "min": 3,
+      "max": 25,
+      "step": 2
+    }
+  ],
   "files": [
     "{{EXTENSION}}/media/data/dashboards/runs/run_001.csv",
     "{{EXTENSION}}/media/data/dashboards/runs/run_002.csv",
@@ -26,6 +62,15 @@
   sigma / limits), vsp-events, composite source bindings, countWhere / regions, vsp-grid,
   vsp-markdown.
 
+  Manifest-driven host chrome (new): report metadata header (report.runId/subtitle/fields),
+  toolbar params bar with Save params (params: number / select / range), pass-warn-fail
+  verdict banner rolled up from every check on the page, and baseline designation.
+
+  New in-template features: statistical depth (percentile / quantiles / stdSample /
+  variance / corr / rolling / cumsum / linfit / histogram), `{{params.name}}` bounds in
+  limits-* attributes, `params.name` in expressions, baseline handle + delta()/pct()
+  comparison helpers, and check `link` drill-down to a plot's data-widget-id.
+
   Full guide: docs/html-dashboards.md
 -->
 <style>
@@ -39,6 +84,7 @@
     --sx-timing: #b39ddb;
     --sx-plots: #6cb6ff;
     --sx-multi: #9cdcfe;
+    --sx-params: #e0a96d;
     --sx-muted: var(--vscode-descriptionForeground, #999);
     --sx-border: var(--vscode-panel-border, #454545);
     --sx-surface: var(--vscode-editorWidget-background, rgba(255,255,255,0.03));
@@ -126,11 +172,10 @@
     font-size: 28px; letter-spacing: -0.02em; color: var(--sx-accent);
   }
 
-  /* --- Grouped sticky TOC -------------------------------------------------- */
+  /* --- Grouped sticky TOC (collapsible) ------------------------------------ */
   .showcase-toc {
     position: sticky; top: 0; z-index: 5;
-    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px;
-    padding: 10px 14px; margin-bottom: 22px;
+    margin-bottom: 22px;
     border: 1px solid var(--sx-border); border-radius: 12px;
     background: color-mix(in srgb, var(--sx-bg) 82%, transparent);
     backdrop-filter: blur(10px);
@@ -138,6 +183,31 @@
   }
   @supports not (background: color-mix(in srgb, #000 50%, transparent)) {
     .showcase-toc { background: var(--sx-bg); }
+  }
+  .showcase-toc > summary {
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 8px 14px;
+    font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--vscode-foreground, #ddd);
+  }
+  .showcase-toc > summary::-webkit-details-marker { display: none; }
+  .showcase-toc > summary::before {
+    content: "▸";
+    color: var(--sx-accent);
+    font-size: 11px;
+    transition: transform 0.15s ease;
+  }
+  .showcase-toc[open] > summary::before { transform: rotate(90deg); }
+  .showcase-toc > summary .toc-hint {
+    font-weight: 500; font-size: 10px; letter-spacing: 0.04em; text-transform: none;
+    color: var(--sx-muted);
+  }
+  .toc-body {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px;
+    padding: 2px 14px 10px;
   }
   .toc-group {
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
@@ -149,6 +219,7 @@
   .toc-group--gates .toc-group-label { color: var(--sx-gates); }
   .toc-group--plots .toc-group-label { color: var(--sx-plots); }
   .toc-group--multi .toc-group-label { color: var(--sx-multi); }
+  .toc-group--params .toc-group-label { color: var(--sx-params); }
   .toc-group ol {
     list-style: none; margin: 0; padding: 0;
     display: flex; flex-wrap: wrap; gap: 6px;
@@ -173,6 +244,10 @@
   .toc-group--multi a:hover {
     color: var(--sx-multi); border-color: rgba(156, 220, 254, 0.4);
     background: rgba(156, 220, 254, 0.1);
+  }
+  .toc-group--params a:hover {
+    color: var(--sx-params); border-color: rgba(224, 169, 109, 0.4);
+    background: rgba(224, 169, 109, 0.1);
   }
 
   /* --- Sections ------------------------------------------------------------ */
@@ -200,6 +275,9 @@
   .report-section.tone-timing > h2::before { background: var(--sx-timing); }
   .report-section.tone-plots > h2::before { background: var(--sx-plots); }
   .report-section.tone-multi > h2::before { background: var(--sx-multi); }
+  .report-section.tone-params > h2::before { background: var(--sx-params); }
+  .recipe.tone-params { border-left-color: var(--sx-params); }
+  .recipe.tone-params .recipe-kicker { color: var(--sx-params); }
   .report-section.tone-appendix > h2::before {
     background: transparent; color: var(--sx-muted);
     border: 1px solid var(--sx-border);
@@ -454,8 +532,11 @@
       <div class="hero-eyebrow">VSPlotter · Feature Showcase</div>
       <h1>HTML dashboards, end to end</h1>
       <p class="hero-sub">
-        A guided walkthrough of every <code>&lt;vsp-*&gt;</code> tag — gates, plots, and multi-source
-        composition — against bundled sample CSVs. No workspace layout required.
+        A guided walkthrough of every <code>&lt;vsp-*&gt;</code> tag — gates, plots, statistics,
+        parameters, baseline deltas, and multi-source composition — against bundled sample CSVs.
+        The report header, parameter bar, and pass/warn/fail verdict banner above are all driven
+        by this template's manifest (the FAIL verdict is expected: one gate below is intentionally
+        out of spec).
       </p>
       <div class="hero-chips" aria-label="Capabilities">
         <span>limits</span>
@@ -465,6 +546,11 @@
         <span>src()</span>
         <span>sigma</span>
         <span>implies</span>
+        <span>params</span>
+        <span>percentile</span>
+        <span>Δ / pct</span>
+        <span>baseline</span>
+        <span>link</span>
       </div>
     </div>
     <div class="hero-verdict">
@@ -482,7 +568,9 @@
     <vsp-stat source="sampledata.csv" label="Max Sin(x)" expr="max(col('Sin(x)'))" format="3"></vsp-stat>
   </div>
 
-  <nav class="showcase-toc" aria-label="Contents">
+  <details class="showcase-toc" role="navigation" aria-label="Contents">
+    <summary>Contents <span class="toc-hint">gates · interactive · plots · multi-source · folds</span></summary>
+    <div class="toc-body">
     <div class="toc-group toc-group--gates">
       <span class="toc-group-label">Gates</span>
       <ol>
@@ -491,6 +579,13 @@
         <li><a href="#sec-limits">Limits</a></li>
         <li><a href="#sec-timing">Timing</a></li>
         <li><a href="#sec-analysis">Series</a></li>
+        <li><a href="#sec-stats">Statistics</a></li>
+      </ol>
+    </div>
+    <div class="toc-group toc-group--params">
+      <span class="toc-group-label">Interactive</span>
+      <ol>
+        <li><a href="#sec-params">Parameters</a></li>
       </ol>
     </div>
     <div class="toc-group toc-group--plots">
@@ -507,6 +602,7 @@
       <span class="toc-group-label">Multi-source</span>
       <ol>
         <li><a href="#sec-composite">Composite</a></li>
+        <li><a href="#sec-baseline">Baseline Δ</a></li>
         <li><a href="#sec-signal">Signal</a></li>
         <li><a href="#sec-raw">Appendix</a></li>
       </ol>
@@ -516,7 +612,8 @@
       <button type="button" data-folds="expand">Expand all</button>
       <button type="button" data-folds="collapse">Collapse all</button>
     </div>
-  </nav>
+    </div>
+  </details>
 
   <section class="report-section tone-gates" id="sec-summary">
     <h2>At a glance</h2>
@@ -754,6 +851,103 @@
     <a class="back-top" href="#report-top">↑ Back to top</a>
   </section>
 
+  <section class="report-section tone-gates" id="sec-stats">
+    <h2>Statistical depth</h2>
+    <p class="lead">
+      Scalar helpers — <code>percentile</code> / <code>quantiles</code>, <code>stdSample</code> /
+      <code>variance</code>, <code>corr</code> — plus series transforms <code>rolling</code>,
+      <code>cumsum</code>, <code>histogram</code>, and <code>linfit</code> (least-squares vs the
+      dashboard X, or <code>linfit(x, y)</code>). All are available in every <code>expr</code>,
+      <code>detail</code>, and <code>annotations</code> attribute.
+    </p>
+    <div class="stat-row">
+      <vsp-stat source="run_001.csv" label="Temp p95" expr="percentile(col('Temp'), 95)" format="1"></vsp-stat>
+      <vsp-stat source="run_001.csv" label="Temp IQR (p75 − p25)"
+        expr="percentile(col('Temp'), 75) - percentile(col('Temp'), 25)" format="1"></vsp-stat>
+      <vsp-stat source="run_001.csv" label="Temp σ (sample)" expr="stdSample(col('Temp'))" format="2"></vsp-stat>
+      <vsp-stat source="run_001.csv" label="corr(Temp, Pressure)" expr="corr(col('Temp'), col('Pressure'))" format="3"></vsp-stat>
+    </div>
+    <div class="stat-row" style="margin-top:12px;">
+      <vsp-stat source="run_001.csv" label="Trend slope (linfit °/s)" expr="linfit(col('Temp')).slope" format="3"></vsp-stat>
+      <vsp-stat source="run_001.csv" label="Fit r²" expr="linfit(col('Temp')).r2" format="3"></vsp-stat>
+      <vsp-stat source="run_001.csv" label="Peak of rolling(9) mean"
+        expr="max(rolling(col('Temp'), 9, 'mean'))" format="1"></vsp-stat>
+      <vsp-stat source="run_001.csv" label="Busiest histogram bin"
+        expr="(bs => max(bs.map(b => b.count)))(histogram(col('Temp'), 10))"></vsp-stat>
+    </div>
+    <div class="check-row" style="margin-top:12px;">
+      <vsp-check source="run_001.csv" label="p95 Temp ≤ 124°"
+        expr="percentile(col('Temp'), 95) <= 124"
+        detail="'p95 = ' + percentile(col('Temp'), 95).toFixed(1) + '°'"></vsp-check>
+      <vsp-check source="run_001.csv" label="Temp / Pressure strongly correlated"
+        expr="corr(col('Temp'), col('Pressure')) >= 0.8"
+        detail="'r = ' + corr(col('Temp'), col('Pressure')).toFixed(3)"></vsp-check>
+      <vsp-check source="run_001.csv" label="Smoothed peak ≤ raw peak"
+        expr="max(rolling(col('Temp'), 9, 'mean')) <= max(col('Temp'))"
+        detail="'rolling(9) peak = ' + max(rolling(col('Temp'), 9, 'mean')).toFixed(1) + '° vs raw ' + max(col('Temp')).toFixed(1) + '°'"></vsp-check>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+
+  <section class="report-section tone-params" id="sec-params">
+    <h2>Declarative parameters</h2>
+    <p class="lead">
+      The manifest declares <code>params</code> (number / select / range / column) and the host
+      renders the toolbar bar above — edit a value and every widget re-evaluates; <strong>Save
+      params</strong> persists the values to the dashboard config. Reference them as
+      <code>params.name</code> in expressions or as <code>{&#8203;{params.name}&#8203;}</code> in
+      <code>limits-*</code> bounds and template text. Current values:
+      tempLimit = <strong>{{params.tempLimit}}</strong>°, percentile =
+      <strong>{{params.pctile}}</strong>, rolling window = <strong>{{params.smoothWin}}</strong>.
+    </p>
+
+    <article class="recipe tone-params">
+      <div class="recipe-meta">
+        <div class="recipe-kicker">Param-driven gate</div>
+        <span class="recipe-status" aria-live="polite"></span>
+        <p class="recipe-note">
+          Both the check bound and the plot corridor read
+          <code>{&#8203;{params.tempLimit}&#8203;}</code> — drop the toolbar value below 124 to
+          watch this card flip to FAIL and the corridor shift.
+        </p>
+        <div class="recipe-checks">
+          <vsp-check source="run_001.csv" label="Peak temp ≤ tempLimit ({{params.tempLimit}}°)"
+            limits-column="Temp" limits-max="{{params.tempLimit}}" format="1"></vsp-check>
+          <vsp-check source="run_001.csv" label="Same gate via expr + params"
+            expr="max(col('Temp')) <= params.tempLimit"
+            detail="'peak = ' + max(col('Temp')).toFixed(1) + '° vs limit ' + params.tempLimit + '°'"></vsp-check>
+        </div>
+      </div>
+      <div class="recipe-plot">
+        <vsp-plot id="params-corridor-plot" source="run_001.csv" x="Time" y="Temp"
+          limits-column="Temp" limits-max="{{params.tempLimit}}" limits-label="tempLimit"
+          title="Temp with corridor at tempLimit = {{params.tempLimit}}°"></vsp-plot>
+      </div>
+    </article>
+
+    <div class="stat-row">
+      <vsp-stat source="run_001.csv" label="Temp p{{params.pctile}} (select param)"
+        expr="percentile(col('Temp'), Number(params.pctile))" format="1"></vsp-stat>
+      <vsp-stat source="run_001.csv" label="Peak of rolling({{params.smoothWin}}) mean (range param)"
+        expr="max(rolling(col('Temp'), params.smoothWin, 'mean'))" format="1"></vsp-stat>
+      <vsp-stat source="run_001.csv" label="Samples above tempLimit"
+        expr="countWhere(col('Temp'), v => v > params.tempLimit)"></vsp-stat>
+    </div>
+
+    <p class="lead" style="margin-top:14px;">
+      Drill-down: give a check a <code>link</code> that matches a plot's <code>id</code> or title
+      slug and it grows a <strong>Show on plot</strong> button that scrolls to (and flashes) the
+      target chart.
+    </p>
+    <div class="check-row">
+      <vsp-check source="run_001.csv" label="≤ 5 crossings of 100° (with Show on plot)"
+        expr="crossings(col('Temp'), 100).length <= 5"
+        detail="crossings(col('Temp'), 100).length + ' crossings — click through to the chart'"
+        link="params-corridor-plot"></vsp-check>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+
   <section class="report-section tone-plots" id="sec-series">
     <h2>Multi-Y series</h2>
     <p class="lead">Comma-separated <code>y="Temp,Pressure"</code> draws multiple series on one shared axes chart. Limits apply to <code>limits-column</code> (here Temp); crossing annotations are independent.</p>
@@ -907,6 +1101,47 @@
     </div>
     <div class="report-block">
       <vsp-events source="process.csv" title="Process state transitions" expr="transitions(col('State'))"></vsp-events>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+
+  <section class="report-section tone-multi" id="sec-baseline">
+    <h2>Baseline &amp; run-to-run deltas <span class="source-tag">baseline: run_001.csv</span></h2>
+    <p class="lead">
+      The manifest's <code>baseline</code> field designates a reference run, exposed to every
+      expression as the <code>baseline</code> handle (same shape as <code>src()</code>).
+      <code>delta(a, b)</code> and <code>pct(a, b)</code> compare scalars against it.
+      JSON dashboards get the same rollup as a table via the <code>compare</code> widget
+      (aggregate mode).
+    </p>
+    <div class="stat-row">
+      <vsp-stat source="run_001.csv" label="Baseline peak Temp" expr="max(baseline.col('Temp'))" format="2"></vsp-stat>
+      <vsp-stat source="run_004.csv" label="run_004 peak Temp" expr="max(col('Temp'))" format="2"></vsp-stat>
+      <vsp-stat source="run_004.csv" label="Δ vs baseline"
+        expr="delta(max(col('Temp')), max(baseline.col('Temp')))" format="2"></vsp-stat>
+      <vsp-stat source="run_004.csv" label="% vs baseline"
+        expr="pct(max(col('Temp')), max(baseline.col('Temp')))" format="2"></vsp-stat>
+    </div>
+    <div class="check-row" style="margin-top:12px;">
+      <vsp-check source="run_002.csv" label="run_002 peak drift ≤ 2% of baseline"
+        expr="Math.abs(pct(max(col('Temp')), max(baseline.col('Temp')))) <= 2"
+        detail="'drift = ' + pct(max(col('Temp')), max(baseline.col('Temp'))).toFixed(2) + '%'"></vsp-check>
+      <vsp-check source="run_003.csv" label="run_003 peak drift ≤ 2% of baseline"
+        expr="Math.abs(pct(max(col('Temp')), max(baseline.col('Temp')))) <= 2"
+        detail="'drift = ' + pct(max(col('Temp')), max(baseline.col('Temp'))).toFixed(2) + '%'"></vsp-check>
+      <vsp-check source="run_004.csv" label="run_004 peak drift ≤ 2% of baseline"
+        expr="Math.abs(pct(max(col('Temp')), max(baseline.col('Temp')))) <= 2"
+        detail="'drift = ' + pct(max(col('Temp')), max(baseline.col('Temp'))).toFixed(2) + '%'"></vsp-check>
+      <vsp-check label="All runs within 1.5° of baseline (src())"
+        expr="['run_002.csv','run_003.csv','run_004.csv'].every(f => Math.abs(delta(max(src(f).col('Temp')), max(baseline.col('Temp')))) <= 1.5)"
+        detail="'worst |Δ| = ' + Math.max.apply(null, ['run_002.csv','run_003.csv','run_004.csv'].map(f => Math.abs(delta(max(src(f).col('Temp')), max(baseline.col('Temp')))))).toFixed(2) + '°'"></vsp-check>
+    </div>
+    <div class="report-block">
+      <vsp-plot x="Time" y="Temp"
+        overlay-sources="run_001.csv,run_002.csv,run_003.csv,run_004.csv"
+        overlay-align-mode="interpolate"
+        limits-column="Temp" limits-max="126" limits-label="fleet max"
+        title="Baseline vs candidate runs (Temp, fleet max corridor)"></vsp-plot>
     </div>
     <a class="back-top" href="#report-top">↑ Back to top</a>
   </section>

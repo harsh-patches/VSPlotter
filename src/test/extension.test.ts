@@ -2835,28 +2835,30 @@ suite('VSPlotter Test Suite', () => {
     });
 
     test('showFileQuickPick should return undefined when no files are found', async () => {
-        // Mock getWorkspaceFilenames to return an empty array
-        const mockGetWorkspaceFilenames = async () => [];
-
-        // Mock vscode.window.showWarningMessage
-        const mockShowWarningMessage = (message: string) => {
-            assert.strictEqual(message, 'No files have been loaded.');
+        // Inject a mock vscode whose workspace has no matching files. Monkey-patching the
+        // exported getWorkspaceFilenames does not work: showFileQuickPick calls the
+        // module-local binding, which would scan the real workspace and open a real
+        // quick pick (hanging the test).
+        let warningShown = false;
+        const mockVSCode = {
+            workspace: {
+                workspaceFolders: [{ uri: { fsPath: '/workspace' } }],
+                findFiles: async () => []
+            },
+            window: {
+                showWarningMessage: (message: string) => {
+                    warningShown = true;
+                    assert.strictEqual(message, 'No files have been loaded.');
+                },
+                showQuickPick: async () => {
+                    assert.fail('showQuickPick should not be called when no files are found');
+                }
+            }
         };
 
-        // Replace the actual functions with our mocks
-        const originalGetWorkspaceFilenames = (vsplotter as any).getWorkspaceFilenames;
-        const originalShowWarningMessage = vscode.window.showWarningMessage;
-        (vsplotter as any).getWorkspaceFilenames = mockGetWorkspaceFilenames;
-        vscode.window.showWarningMessage = mockShowWarningMessage as any;
-
-        try {
-            const result = await vsplotter.showFileQuickPick();
-            assert.strictEqual(result, undefined);
-        } finally {
-            // Restore the original functions
-            (vsplotter as any).getWorkspaceFilenames = originalGetWorkspaceFilenames;
-            vscode.window.showWarningMessage = originalShowWarningMessage;
-        }
+        const result = await vsplotter.showFileQuickPick(mockVSCode);
+        assert.strictEqual(result, undefined);
+        assert.strictEqual(warningShown, true);
     });
 
     test('validateData should return false for empty data array', () => {

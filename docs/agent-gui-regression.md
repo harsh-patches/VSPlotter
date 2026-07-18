@@ -74,7 +74,8 @@ import -window root -quality 90 <out>.png
 ```
 
 - **Directory:** `media/gifs/gui-regression-shots/` (the wired suite writes here; the format
-  subset writes to `media/gifs/format-demo-shots/`). Create the dir if missing.
+  subset writes to `media/gifs/format-demo-shots/`). These PNGs are ignored local/CI review
+  artifacts, not committed golden baselines. Create the dir if missing.
 - **Naming:** zero-padded ordinal + kebab scenario, e.g. `03-plot-multi-y.png`,
   `12-dashboard-runs-html.png`. Ordinals give a deterministic gallery order.
 - **When to capture:** after each GUI-facing scenario reaches a settled state. Always

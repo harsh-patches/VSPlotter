@@ -1,0 +1,530 @@
+/**
+ * Headless GUI regression screenshots — automatable subset of docs/agent-gui-regression.md.
+ *
+ * Run (needs a sized Xvfb screen for `import -window root`):
+ *   xvfb-run -a -s '-screen 0 1600x900x24' npm run test -- --grep 'GUI regression screenshots'
+ *
+ * PR-scoped packs (test titles carry pack keywords so --grep can select):
+ *   --grep 'GUI regression.*dashboard'
+ *   --grep 'GUI regression.*(plot|grid)'
+ *
+ * Screenshots land in media/gifs/gui-regression-shots/. Scenarios assert a strong signal
+ * (parsed data / artifact) plus a non-trivial screenshot. See the doc for the full matrix.
+ */
+import * as assert from 'assert';
+import * as fs from 'fs';
+import * as path from 'path';
+import { execFileSync } from 'child_process';
+import * as vscode from 'vscode';
+import {
+    syncFormatRegistry,
+    updateSupportedExtensionsContext,
+    getFormatRegistry,
+    getFormatConversionHost,
+    setFormatConversionHost,
+    parseFile,
+    plotTreeDataProvider,
+    getPlotsTreeView,
+    UserSettings,
+    PlotSettings,
+} from '../vsplotter';
+import {
+    type FormatConversionHost,
+    type ConversionSidecarRecord,
+} from '../formats';
+
+const EXT_ROOT = path.join(__dirname, '..', '..');
+const SHOTS = path.join(EXT_ROOT, 'media', 'gifs', 'gui-regression-shots');
+const DATA = path.join(EXT_ROOT, 'media', 'data');
+const SAMPLE_CSV = path.join(DATA, 'sampledata.csv');
+const RUNS_DIR = path.join(DATA, 'dashboards', 'runs');
+const REPORT_HTML = path.join(DATA, 'dashboards', 'report.html');
+const SAMPLE_DASHBOARDS = path.join(DATA, 'dashboards', 'vsplotter.dashboards.example.json');
+const DEMO_DIR = path.join(DATA, 'format-demo');
+const FAKE_FILE = path.join(DEMO_DIR, 'run.fake');
+const CONVERTER = path.join(DEMO_DIR, 'fake_to_csv.js');
+const EXPORTS = path.join(EXT_ROOT, '.vsplotter', 'gui-test-exports');
+
+function sleep(ms: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T | undefined> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+        return await Promise.race([
+            p,
+            new Promise<undefined>(resolve => {
+                timer = setTimeout(() => {
+                    console.warn(`Timeout: ${label}`);
+                    resolve(undefined);
+                }, ms);
+            })
+        ]);
+    } finally {
+        if (timer) {
+            clearTimeout(timer);
+        }
+    }
+}
+
+function shot(name: string): void {
+    fs.mkdirSync(SHOTS, { recursive: true });
+    const out = path.join(SHOTS, `${name}.png`);
+    if (!process.env.DISPLAY) {
+        console.warn(`No DISPLAY — skipping screenshot ${name}`);
+        return;
+    }
+    try {
+        execFileSync('import', ['-window', 'root', '-quality', '90', out], {
+            timeout: 15000,
+            env: process.env
+        });
+        const st = fs.statSync(out);
+        console.log(`SHOT ${name}: ${st.size} bytes → ${out}`);
+    } catch (err) {
+        console.warn(`SHOT ${name} failed:`, err);
+    }
+}
+
+async function exportRenderedDashboard(
+    name: string,
+    outputName: string,
+    expectedText: string[]
+): Promise<void> {
+    fs.mkdirSync(EXPORTS, { recursive: true });
+    const output = path.join(EXPORTS, outputName);
+    if (fs.existsSync(output)) {
+        fs.unlinkSync(output);
+    }
+
+    await vscode.commands.executeCommand('vsplotter.exportDashboardTo', {
+        name,
+        output,
+        scope: 'current'
+    });
+
+    const deadline = Date.now() + 30000;
+    while (!fs.existsSync(output) && Date.now() < deadline) {
+        await sleep(100);
+    }
+    assert.ok(fs.existsSync(output), `dashboard "${name}" did not finish rendering/exporting`);
+
+    const html = fs.readFileSync(output, 'utf8');
+    assert.ok(html.length > 5000, `dashboard "${name}" export was unexpectedly small`);
+    assert.ok(!html.includes('Dashboard error:'), `dashboard "${name}" rendered an error`);
+    for (const text of expectedText) {
+        assert.ok(html.includes(text), `dashboard "${name}" export missing "${text}"`);
+    }
+}
+
+function installFakeHandler(): void {
+    syncFormatRegistry([], {
+        fake: {
+            extensions: ['.fake'],
+            command: 'node',
+            args: [CONVERTER, '${file}', '${output}'],
+            output: '${workspaceFolder}/.vsplotter/converted/${fileBasenameNoExt}.csv'
+        }
+    });
+}
+
+/** Make the Plots tree fill the sidebar and show its root sections for a screenshot. */
+async function preparePlotsTreeShot(): Promise<void> {
+    // Free horizontal space (chat) — Plots now owns the primary sidebar via activity bar.
+    await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar').then(
+        () => undefined, () => undefined
+    );
+
+    // Scope the explorer scan so refresh finishes quickly with shipped fixtures only.
+    await vscode.workspace.getConfiguration('vsplotter').update(
+        'fileExplorerIncludePattern',
+        'media[/\\\\]data',
+        vscode.ConfigurationTarget.Global
+    );
+    await vscode.workspace.getConfiguration('vsplotter').update(
+        'fileExplorerExcludePattern',
+        'node_modules|\\.vscode-test|[/\\\\]out[/\\\\]|[/\\\\]dist[/\\\\]',
+        vscode.ConfigurationTarget.Global
+    );
+
+    // Serialize against activate()'s background initialize(); require files found.
+    const initDone = await withTimeout(
+        plotTreeDataProvider.initialize(vscode).then(() => 'done' as const),
+        120000,
+        'plotTreeDataProvider.initialize'
+    );
+    assert.ok(initDone === 'done', 'tree initialize timed out');
+    const fileCount = plotTreeDataProvider.fileExplorerRoot.getFileItemMap().size;
+    assert.ok(fileCount > 0, `expected explorer files after scan, got ${fileCount}`);
+    const samplePaths = [...plotTreeDataProvider.fileExplorerRoot.getFileItemMap().keys()].slice(0, 5);
+    console.log(`Explorer scan: ${fileCount} files; sample: ${samplePaths.join(' | ')}`);
+    assert.ok(
+        samplePaths.some(p => p.includes(`${path.sep}media${path.sep}data`) || p.includes('/media/data')),
+        `expected media/data fixtures in explorer, got ${samplePaths.join(',')}`
+    );
+    await sleep(800);
+
+    await vscode.commands.executeCommand('vsplotterPlots.focus').then(
+        () => undefined, () => undefined
+    );
+    await sleep(600);
+
+    const treeView = getPlotsTreeView();
+    assert.ok(treeView, 'plots TreeView not registered');
+
+    await vscode.commands.executeCommand('workbench.actions.treeView.vsplotterPlots.collapseAll').then(
+        () => undefined, () => undefined
+    );
+    await sleep(300);
+
+    const roots = [
+        plotTreeDataProvider.fileExplorerRoot,
+        plotTreeDataProvider.savedPlotsRoot,
+        plotTreeDataProvider.settingsRoot,
+        plotTreeDataProvider.gridSettingsRoot,
+        plotTreeDataProvider.dashboardsRoot
+    ];
+    for (const root of roots) {
+        await treeView.reveal(root, { expand: false, focus: false, select: false }).then(
+            () => undefined, () => undefined
+        );
+    }
+    // Expand File Explorer one level so the workspace folder is visible under the five roots.
+    await treeView.reveal(plotTreeDataProvider.fileExplorerRoot, {
+        expand: 1, focus: true, select: true
+    }).then(() => undefined, () => undefined);
+    await sleep(800);
+
+    const top = await Promise.resolve(plotTreeDataProvider.getChildren());
+    const labels = (top || []).map(t => String(t.label));
+    assert.ok(labels.includes('File Explorer'), `expected File Explorer root, got ${labels.join(',')}`);
+    assert.ok(labels.includes('Saved Plots'), `expected Saved Plots root, got ${labels.join(',')}`);
+    assert.ok(labels.includes('Dashboards'), `expected Dashboards root, got ${labels.join(',')}`);
+}
+
+suite('GUI regression screenshots', function () {
+    this.timeout(240000);
+
+    let workspaceConfigPath = '';
+    let originalWorkspaceConfig: string | undefined;
+    let originalFormatHost: FormatConversionHost | undefined;
+
+    suiteSetup(async () => {
+        assert.ok(fs.existsSync(SAMPLE_CSV), 'sampledata.csv missing');
+        assert.ok(fs.existsSync(FAKE_FILE), 'demo run.fake missing');
+        fs.mkdirSync(SHOTS, { recursive: true });
+        for (const f of fs.readdirSync(SHOTS)) {
+            if (f.endsWith('.png')) {
+                fs.unlinkSync(path.join(SHOTS, f));
+            }
+        }
+
+        const ext = vscode.extensions.getExtension('RafaelArvelo.vsplotter');
+        assert.ok(ext, 'vsplotter extension not found');
+        await ext.activate();
+        await sleep(500);
+
+        // Force a dark theme for higher-contrast screenshots (dashboards use VS Code theme
+        // variables, which read washed-out under the default light theme). The test host sets
+        // window.autoDetectColorScheme=true, which ignores colorTheme and follows the (light)
+        // headless OS scheme — disable it first so colorTheme is honored.
+        await vscode.workspace.getConfiguration('window').update(
+            'autoDetectColorScheme', false, vscode.ConfigurationTarget.Global
+        );
+        await vscode.workspace.getConfiguration('workbench').update(
+            'colorTheme', 'Default Dark Modern', vscode.ConfigurationTarget.Global
+        );
+        await sleep(1500);
+
+        // Inject a conversion host so custom-format converters run non-interactively.
+        originalFormatHost = getFormatConversionHost();
+        const sidecars = new Map<string, ConversionSidecarRecord>();
+        const host: FormatConversionHost = {
+            isTrusted: () => true,
+            getExtensionPath: () => ext.extensionPath,
+            getWorkspaceFolders: () =>
+                (vscode.workspace.workspaceFolders || []).map(f => f.uri.fsPath),
+            resolveParams: async () => ({}),
+            ensureConsent: async () => true,
+            getSidecar: p => sidecars.get(path.resolve(p)),
+            setSidecar: (p, r) => { sidecars.set(path.resolve(p), r); },
+            deleteSidecar: p => { sidecars.delete(path.resolve(p)); },
+            getAllSidecars: () => [...sidecars.entries()],
+            clearAllSidecars: () => { sidecars.clear(); },
+            log: msg => console.log('[formats]', msg),
+            deleteOutputAfterLoadDefault: () => new UserSettings().formatsDeleteOutputAfterLoad,
+        };
+        setFormatConversionHost(host);
+
+        installFakeHandler();
+        await updateSupportedExtensionsContext(vscode);
+        await vscode.workspace.getConfiguration('vsplotter').update(
+            'fileExtensions',
+            ['.csv', '.json', '.fake', '.parquet'],
+            vscode.ConfigurationTarget.Global
+        );
+
+        // Install deterministic dashboard definitions with explicit files. Preserve any
+        // developer config and restore it after the suite.
+        const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+        assert.ok(root, 'workspace folder required for screenshot demo');
+        workspaceConfigPath = path.join(root, '.vscode', 'vsplotter.json');
+        originalWorkspaceConfig = fs.existsSync(workspaceConfigPath)
+            ? fs.readFileSync(workspaceConfigPath, 'utf8')
+            : undefined;
+        const runFiles = fs.existsSync(RUNS_DIR)
+            ? fs.readdirSync(RUNS_DIR).filter(f => f.endsWith('.csv')).map(f => path.join(RUNS_DIR, f))
+            : [];
+        const sampleRaw = JSON.parse(fs.readFileSync(SAMPLE_DASHBOARDS, 'utf8'));
+        const signalSummary = sampleRaw.__dashboards__['Signal Summary'];
+        const cfg = {
+            // Keep the .fake handler in the workspace config so config reloads (e.g.
+            // during the explorer refresh test) re-register it via the normal pipeline.
+            __formats__: {
+                fake: {
+                    extensions: ['.fake'],
+                    command: 'node',
+                    args: [
+                        '${workspaceFolder}/media/data/format-demo/fake_to_csv.js',
+                        '${file}',
+                        '${output}'
+                    ],
+                    output: '${workspaceFolder}/.vsplotter/converted/${fileBasenameNoExt}.csv'
+                }
+            },
+            __dashboards__: {
+                'Runs (HTML report)': {
+                    title: 'Runs — HTML template',
+                    mode: 'per-file',
+                    x: 'Time',
+                    html: REPORT_HTML,
+                    files: runFiles
+                },
+                'Signal Summary': {
+                    ...signalSummary,
+                    files: [SAMPLE_CSV]
+                }
+            }
+        };
+        fs.mkdirSync(path.dirname(workspaceConfigPath), { recursive: true });
+        fs.writeFileSync(workspaceConfigPath, JSON.stringify(cfg, null, 2));
+        await plotTreeDataProvider.reloadAutoPlotConfigs(vscode);
+        await sleep(800);
+        installFakeHandler();
+    });
+
+    // Dispose webview panels between scenarios. Retained plot/grid/dashboard webviews
+    // otherwise accumulate and crash the renderer under Xvfb (GPU disabled).
+    async function closePanels(): Promise<void> {
+        await vscode.commands.executeCommand('workbench.action.closeAllEditors').then(
+            () => undefined, () => undefined
+        );
+        await sleep(600);
+    }
+
+    teardown(async () => {
+        await closePanels();
+    });
+
+    suiteTeardown(async () => {
+        getFormatRegistry()?.replace([], []);
+        setFormatConversionHost(originalFormatHost);
+        await vscode.workspace.getConfiguration('workbench').update(
+            'colorTheme', undefined, vscode.ConfigurationTarget.Global
+        );
+        await vscode.workspace.getConfiguration('window').update(
+            'autoDetectColorScheme', undefined, vscode.ConfigurationTarget.Global
+        );
+        await vscode.workspace.getConfiguration('vsplotter').update(
+            'fileExtensions',
+            undefined,
+            vscode.ConfigurationTarget.Global
+        );
+        await vscode.workspace.getConfiguration('vsplotter').update(
+            'fileExplorerExcludePattern',
+            undefined,
+            vscode.ConfigurationTarget.Global
+        );
+        await vscode.workspace.getConfiguration('vsplotter').update(
+            'fileExplorerIncludePattern',
+            undefined,
+            vscode.ConfigurationTarget.Global
+        );
+        if (workspaceConfigPath) {
+            if (originalWorkspaceConfig === undefined) {
+                if (fs.existsSync(workspaceConfigPath)) {
+                    fs.unlinkSync(workspaceConfigPath);
+                }
+            } else {
+                fs.writeFileSync(workspaceConfigPath, originalWorkspaceConfig);
+            }
+            await plotTreeDataProvider.reloadAutoPlotConfigs(vscode);
+        }
+    });
+
+    // Pack: plot  (matches --grep 'GUI regression.*(plot|grid)')
+    test('plot — sample chart and multi-Y from sampledata', async () => {
+        const d = await parseFile(SAMPLE_CSV, { allowPrompt: false });
+        assert.ok(d.headers.includes('Sin(x)'), 'expected Sin(x) column');
+        assert.ok(d.rowData.length > 0, 'expected sample rows');
+
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand('vsplotter.showSampleChart')),
+            15000,
+            'showSampleChart'
+        );
+        await sleep(3500);
+        shot('01-plot-sample');
+
+        const settings = PlotSettings.fromJSON({
+            x: 'X',
+            y: ['Sin(x)', 'Cos(x)'],
+            opts: { title: 'Sin / Cos (multi-Y)' } as any
+        });
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createChart', vscode.Uri.file(SAMPLE_CSV), settings
+            )),
+            25000,
+            'createChart'
+        );
+        await sleep(4000);
+        shot('02-plot-multi-y');
+    });
+
+    // Pack: grid  (matches --grep 'GUI regression.*(plot|grid)')
+    test('grid — sample grid and grid from file', async () => {
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand('vsplotter.showSampleGrid')),
+            15000,
+            'showSampleGrid'
+        );
+        await sleep(3000);
+        shot('03-grid-sample');
+
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createAGGrid', vscode.Uri.file(SAMPLE_CSV)
+            )),
+            20000,
+            'createAGGrid'
+        );
+        await sleep(3000);
+        shot('04-grid-from-file');
+    });
+
+    // Pack: tree/explorer
+    // Pack: tree / explorer
+    test('tree — focus plots view and refresh explorer', async () => {
+        await preparePlotsTreeShot();
+        shot('05-plots-tree');
+
+        // Deeper expand: reveal media/data (reveal expand max is 3 from a root).
+        const treeView = getPlotsTreeView();
+        if (treeView) {
+            const findFolder = (node: { children?: Array<{ label?: string | { label?: string }; filename?: string; children?: unknown[] }>, label?: string | { label?: string }, filename?: string }, name: string): typeof node | undefined => {
+                const label = typeof node.label === 'string' ? node.label : node.label?.label;
+                if (label === name || (node.filename && node.filename.endsWith(name))) {
+                    return node;
+                }
+                for (const child of node.children || []) {
+                    const hit = findFolder(child as typeof node, name);
+                    if (hit) { return hit; }
+                }
+                return undefined;
+            };
+            const dataFolder =
+                findFolder(plotTreeDataProvider.fileExplorerRoot as any, 'data') ||
+                findFolder(plotTreeDataProvider.fileExplorerRoot as any, 'media');
+            if (dataFolder) {
+                await treeView.reveal(dataFolder as any, {
+                    expand: 2, focus: true, select: true
+                }).then(() => undefined, () => undefined);
+            } else {
+                await treeView.reveal(plotTreeDataProvider.fileExplorerRoot, {
+                    expand: 3, focus: true, select: true
+                }).then(() => undefined, () => undefined);
+            }
+        }
+        await sleep(1500);
+        shot('06-explorer-refreshed');
+    });
+
+    // Pack: dashboard  (matches --grep 'GUI regression.*dashboard')
+    test('dashboard — registered HTML report and bundled samples', async () => {
+        const dashboards = plotTreeDataProvider.getDashboards();
+        assert.ok(dashboards.length > 0, 'expected at least one registered dashboard');
+
+        // Programmatic export opens the named dashboard and only writes after dashboard.js
+        // posts renderComplete. Inspecting the export catches blank/error renders.
+        await exportRenderedDashboard(
+            'Runs (HTML report)',
+            'runs-report.html',
+            ['run_001.csv', 'Peak Temp', 'Verdict: PASS']
+        );
+        shot('07-dashboard-html-report');
+
+        // Dispose the dashboard webview before opening the next one to spare the renderer.
+        await closePanels();
+
+        await exportRenderedDashboard(
+            'Signal Summary',
+            'signal-summary.html',
+            ['Signal Summary', 'Max Sin(x)', 'Sin+Cos | EnumTest']
+        );
+        shot('08-dashboard-sample');
+    });
+
+    // Pack: format  (matches --grep 'GUI regression.*(plot|grid)' via wording, and formats)
+    test('format — convert .fake then plot and grid from it', async () => {
+        // Re-install defensively in case a prior config reload replaced the registry.
+        if (!getFormatRegistry()?.resolveHandler(FAKE_FILE)) {
+            installFakeHandler();
+        }
+        assert.ok(getFormatRegistry()?.resolveHandler(FAKE_FILE), 'fake handler must be registered');
+        const data = await parseFile(FAKE_FILE, { allowPrompt: false });
+        assert.ok(data.headers.includes('temp'), 'expected converted temp column');
+        assert.ok(data.rowData.length >= 10, 'expected converted rows');
+
+        const converted = path.join(
+            vscode.workspace.workspaceFolders![0].uri.fsPath,
+            '.vsplotter', 'converted', 'run.csv'
+        );
+        assert.ok(fs.existsSync(converted), `expected converted CSV at ${converted}`);
+
+        const settings = PlotSettings.fromJSON({
+            x: 'time',
+            y: ['temp', 'pressure'],
+            opts: { title: 'Fake sensors (.fake → CSV)' } as any
+        });
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createChart', vscode.Uri.file(FAKE_FILE), settings
+            )),
+            25000,
+            'createChart(fake)'
+        );
+        await sleep(4000);
+        shot('09-plot-from-fake');
+
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createAGGrid', vscode.Uri.file(FAKE_FILE)
+            )),
+            20000,
+            'createAGGrid(fake)'
+        );
+        await sleep(3000);
+        shot('10-grid-from-fake');
+    });
+
+    test('summary — screenshots written', async () => {
+        const pngs = fs.readdirSync(SHOTS).filter(f => f.endsWith('.png')).sort();
+        console.log('GUI regression screenshots:', pngs);
+        // When DISPLAY is unset (plain `npm run test`) shots are skipped by design.
+        if (process.env.DISPLAY) {
+            assert.ok(pngs.length >= 6, `expected ≥6 screenshots in ${SHOTS}, found ${pngs.join(',')}`);
+        }
+    });
+});

@@ -44,6 +44,10 @@ export type RegisteredDashboard = {
     liveRefreshEnabled?: boolean;
     /** Re-post the dashboard payload to the webview (used by live refresh). */
     reload?: () => void | Promise<void>;
+    /** When set, the next export saves to this path (skipping the save dialog) after render. */
+    pendingExportOutputPath?: string;
+    /** Scope for a deferred programmatic export triggered on renderComplete. */
+    pendingExportScope?: 'current' | 'all';
 };
 
 /**

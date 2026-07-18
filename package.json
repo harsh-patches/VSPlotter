@@ -15,7 +15,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "Custom format converters (commands declared in __formats__ / formatHandlers) do not run in Restricted Mode."
+      "description": "Custom format converters (commands declared in __formats__ / formatHandlers) do not run in Restricted Mode. Dashboard expressions and JS hooks (stat/events/check/compare widgets) are also disabled in Restricted Mode; JSON plots, grids, and markdown still render."
     }
   },
   "contributes": {
@@ -55,6 +55,11 @@
         "command": "vsplotter.openHtmlAsDashboard",
         "title": "VSPlotter: Open as Dashboard",
         "icon": "$(dashboard)"
+      },
+      {
+        "command": "vsplotter.exportDashboardTo",
+        "title": "VSPlotter: Export Dashboard to Path",
+        "icon": "$(export)"
       },
       {
         "command": "vsplotter.newDashboardFromTemplate",
@@ -283,6 +288,10 @@
           },
           {
               "command": "vsplotter.openHtmlAsDashboard",
+              "when": "false"
+          },
+          {
+              "command": "vsplotter.exportDashboardTo",
               "when": "false"
           }
       ],
@@ -551,7 +560,7 @@
         "vsplotter.liveRefresh.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "When enabled, open file-based plots and grids refresh automatically when their data files change on disk (throttled). Use the chart toolbar Live toggle to override per plot."
+          "description": "When enabled, open file-based plots, grids, and dashboards refresh automatically when their data files change on disk (throttled). Use the chart or dashboard toolbar Live toggle to override per panel."
         },
         "vsplotter.liveRefresh.throttleMs": {
           "type": "number",
@@ -851,6 +860,18 @@
           "type": "boolean",
           "default": true,
           "description": "Compute column statistics (count, min, max, mean, median, std dev) for the grid view. Disabling can improve performance for large files."
+        },
+        "vsplotter.dashboard.maxTableRows": {
+          "type": "number",
+          "default": 100000,
+          "minimum": 0,
+          "description": "Maximum number of rows a dashboard reads per source table. Larger files are truncated (the dashboard shows a truncation note). Set to 0 for no limit."
+        },
+        "vsplotter.dashboard.maxPlotPoints": {
+          "type": "number",
+          "default": 50000,
+          "minimum": 0,
+          "description": "Maximum number of points per series rendered in dashboard plots. Larger series are downsampled (stride). Set to 0 for no limit."
         }
       }
     }

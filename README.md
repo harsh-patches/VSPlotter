@@ -44,12 +44,12 @@ Try **VSPlotter: Show Sample Dashboard** or **VSPlotter: Show Sample Plot** for 
 - `VSPlotter: Overlay Plot from Multiple Files`: Select multiple files and overlay their data on a single chart for comparison
 - `VSPlotter: Open Dashboard`: Open a dashboard defined under `__dashboards__` in `.vscode/vsplotter.json` (also listed under **Dashboards** in the Plots tree, on the Plots view title bar, and a folder's right-click menu)
 - `VSPlotter: Open as Dashboard`: Open an HTML dashboard template from the Explorer or editor (right-click a `.html` file). Uses registered `__dashboards__` config when the path matches, otherwise an embedded manifest or CSV picker
-- `VSPlotter: New Dashboard from Template`: Scaffold a new HTML dashboard from bundled starters (Blank, Gate Card, Run Report, Split Run, Finance, Feature Showcase) or workspace `__templates__` entries; registers it under `__dashboards__` (also available as **+** on the Dashboards tree section)
+- `VSPlotter: New Dashboard from Template`: Scaffold a new HTML dashboard from bundled starters (Blank, Gate Card, Parameterized Rolling Checks, Run Report, Split Run, Finance, Feature Showcase) or workspace `__templates__` entries; registers it under `__dashboards__` (also available as **+** on the Dashboards tree section)
 - `VSPlotter: Clean Converted Outputs`: Delete CSV/JSON files produced by custom format converters (paths recorded from `__formats__` / `formatHandlers`)
 - `VSPlotter: Delete Dashboard`: Remove a dashboard from the Plots tree (optionally delete its HTML file) via the trash icon on a dashboard leaf
 - `VSPlotter: Duplicate Dashboard`: Clone a `__dashboards__` entry under a new name (same `html` / `hook` paths) via the copy icon on a dashboard leaf
 - `VSPlotter: Copy JSON Settings to Clipboard`: On JSON/hook dashboard leaves (no `html`), copy a paste-ready `__dashboards__` snippet (same command as for plots/grids)
-- `VSPlotter: Show Sample Dashboard`: Open a bundled example dashboard (JSON, HTML, JS hook, sections, split-run composite, and **Feature Showcase**) against sample data
+- `VSPlotter: Show Sample Dashboard`: Open a bundled example dashboard (JSON, HTML, JS hook, sections, split-run composite) or any bundled HTML template (Gate Card, Parameterized Rolling Checks, Run Report, Split Run, Finance Dashboard, **Feature Showcase**) against sample data
 - `VSPlotter: Export Dashboard`: Export the active (open) dashboard as a self-contained HTML file (open in a browser → Print → Save as PDF)
 - `VSPlotter: Save Auto-Plot Configuration` - Export current configurations to a JSON file
 - `VSPlotter: Load Auto-Plot Configuration` - Import configurations from a JSON file
@@ -284,14 +284,15 @@ Joining rows across CSVs is not required (and not provided). Use **`sections`** 
 |---|---|---|
 | `markdown` | `text` | Headings/paragraphs; supports `{{file.*}}` / `{{data.*}}` value tokens. |
 | `stat` | `label`, `value`, `format?` | Evaluates a scalar expression; `format` is a decimal count. |
-| `check` | `label`, `value?`, `limits?`, `timing?`, `when?`, `detail?`, `format?` | Boolean `value`, declarative `limits` / `timing` / `when` → green **PASS** / amber **WARN** / red **FAIL**; `detail` is optional supporting text. |
+| `check` | `label`, `value?`, `limits?`, `timing?`, `when?`, `detail?`, `format?`, `link?` | Boolean `value`, declarative `limits` / `timing` / `when` → green **PASS** / amber **WARN** / red **FAIL**; optional `link` drills down to a plot widget. |
 | `events` | `title`, `value` | Expression returning event points, rendered as a table. |
 | `plot` | `x`, `y`, `annotations?`, `sigmaBounds?`, `referenceLines?`, `limits?`, plus the usual `PlotSettings` fields | A chart; `annotations` overlays detected events; `sigmaBounds` shades a ±k·σ band; `referenceLines` draws horizontal lines at a column min/max/mean/median or constant; `limits` draws a green/red min–max spec corridor with fail-interval bands. |
 | `grid` | `gridOptions?`, `userOptions?` | An AG Grid table. Options merge on top of `vsplotter.gridOptions.*` (file auto-config presets are not applied to embedded dashboard grids). |
+| `compare` | `columns[{label,expr}]`, `title?`, `limits?` | Aggregate-mode comparison table (per-file values + delta vs `baseline`). |
 
 All widgets accept an optional **`span`** (1–4) for grid layout and an optional **`source`** string that binds the widget to a matched file (basename like `telemetry.csv`, path suffix, or absolute path). In `composite` mode (and optionally elsewhere), each widget evaluates against its own file.
 
-A `File:` / `Files:` bar under the toolbar shows the current source file (it follows the **File** switcher) or, in `aggregate` / `sections` / `composite`, lists all source basenames (full paths in the tooltip). The toolbar **Open in Grid** button opens that file in a full AG Grid table; for multi-file modes it opens a multi-select quick pick so you can choose which files to open. The toolbar **Export** button (also **VSPlotter: Export Dashboard**) saves a self-contained HTML snapshot of the rendered dashboard — charts become images, grids become static tables — that you can open in a browser and print to PDF. For `per-file` / `both` dashboards with multiple files, you are asked whether to export the current file or all files.
+A `File:` / `Files:` bar under the toolbar shows the current source file (it follows the **File** switcher) or, in `aggregate` / `sections` / `composite`, lists all source basenames (full paths in the tooltip). Toolbar **Open in Grid**, **Export**, **Refresh**, and **Live** controls are available; **Export** (also **VSPlotter: Export Dashboard** / `vsplotter.exportDashboardTo`) saves a self-contained HTML snapshot — charts become images, grids become static tables with current filter/sort — that you can open in a browser and print to PDF. Dashboards support optional `report` metadata, declarative `params`, and a `baseline` for multi-run deltas.
 
 #### Pass / warn / fail checks
 
@@ -351,7 +352,7 @@ Add `referenceLines` to draw horizontal dashed lines at a column's global `min` 
 
 - **`col(name)`** / **`x(name)`** — a column's values (numbers, or raw strings for categorical columns).
 - **`file`** (`{ path, basename, dir }`), **`data`** (`{ rowCount, headers }`).
-- **Scalars**: `min`, `max`, `mean`, `median`, `std`, `sum`, `count`.
+- **Scalars / series**: `min`, `max`, `mean`, `median`, `std`, `stdSample`, `variance`, `sum`, `count`, `percentile`, `quantiles`, `histogram`, `corr`, `rolling`, `cumsum`, `linfit`, `decimate`/`resample`, `numeric`, `delta`, `pct`.
 - **`src(basename)`** (composite mode) — handle for another matched file (`col` / stats / events).
 - **Event detectors** (bound to the dashboard's `x` column, falling back to the row index):
   - `crossings(series, level, dir?)`, `firstCross(...)`, `lastCross(...)` — threshold crossings (`dir` = `rising` | `falling` | `both`), returning points with an interpolated `.x`.
@@ -402,7 +403,7 @@ Wrap tags in `<section>` / headings / CSS to make the panel read like a delivera
 
 ### JS hooks (`hook`)
 
-For programmatic dashboards, point at a module that default-exports `async ({ files, api, ui }) => { … }`. Use `api.load(path)` (the one privileged call that reads disk via the host), `api.stats` / `api.events`, and `ui.stat` / `ui.check` / `ui.plot` / `ui.events` / `ui.markdown` to build the view. See `media/data/dashboards/summary.vsplotter.js` for a working example — and the **JS hooks** section in the **[Dashboards authoring guide](https://gitlab.com/rafyarvelo/vsplotter/-/blob/main/docs/html-dashboards.md#js-hooks)** for the full `api` / `ui` reference.
+For programmatic dashboards, point at a module that default-exports `async ({ files, api, ui }) => { … }`. Use `api.load(path)` (the one privileged call that reads disk via the host), `api.stats` / `api.events` / `api.exprEvents`, and `ui.stat` / `ui.check` / `ui.plot` / `ui.grid` / `ui.events` / `ui.markdown` to build the view. See `media/data/dashboards/summary.vsplotter.js` for a working example — and the **JS hooks** section in the **[Dashboards authoring guide](https://gitlab.com/rafyarvelo/vsplotter/-/blob/main/docs/html-dashboards.md#js-hooks)** for the full `api` / `ui` reference.
 
 ## Custom file formats
 

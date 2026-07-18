@@ -2,6 +2,9 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <!-- CSP_SOURCE is webview.cspSource — full asWebviewUri URIs are not valid CSP
+         sources in remote setups (the authority may contain characters like %2B). -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https: {{CSP_SOURCE}}; script-src 'unsafe-inline' 'unsafe-eval' {{CSP_SOURCE}}; style-src 'unsafe-inline' {{CSP_SOURCE}}; font-src {{CSP_SOURCE}} data:;">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="stylesheet" href="{{MEDIA_URI}}/lib/uPlot.min.css">
     <link rel="stylesheet" href="{{MEDIA_URI}}/darktheme.css">
@@ -154,7 +157,68 @@
         .markdown-body h3 { font-size: 14px; margin: 4px 0; }
         .markdown-body p { margin: 4px 0; font-size: 13px; }
         .markdown-body code { background: rgba(255,255,255,0.08); padding: 1px 4px; border-radius: 3px; }
-        vsp-stat, vsp-plot, vsp-grid, vsp-events, vsp-markdown, vsp-check { display: block; }
+        vsp-stat, vsp-plot, vsp-grid, vsp-events, vsp-markdown, vsp-check, vsp-compare { display: block; }
+        .toolbar-btn.live-on { color: #4EC9B0; border-color: rgba(78,201,176,0.5); }
+        .toolbar-btn.live-off { color: #999; }
+        #params-bar {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            flex-wrap: wrap;
+            padding: 6px 12px;
+            flex: 0 0 auto;
+            background: var(--vscode-editor-background, #1e1e1e);
+            border-bottom: 1px solid var(--vscode-panel-border, #454545);
+        }
+        .params-bar label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #bbb; }
+        .params-bar input, .params-bar select {
+            background: var(--vscode-input-background, #3c3c3c);
+            color: var(--vscode-input-foreground, #ccc);
+            border: 1px solid var(--vscode-input-border, #454545);
+            border-radius: 3px;
+            padding: 2px 6px;
+            font-size: 12px;
+        }
+        .params-bar .param-range-value { min-width: 28px; text-align: right; color: #ccc; font-family: 'Consolas','Monaco',monospace; }
+        .dash-verdict {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 13px;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            padding: 8px 14px;
+            margin: 0 0 16px 0;
+            border-radius: 6px;
+            border: 1px solid transparent;
+        }
+        .dash-verdict .verdict-counts { font-weight: 400; font-size: 11px; letter-spacing: 0; opacity: 0.85; }
+        .dash-verdict.dash-verdict-pass { color: #4EC9B0; background: rgba(78,201,176,0.12); border-color: rgba(78,201,176,0.45); }
+        .dash-verdict.dash-verdict-warn { color: #d7ba7d; background: rgba(215,186,125,0.12); border-color: rgba(215,186,125,0.45); }
+        .dash-verdict.dash-verdict-fail { color: #f14c4c; background: rgba(241,76,76,0.12); border-color: rgba(241,76,76,0.45); }
+        .dash-report-header { margin: 0 0 16px 0; }
+        .dash-report-header .report-runid { font-size: 12px; color: #4FC1FF; font-family: 'Consolas','Monaco',monospace; }
+        .dash-report-header .report-subtitle { font-size: 13px; color: #bbb; margin-top: 2px; }
+        .dash-report-header table.dash-table { width: auto; margin-top: 8px; }
+        @keyframes widget-flash-kf {
+            0% { outline-color: rgba(79,193,255,0.95); }
+            100% { outline-color: rgba(79,193,255,0); }
+        }
+        .widget-flash {
+            outline: 2px solid rgba(79,193,255,0.95);
+            outline-offset: 2px;
+            border-radius: 6px;
+            animation: widget-flash-kf 1.2s ease-out;
+        }
+        @media print {
+            #dashboard-toolbar, #dashboard-fileinfo, #params-bar { display: none !important; }
+            body { background: #fff; color: #111; }
+            .export-header { border-bottom: 1px solid #ccc; margin-bottom: 16px; padding-bottom: 8px; }
+            .dash-section, .dash-widget, .export-page { page-break-inside: avoid; }
+            .export-page { page-break-after: always; }
+            .export-page:last-child { page-break-after: auto; }
+            .widget-actions { display: none !important; }
+        }
     </style>
 </head>
 <body>
@@ -171,6 +235,14 @@
         <button type="button" class="toolbar-btn" id="export-btn" title="Export this dashboard as a self-contained HTML file (print to PDF from a browser)">
             <span class="codicon codicon-export"></span>
             Export
+        </button>
+        <button type="button" class="toolbar-btn" id="refresh-btn" title="Reload this dashboard from disk">
+            <span class="codicon codicon-refresh"></span>
+            Refresh
+        </button>
+        <button type="button" class="toolbar-btn" id="live-btn" title="Toggle live refresh for this dashboard">
+            <span class="codicon codicon-sync"></span>
+            Live
         </button>
         <span class="spacer"></span>
         <span class="info" id="dash-info"></span>

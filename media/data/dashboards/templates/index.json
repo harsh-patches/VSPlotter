@@ -15,6 +15,13 @@
       "category": "Starter"
     },
     {
+      "id": "parameterized-rolling",
+      "label": "Parameterized Rolling Checks",
+      "description": "Small parameter-driven raw and rolling-window check example",
+      "file": "parameterized-rolling.html",
+      "category": "Starter"
+    },
+    {
       "id": "run-report",
       "label": "Run Report",
       "description": "Per-file run summary with KPIs, checks, plot, events, and grid",
@@ -38,7 +45,7 @@
     {
       "id": "feature-showcase",
       "label": "Feature Showcase",
-      "description": "All dashboard HTML features against bundled sample data — limits/warn, timing, multi-Y / subplots / EnumTest grid, series gates, implies, src()/when cross-file checks",
+      "description": "All dashboard HTML features against bundled sample data — limits/warn, timing, statistics (percentile/rolling/corr/linfit), toolbar params, baseline delta/pct, report header + verdict, multi-Y / subplots / EnumTest grid, series gates, implies, src()/when cross-file checks",
       "file": "feature-showcase.html",
       "category": "Reference"
     }

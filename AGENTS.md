@@ -21,6 +21,15 @@ This is a VS Code extension (VSPlotter) — a single-package TypeScript project,
 - DBus errors in test output (e.g. `Failed to connect to the bus`) are harmless noise from the headless environment and do not affect test results.
 - The `pretest` script runs both `compile` and `lint` automatically before tests.
 
+### Visual regression handoff
+
+After implementing a feature and running regression tests that produce PNG screenshots:
+
+- Include clickable, workspace-relative links to every generated PNG in the final response.
+- Identify the screenshots most relevant to the feature.
+- Explicitly ask the user to review the linked screenshots and confirm the visual regression looks correct.
+- Do not treat automated assertions as a substitute for the user's visual review.
+
 ### Documentation
 
 When adding user-facing features, update `README.md` with documentation (commands, settings, keyboard shortcuts, etc.). For dashboards, also update [`docs/html-dashboards.md`](docs/html-dashboards.md).

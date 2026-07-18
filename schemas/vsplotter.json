@@ -1134,8 +1134,19 @@
           "description": "Decimal places when detail resolves to a number"
         },
         "span": { "$ref": "#/definitions/WidgetSpan" },
-        "source": { "$ref": "#/definitions/WidgetSource" }
-      }
+        "source": { "$ref": "#/definitions/WidgetSource" },
+        "link": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Widget title/id to scroll to on click (drill-down from a failing check)"
+        }
+      },
+      "anyOf": [
+        { "required": ["value"] },
+        { "required": ["limits"] },
+        { "required": ["timing"] },
+        { "required": ["when"] }
+      ]
     },
     "EventsWidget": {
       "type": "object",
@@ -1273,6 +1284,87 @@
         "source": { "$ref": "#/definitions/WidgetSource" }
       }
     },
+    "CompareWidget": {
+      "type": "object",
+      "description": "Aggregate-mode comparison table: one row per matched file, columns are declared expressions with optional delta-vs-baseline coloring.",
+      "required": ["type", "columns"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "compare" },
+        "title": { "type": "string", "description": "Optional table title" },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["label", "expr"],
+            "additionalProperties": false,
+            "properties": {
+              "label": { "type": "string" },
+              "expr": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Scalar expression evaluated per file (same sandbox as stat widgets)"
+              }
+            }
+          }
+        },
+        "limits": {
+          "$ref": "#/definitions/LimitSpec",
+          "description": "Optional warn/fail coloring on the numeric cell value (or its delta vs baseline)"
+        },
+        "span": { "$ref": "#/definitions/WidgetSpan" }
+      }
+    },
+    "DashboardParamDef": {
+      "type": "object",
+      "description": "Declarative toolbar parameter available as params.name in expressions.",
+      "required": ["name", "type"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+        "type": { "type": "string", "enum": ["number", "select", "column", "range"] },
+        "label": { "type": "string" },
+        "default": { "type": ["number", "string"] },
+        "min": { "type": "number" },
+        "max": { "type": "number" },
+        "step": { "type": "number" },
+        "options": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              { "type": ["string", "number"] },
+              {
+                "type": "object",
+                "required": ["value"],
+                "properties": {
+                  "value": { "type": ["string", "number"] },
+                  "label": { "type": "string" }
+                }
+              }
+            ]
+          }
+        },
+        "source": {
+          "type": "string",
+          "description": "For type=column: optional file basename/path whose headers populate the picker"
+        }
+      }
+    },
+    "DashboardReportMeta": {
+      "type": "object",
+      "description": "Report metadata shown in the live header and HTML export.",
+      "additionalProperties": false,
+      "properties": {
+        "runId": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "fields": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "logo": { "type": "string", "description": "Relative/absolute path or URL for a logo image" }
+      }
+    },
     "DashboardWidget": {
       "description": "One dashboard panel widget",
       "oneOf": [
@@ -1281,7 +1373,8 @@
         { "$ref": "#/definitions/CheckWidget" },
         { "$ref": "#/definitions/EventsWidget" },
         { "$ref": "#/definitions/PlotWidget" },
-        { "$ref": "#/definitions/GridWidget" }
+        { "$ref": "#/definitions/GridWidget" },
+        { "$ref": "#/definitions/CompareWidget" }
       ]
     },
     "DashboardDef": {
@@ -1327,6 +1420,17 @@
         "x": {
           "type": "string",
           "description": "Default X series for event detectors (crossings, transitions, …); falls back to row index"
+        },
+        "report": { "$ref": "#/definitions/DashboardReportMeta" },
+        "baseline": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Baseline file for multi-run comparison (basename, path fragment, or absolute path matched against the dashboard file list)"
+        },
+        "params": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/DashboardParamDef" },
+          "description": "Declarative toolbar parameters available as params.name in expressions"
         },
         "widgets": {
           "type": "array",

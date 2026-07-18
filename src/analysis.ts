@@ -492,6 +492,344 @@ export function median(y: NumericSeries): number {
     return n.length % 2 ? n[mid] : (n[mid - 1] + n[mid]) / 2;
 }
 
+/** Population variance (divides by N). */
+export function variance(y: NumericSeries): number {
+    const n = numeric(y);
+    if (!n.length) {
+        return NaN;
+    }
+    const m = mean(n);
+    let q = 0;
+    for (const v of n) {
+        const d = v - m;
+        q += d * d;
+    }
+    return q / n.length;
+}
+
+/** Sample standard deviation (divides by N−1). Requires at least 2 finite values. */
+export function stdSample(y: NumericSeries): number {
+    const n = numeric(y);
+    if (n.length < 2) {
+        return NaN;
+    }
+    const m = mean(n);
+    let q = 0;
+    for (const v of n) {
+        const d = v - m;
+        q += d * d;
+    }
+    return Math.sqrt(q / (n.length - 1));
+}
+
+/**
+ * Linear-interpolated percentile. `p` is in [0, 100]. Returns NaN for empty
+ * series or non-finite `p`.
+ */
+export function percentile(y: NumericSeries, p: number): number {
+    if (!isFiniteNum(p) || p < 0 || p > 100) {
+        return NaN;
+    }
+    const n = numeric(y).slice().sort((a, b) => a - b);
+    if (!n.length) {
+        return NaN;
+    }
+    if (n.length === 1) {
+        return n[0];
+    }
+    const rank = (p / 100) * (n.length - 1);
+    const lo = Math.floor(rank);
+    const hi = Math.ceil(rank);
+    if (lo === hi) {
+        return n[lo];
+    }
+    const t = rank - lo;
+    return n[lo] * (1 - t) + n[hi] * t;
+}
+
+/** Map of named percentiles, e.g. `quantiles(y, [25, 50, 75])` → `{ p25, p50, p75 }`. */
+export function quantiles(
+    y: NumericSeries,
+    ps: ReadonlyArray<number> = [0, 25, 50, 75, 100]
+): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const p of ps) {
+        out['p' + p] = percentile(y, p);
+    }
+    return out;
+}
+
+export interface HistogramBin {
+    /** Inclusive lower edge. */
+    x0: number;
+    /** Exclusive upper edge (inclusive on the last bin). */
+    x1: number;
+    count: number;
+}
+
+/**
+ * Equal-width histogram over finite values. `bins` defaults to Sturges' rule
+ * (`ceil(log2(n))+1`, clamped to [1, 50]).
+ */
+export function histogram(y: NumericSeries, bins?: number): HistogramBin[] {
+    const n = numeric(y);
+    if (!n.length) {
+        return [];
+    }
+    let lo = n[0];
+    let hi = n[0];
+    for (let i = 1; i < n.length; i++) {
+        if (n[i] < lo) {
+            lo = n[i];
+        }
+        if (n[i] > hi) {
+            hi = n[i];
+        }
+    }
+    let k: number;
+    if (typeof bins === 'number' && Number.isFinite(bins) && bins >= 1) {
+        k = Math.max(1, Math.floor(bins));
+    } else {
+        k = Math.min(50, Math.max(1, Math.ceil(Math.log2(n.length)) + 1));
+    }
+    if (lo === hi) {
+        return [{ x0: lo, x1: hi, count: n.length }];
+    }
+    const width = (hi - lo) / k;
+    const out: HistogramBin[] = [];
+    for (let i = 0; i < k; i++) {
+        out.push({ x0: lo + i * width, x1: lo + (i + 1) * width, count: 0 });
+    }
+    for (const v of n) {
+        let idx = Math.floor((v - lo) / width);
+        if (idx >= k) {
+            idx = k - 1;
+        }
+        if (idx < 0) {
+            idx = 0;
+        }
+        out[idx].count++;
+    }
+    return out;
+}
+
+/** Pearson correlation of paired finite samples. NaN when fewer than 2 pairs or zero variance. */
+export function corr(a: NumericSeries, b: NumericSeries): number {
+    const len = Math.min(a.length, b.length);
+    const xs: number[] = [];
+    const ys: number[] = [];
+    for (let i = 0; i < len; i++) {
+        const av = a[i];
+        const bv = b[i];
+        if (isFiniteNum(av) && isFiniteNum(bv)) {
+            xs.push(av);
+            ys.push(bv);
+        }
+    }
+    if (xs.length < 2) {
+        return NaN;
+    }
+    const mx = mean(xs);
+    const my = mean(ys);
+    let num = 0;
+    let dx2 = 0;
+    let dy2 = 0;
+    for (let i = 0; i < xs.length; i++) {
+        const dx = xs[i] - mx;
+        const dy = ys[i] - my;
+        num += dx * dy;
+        dx2 += dx * dx;
+        dy2 += dy * dy;
+    }
+    if (dx2 === 0 || dy2 === 0) {
+        return NaN;
+    }
+    return num / Math.sqrt(dx2 * dy2);
+}
+
+export type RollingStat = 'mean' | 'min' | 'max' | 'sum' | 'std' | 'median';
+
+/**
+ * Trailing window over finite values only. Output length matches `y`; leading
+ * samples before a full window (and non-finite inputs) are `null`.
+ */
+export function rolling(
+    y: NumericSeries,
+    window: number,
+    stat: RollingStat = 'mean'
+): Array<number | null> {
+    const out: Array<number | null> = new Array(y.length).fill(null);
+    const w = Math.floor(window);
+    if (!Number.isFinite(w) || w < 1) {
+        return out;
+    }
+    const buf: number[] = [];
+    for (let i = 0; i < y.length; i++) {
+        const yi = y[i];
+        if (!isFiniteNum(yi)) {
+            buf.length = 0;
+            continue;
+        }
+        buf.push(yi);
+        if (buf.length > w) {
+            buf.shift();
+        }
+        if (buf.length === w) {
+            out[i] = rollingReduce(buf, stat);
+        }
+    }
+    return out;
+}
+
+function rollingReduce(buf: number[], stat: RollingStat): number {
+    switch (stat) {
+        case 'min':
+            return min(buf);
+        case 'max':
+            return max(buf);
+        case 'sum':
+            return sum(buf);
+        case 'std':
+            return std(buf);
+        case 'median':
+            return median(buf);
+        case 'mean':
+        default:
+            return mean(buf);
+    }
+}
+
+/** Running sum of finite values; non-finite inputs become `null` and do not advance the sum. */
+export function cumsum(y: NumericSeries): Array<number | null> {
+    const out: Array<number | null> = new Array(y.length);
+    let s = 0;
+    for (let i = 0; i < y.length; i++) {
+        const yi = y[i];
+        if (!isFiniteNum(yi)) {
+            out[i] = null;
+        } else {
+            s += yi;
+            out[i] = s;
+        }
+    }
+    return out;
+}
+
+export interface LinFitResult {
+    slope: number;
+    intercept: number;
+    r2: number;
+}
+
+/**
+ * Ordinary least-squares fit of y vs x (or vs sample index when `x` omitted).
+ * Uses paired finite samples only.
+ */
+export function linfit(x: NumericSeries | undefined, y: NumericSeries): LinFitResult {
+    const xs: number[] = [];
+    const ys: number[] = [];
+    for (let i = 0; i < y.length; i++) {
+        const yi = y[i];
+        if (!isFiniteNum(yi)) {
+            continue;
+        }
+        const xi = x !== undefined ? x[i] : i;
+        if (!isFiniteNum(xi)) {
+            continue;
+        }
+        xs.push(xi);
+        ys.push(yi);
+    }
+    if (xs.length < 2) {
+        return { slope: NaN, intercept: NaN, r2: NaN };
+    }
+    const mx = mean(xs);
+    const my = mean(ys);
+    let sxx = 0;
+    let sxy = 0;
+    let syy = 0;
+    for (let i = 0; i < xs.length; i++) {
+        const dx = xs[i] - mx;
+        const dy = ys[i] - my;
+        sxx += dx * dx;
+        sxy += dx * dy;
+        syy += dy * dy;
+    }
+    if (sxx === 0) {
+        return { slope: NaN, intercept: NaN, r2: NaN };
+    }
+    const slope = sxy / sxx;
+    const intercept = my - slope * mx;
+    const r2 = syy === 0 ? 1 : (sxy * sxy) / (sxx * syy);
+    return { slope, intercept, r2 };
+}
+
+/**
+ * Keep every `n`-th finite sample (plus the first), preserving original index
+ * alignment by emitting `null` for dropped positions when `align` is true
+ * (default). When `align` is false, returns a compacted finite series.
+ */
+export function decimate(
+    y: NumericSeries,
+    n: number,
+    align = true
+): Array<number | null> {
+    const step = Math.max(1, Math.floor(n));
+    if (align) {
+        const out: Array<number | null> = new Array(y.length).fill(null);
+        let kept = 0;
+        for (let i = 0; i < y.length; i++) {
+            const yi = y[i];
+            if (!isFiniteNum(yi)) {
+                continue;
+            }
+            if (kept % step === 0) {
+                out[i] = yi;
+            }
+            kept++;
+        }
+        return out;
+    }
+    const out: Array<number | null> = [];
+    let kept = 0;
+    for (let i = 0; i < y.length; i++) {
+        const yi = y[i];
+        if (!isFiniteNum(yi)) {
+            continue;
+        }
+        if (kept % step === 0) {
+            out.push(yi);
+        }
+        kept++;
+    }
+    return out;
+}
+
+/** Alias of {@link decimate}. */
+export function resample(
+    y: NumericSeries,
+    n: number,
+    align = true
+): Array<number | null> {
+    return decimate(y, n, align);
+}
+
+/** `a - b` with NaN propagation when either operand is non-finite. */
+export function delta(a: number, b: number): number {
+    if (!isFiniteNum(a) || !isFiniteNum(b)) {
+        return NaN;
+    }
+    return a - b;
+}
+
+/** Percent change `(a - b) / b * 100`. NaN when `b` is 0 or either is non-finite. */
+export function pct(a: number, b: number): number {
+    if (!isFiniteNum(a) || !isFiniteNum(b) || b === 0) {
+        return NaN;
+    }
+    return ((a - b) / b) * 100;
+}
+
 // ---- temporal / state helpers -----------------------------------------------
 
 /** First sample where `pred(y[i], i)` is truthy, or null. */

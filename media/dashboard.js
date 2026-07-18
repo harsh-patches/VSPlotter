@@ -25,8 +25,18 @@
     const switcherEl = document.getElementById('file-switcher');
     const openGridBtn = document.getElementById('open-grid-btn');
     const exportBtn = document.getElementById('export-btn');
+    const refreshBtn = document.getElementById('refresh-btn');
+    const liveBtn = document.getElementById('live-btn');
 
     let currentFile = null;
+    /** Rolling accumulation of check states for the verdict banner. */
+    let checkRollup = [];
+    /** Current dashboard parameter values (name → number|string). */
+    let paramValues = {};
+    /** Whether live refresh is enabled for this panel (mirrors the toolbar toggle). */
+    let liveEnabled = true;
+    /** Set when the host requests a programmatic export to a specific path. */
+    let exportOutputPath = null;
     /** @type {{ host: HTMLElement, chart: object, observer?: ResizeObserver }[]} */
     const plotCharts = [];
     /** @type {{ host: HTMLElement, api: object, timer?: ReturnType<typeof setTimeout> }[]} */
@@ -153,6 +163,35 @@
         });
     }
 
+    function syncLiveButton() {
+        if (!liveBtn) {
+            return;
+        }
+        liveBtn.classList.toggle('live-on', liveEnabled);
+        liveBtn.classList.toggle('live-off', !liveEnabled);
+        liveBtn.title = liveEnabled
+            ? 'Live refresh is on — click to disable'
+            : 'Live refresh is off — click to enable';
+        liveBtn.innerHTML = '';
+        const icon = el('span', 'codicon codicon-' + (liveEnabled ? 'sync' : 'sync-ignored'));
+        liveBtn.appendChild(icon);
+        liveBtn.appendChild(document.createTextNode(liveEnabled ? 'Live: On' : 'Live: Off'));
+    }
+
+    if (refreshBtn) {
+        refreshBtn.addEventListener('click', () => {
+            vscode.postMessage({ command: 'reloadDashboard' });
+        });
+    }
+
+    if (liveBtn) {
+        liveBtn.addEventListener('click', () => {
+            liveEnabled = !liveEnabled;
+            syncLiveButton();
+            vscode.postMessage({ command: 'setDashboardLiveRefresh', enabled: liveEnabled });
+        });
+    }
+
     // ---- RPC ----------------------------------------------------------------
     function request(kind, args) {
         return new Promise((resolve, reject) => {
@@ -181,10 +220,15 @@
         }
         if (m.command === 'createDashboard') {
             payload = m.data;
+            paramValues = Object.assign({}, (payload && payload.paramValues) || {});
+            liveEnabled = !(payload && payload.liveRefreshEnabled === false);
+            syncLiveButton();
+            checkRollup = [];
             renderDashboard().catch(err => showFatal(err));
             return;
         }
         if (m.command === 'exportDashboard') {
+            exportOutputPath = m.outputPath != null ? m.outputPath : null;
             handleExport(m.scope === 'all' ? 'all' : 'current').catch(err => {
                 if (infoEl) {
                     infoEl.textContent = 'Export failed';
@@ -359,17 +403,27 @@
             ? table.cols[defaultXName].map(toNum)
             : null;
         const col = name => (table.cols[name] ? table.cols[name] : []);
-        const stats = { min: A.min, max: A.max, mean: A.mean, median: A.median, std: A.std, sum: A.sum, count: A.count };
+        const stats = makeStats();
         const events = bindEvents(defaultX);
         const handle = {
             col: col,
             file: { path: table.file, basename: basenameOf(table.file), dir: dirOf(table.file) },
             data: { rowCount: table.rows.length, headers: table.headers },
             stats: stats,
-            events: events
+            events: events,
+            params: paramValues
         };
         Object.assign(handle, stats, events);
         return handle;
+    }
+
+    function makeStats() {
+        return {
+            min: A.min, max: A.max, mean: A.mean, median: A.median, std: A.std, sum: A.sum, count: A.count,
+            variance: A.variance, stdSample: A.stdSample, percentile: A.percentile, quantiles: A.quantiles,
+            histogram: A.histogram, corr: A.corr, rolling: A.rolling, cumsum: A.cumsum, linfit: A.linfit,
+            decimate: A.decimate, resample: A.resample, numeric: A.numeric, delta: A.delta, pct: A.pct
+        };
     }
 
     function buildCtx(table) {
@@ -378,8 +432,10 @@
             ? table.cols[defaultXName].map(toNum)
             : null;
         const col = name => (table.cols[name] ? table.cols[name] : []);
-        const stats = { min: A.min, max: A.max, mean: A.mean, median: A.median, std: A.std, sum: A.sum, count: A.count };
+        const stats = makeStats();
         const events = bindEvents(defaultX);
+        // Expression-style linfit: linfit(y) uses default X; linfit(x, y) when both series given.
+        const linfitExpr = (a, b) => (b === undefined ? A.linfit(defaultX, a) : A.linfit(a, b));
         const ctx = {
             col: col,
             x: col,
@@ -405,14 +461,77 @@
                 return buildSrcHandle(cached);
             }
         };
-        Object.assign(ctx, stats, events);
+        Object.assign(ctx, stats, events, { linfit: linfitExpr });
+        // Declarative toolbar parameters, available as `params.name` in expressions.
+        ctx.params = paramValues;
+        // Baseline run handle for comparison expressions (when a baseline is prefetched).
+        if (payload.baselineFile && tableCache[payload.baselineFile]) {
+            ctx.baseline = buildSrcHandle(tableCache[payload.baselineFile]);
+        }
         return ctx;
     }
 
+    function isTrusted() {
+        return payload && payload.workspaceTrusted !== false;
+    }
+
     function evalExpr(expr, ctx) {
+        if (!isTrusted()) {
+            throw new Error('Workspace is untrusted — expressions are restricted');
+        }
         // eslint-disable-next-line no-new-func
         const fn = new Function('__ctx', 'with (__ctx) { return (' + expr + '); }');
         return fn(ctx);
+    }
+
+    /**
+     * Resolve a numeric bound that may be a literal number or a `{{params.name}}` reference.
+     * Mirrors the host `resolveParamBound`.
+     */
+    function resolveParamBoundLocal(value, params) {
+        if (typeof value === 'number' && Number.isFinite(value)) {
+            return value;
+        }
+        if (typeof value === 'string') {
+            const m = /^\s*\{\{\s*params\.([\w-]+)\s*\}\}\s*$/.exec(value);
+            if (m) {
+                const resolved = params ? params[m[1]] : undefined;
+                const n = typeof resolved === 'number' ? resolved : Number(resolved);
+                return Number.isFinite(n) ? n : undefined;
+            }
+            const n = Number(value);
+            return Number.isFinite(n) ? n : undefined;
+        }
+        return undefined;
+    }
+
+    /** Clone a limit spec resolving `{{params.name}}` string bounds against current paramValues. */
+    function interpolateLimitParams(limit) {
+        if (!limit || typeof limit !== 'object' || Array.isArray(limit)) {
+            return limit;
+        }
+        const out = Object.assign({}, limit);
+        const keys = ['min', 'max', 'warnMin', 'warnMax'];
+        for (let i = 0; i < keys.length; i++) {
+            const key = keys[i];
+            const raw = limit[key];
+            const resolved = resolveParamBoundLocal(raw, paramValues);
+            if (resolved !== undefined) {
+                out[key] = resolved;
+            } else if (typeof raw === 'string') {
+                delete out[key];
+            }
+        }
+        return out;
+    }
+
+    /** Slugify a label/id into a stable widget id for linking/scroll targets. */
+    function slugify(s) {
+        return String(s == null ? '' : s)
+            .toLowerCase()
+            .trim()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '');
     }
 
     function escapeHtml(s) {
@@ -425,19 +544,31 @@
     }
 
     function templateVars(table) {
-        return {
+        const vars = {
             'file.path': table.file,
             'file.basename': basenameOf(table.file),
             'file.dir': dirOf(table.file),
             'data.rowCount': table.rows.length,
             'data.headers': table.headers.join(', ')
         };
+        // Toolbar parameter values, e.g. `{{params.tempLimit}}` in text or attributes.
+        for (const k of Object.keys(paramValues || {})) {
+            vars['params.' + k] = paramValues[k];
+        }
+        return vars;
     }
 
-    function interpolate(text, vars) {
+    /**
+     * Replace `{{key}}` tokens. Values are HTML-escaped by default (body injected via
+     * innerHTML); pass `raw` for text consumed by tinyMarkdown, which escapes itself.
+     */
+    function interpolate(text, vars, raw) {
         return text.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (match, key) => {
             const v = vars[key];
-            return v === undefined || v === null ? match : escapeHtml(String(v));
+            if (v === undefined || v === null) {
+                return match;
+            }
+            return raw ? String(v) : escapeHtml(String(v));
         });
     }
 
@@ -470,6 +601,7 @@
 
     function tinyMarkdown(text) {
         const wrap = el('div', 'markdown-body');
+        const inline = s => escapeHtml(s).replace(/`([^`]+)`/g, '<code>$1</code>');
         const lines = text.split(/\r?\n/);
         for (const line of lines) {
             const t = line.trim();
@@ -478,14 +610,17 @@
             }
             let node;
             if (t.startsWith('### ')) {
-                node = el('h3', null, t.slice(4));
+                node = el('h3');
+                node.innerHTML = inline(t.slice(4));
             } else if (t.startsWith('## ')) {
-                node = el('h2', null, t.slice(3));
+                node = el('h2');
+                node.innerHTML = inline(t.slice(3));
             } else if (t.startsWith('# ')) {
-                node = el('h1', null, t.slice(2));
+                node = el('h1');
+                node.innerHTML = inline(t.slice(2));
             } else {
                 node = el('p');
-                node.innerHTML = escapeHtml(t).replace(/`([^`]+)`/g, '<code>$1</code>');
+                node.innerHTML = inline(t);
             }
             wrap.appendChild(node);
         }
@@ -502,10 +637,66 @@
         if (span > 1) {
             w.classList.add('span-' + span);
         }
+        const idSource = (widget && widget.id) || titleText ||
+            (widget && (widget.title || widget.label)) || '';
+        const slug = slugify(idSource);
+        if (slug) {
+            w.setAttribute('data-widget-id', slug);
+        }
         if (titleText) {
             w.appendChild(el('div', 'widget-title', titleText));
         }
         return w;
+    }
+
+    /** Smooth-scroll to a widget by its data-widget-id and briefly flash it. */
+    function scrollToWidget(id) {
+        if (!id) {
+            return;
+        }
+        const escape = (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape : null;
+        const node = (escape ? rootEl.querySelector('[data-widget-id="' + escape(id) + '"]') : null) ||
+            Array.prototype.slice.call(rootEl.querySelectorAll('[data-widget-id]'))
+                .find(n => n.getAttribute('data-widget-id') === id);
+        if (node) {
+            node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            node.classList.add('widget-flash');
+            setTimeout(() => node.classList.remove('widget-flash'), 1200);
+        }
+    }
+
+    /** Column a check gates on (limits/timing), used to auto-link to a matching plot. */
+    function checkGateColumn(widget) {
+        if (widget.limits) {
+            const l = Array.isArray(widget.limits) ? widget.limits[0] : widget.limits;
+            if (l && l.column) {
+                return l.column;
+            }
+        }
+        if (widget.timing && widget.timing.column) {
+            return widget.timing.column;
+        }
+        return null;
+    }
+
+    /** Find the slug/id of a JSON plot widget whose Y series include `col`. */
+    function findPlotWidgetIdForColumn(col) {
+        if (!col || !payload || !Array.isArray(payload.widgets)) {
+            return null;
+        }
+        for (const w of payload.widgets) {
+            if (!w || w.type !== 'plot') {
+                continue;
+            }
+            const ys = Array.isArray(w.y) ? w.y : (w.y ? [w.y] : []);
+            if (ys.indexOf(col) >= 0) {
+                const slug = slugify(w.id || w.title || w.label || '');
+                if (slug) {
+                    return slug;
+                }
+            }
+        }
+        return null;
     }
 
     function renderStat(widget, ctx) {
@@ -777,6 +968,10 @@
 
     async function evalCheck(widget, ctx) {
         const out = { state: 'fail', detail: null };
+        // Resolve `{{params.name}}` string bounds against the current parameter values.
+        const resolvedLimits = widget.limits && !Array.isArray(widget.limits)
+            ? interpolateLimitParams(widget.limits)
+            : widget.limits;
         try {
             if (widget.when && isWhenLike(widget.when)) {
                 const gate = await evalWhenGateLocal(widget.when);
@@ -800,16 +995,16 @@
                         out.detail = gate.detail;
                     }
                 }
-            } else if (widget.limits && isLimitLike(widget.limits)) {
-                const colName = widget.limits.column;
+            } else if (resolvedLimits && isLimitLike(resolvedLimits)) {
+                const colName = resolvedLimits.column;
                 if (!colName || !ctx) {
                     out.state = 'err';
                     out.detail = 'limits.column required';
                 } else {
-                    const gate = evalLimitGateLocal(widget.limits, ctx.col(colName));
+                    const gate = evalLimitGateLocal(resolvedLimits, ctx.col(colName));
                     out.state = gate.status;
                     if (!widget.detail) {
-                        out.detail = formatLimitDetail(gate, widget.limits, widget.format);
+                        out.detail = formatLimitDetail(gate, resolvedLimits, widget.format);
                     }
                 }
             } else {
@@ -857,6 +1052,11 @@
         return a;
     }
 
+    /** True when an attribute value is a `{{params.name}}` reference (resolved at eval time). */
+    function isParamBoundRef(v) {
+        return typeof v === 'string' && /^\s*\{\{\s*params\.[\w-]+\s*\}\}\s*$/.test(v);
+    }
+
     function limitsFromNode(node) {
         const col = node.getAttribute('limits-column');
         const minAttr = node.getAttribute('limits-min');
@@ -871,30 +1071,25 @@
         if (col) {
             limits.column = col;
         }
-        if (minAttr != null && minAttr !== '') {
-            const n = Number(minAttr);
-            if (Number.isFinite(n)) {
-                limits.min = n;
+        // Bounds accept literal numbers or `{{params.name}}` references
+        // (kept as strings and resolved against paramValues at eval/draw time).
+        const setBound = (key, raw) => {
+            if (raw == null || raw === '') {
+                return;
             }
-        }
-        if (maxAttr != null && maxAttr !== '') {
-            const n = Number(maxAttr);
-            if (Number.isFinite(n)) {
-                limits.max = n;
+            if (isParamBoundRef(raw)) {
+                limits[key] = raw;
+                return;
             }
-        }
-        if (warnMinAttr != null && warnMinAttr !== '') {
-            const n = Number(warnMinAttr);
+            const n = Number(raw);
             if (Number.isFinite(n)) {
-                limits.warnMin = n;
+                limits[key] = n;
             }
-        }
-        if (warnMaxAttr != null && warnMaxAttr !== '') {
-            const n = Number(warnMaxAttr);
-            if (Number.isFinite(n)) {
-                limits.warnMax = n;
-            }
-        }
+        };
+        setBound('min', minAttr);
+        setBound('max', maxAttr);
+        setBound('warnMin', warnMinAttr);
+        setBound('warnMax', warnMaxAttr);
         if (label) {
             limits.label = label;
         }
@@ -1031,7 +1226,32 @@
     async function renderCheck(widget, ctx) {
         const w = widgetShell(widget);
         const res = await evalCheck(widget, ctx);
+        checkRollup.push({ label: widget.label, state: res.state });
         w.classList.add('check-' + res.state);
+
+        // Optional link to a related plot: explicit widget.link, else auto-detect a plot
+        // whose Y series include the check's gated column.
+        let linkTarget = null;
+        if (widget.link) {
+            linkTarget = slugify(widget.link);
+        } else {
+            const gateCol = checkGateColumn(widget);
+            if (gateCol) {
+                linkTarget = findPlotWidgetIdForColumn(gateCol);
+            }
+        }
+        if (linkTarget) {
+            const actions = el('div', 'widget-actions');
+            const btn = el('button', 'link-btn');
+            btn.type = 'button';
+            btn.title = 'Scroll to the related plot';
+            btn.appendChild(el('span', 'codicon codicon-graph-line'));
+            btn.appendChild(document.createTextNode('Show on plot'));
+            btn.addEventListener('click', () => scrollToWidget(linkTarget));
+            actions.appendChild(btn);
+            w.appendChild(actions);
+        }
+
         const card = el('div', 'check-card');
         const head = el('div', 'check-head');
         head.appendChild(el('div', 'check-label', widget.label));
@@ -1420,7 +1640,9 @@
         const cfgs = Array.isArray(widget.limits) ? widget.limits : [widget.limits];
         const overlays = [];
         const failEvents = [];
-        for (const cfg of cfgs) {
+        for (const rawCfg of cfgs) {
+            // Resolve `{{params.name}}` string bounds so param-driven corridors track the toolbar.
+            const cfg = interpolateLimitParams(rawCfg);
             if (!cfg || (cfg.min == null && cfg.max == null)) {
                 continue;
             }
@@ -1885,7 +2107,7 @@
             let node;
             if (widget.type === 'markdown') {
                 node = widgetShell(widget);
-                node.appendChild(tinyMarkdown(interpolate(widget.text, templateVars(tbl))));
+                node.appendChild(tinyMarkdown(interpolate(widget.text, templateVars(tbl), true)));
             } else if (widget.type === 'stat') {
                 node = renderStat(widget, ctx);
             } else if (widget.type === 'check') {
@@ -1932,11 +2154,33 @@
             if (widget.type === 'markdown') {
                 const anyTable = tables[payload.files[0]];
                 const node = widgetShell(widget);
-                node.appendChild(tinyMarkdown(interpolate(widget.text, templateVars(anyTable))));
+                node.appendChild(tinyMarkdown(interpolate(widget.text, templateVars(anyTable), true)));
                 container.appendChild(node);
             } else if (widget.type === 'plot') {
                 const node = await renderPlot(widget, null, payload.files, true);
                 container.appendChild(node);
+            } else if (widget.type === 'compare') {
+                container.appendChild(renderCompareWidget(widget, tables));
+            } else if (widget.type === 'grid') {
+                const first = payload.files[0];
+                try {
+                    const gridInfo = await request('grid', {
+                        file: first,
+                        widget: {
+                            gridOptions: widget.gridOptions,
+                            userOptions: widget.userOptions,
+                            title: widget.title
+                        }
+                    });
+                    const node = renderGrid(widget, gridInfo);
+                    node.appendChild(el('div', 'check-detail',
+                        'Showing ' + basenameOf(first) + ' (first file)'));
+                    container.appendChild(node);
+                } catch (e) {
+                    const node = widgetShell(widget, widget.title || 'Grid');
+                    node.appendChild(el('div', 'dash-error', 'grid error: ' + e.message));
+                    container.appendChild(node);
+                }
             } else if (widget.type === 'stat') {
                 statWidgets.push(widget);
             } else if (widget.type === 'check') {
@@ -2008,6 +2252,100 @@
         table.appendChild(tbody);
         scroll.appendChild(table);
         return scroll;
+    }
+
+    /**
+     * Multi-run comparison table (aggregate mode). Rows are matched files; columns are
+     * declared expressions. When a baseline file is known, each non-baseline cell also
+     * shows the delta vs the baseline value. Cells are colored via optional limits.
+     */
+    function renderCompareWidget(widget, tables) {
+        const w = widgetShell({ span: widget.span || (payload.columns || 2), id: widget.id, title: widget.title },
+            widget.title || 'Comparison');
+        const columns = Array.isArray(widget.columns) ? widget.columns : [];
+        const limits = widget.limits
+            ? (Array.isArray(widget.limits) ? widget.limits : [widget.limits])
+            : null;
+        const baselineFile = payload.baselineFile && tables[payload.baselineFile]
+            ? payload.baselineFile
+            : null;
+
+        // Precompute baseline values per column.
+        const baselineVals = [];
+        if (baselineFile) {
+            const bctx = buildCtx(tables[baselineFile]);
+            for (let ci = 0; ci < columns.length; ci++) {
+                try {
+                    baselineVals.push(toNum(evalExpr(columns[ci].expr, bctx)));
+                } catch (e) {
+                    baselineVals.push(null);
+                }
+            }
+        }
+
+        const scroll = el('div', 'events-scroll');
+        const table = el('table', 'dash-table');
+        const thead = el('thead');
+        const htr = el('tr');
+        htr.appendChild(el('th', null, 'File'));
+        for (const c of columns) {
+            htr.appendChild(el('th', null, c.label));
+        }
+        thead.appendChild(htr);
+        table.appendChild(thead);
+
+        const tbody = el('tbody');
+        for (const f of payload.files) {
+            const tr = el('tr');
+            const fileCell = el('td', null, basenameOf(f));
+            if (baselineFile && f === baselineFile) {
+                fileCell.textContent = basenameOf(f) + ' (baseline)';
+            }
+            tr.appendChild(fileCell);
+            const ctx = buildCtx(tables[f]);
+            columns.forEach((c, ci) => {
+                const td = el('td');
+                let value;
+                try {
+                    value = evalExpr(c.expr, ctx);
+                } catch (e) {
+                    td.textContent = 'err';
+                    tr.appendChild(td);
+                    return;
+                }
+                const num = toNum(value);
+                let text = formatValue(value, c.format);
+                let deltaVal = null;
+                if (baselineFile && f !== baselineFile &&
+                    baselineVals[ci] != null && num != null) {
+                    deltaVal = A.delta(num, baselineVals[ci]);
+                    if (Number.isFinite(deltaVal)) {
+                        const sign = deltaVal > 0 ? '+' : '';
+                        text += ' (' + sign + formatValue(deltaVal, c.format) + ')';
+                    }
+                }
+                td.textContent = text;
+                if (limits) {
+                    const lim = limits[ci] || limits[0];
+                    if (lim) {
+                        const resolved = interpolateLimitParams(lim);
+                        const sample = deltaVal != null && Number.isFinite(deltaVal)
+                            ? [deltaVal]
+                            : (num != null ? [num] : []);
+                        if (sample.length) {
+                            const gate = evalLimitGateLocal(resolved, sample);
+                            td.classList.add('check-cell', 'badge-' + gate.status);
+                        }
+                    }
+                }
+                tr.appendChild(td);
+            });
+            tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        scroll.appendChild(table);
+        w.appendChild(scroll);
+        return w;
     }
 
     // ---- Layer 2: HTML template ---------------------------------------------
@@ -2129,7 +2467,7 @@
             }
             const text = node.getAttribute('text') || node.textContent || '';
             node.textContent = '';
-            node.appendChild(tinyMarkdown(interpolate(text, templateVars(resolved.table))));
+            node.appendChild(tinyMarkdown(interpolate(text, templateVars(resolved.table), true)));
         }
 
         const eventNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-events'));
@@ -2157,6 +2495,7 @@
             const detail = node.getAttribute('detail') || undefined;
             const format = node.getAttribute('format') || undefined;
             const severity = node.getAttribute('severity') || undefined;
+            const link = node.getAttribute('link') || undefined;
             const limits = limitsFromNode(node);
             const timing = timingFromNode(node);
             const when = whenFromNode(node);
@@ -2175,6 +2514,9 @@
             }
             if (severity === 'warn' || severity === 'error') {
                 checkWidget.severity = severity;
+            }
+            if (link) {
+                checkWidget.link = link;
             }
             node.textContent = '';
             node.appendChild(await renderCheck(checkWidget, buildCtx(resolved.table)));
@@ -2286,6 +2628,12 @@
                 }
             }
             node.textContent = '';
+            // Make the plot a drill-down target for check `link` attrs (the shell's
+            // data-widget-id is dropped when children are re-parented into <vsp-plot>).
+            const plotSlug = slugify(node.getAttribute('id') || widget.title || '');
+            if (plotSlug && !node.hasAttribute('data-widget-id')) {
+                node.setAttribute('data-widget-id', plotSlug);
+            }
             const rendered = await renderPlot(
                 widget,
                 aggregate ? null : buildCtx(resolved.table),
@@ -2402,6 +2750,20 @@
                 const table = await getTable(file);
                 const node = await renderPlot(widget || {}, buildCtx(table), [file], false);
                 layout.appendChild(node);
+            },
+            grid: async (widget) => {
+                const file = (widget && widget.file) || hookState.currentFile;
+                try {
+                    const gridInfo = await request('grid', {
+                        file: file,
+                        columns: widget && widget.columns,
+                        options: widget && widget.options
+                    });
+                    const node = renderGrid(widget || {}, gridInfo);
+                    layout.appendChild(node);
+                } catch (e) {
+                    layout.appendChild(el('div', 'dash-error', 'grid error: ' + e.message));
+                }
             }
         };
     }
@@ -2409,17 +2771,28 @@
     const hookState = { currentFile: null };
 
     async function runHook(container, selectedFile) {
+        if (!isTrusted()) {
+            container.appendChild(el('div', 'dash-error',
+                'Workspace is untrusted — JS hooks are disabled. Trust this workspace to run dashboard hooks.'));
+            return;
+        }
         const files = payload.files.slice();
         hookState.currentFile = selectedFile || files[0];
+        const defaultXName = payload.x;
+        // Resolve default X from the current file once loaded; exprEvents rebinds per load via api.load.
+        let exprDefaultX = null;
         const api = {
             load: async f => {
                 hookState.currentFile = f;
                 const t = await getTable(f);
+                exprDefaultX = defaultXName && t.cols[defaultXName]
+                    ? t.cols[defaultXName].map(toNum)
+                    : null;
                 return { path: f, headers: t.headers, rows: t.rows, col: n => t.cols[n] || [] };
             },
             files: files,
             analysis: A,
-            stats: { min: A.min, max: A.max, mean: A.mean, median: A.median, std: A.std, sum: A.sum, count: A.count },
+            stats: makeStats(),
             events: {
                 crossings: A.crossings, firstCross: A.firstCross, lastCross: A.lastCross,
                 transitions: A.transitions, pulses: A.pulses, peaks: A.peaks,
@@ -2433,6 +2806,10 @@
                 stepViolations: A.stepViolations,
                 isMonotonic: A.isMonotonic, monotonicViolations: A.monotonicViolations,
                 implies: A.implies, violationCount: A.violationCount, violations: A.violations
+            },
+            // Expression-arity detectors: X pre-bound from the dashboard `x` column of the last api.load.
+            get exprEvents() {
+                return bindEvents(exprDefaultX);
             }
         };
         const ui = makeHookUi(container);
@@ -2478,6 +2855,8 @@
         if (generation !== renderGeneration) {
             return;
         }
+        // Verdict reflects the currently displayed file only.
+        checkRollup = [];
         const section = el('div', 'dash-section');
         section.appendChild(sectionHeading(basenameOf(file)));
         if (payload.hook) {
@@ -2491,6 +2870,7 @@
             return;
         }
         holder.appendChild(section);
+        finishRender();
     }
 
     async function renderSectionsMode() {
@@ -2538,14 +2918,235 @@
         rootEl.appendChild(section);
     }
 
-    async function renderDashboard() {
+    // ---- report header / params bar / verdict banner ------------------------
+    /** Prepend a report metadata block (runId / subtitle / fields) into `container`. */
+    function renderReportHeader(container) {
+        if (!payload || !payload.report) {
+            return;
+        }
+        const r = payload.report;
+        const box = el('div', 'dash-report-header');
+        if (r.runId) {
+            box.appendChild(el('div', 'report-runid', 'Run: ' + r.runId));
+        }
+        if (r.subtitle) {
+            box.appendChild(el('div', 'report-subtitle', r.subtitle));
+        }
+        if (r.fields && typeof r.fields === 'object') {
+            const keys = Object.keys(r.fields);
+            if (keys.length) {
+                const table = el('table', 'dash-table');
+                const tbody = el('tbody');
+                for (const k of keys) {
+                    const tr = el('tr');
+                    tr.appendChild(el('td', null, k));
+                    tr.appendChild(el('td', null, String(r.fields[k])));
+                    tbody.appendChild(tr);
+                }
+                table.appendChild(tbody);
+                box.appendChild(table);
+            }
+        }
+        if (box.childNodes.length) {
+            container.insertBefore(box, container.firstChild);
+        }
+    }
+
+    /** Coerce a control's raw string value to number for numeric param types. */
+    function coerceParamValue(param, raw) {
+        if (param.type === 'number' || param.type === 'range') {
+            const n = Number(raw);
+            return Number.isFinite(n) ? n : raw;
+        }
+        return raw;
+    }
+
+    function buildParamControl(param) {
+        const current = paramValues[param.name];
+        if (param.type === 'select' || param.type === 'column') {
+            const sel = el('select');
+            let opts = [];
+            if (param.type === 'select') {
+                opts = (param.options || []).map(o => (o && typeof o === 'object'
+                    ? { value: o.value, label: o.label != null ? o.label : String(o.value) }
+                    : { value: o, label: String(o) }));
+            } else {
+                const file = (param.source ? resolveFile(param.source) : null) ||
+                    (payload.files && payload.files[0]);
+                const cached = file && tableCache[file];
+                const headers = cached ? cached.headers : [];
+                opts = headers.map(h => ({ value: h, label: h }));
+            }
+            if (!opts.length && current != null) {
+                opts = [{ value: current, label: String(current) }];
+            }
+            for (const o of opts) {
+                const opt = el('option', null, o.label);
+                opt.value = String(o.value);
+                if (current != null && String(o.value) === String(current)) {
+                    opt.selected = true;
+                }
+                sel.appendChild(opt);
+            }
+            sel.addEventListener('change', () => {
+                paramValues[param.name] = coerceParamValue(param, sel.value);
+                rerenderKeepingCache();
+            });
+            return sel;
+        }
+        if (param.type === 'range') {
+            const wrap = el('span');
+            const input = el('input');
+            input.type = 'range';
+            if (typeof param.min === 'number') {
+                input.min = String(param.min);
+            }
+            if (typeof param.max === 'number') {
+                input.max = String(param.max);
+            }
+            if (typeof param.step === 'number') {
+                input.step = String(param.step);
+            }
+            if (current != null) {
+                input.value = String(current);
+            }
+            const out = el('span', 'param-range-value', current != null ? String(current) : '');
+            input.addEventListener('input', () => {
+                out.textContent = input.value;
+            });
+            input.addEventListener('change', () => {
+                paramValues[param.name] = coerceParamValue(param, input.value);
+                rerenderKeepingCache();
+            });
+            wrap.appendChild(input);
+            wrap.appendChild(out);
+            return wrap;
+        }
+        const input = el('input');
+        input.type = 'number';
+        if (typeof param.min === 'number') {
+            input.min = String(param.min);
+        }
+        if (typeof param.max === 'number') {
+            input.max = String(param.max);
+        }
+        if (typeof param.step === 'number') {
+            input.step = String(param.step);
+        }
+        if (current != null) {
+            input.value = String(current);
+        }
+        input.addEventListener('change', () => {
+            paramValues[param.name] = coerceParamValue(param, input.value);
+            rerenderKeepingCache();
+        });
+        return input;
+    }
+
+    /** Create/update the parameter bar between the file info bar and the dashboard root. */
+    function renderParamsBar() {
+        const params = (payload && payload.params) || [];
+        let bar = document.getElementById('params-bar');
+        if (!params.length) {
+            if (bar) {
+                bar.parentNode.removeChild(bar);
+            }
+            return;
+        }
+        if (!bar) {
+            bar = el('div', 'params-bar');
+            bar.id = 'params-bar';
+            if (rootEl.parentNode) {
+                rootEl.parentNode.insertBefore(bar, rootEl);
+            }
+        }
+        bar.className = 'params-bar';
+        bar.innerHTML = '';
+        for (const p of params) {
+            if (!p || !p.name) {
+                continue;
+            }
+            const label = el('label');
+            label.appendChild(document.createTextNode((p.label || p.name) + ':'));
+            const control = buildParamControl(p);
+            if (control) {
+                label.appendChild(control);
+            }
+            bar.appendChild(label);
+        }
+        const saveBtn = el('button', 'toolbar-btn');
+        saveBtn.type = 'button';
+        saveBtn.title = 'Persist current parameter values to the dashboard config';
+        saveBtn.appendChild(el('span', 'codicon codicon-save'));
+        saveBtn.appendChild(document.createTextNode('Save params'));
+        saveBtn.addEventListener('click', () => {
+            vscode.postMessage({
+                command: 'saveDashboardParams',
+                name: payload.name,
+                params: paramValues,
+                values: paramValues
+            });
+        });
+        bar.appendChild(saveBtn);
+    }
+
+    /** Re-render the dashboard from the current paramValues without dropping cached tables. */
+    function rerenderKeepingCache() {
+        renderDashboard(true).catch(showFatal);
+    }
+
+    /** Compute + insert the pass/warn/fail verdict banner from the accumulated check states. */
+    function updateVerdictBanner() {
+        const existing = document.getElementById('dash-verdict');
+        if (existing) {
+            existing.parentNode.removeChild(existing);
+        }
+        if (!checkRollup.length) {
+            return;
+        }
+        let worst = 'pass';
+        let pass = 0;
+        let warn = 0;
+        let fail = 0;
+        for (const c of checkRollup) {
+            const st = c.state === 'err' ? 'fail' : c.state;
+            worst = worseStatus(worst, st);
+            if (c.state === 'pass') {
+                pass++;
+            } else if (c.state === 'warn') {
+                warn++;
+            } else {
+                fail++;
+            }
+        }
+        const label = worst === 'pass' ? 'PASS' : (worst === 'warn' ? 'WARN' : 'FAIL');
+        const banner = el('div', 'dash-verdict dash-verdict-' + worst);
+        banner.id = 'dash-verdict';
+        banner.appendChild(el('span', null, 'Verdict: ' + label));
+        banner.appendChild(el('span', 'verdict-counts',
+            pass + ' pass · ' + warn + ' warn · ' + fail + ' fail'));
+        rootEl.insertBefore(banner, rootEl.firstChild);
+    }
+
+    /** Finalize a render pass: refresh the verdict banner and notify the host. */
+    function finishRender() {
+        updateVerdictBanner();
+        try {
+            vscode.postMessage({ command: 'renderComplete' });
+        } catch (_) { /* ignore */ }
+    }
+
+    async function renderDashboard(keepCache) {
         const generation = ++renderGeneration;
         cancelPendingRequests();
-        // Fresh data on every (re)render, e.g. live refresh.
-        for (const k of Object.keys(tableCache)) {
-            delete tableCache[k];
+        if (!keepCache) {
+            // Fresh data on every (re)render, e.g. live refresh.
+            for (const k of Object.keys(tableCache)) {
+                delete tableCache[k];
+            }
         }
         clearPlotCharts();
+        checkRollup = [];
         titleEl.textContent = payload.title || payload.name || 'Dashboard';
         infoEl.textContent = payload.files.length + ' file' + (payload.files.length === 1 ? '' : 's');
         rootEl.innerHTML = '';
@@ -2556,15 +3157,33 @@
         // Default the toolbar "Open in Grid" target to the first file (per-file view overrides).
         setCurrentFile(payload.files[0]);
 
+        // Prefetch the baseline (for ctx.baseline) and, when column params are declared,
+        // the first file so column pickers can list real headers.
+        if (payload.baselineFile) {
+            try {
+                await getTable(payload.baselineFile, generation);
+            } catch (_) { /* ignore */ }
+        }
+        if ((payload.params || []).some(p => p && p.type === 'column')) {
+            try {
+                await getTable(payload.files[0], generation);
+            } catch (_) { /* ignore */ }
+        }
+        if (generation !== renderGeneration) {
+            return;
+        }
+
+        renderReportHeader(rootEl);
+        renderParamsBar();
+
         if (mode === 'sections') {
-            if (generation !== renderGeneration) {
-                return;
-            }
             await renderSectionsMode();
+            finishRender();
             return;
         }
         if (mode === 'composite') {
             await renderCompositeMode();
+            finishRender();
             return;
         }
 
@@ -2581,12 +3200,17 @@
         const usesFileView = mode === 'per-file' || mode === 'both';
         if (usesFileView && mode !== 'aggregate') {
             if (payload.files.length > 1) {
+                // Preserve the current selection across param-triggered rerenders.
+                const prevFile = keepCache && switcherEl ? switcherEl.value : null;
                 switcherWrap.style.display = '';
                 switcherEl.innerHTML = '';
                 for (const f of payload.files) {
                     const opt = el('option', null, basenameOf(f));
                     opt.value = f;
                     switcherEl.appendChild(opt);
+                }
+                if (prevFile && payload.files.indexOf(prevFile) >= 0) {
+                    switcherEl.value = prevFile;
                 }
                 switcherEl.onchange = () => renderSelectedFileSection().catch(showFatal);
             }
@@ -2595,6 +3219,7 @@
             rootEl.appendChild(holder);
             await renderSelectedFileSection();
         }
+        finishRender();
     }
 
     // ---- export (self-contained HTML / print-to-PDF) -------------------------
@@ -2748,7 +3373,31 @@
             if (!cloneHost) {
                 continue;
             }
-            const info = liveHost._vsExportGrid;
+            // Prefer live AG Grid state (respects current column order / filter / sort);
+            // fall back to the raw export snapshot captured at render time.
+            let info = null;
+            const tracked = gridInstances.find(g => g.host === liveHost);
+            if (tracked && tracked.api) {
+                try {
+                    const api = tracked.api;
+                    const cols = api.getAllDisplayedColumns ? api.getAllDisplayedColumns() : [];
+                    const headers = cols
+                        .map(c => c.getColDef().field || c.getColDef().headerName)
+                        .filter(Boolean);
+                    const rows = [];
+                    api.forEachNodeAfterFilterAndSort(node => {
+                        if (node.data) {
+                            rows.push(node.data);
+                        }
+                    });
+                    info = { headers: headers, rows: rows };
+                } catch (_) {
+                    info = null;
+                }
+            }
+            if (!info) {
+                info = liveHost._vsExportGrid;
+            }
             const wrapper = document.createElement('div');
             wrapper.innerHTML = info
                 ? buildStaticGridHtml(info)
@@ -2759,6 +3408,84 @@
         return sourceRoot === rootEl || (sourceRoot && sourceRoot.id === 'perfile-holder')
             ? clone.innerHTML
             : clone.outerHTML;
+    }
+
+    /** Report metadata block (runId / subtitle / fields) for the export header. */
+    function buildReportMetaHtml() {
+        const report = payload && payload.report;
+        if (!report) {
+            return '';
+        }
+        let html = '';
+        if (report.runId) {
+            html += '<div class="export-meta">Run: ' + escapeHtml(report.runId) + '</div>\n';
+        }
+        if (report.subtitle) {
+            html += '<div class="export-meta">' + escapeHtml(report.subtitle) + '</div>\n';
+        }
+        if (report.fields && typeof report.fields === 'object') {
+            const keys = Object.keys(report.fields);
+            if (keys.length) {
+                html += '<table class="dash-table" style="width:auto;margin-top:6px;"><tbody>';
+                for (const k of keys) {
+                    html += '<tr><td>' + escapeHtml(k) + '</td><td>' +
+                        escapeHtml(String(report.fields[k])) + '</td></tr>';
+                }
+                html += '</tbody></table>\n';
+            }
+        }
+        return html;
+    }
+
+    /** Verdict summary line derived from the accumulated check states (if any). */
+    function buildVerdictHtml() {
+        if (!checkRollup.length) {
+            return '';
+        }
+        let worst = 'pass';
+        let pass = 0;
+        let warn = 0;
+        let fail = 0;
+        for (const c of checkRollup) {
+            const st = c.state === 'err' ? 'fail' : c.state;
+            worst = worseStatus(worst, st);
+            if (c.state === 'pass') {
+                pass++;
+            } else if (c.state === 'warn') {
+                warn++;
+            } else {
+                fail++;
+            }
+        }
+        const label = worst === 'pass' ? 'PASS' : (worst === 'warn' ? 'WARN' : 'FAIL');
+        return '<div class="dash-verdict dash-verdict-' + worst + '">' +
+            '<span>Verdict: ' + label + '</span>' +
+            '<span class="verdict-counts">' + pass + ' pass · ' + warn +
+            ' warn · ' + fail + ' fail</span></div>\n';
+    }
+
+    /** Embeddable manifest so an exported HTML file can be re-opened live. */
+    function buildManifestScript() {
+        const manifest = {
+            version: 1,
+            def: {
+                name: payload.name,
+                title: payload.title,
+                mode: payload.mode,
+                x: payload.x,
+                widgets: payload.widgets,
+                report: payload.report,
+                baseline: payload.baseline,
+                params: payload.params,
+                files: payload.files
+            },
+            files: payload.files,
+            params: paramValues
+        };
+        // Escape `<` so a `</script>` cannot appear inside the JSON payload.
+        const json = JSON.stringify(manifest).replace(/</g, '\\u003c');
+        return '<script type="application/vnd.vsplotter.dashboard+json" ' +
+            'id="vsp-dashboard-manifest">\n' + json + '\n</script>';
     }
 
     function assembleDocument(bodyHtml) {
@@ -2779,15 +3506,19 @@
             '<h1>' +
             escapeHtml(title) +
             '</h1>\n' +
+            buildReportMetaHtml() +
             '<div class="export-meta">Exported ' +
             escapeHtml(stamp) +
             (fileList ? ' · Sources: ' + escapeHtml(fileList) : '') +
             '</div>\n' +
             '<div class="export-meta">Tip: use your browser&apos;s Print → Save as PDF for a PDF copy.</div>\n' +
             '</header>\n' +
+            buildVerdictHtml() +
             '<main id="dashboard-root">\n' +
             bodyHtml +
-            '\n</main>\n</body>\n</html>\n'
+            '\n</main>\n' +
+            buildManifestScript() +
+            '\n</body>\n</html>\n'
         );
     }
 
@@ -2864,11 +3595,16 @@
             String(payload.title || payload.name || 'dashboard')
                 .replace(/[^\w.\-]+/g, '_')
                 .replace(/^_+|_+$/g, '') || 'dashboard';
-        vscode.postMessage({
+        const exportMsg = {
             command: 'exportDashboardHtml',
             html: assembleDocument(bodyHtml),
             suggestedName: suggested + '.html'
-        });
+        };
+        if (exportOutputPath) {
+            exportMsg.outputPath = exportOutputPath;
+        }
+        exportOutputPath = null;
+        vscode.postMessage(exportMsg);
         restoreInfoText();
     }
 

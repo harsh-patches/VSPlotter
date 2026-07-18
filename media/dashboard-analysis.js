@@ -352,6 +352,289 @@
         return n.length % 2 ? n[mid] : (n[mid - 1] + n[mid]) / 2;
     }
 
+    function variance(y) {
+        const n = numeric(y);
+        if (!n.length) {
+            return NaN;
+        }
+        const m = mean(n);
+        let q = 0;
+        for (const v of n) {
+            const d = v - m;
+            q += d * d;
+        }
+        return q / n.length;
+    }
+
+    function stdSample(y) {
+        const n = numeric(y);
+        if (n.length < 2) {
+            return NaN;
+        }
+        const m = mean(n);
+        let q = 0;
+        for (const v of n) {
+            const d = v - m;
+            q += d * d;
+        }
+        return Math.sqrt(q / (n.length - 1));
+    }
+
+    function percentile(y, p) {
+        if (!isFiniteNum(p) || p < 0 || p > 100) {
+            return NaN;
+        }
+        const n = numeric(y).slice().sort((a, b) => a - b);
+        if (!n.length) {
+            return NaN;
+        }
+        if (n.length === 1) {
+            return n[0];
+        }
+        const rank = (p / 100) * (n.length - 1);
+        const lo = Math.floor(rank);
+        const hi = Math.ceil(rank);
+        if (lo === hi) {
+            return n[lo];
+        }
+        const t = rank - lo;
+        return n[lo] * (1 - t) + n[hi] * t;
+    }
+
+    function quantiles(y, ps) {
+        ps = ps || [0, 25, 50, 75, 100];
+        const out = {};
+        for (let i = 0; i < ps.length; i++) {
+            out['p' + ps[i]] = percentile(y, ps[i]);
+        }
+        return out;
+    }
+
+    function histogram(y, bins) {
+        const n = numeric(y);
+        if (!n.length) {
+            return [];
+        }
+        let lo = n[0];
+        let hi = n[0];
+        for (let i = 1; i < n.length; i++) {
+            if (n[i] < lo) {
+                lo = n[i];
+            }
+            if (n[i] > hi) {
+                hi = n[i];
+            }
+        }
+        let k;
+        if (typeof bins === 'number' && Number.isFinite(bins) && bins >= 1) {
+            k = Math.max(1, Math.floor(bins));
+        } else {
+            k = Math.min(50, Math.max(1, Math.ceil(Math.log2(n.length)) + 1));
+        }
+        if (lo === hi) {
+            return [{ x0: lo, x1: hi, count: n.length }];
+        }
+        const width = (hi - lo) / k;
+        const out = [];
+        for (let i = 0; i < k; i++) {
+            out.push({ x0: lo + i * width, x1: lo + (i + 1) * width, count: 0 });
+        }
+        for (let i = 0; i < n.length; i++) {
+            let idx = Math.floor((n[i] - lo) / width);
+            if (idx >= k) {
+                idx = k - 1;
+            }
+            if (idx < 0) {
+                idx = 0;
+            }
+            out[idx].count++;
+        }
+        return out;
+    }
+
+    function corr(a, b) {
+        const len = Math.min(a.length, b.length);
+        const xs = [];
+        const ys = [];
+        for (let i = 0; i < len; i++) {
+            const av = a[i];
+            const bv = b[i];
+            if (isFiniteNum(av) && isFiniteNum(bv)) {
+                xs.push(av);
+                ys.push(bv);
+            }
+        }
+        if (xs.length < 2) {
+            return NaN;
+        }
+        const mx = mean(xs);
+        const my = mean(ys);
+        let num = 0;
+        let dx2 = 0;
+        let dy2 = 0;
+        for (let i = 0; i < xs.length; i++) {
+            const dx = xs[i] - mx;
+            const dy = ys[i] - my;
+            num += dx * dy;
+            dx2 += dx * dx;
+            dy2 += dy * dy;
+        }
+        if (dx2 === 0 || dy2 === 0) {
+            return NaN;
+        }
+        return num / Math.sqrt(dx2 * dy2);
+    }
+
+    function rollingReduce(buf, stat) {
+        switch (stat) {
+            case 'min':
+                return min(buf);
+            case 'max':
+                return max(buf);
+            case 'sum':
+                return sum(buf);
+            case 'std':
+                return std(buf);
+            case 'median':
+                return median(buf);
+            case 'mean':
+            default:
+                return mean(buf);
+        }
+    }
+
+    function rolling(y, window, stat) {
+        stat = stat || 'mean';
+        const out = new Array(y.length).fill(null);
+        const w = Math.floor(window);
+        if (!Number.isFinite(w) || w < 1) {
+            return out;
+        }
+        const buf = [];
+        for (let i = 0; i < y.length; i++) {
+            const yi = y[i];
+            if (!isFiniteNum(yi)) {
+                buf.length = 0;
+                continue;
+            }
+            buf.push(yi);
+            if (buf.length > w) {
+                buf.shift();
+            }
+            if (buf.length === w) {
+                out[i] = rollingReduce(buf, stat);
+            }
+        }
+        return out;
+    }
+
+    function cumsum(y) {
+        const out = new Array(y.length);
+        let s = 0;
+        for (let i = 0; i < y.length; i++) {
+            const yi = y[i];
+            if (!isFiniteNum(yi)) {
+                out[i] = null;
+            } else {
+                s += yi;
+                out[i] = s;
+            }
+        }
+        return out;
+    }
+
+    function linfit(x, y) {
+        const xs = [];
+        const ys = [];
+        for (let i = 0; i < y.length; i++) {
+            const yi = y[i];
+            if (!isFiniteNum(yi)) {
+                continue;
+            }
+            const xi = x !== undefined && x !== null ? x[i] : i;
+            if (!isFiniteNum(xi)) {
+                continue;
+            }
+            xs.push(xi);
+            ys.push(yi);
+        }
+        if (xs.length < 2) {
+            return { slope: NaN, intercept: NaN, r2: NaN };
+        }
+        const mx = mean(xs);
+        const my = mean(ys);
+        let sxx = 0;
+        let sxy = 0;
+        let syy = 0;
+        for (let i = 0; i < xs.length; i++) {
+            const dx = xs[i] - mx;
+            const dy = ys[i] - my;
+            sxx += dx * dx;
+            sxy += dx * dy;
+            syy += dy * dy;
+        }
+        if (sxx === 0) {
+            return { slope: NaN, intercept: NaN, r2: NaN };
+        }
+        const slope = sxy / sxx;
+        const intercept = my - slope * mx;
+        const r2 = syy === 0 ? 1 : (sxy * sxy) / (sxx * syy);
+        return { slope: slope, intercept: intercept, r2: r2 };
+    }
+
+    function decimate(y, n, align) {
+        if (align == null) {
+            align = true;
+        }
+        const step = Math.max(1, Math.floor(n));
+        if (align) {
+            const out = new Array(y.length).fill(null);
+            let kept = 0;
+            for (let i = 0; i < y.length; i++) {
+                const yi = y[i];
+                if (!isFiniteNum(yi)) {
+                    continue;
+                }
+                if (kept % step === 0) {
+                    out[i] = yi;
+                }
+                kept++;
+            }
+            return out;
+        }
+        const out = [];
+        let kept = 0;
+        for (let i = 0; i < y.length; i++) {
+            const yi = y[i];
+            if (!isFiniteNum(yi)) {
+                continue;
+            }
+            if (kept % step === 0) {
+                out.push(yi);
+            }
+            kept++;
+        }
+        return out;
+    }
+
+    function resample(y, n, align) {
+        return decimate(y, n, align);
+    }
+
+    function delta(a, b) {
+        if (!isFiniteNum(a) || !isFiniteNum(b)) {
+            return NaN;
+        }
+        return a - b;
+    }
+
+    function pct(a, b) {
+        if (!isFiniteNum(a) || !isFiniteNum(b) || b === 0) {
+            return NaN;
+        }
+        return ((a - b) / b) * 100;
+    }
+
     function outliers(x, y, kSigma) {
         kSigma = kSigma == null ? 3 : kSigma;
         const out = [];
@@ -658,6 +941,19 @@
         max,
         mean,
         std,
-        median
+        median,
+        variance,
+        stdSample,
+        percentile,
+        quantiles,
+        histogram,
+        corr,
+        rolling,
+        cumsum,
+        linfit,
+        decimate,
+        resample,
+        delta,
+        pct
     };
 })();

@@ -4,7 +4,7 @@ A complete guide to authoring **VSPlotter dashboards** — customizable panels t
 
 This guide prioritizes **HTML templates** (the richest layout control). It also covers **JSON widgets** and **JS hooks**, which share the same config key, file matching, modes, expression sandbox, and live refresh.
 
-> **Try it first:** run **VSPlotter: Show Sample Dashboard** and pick **Feature Showcase** (full `<vsp-*>` gallery), **Runs (HTML report)** (per-file report), or **Split run (HTML)** (one pane from `telemetry.csv` + `process.csv` via `source`). Bundled files live under [`media/data/dashboards/`](../media/data/dashboards/). The same picker also has JSON, sections, and JS hook examples.
+> **Try it first:** run **VSPlotter: Show Sample Dashboard** and pick **Feature Showcase** (full `<vsp-*>` gallery), **Runs (HTML report)** (per-file report), or **Split run (HTML)** (one pane from `telemetry.csv` + `process.csv` via `source`). Bundled files live under [`media/data/dashboards/`](../media/data/dashboards/). The same picker also has JSON, sections, and JS hook examples, plus every bundled HTML template (Gate Card, Parameterized Rolling Checks, Run Report, Split Run, Finance Dashboard) except the Blank starter.
 
 ### Contents
 
@@ -305,7 +305,7 @@ export default async function ({ files, api, ui }) {
 }
 ```
 
-**Arity trap:** expression helpers use `crossings(col('Temp'), 100)`; hook `api.events.crossings` needs `(xSeries, ySeries, level)`.
+**Arity tip:** expression helpers use `crossings(col('Temp'), 100)` (X pre-bound). Hook `api.events.crossings` needs `(xSeries, ySeries, level)`. Prefer `api.exprEvents.crossings(col, level)` for expression-identical arity after `api.load`.
 
 ### Feature Showcase map
 
@@ -440,6 +440,7 @@ Put optional metadata in the template itself (stripped before the fragment is in
 | `title`, `mode`, `x`, `layout`, `columns` | Same meaning as JSON `__dashboards__` |
 | `match` / `glob` | Workspace file binding |
 | `files` | Explicit absolute paths; when present after merge, bypasses `match`/`glob`. Use `{{EXTENSION}}` for paths under the extension install dir (bundled demos) |
+| `report`, `baseline`, `params` | Same meaning as JSON `__dashboards__` — report metadata header, baseline run designation, and declarative toolbar parameters, all self-contained in the template (see the Feature Showcase template) |
 
 **JSON deferral:** register the HTML under `__dashboards__` with only `html` (and optional `title`) — omit `match` / `mode` / `x` so the embedded manifest owns file binding and defaults. Override any field in JSON when the same template needs different bindings:
 
@@ -475,6 +476,7 @@ Use the **copy** icon on a dashboard leaf to **Duplicate Dashboard** — clones 
 |---|---|
 | **Blank** | Workspace `match` for any CSV/TSV — minimal shell + commented `<vsp-*>` examples (no bundled samples) |
 | **Gate Card** | Bundled `runs/run_001.csv` via `{{EXTENSION}}` — copy-paste check↔plot recipe cards (limits / warn / fail demos) |
+| **Parameterized Rolling Checks** | Bundled `runs/run_001.csv` via `{{EXTENSION}}` — compact toolbar-parameter example with raw and rolling-window checks |
 | **Run Report** | Bundled `runs/run_001…004.csv` via `{{EXTENSION}}` (`Time`, `Temp`, `Pressure`, `State`) |
 | **Split Run** | Bundled `telemetry.csv` + `process.csv` via `{{EXTENSION}}` (composite `source`) |
 | **Finance Dashboard** | Bundled [`media/data/finance/GOOG.csv`](../media/data/finance/GOOG.csv) via `{{EXTENSION}}` |
@@ -497,9 +499,36 @@ Register your own polished starters:
 
 ### Export / print to PDF
 
-Use the toolbar **Export** button or **VSPlotter: Export Dashboard** to save a self-contained `.html` snapshot of the rendered dashboard (charts flattened to PNG images, AG Grid widgets replaced with static tables, CSS inlined). Open the file in a browser and use **Print → Save as PDF** for a PDF. For `per-file` / `both` dashboards with more than one matched file, a quick pick asks whether to export the **current file** or **all files** (one page-break section each; `both` mode also includes the aggregate block once).
+Use the toolbar **Export** button or **VSPlotter: Export Dashboard** to save a self-contained `.html` snapshot of the rendered dashboard (charts flattened to PNG images, AG Grid widgets replaced with static tables reflecting the **current filter/sort/column state**, CSS inlined, report metadata + pass/fail verdict in the header). Open the file in a browser and use **Print → Save as PDF** for a PDF. Live dashboards also ship print CSS, so **Ctrl+P** on an open panel is usable. For `per-file` / `both` dashboards with more than one matched file, a quick pick asks whether to export the **current file** or **all files** (one page-break section each; `both` mode also includes the aggregate block once).
 
-Limitations: interactive grid filters/sort are not preserved (full row data is exported as a static table); JS-hook dashboards export whatever DOM is currently rendered (non-uPlot canvases may not flatten).
+Exports embed a live manifest (`application/vnd.vsplotter.dashboard+json`). **Open as Dashboard** on such a file offers **Re-open live** when the source CSVs are still available.
+
+For tasks/CI (requires VS Code), run `vsplotter.exportDashboardTo` with args `{ "name": "Gate Card", "output": "${workspaceFolder}/out/gate.html", "scope": "all" }`.
+
+Limitations: JS-hook dashboards export whatever DOM is currently rendered (non-uPlot canvases may not flatten). Foreign/hand-edited HTML without a valid manifest stays rejected as a live dashboard.
+
+### Parameters
+
+Declare toolbar controls under `params` on the dashboard def (or in an HTML template's embedded manifest). Values are available as `params.name` in expressions, as `{{params.name}}` inside check/plot `limits` numeric bounds, and as `{{params.name}}` text interpolation anywhere in an HTML template body. Edit live, then **Save params** to persist defaults back into `.vscode/vsplotter.json`.
+
+```json
+"params": [
+  { "name": "tempLimit", "type": "number", "default": 125, "min": 0, "max": 200, "label": "Temp max" },
+  { "name": "series", "type": "column", "label": "Y column" }
+]
+```
+
+Types: `number`, `range`, `select` (with `options`), `column` (headers from the first matched file, or `source`).
+
+### Report metadata & baseline
+
+Optional `report: { runId, subtitle, fields, logo }` appears in the live header and export. Optional `baseline` (basename or path fragment) designates a golden run: expressions gain a `baseline` handle (same shape as `src()`) plus `delta(a,b)` / `pct(a,b)`. In aggregate mode, `type: "compare"` widgets build a per-file table of declared exprs with delta-vs-baseline coloring.
+
+### Performance settings
+
+- `vsplotter.dashboard.maxTableRows` (default 100000) — truncates dashboard table/grid RPC payloads.
+- `vsplotter.dashboard.maxPlotPoints` (default 50000) — downsamples dashboard plot display payloads.
+- Dashboard live refresh honors `vsplotter.liveRefresh.maxFileSizeMb` like charts/grids.
 
 ---
 
@@ -556,8 +585,9 @@ Joining / merging rows across CSVs is **not required** and is not provided by th
 
 - A **`File:` / `Files:`** bar shows the current source file (follows the switcher) or, in `aggregate` / `sections` / `composite`, lists all source basenames (full paths in the tooltip).
 - **Open in Grid** opens that file in a full AG Grid table; for multi-file modes it opens a multi-select quick pick.
-- **Export** saves a self-contained HTML snapshot (see [Export / print to PDF](#export--print-to-pdf)); also available as **VSPlotter: Export Dashboard**.
-- With `vsplotter.liveRefresh.enabled`, open dashboards reload when any source file changes.
+- **Export** saves a self-contained HTML snapshot (see [Export / print to PDF](#export--print-to-pdf)); also available as **VSPlotter: Export Dashboard** / **`vsplotter.exportDashboardTo`**.
+- **Refresh** reloads from disk; **Live** toggles per-panel auto-reload (overrides `vsplotter.liveRefresh.enabled`).
+- With `vsplotter.liveRefresh.enabled`, open dashboards reload when any source file changes (honors `maxFileSizeMb`).
 
 ### Sample dashboards
 
@@ -572,6 +602,8 @@ Joining / merging rows across CSVs is **not required** and is not provided by th
 | Split run (composite) | JSON with per-widget `source` over `split/*.csv` |
 | Split run (HTML) | HTML → [`split-report.html`](../media/data/dashboards/split-report.html) |
 | Feature Showcase | HTML → [`templates/feature-showcase.html`](../media/data/dashboards/templates/feature-showcase.html) (embedded `{{EXTENSION}}` `files`) |
+
+The picker also lists every bundled HTML template from [`templates/index.json`](../media/data/dashboards/templates/index.json) except the Blank starter — Gate Card, Parameterized Rolling Checks, Run Report, Split Run (composite), Finance Dashboard, and Feature Showcase — each opened against its embedded `{{EXTENSION}}` sample `files`.
 
 ---
 
@@ -681,6 +713,9 @@ At least one gate among `expr` / `limits-*` / `timing-*` / `when-*` is required.
 | `detail` | no | Expression shown as supporting text; when omitted with limits/timing/when, measured metrics are shown |
 | `format` | no | Decimal places when `detail` (or gate metrics) resolves to a number |
 | `source` | no | Bind to a matched CSV (default table for `expr` / `limits` / `timing`) |
+| `link` | no | Drill-down target: slug of a plot's `id`/title (HTML plots expose `data-widget-id` from their `id` attr or title) — adds a **Show on plot** button that scrolls to and flashes the chart |
+
+`limits-min` / `limits-max` / `limits-warn-*` bounds (on checks and plots) also accept `{{params.name}}` references, resolved against the current toolbar parameter values on every render. `{{params.name}}` interpolates anywhere in the template body too, and expressions can read `params.name` directly.
 
 **Declarative limits** pass when hard bounds hold; optional warn band grades to WARN. Prefer limits for column min/max so the same bounds can drive a plot corridor. **Timing** covers boot/dwell/sequence/leave→enter. **When** aggregates a measure while a window state holds (especially cross-file). Freeform `expr` covers counters, `implies`, and compounds — including `src('file.csv')` in composite mode.
 
@@ -1472,15 +1507,17 @@ The host strips `export default` and evaluates the module in the webview sandbox
 
 `api.load` (and JSON/HTML plot/grid widgets) use the same host `parseFile` path as charts and grids. If you register a custom format under [`__formats__`](custom-formats.md) (e.g. Parquet or HDF5), `api.load('run.parquet')` works with **no dashboard API changes** — the converter runs on the host, then tabular data is returned as usual. Multi-dataset formats that need interactive params (HDF5 `--dataset`) must be pinned by opening the file once interactively; dashboards will not prompt.
 
-| `api.stats` | `{ min, max, mean, median, std, sum, count }` — take a **raw series** (`t.col('Temp')`) |
+| `api.stats` | Scalars + series helpers (`min`…`count`, `percentile`, `rolling`, `histogram`, `corr`, `linfit`, …) — take a **raw series** (`t.col('Temp')`) |
 | `api.events` | Detectors with **full `(x, y, …)` signatures** (unlike expression helpers) |
+| `api.exprEvents` | Same detectors with **expression arity** (X pre-bound from the dashboard `x` column of the last `api.load`) |
 | `api.analysis` | Full analysis mirror (`countWhere`, `regions`, and everything else) |
 
-**Important arity difference:** expression helpers bind X from the dashboard’s `x` field (`crossings(col('Temp'), 100)`). Hook `api.events` expects explicit X and Y series:
+**Arity tip:** expression helpers bind X from the dashboard’s `x` field (`crossings(col('Temp'), 100)`). Hook `api.events` expects explicit X and Y series; `api.exprEvents` matches expression arity:
 
 ```js
 const t = await api.load(files[0]);
 const n = api.events.crossings(t.col('Time'), t.col('Temp'), 100).length;
+const n2 = api.exprEvents.crossings(t.col('Temp'), 100).length; // same when dashboard x is Time
 ```
 
 `api.events` exposes the full detector set with `(x, y, …)` arity: `crossings`, `firstCross`, `lastCross`, `transitions`, `pulses`, `peaks`, `plateaus`, `outliers`, `dwell`, `countWhere`, `regions`, temporal helpers (`firstWhere`, `timeWhen`, `maxDwell`, `timeUntil`, `statePath`, `matchesSequence`), series-shape (`uniformStep`, `stepViolations`, `isMonotonic`, `monotonicViolations`), and implication (`implies`, `violationCount`, `violations`). The same functions also live on `api.analysis`.
@@ -1502,6 +1539,7 @@ Unlike HTML/JSON, hook UI helpers take **already-computed** values:
 | `ui.check(label, passOrSpec, detail?)` | boolean / `'pass'\|'warn'\|'fail'`, **or** LimitSpec / TimingSpec / when-spec objects (async when loading tables — prefer `await`); not an expr | |
 | `ui.events(title, eventPoints[])` | array of points | |
 | `ui.plot({ x, y, annotations?, limits?, title?, file? })` | `y` is a string array; `annotations` may still be an **expression string**; `limits` is a `LimitSpec` (or array); `file` defaults to last `api.load` | |
+| `ui.grid({ columns?, options?, title?, file? })` | AG Grid widget; `file` defaults to last `api.load` | |
 
 ```js
 await ui.check('Peak temp ≤ 125°', { column: 'Temp', max: 125, warnMax: 120 });
@@ -1582,11 +1620,13 @@ Scalars and detectors are available both as top-level names and under `stats.*` 
 
 ### Scalars
 
-`min`, `max`, `mean`, `median`, `std`, `sum`, `count` — each takes a series from `col(…)`.
+`min`, `max`, `mean`, `median`, `std`, `stdSample`, `variance`, `sum`, `count`, `percentile`, `quantiles`, `histogram`, `corr`, `rolling`, `cumsum`, `linfit`, `decimate` / `resample`, `numeric`, `delta`, `pct` — each takes a series from `col(…)` (except `corr(a,b)`, `linfit(y)` / `linfit(x,y)`, and `delta`/`pct` which take scalars).
 
 ```html
 <vsp-stat label="Mean Pressure" expr="mean(col('Pressure'))" format="2"></vsp-stat>
 <vsp-stat label="Temp std" expr="std(col('Temp'))" format="2"></vsp-stat>
+<vsp-stat label="P95 Temp" expr="percentile(col('Temp'), 95)" format="1"></vsp-stat>
+<vsp-stat label="Rolling mean (last)" expr="rolling(col('Temp'), 5, 'mean').filter(v => v != null).slice(-1)[0]" format="1"></vsp-stat>
 ```
 
 ### Event detectors
@@ -1680,13 +1720,15 @@ In **`mode: "composite"`**, all matched files are prefetched so expressions can 
 
 | Symptom | Likely cause |
 |---|---|
+| Dashboard missing from tree | Invalid `__dashboards__` entry — check the Problems panel on `.vscode/vsplotter.json` for the reason |
 | Blank / “template not found” | `html` / `hook` path wrong relative to workspace root — check spelling and folders |
 | Stats show `err: …` | Typo in column name inside `col('…')`, or bad expression syntax |
+| “Workspace is untrusted” | Expressions/hooks are restricted until the workspace is trusted |
 | Crossings at wrong X | Set dashboard `"x": "Time"` (or your time column) so detectors bind to it |
 | Plot empty | HTML `y` must be comma-separated **exact** headers; JSON `y` must be a string array |
 | Checks always FAIL | `expr`/`value` must be boolean — use `<=`, `===`, `&&`, not a bare number |
 | Tokens left as `{{file.basename}}` | Only the listed keys are substituted; typos leave the placeholder |
-| Hook `crossings` wrong arity | Pass `(xSeries, ySeries, level)` — not the expression-style single series |
+| Hook `crossings` wrong arity | Prefer `api.exprEvents.crossings(y, level)` after `api.load`, or pass `(xSeries, ySeries, level)` to `api.events` |
 | Want multi-file overlay / summary table | Prefer JSON `mode: "aggregate"`; HTML is strongest for per-file reports |
 | Want every file’s full report on one pane | Prefer `mode: "sections"` (same widgets stacked per file) |
 | Want one run split across CSVs (different columns) | Prefer `mode: "composite"` + widget/tag `source` — no join required |
@@ -1694,9 +1736,9 @@ In **`mode: "composite"`**, all matched files are prefetched so expressions can 
 
 **Escaping in HTML:** write `&amp;` for `&` in titles/text (`Temperature &amp; Pressure`). Inside attribute expressions, normal JS is fine (`&&`, `===`).
 
-**Live refresh:** with `vsplotter.liveRefresh.enabled`, open dashboards reload when any source file changes.
+**Live refresh:** with `vsplotter.liveRefresh.enabled`, open dashboards reload when any source file changes (size-capped by `liveRefresh.maxFileSizeMb`).
 
-**Security:** expressions and hooks run in the webview sandbox. There is no `fs` / `require` / `vscode` from templates or hooks — only the host loads CSV bytes (and template/hook source).
+**Security:** expressions and hooks run in the webview sandbox and are disabled in untrusted workspaces. There is no `fs` / `require` / `vscode` from templates or hooks — only the host loads CSV bytes (and template/hook source). CSP is declared on the dashboard page.
 
 **Auto-plot vs dashboards:** pattern → plot/grid presets and `__overlays__` live in the same `.vscode/vsplotter.json` but are a separate feature from `__dashboards__`. Saving auto-plot config is array-oriented and not the primary way to manage dashboard maps.
 

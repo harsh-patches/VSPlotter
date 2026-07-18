@@ -274,6 +274,38 @@ export interface CheckWidget {
     detail?: string;
     /** Optional number format applied to `detail` when it resolves to a number. */
     format?: string;
+    /**
+     * Drill-down target: the `title`/`id` of another widget to scroll to and flash
+     * when the check is clicked (e.g. a plot showing the gated column).
+     */
+    link?: string;
+    span?: number;
+    /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
+    source?: WidgetSource;
+}
+
+/** One declared column in a {@link CompareWidget}. */
+export interface CompareColumn {
+    /** Column header shown in the compare table. */
+    label: string;
+    /** Sandboxed expression evaluated per file (aggregate mode), returning a scalar. */
+    expr: string;
+    /** Optional number format applied to the resolved value. */
+    format?: string;
+}
+
+/**
+ * Multi-run comparison table (aggregate mode): rows are matched files, columns are
+ * the declared expressions. When a `baseline` is set, each cell shows the value and
+ * its delta vs the baseline row, colored by optional `limits`.
+ */
+export interface CompareWidget {
+    type: 'compare';
+    title?: string;
+    /** One column per declared expression. */
+    columns: CompareColumn[];
+    /** Optional limit(s) applied to each cell value for pass/warn/fail coloring. */
+    limits?: LimitSpec | LimitSpec[];
     span?: number;
     /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
     source?: WidgetSource;
@@ -285,7 +317,20 @@ export type DashboardWidget =
     | EventsWidget
     | PlotWidget
     | GridWidget
-    | CheckWidget;
+    | CheckWidget
+    | CompareWidget;
+
+/** Optional report metadata shown in the live header and HTML export. */
+export interface DashboardReportMeta {
+    /** Run / build identifier echoed in the header. */
+    runId?: string;
+    /** Secondary title line under the dashboard title. */
+    subtitle?: string;
+    /** Arbitrary key/value pairs rendered as a metadata table. */
+    fields?: Record<string, string>;
+    /** Relative or absolute path / URL for a logo image in the export header. */
+    logo?: string;
+}
 
 export interface DashboardDef {
     /** Display name (the config map key). */
@@ -305,6 +350,17 @@ export interface DashboardDef {
     columns?: number;
     /** Default X column bound into expression context (crossings/transitions/etc.); falls back to row index. */
     x?: string;
+    /** Optional report metadata for header / export. */
+    report?: DashboardReportMeta;
+    /**
+     * Baseline file designation for multi-run comparison (basename, path fragment,
+     * or absolute path). Resolved against the dashboard file list.
+     */
+    baseline?: string;
+    /**
+     * Declarative toolbar parameters available as `params.name` in expressions.
+     */
+    params?: DashboardParamDef[];
     widgets?: DashboardWidget[];
     /** Bundled/relative HTML template path (Layer 2). Overrides `widgets` for layout. */
     html?: string;
@@ -312,10 +368,26 @@ export interface DashboardDef {
     hook?: string;
 }
 
+/** Declarative dashboard parameter control. */
+export interface DashboardParamDef {
+    name: string;
+    type: 'number' | 'select' | 'column' | 'range';
+    default?: number | string;
+    label?: string;
+    min?: number;
+    max?: number;
+    step?: number;
+    /** For `select`: fixed option list. */
+    options?: Array<string | number | { value: string | number; label?: string }>;
+    /** For `column`: optional source file basename/path to read headers from. */
+    source?: string;
+}
+
 /** Partial config from an embedded HTML `<script type="application/vnd.vsplotter+json">` block. */
 export type EmbeddedDashboardConfig = Pick<
     DashboardDef,
-    'title' | 'mode' | 'x' | 'match' | 'glob' | 'layout' | 'columns' | 'files'
+    'title' | 'mode' | 'x' | 'match' | 'glob' | 'layout' | 'columns' | 'files' |
+    'report' | 'baseline' | 'params'
 >;
 
 /** Entry under `__templates__` in `.vscode/vsplotter.json`. */
@@ -337,7 +409,9 @@ export interface BundledTemplateCatalogEntry {
     category: string;
 }
 
-const WIDGET_TYPES = new Set(['markdown', 'stat', 'events', 'plot', 'grid', 'check']);
+const WIDGET_TYPES = new Set(['markdown', 'stat', 'events', 'plot', 'grid', 'check', 'compare']);
+
+const VALID_PARAM_TYPES = new Set(['number', 'select', 'column', 'range']);
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
     return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -846,6 +920,76 @@ export function evalWhenGate(
     };
 }
 
+/** Validate a {@link SigmaBounds} shape. */
+export function isValidSigmaBounds(v: unknown): v is SigmaBounds {
+    if (!isPlainObject(v)) {
+        return false;
+    }
+    if (v.column !== undefined && typeof v.column !== 'string') {
+        return false;
+    }
+    if (v.k !== undefined && !isFiniteBound(v.k)) {
+        return false;
+    }
+    if (v.scale !== undefined && typeof v.scale !== 'string') {
+        return false;
+    }
+    if (v.mode !== undefined && v.mode !== 'control' && v.mode !== 'series') {
+        return false;
+    }
+    return true;
+}
+
+/** Validate a {@link ReferenceLine} shape (needs a `value` or a `column` to reduce). */
+export function isValidReferenceLine(v: unknown): v is ReferenceLine {
+    if (!isPlainObject(v)) {
+        return false;
+    }
+    if (v.column !== undefined && typeof v.column !== 'string') {
+        return false;
+    }
+    if (v.stat !== undefined && !['min', 'max', 'mean', 'median'].includes(v.stat as string)) {
+        return false;
+    }
+    if (v.value !== undefined && !isFiniteBound(v.value)) {
+        return false;
+    }
+    if (v.scale !== undefined && typeof v.scale !== 'string') {
+        return false;
+    }
+    if (v.label !== undefined && typeof v.label !== 'string') {
+        return false;
+    }
+    if (v.color !== undefined && typeof v.color !== 'string') {
+        return false;
+    }
+    return isFiniteBound(v.value) || typeof v.column === 'string';
+}
+
+/** Validate a plot `annotations` field: a sandboxed expression string or a literal array. */
+function isValidAnnotations(v: unknown): boolean {
+    return typeof v === 'string' || Array.isArray(v);
+}
+
+function validatePlotOverlays(w: Record<string, unknown>): boolean {
+    if (w.sigmaBounds !== undefined) {
+        const list = Array.isArray(w.sigmaBounds) ? w.sigmaBounds : [w.sigmaBounds];
+        if (!list.length || !list.every(isValidSigmaBounds)) {
+            return false;
+        }
+    }
+    if (w.referenceLines !== undefined) {
+        const list = Array.isArray(w.referenceLines) ? w.referenceLines : [w.referenceLines];
+        if (!list.length || !list.every(isValidReferenceLine)) {
+            return false;
+        }
+    }
+    if (w.annotations !== undefined && !isValidAnnotations(w.annotations)) {
+        return false;
+    }
+    return true;
+}
+
 /** Validate a single widget object. */
 export function isValidWidget(w: unknown): w is DashboardWidget {
     if (!isPlainObject(w) || typeof w.type !== 'string' || !WIDGET_TYPES.has(w.type)) {
@@ -871,7 +1015,7 @@ export function isValidWidget(w: unknown): w is DashboardWidget {
                     return false;
                 }
             }
-            return true;
+            return validatePlotOverlays(w);
         }
         case 'grid':
             return true;
@@ -895,58 +1039,229 @@ export function isValidWidget(w: unknown): w is DashboardWidget {
             if (w.severity !== undefined && w.severity !== 'error' && w.severity !== 'warn') {
                 return false;
             }
+            if (w.link !== undefined && typeof w.link !== 'string') {
+                return false;
+            }
             return hasValue || hasLimits || hasTiming || hasWhen;
+        }
+        case 'compare': {
+            if (w.title !== undefined && typeof w.title !== 'string') {
+                return false;
+            }
+            if (!Array.isArray(w.columns) || w.columns.length === 0) {
+                return false;
+            }
+            for (const c of w.columns) {
+                if (!isPlainObject(c) || typeof c.label !== 'string' || !c.label.length) {
+                    return false;
+                }
+                if (typeof c.expr !== 'string' || !c.expr.length) {
+                    return false;
+                }
+                if (c.format !== undefined && typeof c.format !== 'string') {
+                    return false;
+                }
+            }
+            if (w.limits !== undefined) {
+                const list = Array.isArray(w.limits) ? w.limits : [w.limits];
+                if (!list.length || !list.every(l => isValidLimitSpec(l, false))) {
+                    return false;
+                }
+            }
+            return true;
         }
         default:
             return false;
     }
 }
 
-/** Validate a dashboard definition (name is supplied separately by {@link parseDashboards}). */
-export function isValidDashboard(obj: unknown): boolean {
-    if (!isPlainObject(obj)) {
+/** Validate a {@link DashboardReportMeta}. */
+export function isValidReportMeta(v: unknown): v is DashboardReportMeta {
+    if (!isPlainObject(v)) {
         return false;
+    }
+    if (v.runId !== undefined && typeof v.runId !== 'string') {
+        return false;
+    }
+    if (v.subtitle !== undefined && typeof v.subtitle !== 'string') {
+        return false;
+    }
+    if (v.logo !== undefined && typeof v.logo !== 'string') {
+        return false;
+    }
+    if (v.fields !== undefined) {
+        if (!isPlainObject(v.fields)) {
+            return false;
+        }
+        for (const val of Object.values(v.fields)) {
+            if (typeof val !== 'string') {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/** Validate a single {@link DashboardParamDef}. */
+export function isValidParamDef(v: unknown): v is DashboardParamDef {
+    if (!isPlainObject(v)) {
+        return false;
+    }
+    if (typeof v.name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(v.name)) {
+        return false;
+    }
+    if (typeof v.type !== 'string' || !VALID_PARAM_TYPES.has(v.type)) {
+        return false;
+    }
+    if (v.label !== undefined && typeof v.label !== 'string') {
+        return false;
+    }
+    if (v.default !== undefined && typeof v.default !== 'number' && typeof v.default !== 'string') {
+        return false;
+    }
+    for (const key of ['min', 'max', 'step'] as const) {
+        if (v[key] !== undefined && !isFiniteBound(v[key])) {
+            return false;
+        }
+    }
+    if (v.source !== undefined && (typeof v.source !== 'string' || !v.source.length)) {
+        return false;
+    }
+    if (v.type === 'select') {
+        if (!Array.isArray(v.options) || v.options.length === 0) {
+            return false;
+        }
+        for (const opt of v.options) {
+            if (typeof opt === 'string' || typeof opt === 'number') {
+                continue;
+            }
+            if (isPlainObject(opt) && (typeof opt.value === 'string' || typeof opt.value === 'number')) {
+                continue;
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
+/** Validate an array of {@link DashboardParamDef}s (names must be unique). */
+export function isValidParamDefs(v: unknown): v is DashboardParamDef[] {
+    if (!Array.isArray(v)) {
+        return false;
+    }
+    const seen = new Set<string>();
+    for (const p of v) {
+        if (!isValidParamDef(p)) {
+            return false;
+        }
+        if (seen.has(p.name)) {
+            return false;
+        }
+        seen.add(p.name);
+    }
+    return true;
+}
+
+/**
+ * Validate a dashboard definition, returning a human-readable reason when invalid
+ * (or null when valid). {@link isValidDashboard} is the boolean wrapper.
+ */
+export function dashboardValidationError(obj: unknown): string | null {
+    if (!isPlainObject(obj)) {
+        return 'definition must be an object';
     }
     if (obj.title !== undefined && typeof obj.title !== 'string') {
-        return false;
+        return '"title" must be a string';
     }
     if (obj.html !== undefined && typeof obj.html !== 'string') {
-        return false;
+        return '"html" must be a string';
     }
     if (obj.hook !== undefined && typeof obj.hook !== 'string') {
-        return false;
+        return '"hook" must be a string';
     }
     if (obj.match !== undefined && typeof obj.match !== 'string') {
-        return false;
+        return '"match" must be a string';
     }
     if (obj.glob !== undefined && typeof obj.glob !== 'string') {
-        return false;
+        return '"glob" must be a string';
     }
     if (obj.files !== undefined && !isValidFilesArray(obj.files)) {
-        return false;
+        return '"files" must be a non-empty array of non-empty strings';
     }
     if (obj.mode !== undefined && !VALID_MODES.has(obj.mode as string)) {
-        return false;
+        return `"mode" must be one of: ${[...VALID_MODES].join(', ')}`;
     }
     if (obj.layout !== undefined && !VALID_LAYOUTS.has(obj.layout as string)) {
-        return false;
+        return `"layout" must be one of: ${[...VALID_LAYOUTS].join(', ')}`;
     }
     if (obj.x !== undefined && typeof obj.x !== 'string') {
-        return false;
+        return '"x" must be a string';
     }
     if (obj.columns !== undefined && (typeof obj.columns !== 'number' || !Number.isFinite(obj.columns))) {
-        return false;
+        return '"columns" must be a finite number';
+    }
+    if (obj.report !== undefined && !isValidReportMeta(obj.report)) {
+        return '"report" must be an object of runId/subtitle/logo strings and a string map "fields"';
+    }
+    if (obj.baseline !== undefined && (typeof obj.baseline !== 'string' || !obj.baseline.length)) {
+        return '"baseline" must be a non-empty string';
+    }
+    if (obj.params !== undefined && !isValidParamDefs(obj.params)) {
+        return '"params" must be an array of unique, valid parameter definitions';
     }
     if (obj.widgets !== undefined) {
         if (!Array.isArray(obj.widgets)) {
-            return false;
+            return '"widgets" must be an array';
         }
-        if (!obj.widgets.every(isValidWidget)) {
-            return false;
+        for (let i = 0; i < obj.widgets.length; i++) {
+            if (!isValidWidget(obj.widgets[i])) {
+                const t = isPlainObject(obj.widgets[i]) ? (obj.widgets[i] as { type?: unknown }).type : undefined;
+                return `widget #${i + 1}${typeof t === 'string' ? ` (type "${t}")` : ''} is invalid`;
+            }
         }
     }
     // A dashboard must declare at least one of: widgets, html, hook.
-    return obj.widgets !== undefined || obj.html !== undefined || obj.hook !== undefined;
+    if (obj.widgets === undefined && obj.html === undefined && obj.hook === undefined) {
+        return 'must declare at least one of "widgets", "html", or "hook"';
+    }
+    return null;
+}
+
+/** Validate a dashboard definition (name is supplied separately by {@link parseDashboards}). */
+export function isValidDashboard(obj: unknown): boolean {
+    return dashboardValidationError(obj) === null;
+}
+
+/** A dashboard definition that failed validation, with the reason and (optional) config path. */
+export interface DashboardParseError {
+    name: string;
+    reason: string;
+    /** Config file path where the definition lives, when known. */
+    path?: string;
+}
+
+/**
+ * Parse the `__dashboards__` config value (a map of name -> definition), returning both the
+ * valid definitions (with `name` filled in) and structured errors for the invalid ones.
+ */
+export function parseDashboardsWithErrors(
+    raw: unknown,
+    configPath?: string
+): { dashboards: DashboardDef[]; errors: DashboardParseError[] } {
+    if (!isPlainObject(raw)) {
+        return { dashboards: [], errors: [] };
+    }
+    const dashboards: DashboardDef[] = [];
+    const errors: DashboardParseError[] = [];
+    for (const [name, def] of Object.entries(raw)) {
+        const reason = dashboardValidationError(def);
+        if (reason === null) {
+            dashboards.push({ ...(def as object), name } as DashboardDef);
+        } else {
+            errors.push(configPath ? { name, reason, path: configPath } : { name, reason });
+        }
+    }
+    return { dashboards, errors };
 }
 
 /**
@@ -954,18 +1269,11 @@ export function isValidDashboard(obj: unknown): boolean {
  * with `name` filled in. Invalid definitions are skipped (with the name recorded via console).
  */
 export function parseDashboards(raw: unknown): DashboardDef[] {
-    if (!isPlainObject(raw)) {
-        return [];
+    const { dashboards, errors } = parseDashboardsWithErrors(raw);
+    for (const e of errors) {
+        console.warn(`Skipping invalid dashboard definition "${e.name}": ${e.reason}`);
     }
-    const out: DashboardDef[] = [];
-    for (const [name, def] of Object.entries(raw)) {
-        if (isValidDashboard(def)) {
-            out.push({ ...(def as object), name } as DashboardDef);
-        } else {
-            console.warn(`Skipping invalid dashboard definition "${name}"`);
-        }
-    }
-    return out;
+    return dashboards;
 }
 
 /** Whether the config object contains a dashboards section. */
@@ -1019,6 +1327,15 @@ export function dashboardDefToConfigValue(def: DashboardDef): Record<string, unk
     }
     if (def.x !== undefined) {
         out.x = def.x;
+    }
+    if (def.report !== undefined) {
+        out.report = JSON.parse(JSON.stringify(def.report));
+    }
+    if (def.baseline !== undefined) {
+        out.baseline = def.baseline;
+    }
+    if (def.params !== undefined) {
+        out.params = JSON.parse(JSON.stringify(def.params));
     }
     if (def.widgets !== undefined) {
         out.widgets = JSON.parse(JSON.stringify(def.widgets));
@@ -1120,6 +1437,15 @@ export function isValidEmbeddedDashboardConfig(obj: unknown): obj is EmbeddedDas
     if (obj.files !== undefined && !isValidFilesArray(obj.files)) {
         return false;
     }
+    if (obj.report !== undefined && !isValidReportMeta(obj.report)) {
+        return false;
+    }
+    if (obj.baseline !== undefined && (typeof obj.baseline !== 'string' || !obj.baseline.length)) {
+        return false;
+    }
+    if (obj.params !== undefined && !isValidParamDefs(obj.params)) {
+        return false;
+    }
     return true;
 }
 
@@ -1175,6 +1501,15 @@ export function parseEmbeddedDashboardManifest(html: string): {
     if (parsed.files !== undefined) {
         config.files = parsed.files;
     }
+    if (parsed.report !== undefined) {
+        config.report = parsed.report;
+    }
+    if (parsed.baseline !== undefined) {
+        config.baseline = parsed.baseline;
+    }
+    if (parsed.params !== undefined) {
+        config.params = parsed.params;
+    }
     return { config, body };
 }
 
@@ -1188,6 +1523,92 @@ export function isExportedDashboardHtml(html: string): boolean {
         /class\s*=\s*["'][^"']*\bexport-doc\b/i.test(html) ||
         /class\s*=\s*["'][^"']*\bexport-header\b/i.test(html)
     );
+}
+
+/** MIME type for the full self-describing manifest embedded in exported dashboard HTML. */
+export const EXPORT_MANIFEST_MARKER = 'application/vnd.vsplotter.dashboard+json';
+
+/**
+ * Payload embedded in exported dashboard HTML so an export can be re-opened live.
+ * `version` guards future format changes; `def` is the full dashboard definition.
+ */
+export interface ExportedDashboardManifest {
+    version: 1;
+    def: DashboardDef;
+    /** Absolute source files captured at export time. */
+    files?: string[];
+    /** Parameter values in effect at export time. */
+    params?: Record<string, number | string>;
+}
+
+const EXPORT_MANIFEST_RE = new RegExp(
+    '<script\\b[^>]*\\btype\\s*=\\s*["\']' +
+        'application/vnd\\.vsplotter\\.dashboard\\+json' +
+        '["\'][^>]*>\\s*([\\s\\S]*?)\\s*</script>',
+    'i'
+);
+
+/** Render the embeddable `<script>` manifest tag for an exported dashboard. */
+export function buildExportedDashboardManifestScript(manifest: ExportedDashboardManifest): string {
+    return (
+        `<script type="${EXPORT_MANIFEST_MARKER}" id="vsp-dashboard-manifest">\n` +
+        `${JSON.stringify(manifest)}\n` +
+        `</script>`
+    );
+}
+
+/**
+ * Parse the full dashboard manifest embedded in exported HTML (if present and valid).
+ * Returns undefined when the marker is missing, the JSON is malformed, or `def` is invalid.
+ */
+export function parseExportedDashboardManifest(html: string): ExportedDashboardManifest | undefined {
+    const match = EXPORT_MANIFEST_RE.exec(html);
+    if (!match) {
+        return undefined;
+    }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(match[1]);
+    } catch (err) {
+        console.warn('Invalid exported dashboard manifest JSON:', err);
+        return undefined;
+    }
+    if (!isPlainObject(parsed) || parsed.version !== 1) {
+        return undefined;
+    }
+    if (!isPlainObject(parsed.def) || !isValidDashboard(parsed.def)) {
+        return undefined;
+    }
+    const rawDef = parsed.def as Record<string, unknown>;
+    const def = { ...rawDef } as unknown as DashboardDef;
+    if (typeof rawDef.name !== 'string') {
+        // `name` is not part of the stored value; synthesize a placeholder so callers can override.
+        def.name = def.title || 'Dashboard';
+    }
+    const manifest: ExportedDashboardManifest = { version: 1, def };
+    if (isValidFilesArray(parsed.files)) {
+        manifest.files = parsed.files;
+    }
+    if (isPlainObject(parsed.params)) {
+        const params: Record<string, number | string> = {};
+        for (const [k, v] of Object.entries(parsed.params)) {
+            if (typeof v === 'number' || typeof v === 'string') {
+                params[k] = v;
+            }
+        }
+        manifest.params = params;
+    }
+    return manifest;
+}
+
+/**
+ * When exported HTML carries a live manifest, return the embedded def/files/params so
+ * the export can be re-opened as a live dashboard; otherwise undefined.
+ */
+export function tryParseLiveDashboardFromExport(
+    html: string
+): ExportedDashboardManifest | undefined {
+    return parseExportedDashboardManifest(html);
 }
 
 /** Normalize a path for comparison (resolve relative against baseDir when provided). */
@@ -1294,6 +1715,18 @@ export function mergeDashboardDef(
     if (files !== undefined) {
         out.files = files;
     }
+    const report = pick('report');
+    if (report !== undefined) {
+        out.report = report;
+    }
+    const baseline = pick('baseline');
+    if (baseline !== undefined) {
+        out.baseline = baseline;
+    }
+    const params = pick('params');
+    if (params !== undefined) {
+        out.params = params;
+    }
     return out;
 }
 
@@ -1321,6 +1754,9 @@ export function defaultBundledTemplateFiles(slug: string): string[] | undefined 
     }
     // More specific slugs first (`split-run` contains "run").
     if (/gate.?card|recipe.?card/i.test(slug)) {
+        return [`${ext}/media/data/dashboards/runs/run_001.csv`];
+    }
+    if (/parameterized.?rolling|rolling.?check/i.test(slug)) {
         return [`${ext}/media/data/dashboards/runs/run_001.csv`];
     }
     if (/showcase|feature/i.test(slug)) {
@@ -1353,6 +1789,9 @@ export function defaultBundledTemplateFiles(slug: string): string[] | undefined 
 
 function applyBundledTemplateModeDefaults(next: EmbeddedDashboardConfig, slug: string): void {
     if (/gate.?card|recipe.?card/i.test(slug)) {
+        next.mode = next.mode || 'per-file';
+        next.x = next.x || 'Time';
+    } else if (/parameterized.?rolling|rolling.?check/i.test(slug)) {
         next.mode = next.mode || 'per-file';
         next.x = next.x || 'Time';
     } else if (/showcase|feature/i.test(slug)) {
@@ -1479,6 +1918,113 @@ export function parseTemplates(raw: unknown): DashboardTemplateDef[] {
 /** Whether the config object contains a templates section. */
 export function hasTemplatesSection(config: unknown): boolean {
     return isPlainObject(config) && isPlainObject(config[VS_TEMPLATES_CONFIG_KEY]);
+}
+
+/**
+ * Resolve a `baseline` designation (basename, path fragment, or absolute path) against a
+ * matched file list. Mirrors the webview's `resolveFile` precedence: exact path, path suffix,
+ * basename, then loose `endsWith`. Returns undefined when unresolved.
+ */
+export function resolveBaselineFile(
+    baseline: string | undefined,
+    files: string[]
+): string | undefined {
+    if (!baseline || !files.length) {
+        return undefined;
+    }
+    for (const f of files) {
+        if (f === baseline) {
+            return f;
+        }
+    }
+    for (const f of files) {
+        if (f.endsWith('/' + baseline) || f.endsWith('\\' + baseline)) {
+            return f;
+        }
+    }
+    const base = (() => {
+        const slash = Math.max(baseline.lastIndexOf('/'), baseline.lastIndexOf('\\'));
+        return slash >= 0 ? baseline.slice(slash + 1) : baseline;
+    })();
+    for (const f of files) {
+        const slash = Math.max(f.lastIndexOf('/'), f.lastIndexOf('\\'));
+        const fBase = slash >= 0 ? f.slice(slash + 1) : f;
+        if (fBase === base) {
+            return f;
+        }
+    }
+    for (const f of files) {
+        if (f.endsWith(baseline)) {
+            return f;
+        }
+    }
+    return undefined;
+}
+
+/** Build a `{ name: default }` map from declared params (skips params without a default). */
+export function paramDefaults(
+    params: DashboardParamDef[] | undefined
+): Record<string, number | string> {
+    const out: Record<string, number | string> = {};
+    if (!params) {
+        return out;
+    }
+    for (const p of params) {
+        if (p.default !== undefined) {
+            out[p.name] = p.default;
+        } else if (p.type === 'select' && Array.isArray(p.options) && p.options.length) {
+            const first = p.options[0];
+            out[p.name] = typeof first === 'object' ? first.value : first;
+        } else if ((p.type === 'number' || p.type === 'range') && isFiniteBound(p.min)) {
+            out[p.name] = p.min as number;
+        }
+    }
+    return out;
+}
+
+/**
+ * Resolve a numeric bound that may be a literal number or a `{{params.name}}` reference
+ * against a params map. Returns undefined when the reference is missing/non-numeric.
+ */
+export function resolveParamBound(
+    value: unknown,
+    params: Record<string, number | string>
+): number | undefined {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+        return value;
+    }
+    if (typeof value === 'string') {
+        const m = /^\s*\{\{\s*params\.([\w-]+)\s*\}\}\s*$/.exec(value);
+        if (m) {
+            const resolved = params[m[1]];
+            const n = typeof resolved === 'number' ? resolved : Number(resolved);
+            return Number.isFinite(n) ? n : undefined;
+        }
+        const n = Number(value);
+        return Number.isFinite(n) ? n : undefined;
+    }
+    return undefined;
+}
+
+/**
+ * Return a copy of a limit spec with `min`/`max`/`warnMin`/`warnMax` resolved against a
+ * params map (supports `{{params.name}}` references authored as strings).
+ */
+export function interpolateParamsInLimit(
+    limit: LimitSpec,
+    params: Record<string, number | string>
+): LimitSpec {
+    const out: LimitSpec = { ...limit };
+    for (const key of ['min', 'max', 'warnMin', 'warnMax'] as const) {
+        const raw = (limit as Record<string, unknown>)[key];
+        const resolved = resolveParamBound(raw, params);
+        if (resolved !== undefined) {
+            out[key] = resolved;
+        } else if (typeof raw === 'string') {
+            delete out[key];
+        }
+    }
+    return out;
 }
 
 /** Slugify a template label for a default filename (e.g. "Run Report" → "run-report"). */
