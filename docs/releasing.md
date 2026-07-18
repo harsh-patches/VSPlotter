@@ -4,6 +4,52 @@ Canonical checklist for preparing and publishing a Marketplace release. Agents m
 
 Agents must **not** tag, push, publish, or create an external release unless a human explicitly requests it.
 
+## Build and install a test candidate
+
+Run these commands from the repository root to compile the extension and produce a test VSIX:
+
+```bash
+npm ci
+npm run compile
+npx --yes @vscode/vsce@2.32.0 package
+
+CANDIDATE="$(pwd)/vsplotter-$(node -p "require('./package.json').version").vsix"
+unzip -t "$CANDIDATE"
+sha256sum "$CANDIDATE"
+```
+
+`vsce` and some of its current transitive dependencies require Node 20 or newer. Upgrade Node when possible. On Node 18, replace the `npx ... package` command above with this packaging-only compatibility workaround:
+
+```bash
+printf 'if (typeof globalThis.File === "undefined") { globalThis.File = require("node:buffer").File; }\n' > /tmp/vsce-file-shim.js
+NODE_OPTIONS="--require /tmp/vsce-file-shim.js" npx --yes @vscode/vsce@2.32.0 package
+```
+
+To test through the UI, open a standalone stable VS Code window, create a temporary profile using **Manage → Profiles → Create a Temporary Profile**, then run **Extensions: Install from VSIX...** and select `$CANDIDATE`. Do not use a normal development profile because an installed copy can conflict with an Extension Development Host.
+
+Alternatively, use the standalone VS Code `code` CLI to create isolated user-data and extension directories:
+
+```bash
+CANDIDATE="$(pwd)/vsplotter-$(node -p "require('./package.json').version").vsix"
+TEST_ROOT="$(mktemp -d /tmp/vsplotter-release-test.XXXXXX)"
+mkdir "$TEST_ROOT/user-data" "$TEST_ROOT/extensions"
+
+code \
+  --user-data-dir "$TEST_ROOT/user-data" \
+  --extensions-dir "$TEST_ROOT/extensions" \
+  --install-extension "$CANDIDATE" \
+  --force
+
+code \
+  --user-data-dir "$TEST_ROOT/user-data" \
+  --extensions-dir "$TEST_ROOT/extensions" \
+  --new-window
+```
+
+Do not use Cursor's `code` compatibility command or a remote-container CLI for this test. Stop if the command reports that `--user-data-dir` or `--extensions-dir` was ignored; otherwise it may install into the current environment. After the test window is closed, the isolated installation can be removed by deleting the printed `$TEST_ROOT` directory.
+
+In the test window, confirm VSPlotter appears in **Extensions: Show Installed Extensions** with the candidate version. Smoke-test activation, a sample plot, a sample grid, a sample dashboard, the custom-format trust prompt, and release-specific changes.
+
 ## Agent preparation
 
 1. Confirm a clean/understood working tree and review the full branch vs `main` (or the previous release tag).
@@ -20,36 +66,9 @@ Agents must **not** tag, push, publish, or create an external release unless a h
    xvfb-run -a npm run test
    ```
    (`pretest` already compiles/lints before the test script.)
-5. Build a candidate VSIX with a pinned tool (not an accidental transitive install):
-   ```bash
-   npx --yes @vscode/vsce@2.32.0 package
-   ```
-   `vsce` and some of its current transitive dependencies require Node 20 or newer. Upgrade Node when possible. On Node 18, use the built-in `buffer.File` implementation as a packaging-only compatibility shim (this does not change the extension):
-   ```bash
-   printf 'if (typeof globalThis.File === "undefined") { globalThis.File = require("node:buffer").File; }\n' > /tmp/vsce-file-shim.js
-   NODE_OPTIONS="--require /tmp/vsce-file-shim.js" npx --yes @vscode/vsce@2.32.0 package
-   ```
+5. Build and validate the candidate using [Build and install a test candidate](#build-and-install-a-test-candidate). Use the pinned tool rather than an accidental transitive install.
    Inspect the VSIX file list/size. Expect runtime `out/`, `media/`, schemas, README, CHANGELOG, license, icon, and package manifest; exclude dependencies, tests, fixtures, development docs/scripts, local screenshots/exports, prior VSIX files, and source maps as configured.
-6. Install the exact candidate into an isolated local VS Code profile. Run these commands with the standalone VS Code `code` CLI, not Cursor's compatibility CLI or a remote-container CLI; stop if either command reports that `--user-data-dir` or `--extensions-dir` was ignored.
-   ```bash
-   CANDIDATE="$(pwd)/vsplotter-$(node -p "require('./package.json').version").vsix"
-   rm -rf /tmp/vsplotter-release-user-data /tmp/vsplotter-release-extensions
-   code \
-     --user-data-dir /tmp/vsplotter-release-user-data \
-     --extensions-dir /tmp/vsplotter-release-extensions \
-     --install-extension "$CANDIDATE"
-   code \
-     --user-data-dir /tmp/vsplotter-release-user-data \
-     --extensions-dir /tmp/vsplotter-release-extensions \
-     --new-window
-   ```
-   In that window, confirm VSPlotter appears in **Extensions: Show Installed Extensions**, then smoke-test activation, a sample plot, a sample grid, a sample dashboard, the custom-format trust prompt, and release-specific fixes. Uninstall afterward with the same isolated paths:
-   ```bash
-   code \
-     --user-data-dir /tmp/vsplotter-release-user-data \
-     --extensions-dir /tmp/vsplotter-release-extensions \
-     --uninstall-extension RafaelArvelo.vsplotter
-   ```
+6. Install the exact candidate in the isolated test environment described above and complete the smoke test.
 7. Hand off to a human with: proposed version/tag, commit SHA, test results, VSIX path + checksum, package-contents notes, visual-regression screenshot links (if any), and known limitations.
 
 ## Human publication

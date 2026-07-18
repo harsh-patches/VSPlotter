@@ -1953,6 +1953,60 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(settings.y[0], 'Temperature');
 	});
 
+	test('Load config merge preserves __formats__ and __dashboards__ (formats example)', async () => {
+		// Regression: loading a config that declares __formats__ used to only apply
+		// plot/overlay patterns in memory, so the Formats tree stayed on
+		// "No custom formats registered". The load command now merges the file into
+		// .vscode/vsplotter.json via assembleMergedAutoPlotConfig; reserved sections
+		// must survive that merge.
+		const { assembleMergedAutoPlotConfig } = require('../extension');
+		const examplePath = path.join(
+			__dirname, '..', '..', 'media', 'data', 'format-demo', 'vsplotter.formats.example.json'
+		);
+		const config = JSON.parse(fs.readFileSync(examplePath, 'utf8'));
+
+		const provider = new vsplotter.PlotTreeDataProvider();
+		assert.ok(
+			(provider as any).validateAutoPlotConfig(config),
+			'bundled formats example must validate as an auto-plot config'
+		);
+
+		// Simulate an existing workspace config plus the newly loaded file.
+		(provider as any)._autoPlotConfigs = [
+			{ '.*existing\\.csv$': [{ x: 'Time', y: ['Temp'] }] },
+			config
+		];
+		const merged = assembleMergedAutoPlotConfig(provider);
+
+		const formats = merged['__formats__'] as Record<string, any>;
+		assert.ok(formats, 'merged config must keep __formats__');
+		assert.ok(formats['fake'], '__formats__.fake must survive the merge');
+		assert.ok(formats['parquet'], '__formats__.parquet must survive the merge');
+		assert.deepStrictEqual(formats['fake'].extensions, ['.fake']);
+
+		const dashboards = merged['__dashboards__'] as Record<string, any>;
+		assert.ok(dashboards && dashboards['Format Demo'], '__dashboards__ must survive the merge');
+
+		// Pattern sections from both configs are preserved side by side.
+		assert.ok(Array.isArray(merged['.*existing\\.csv$']), 'pre-existing pattern must remain');
+		assert.ok(Array.isArray(merged['.*format-demo/run\\.fake$']), 'loaded pattern must be added');
+
+		// And syncing the registry from the merged config registers the handlers,
+		// which is what the Formats tree renders.
+		const prevRegistry = vsplotter.getFormatRegistry();
+		const testRegistry = new (require('../formats').FormatRegistry)();
+		vsplotter.setFormatRegistry(testRegistry);
+		try {
+			const handlers = vsplotter.syncFormatRegistry([merged], undefined);
+			const names = handlers.map((h: any) => h.name).sort();
+			assert.deepStrictEqual(names, ['fake', 'parquet']);
+		} finally {
+			testRegistry.replace([], []);
+			vsplotter.setFormatRegistry(prevRegistry);
+			prevRegistry?.replace([], []);
+		}
+	});
+
 	test('AutoPlotConfig should handle empty pattern for global settings', () => {
 		const provider = new vsplotter.PlotTreeDataProvider();
 		
@@ -2480,12 +2534,13 @@ suite('VSPlotter Test Suite', () => {
 
 			const roots = await provider.getChildren();
 			assert.notStrictEqual(roots, undefined);
-			assert.strictEqual(roots!.length, 5);
+			assert.strictEqual(roots!.length, 6);
 			assert.strictEqual(roots![0].label, 'File Explorer');
 			assert.strictEqual(roots![1].label, 'Saved Plots');
 			assert.strictEqual(roots![2].label, 'Saved Plot Settings');
 			assert.strictEqual(roots![3].label, 'Saved Grid Settings');
 			assert.strictEqual(roots![4].label, 'Dashboards');
+			assert.strictEqual(roots![5].label, 'Formats');
 			assert.strictEqual(roots![2].children![0].filename, undefined);
 			assert.strictEqual(roots![2].children![0].label, settings.title);
 			// File explorer structure is different now - files are organized hierarchically
@@ -2518,7 +2573,7 @@ suite('VSPlotter Test Suite', () => {
 			provider.addItem(testCsvPath, settings2);
 
 			const roots = await provider.getChildren();
-			assert.strictEqual(roots!.length, 5);
+			assert.strictEqual(roots!.length, 6);
 
 			// Settings root is now at index 2
 			const settingsRoot = roots![2];
@@ -2556,12 +2611,13 @@ suite('VSPlotter Test Suite', () => {
 			provider.addItem(testCsvPath, settings);
 
 			const rootNodes = await provider.getChildren();
-			assert.strictEqual(rootNodes!.length, 5);
+			assert.strictEqual(rootNodes!.length, 6);
 			assert.strictEqual(rootNodes![0].label, 'File Explorer');
 			assert.strictEqual(rootNodes![1].label, 'Saved Plots');
 			assert.strictEqual(rootNodes![2].label, 'Saved Plot Settings');
 			assert.strictEqual(rootNodes![3].label, 'Saved Grid Settings');
 			assert.strictEqual(rootNodes![4].label, 'Dashboards');
+			assert.strictEqual(rootNodes![5].label, 'Formats');
 		});
 
 		test('getChildren - Settings Node', async () => {
@@ -4280,7 +4336,7 @@ suite('VSPlotter Test Suite', () => {
         test('PlotTreeDataProvider should include SavedPlotsRootItem in tree structure', async () => {
             const roots = await provider.getChildren();
             
-            assert.strictEqual(roots!.length, 5);
+            assert.strictEqual(roots!.length, 6);
             assert.strictEqual(roots![0].label, 'File Explorer');
             assert.strictEqual(roots![1].label, 'Saved Plots');
             assert.strictEqual(roots![2].label, 'Saved Plot Settings');
@@ -4367,7 +4423,7 @@ suite('VSPlotter Test Suite', () => {
             provider.addItem(filename, settings);
             
             const roots = await provider.getChildren();
-            assert.strictEqual(roots!.length, 5);
+            assert.strictEqual(roots!.length, 6);
             
             // Check SavedPlotsRootItem children (should be file nodes)
             const savedPlotsChildren = await provider.getChildren(roots![1]);
@@ -5014,7 +5070,7 @@ suite('VSPlotter Test Suite', () => {
         test('getChildren always includes Dashboards root (empty or populated)', async () => {
             const provider = new vsplotter.PlotTreeDataProvider();
             let roots = await provider.getChildren();
-            assert.strictEqual(roots!.length, 5);
+            assert.strictEqual(roots!.length, 6);
             assert.strictEqual(roots![4].label, 'Dashboards');
             assert.strictEqual(roots![4].contextValue, 'dashboardsRootItem');
             assert.strictEqual(roots![4].children.length, 0);
@@ -5028,7 +5084,7 @@ suite('VSPlotter Test Suite', () => {
             (provider as any).buildDashboardsRoot();
 
             roots = await provider.getChildren();
-            assert.strictEqual(roots!.length, 5);
+            assert.strictEqual(roots!.length, 6);
             assert.strictEqual(roots![4].label, 'Dashboards');
             assert.strictEqual(roots![4].contextValue, 'dashboardsRootItem');
             assert.strictEqual(roots![4].children.length, 1);
@@ -5048,7 +5104,7 @@ suite('VSPlotter Test Suite', () => {
         test('PlotTreeDataProvider should include GridSettingsRootItem in tree structure', async () => {
             const roots = await provider.getChildren();
             
-            assert.strictEqual(roots!.length, 5);
+            assert.strictEqual(roots!.length, 6);
             assert.strictEqual(roots![0].label, 'File Explorer');
             assert.strictEqual(roots![1].label, 'Saved Plots');
             assert.strictEqual(roots![2].label, 'Saved Plot Settings');
@@ -5341,7 +5397,7 @@ suite('VSPlotter Test Suite', () => {
             
             // Verify all structures are populated correctly
             const roots = await provider.getChildren();
-            assert.strictEqual(roots!.length, 5);
+            assert.strictEqual(roots!.length, 6);
             
             // File Explorer structure
             const fileExplorerFile = provider.fileExplorerRoot.children.find(child => child.filename === filename);

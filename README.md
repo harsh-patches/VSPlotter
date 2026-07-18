@@ -236,6 +236,8 @@ Full authoring guide (modes, tags, checks, params, export, trust): [`docs/html-d
 
 Converters under **`__formats__`** (or **`vsplotter.formatHandlers`**) write CSV/JSON to `${output}`; VSPlotter runs them when stale and feeds the plot/grid/dashboard pipeline. Workspace converters need a trusted workspace and first-run **Allow** consent. See [`docs/custom-formats.md`](docs/custom-formats.md) for the contract, Parquet/HDF5 examples, and cleanup commands.
 
+The **Formats** node in the VSPlotter Plots sidebar lists every registered converter (claimed extensions, source, command, and output), so you can confirm a `__formats__` / `formatHandlers` entry actually registered instead of guessing from whether a converted file appeared.
+
 ## Chart Export
 
 Charts can be exported directly from the plot panel:

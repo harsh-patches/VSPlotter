@@ -313,7 +313,8 @@ Open **VSPlotter: Show Sample Dashboard → Feature Showcase**, scaffold **Featu
 
 | Section | Demonstrates |
 |---|---|
-| Declarative limits | `limits-*` / warn band / fail demo / limits+sigma recipe cards |
+| Declarative limits | `limits-*` / warn band / intentional **Pressure** fail (tight max=2.4) / limits+sigma recipe cards — Temp stays on the accepted 125° story |
+| Parameters | Toolbar `tempLimit` / `pctile` / `smoothWin` as interactive sensitivity on the accepted Temp gate (`{{params.*}}` + `params.*`); check `link` drill-down |
 | Timing | `timing-enter` / hold / sequence / `timeUntil` gap; `matchesSequence` + State plot |
 | Series / implies | `uniformStep`, `isMonotonic`, `implies` / `violationCount` |
 | Chart layouts | Multi-Y, `subplots="grid"`, `overlay-sources` across `run_001…004` |
@@ -480,7 +481,7 @@ Use the **copy** icon on a dashboard leaf to **Duplicate Dashboard** — clones 
 | **Run Report** | Bundled `runs/run_001…004.csv` via `{{EXTENSION}}` (`Time`, `Temp`, `Pressure`, `State`) |
 | **Split Run** | Bundled `telemetry.csv` + `process.csv` via `{{EXTENSION}}` (composite `source`) |
 | **Finance Dashboard** | Bundled [`media/data/finance/GOOG.csv`](../media/data/finance/GOOG.csv) via `{{EXTENSION}}` |
-| **Feature Showcase** | Bundled runs / split / `sampledata.csv` via `{{EXTENSION}}` — statistics helpers (`percentile` / `rolling` / `corr` / `linfit`), toolbar params, baseline `delta`/`pct`, report header + verdict, limits/warn, timing, multi-Y / subplots / EnumTest grid, series gates, implies, `src()` / `when` |
+| **Feature Showcase** | Bundled runs / split / `sampledata.csv` via `{{EXTENSION}}` — statistics helpers (`percentile` / `rolling` / `corr` / `linfit`), toolbar params (Temp sensitivity), intentional Pressure fail demo, baseline `delta`/`pct`, report header + verdict, limits/warn, timing, multi-Y / subplots / EnumTest grid, series gates, implies, `src()` / `when` |
 
 Register your own polished starters:
 

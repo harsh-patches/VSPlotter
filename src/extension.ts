@@ -4453,19 +4453,50 @@ export async function activate(context: vscode.ExtensionContext) {
 
                     // Validate the configuration
                     const provider = plotTreeDataProvider as any;
-                    if (provider.validateAutoPlotConfig && provider.validateAutoPlotConfig(config)) {
-                        // Load the configuration
-                        provider._autoPlotConfigs = [config];
+                    if (!provider.validateAutoPlotConfig || !provider.validateAutoPlotConfig(config)) {
+                        vscode.window.setStatusBarMessage('Invalid configuration file format. Please check the JSON structure.', 3000);
+                        return;
+                    }
 
+                    const workspaceConfigPath = getWorkspaceVsplotterConfigPath();
+                    if (workspaceConfigPath) {
+                        // Merge the loaded config into .vscode/vsplotter.json and reload through
+                        // the normal pipeline so reserved sections (__formats__, __dashboards__,
+                        // __templates__) are registered too — applying only plot/overlay configs
+                        // in memory would silently drop them.
+                        provider._autoPlotConfigs = [...provider._autoPlotConfigs, config];
+                        const mergedConfig = assembleMergedAutoPlotConfig(plotTreeDataProvider);
+                        const configJson = JSON.stringify(mergedConfig, null, 2) + '\n';
+                        try {
+                            fs.mkdirSync(path.dirname(workspaceConfigPath), { recursive: true });
+                        } catch {
+                            // directory may already exist
+                        }
+                        await plotTreeDataProvider.withConfigWatcherSuppressed(async () => {
+                            await vscode.workspace.fs.writeFile(
+                                vscode.Uri.file(workspaceConfigPath),
+                                new TextEncoder().encode(configJson)
+                            );
+                            await plotTreeDataProvider.reloadAutoPlotConfigs();
+                        });
+                        vscode.window.setStatusBarMessage(
+                            `Auto-plot configuration from ${path.basename(fileUri.fsPath)} merged into ${workspaceConfigPath}`,
+                            5000
+                        );
+                    } else {
+                        // No workspace folder to persist into: apply in memory, including formats.
+                        provider._autoPlotConfigs = [config];
                         plotTreeDataProvider.withTreeRefreshSuspended(() => {
                             provider.applyAutoPlotConfigsToAllFiles(require('vscode'));
                             provider.applyOverlayAutoConfigs();
                         });
+                        syncFormatRegistry(
+                            provider._autoPlotConfigs,
+                            new UserSettings().formatHandlers
+                        );
+                        void updateSupportedExtensionsContext(vscode);
                         plotTreeDataProvider.refresh();
-
                         vscode.window.setStatusBarMessage(`Auto-plot configuration loaded from ${path.basename(fileUri.fsPath)}`, 3000);
-                    } else {
-                        vscode.window.setStatusBarMessage('Invalid configuration file format. Please check the JSON structure.', 3000);
                     }
                 }
             } catch (error) {

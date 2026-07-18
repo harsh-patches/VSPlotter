@@ -9,6 +9,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ### Added
 - **Dashboards**: Multi-file reports in one panel (`per-file` / `aggregate` / `both` / `sections` / `composite`). Author with JSON widgets, HTML `<vsp-*>` templates (embedded manifest), or sandboxed JS hooks; scaffold from bundled/workspace templates. Checks (`limits` / `timing` / `when`), analysis helpers, `params` toolbar + Save params, `baseline` / `compare`, `report` metadata (including logo), Problems diagnostics, workspace-trust gating, and performance settings (`dashboard.maxTableRows` / `maxPlotPoints`). **Export** is size-aware (~8 MB): interactive HTML (uPlot remount, light tables, Print) by default when small enough; otherwise static PNG/table snapshot (print/CI). `vsplotter.exportDashboardTo` accepts optional `format`. See [`docs/html-dashboards.md`](docs/html-dashboards.md).
 - **Custom file formats**: `__formats__` / `formatHandlers` converters into the plot/grid/dashboard pipeline (Parquet/HDF5 examples, freshness sidecars, cleanup, trust consent). See [`docs/custom-formats.md`](docs/custom-formats.md).
+- **Formats sidebar node**: The VSPlotter Plots tree lists every registered custom-format converter (extensions, source, command, output) so you can confirm a config took effect; shows an explicit hint when none are registered.
 - **Grid Save to Config**: From an open grid, **Save grid view to auto-plot config** writes the current view into workspace `.vscode/vsplotter.json` under the file’s pattern.
 - **Enum legend index**: Setting **`vsplotter.enumLegendShowIndex`** (default `true`) shows `LABEL (index)` in the live legend for enumerated series; axis ticks always show the label only.
 - **Edit Dashboard Settings**: Context-menu action on a Plots-tree dashboard leaf opens the HTML template for HTML dashboards, or the `__dashboards__` entry in `.vscode/vsplotter.json` for JSON dashboards.
@@ -17,12 +18,12 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ### Changed
 - **VSPlotter activity bar**: The Plots tree lives in its own **VSPlotter** activity-bar container instead of nested under Explorer.
 - **Global (`""`) grid presets**: Apply only when clicked in Saved Grid Settings — they are no longer silently merged into every open grid.
-- **Extension package contents**: Release VSIX files exclude development dependencies, tests and fixtures, generated test output, local exports, scripts, and previously built packages.
+- **Extension packaging**: Release VSIX files exclude development dependencies, tests and fixtures, generated test output, local exports, scripts, and previously built packages. The release guide now includes copy-paste test-build, archive validation, isolated installation, and smoke-test instructions.
 
 ### Fixed
 - **Grid pagination contribution defaults** now match runtime (`false` / `100000`).
 - **JSON Explorer/editor context menus**: Default `vsplotter.fileExtensions` is `[".csv", ".json"]` so `.json` files appear in VSPlotter menus without a manual settings change.
-- **Feature Showcase** hero card no longer reads as a contradictory overall PASS when the page verdict is FAIL — the card is labeled **Primary run gates** and the copy clarifies that the FAIL rolls up intentional demo gates below.
+- **Feature Showcase** narrative: the intentional default FAIL is a tight **Pressure** gate (max 2.4). The hero **Primary run gates** card includes that bound so it also shows FAIL (labeled expected), matching the page verdict; temperature stays on the accepted 125° story and the parameterized `tempLimit` section is interactive sensitivity.
 - **Interactive dashboard HTML export**: remounted uPlot charts now keep series stroke colors, numeric X scales, and limit-corridor overlays (serialized at mount time). Fixes blank/invisible plot lines in exports such as Parameterized Rolling Checks.
 
 ## [1.9.0] - 2026-07-02

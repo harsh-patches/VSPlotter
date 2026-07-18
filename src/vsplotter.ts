@@ -1598,6 +1598,7 @@ export const TreeIdScope = {
     Settings: 'settings',
     GridSettings: 'grid-settings',
     Dashboards: 'dashboards',
+    Formats: 'formats',
 } as const;
 
 export type TreeIdScopeValue = typeof TreeIdScope[keyof typeof TreeIdScope];
@@ -1884,6 +1885,80 @@ export class DashboardsRootItem extends PlotTreeItem {
     clearStructure(): void {
         this.children = [];
     }
+}
+
+/**
+ * Special tree item for root of registered custom-format converters.
+ *
+ * Surfaces which `__formats__` / `vsplotter.formatHandlers` converters are
+ * actually registered, so users can confirm a config took effect instead of
+ * guessing from whether a converted file appeared in the explorer.
+ */
+export class FormatsRootItem extends PlotTreeItem {
+    constructor() {
+        super("Formats");
+        this.tooltip = "Custom file-format converters registered from __formats__ (.vscode/vsplotter.json) or the vsplotter.formatHandlers setting.";
+        this.iconPath = new vscode.ThemeIcon('file-binary');
+        this.contextValue = 'formatsRootItem';
+        this.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
+    }
+
+    /** Rebuilds the leaf nodes from the currently registered handlers. */
+    rebuild(handlers: FormatHandler[]): void {
+        this.children = [];
+        const sorted = [...handlers].sort((a, b) => a.name.localeCompare(b.name));
+        for (const handler of sorted) {
+            this.children.push(createFormatHandlerTreeItem(handler));
+        }
+        if (this.children.length === 0) {
+            const empty = new PlotTreeItem('No custom formats registered', undefined, undefined, TreeIdScope.Formats);
+            empty.iconPath = new vscode.ThemeIcon('info');
+            empty.contextValue = 'formatsEmpty';
+            empty.collapsibleState = vscode.TreeItemCollapsibleState.None;
+            empty.id = `${TreeIdScope.Formats}::__empty__`;
+            empty.tooltip = new vscode.MarkdownString(
+                'Declare converters under `__formats__` in `.vscode/vsplotter.json` ' +
+                'or via the `vsplotter.formatHandlers` setting. See `docs/custom-formats.md`.'
+            );
+            this.children.push(empty);
+        }
+    }
+}
+
+/**
+ * Builds a tree leaf describing a single registered format handler.
+ */
+export function createFormatHandlerTreeItem(handler: FormatHandler): PlotTreeItem {
+    const item = new PlotTreeItem(handler.name, undefined, undefined, TreeIdScope.Formats);
+    item.description = handler.extensions.join(', ');
+    item.contextValue = 'formatHandler';
+    item.iconPath = new vscode.ThemeIcon('file-code');
+    item.collapsibleState = vscode.TreeItemCollapsibleState.None;
+    item.id = `${TreeIdScope.Formats}::${handler.name}::${handler.extensions.join(',')}`;
+
+    const source = handler.fromWorkspace ? 'workspace (__formats__)' : 'settings (formatHandlers)';
+    const commandLine = [handler.command, ...handler.args].join(' ');
+    const lines = [
+        `**${handler.name}**`,
+        '',
+        `- **Extensions:** ${handler.extensions.join(', ')}`,
+        `- **Source:** ${source}`,
+        `- **Command:** \`${commandLine}\``,
+        `- **Output:** \`${handler.output}\``,
+        `- **Output format:** ${handler.outputFormat}`,
+        `- **Timeout:** ${handler.timeoutMs} ms`,
+    ];
+    if (handler.deleteOutputAfterLoad) {
+        lines.push('- **Delete output after load:** yes');
+    }
+    if (handler.params && Object.keys(handler.params).length > 0) {
+        lines.push(`- **Params:** ${Object.keys(handler.params).join(', ')}`);
+    }
+    if (handler.fromWorkspace) {
+        lines.push('', '_Workspace converters require a trusted workspace and first-run consent._');
+    }
+    item.tooltip = new vscode.MarkdownString(lines.join('\n'));
+    return item;
 }
 
 /**
@@ -2890,6 +2965,8 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     public readonly savedPlotsRoot: SavedPlotsRootItem;
     public readonly fileExplorerRoot: FileExplorerRootItem;
     public readonly dashboardsRoot: DashboardsRootItem;
+    public readonly formatsRoot: FormatsRootItem;
+    private _formatsRegistrySub?: { dispose: () => void };
     private _autoPlotConfigs: AutoPlotConfig[] = [];
     private _dashboards: DashboardDef[] = [];
     private _dashboardErrors: DashboardParseError[] = [];
@@ -2911,6 +2988,23 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             this.fireTreeDataChanged();
         });
         this.dashboardsRoot = new DashboardsRootItem();
+        this.formatsRoot = new FormatsRootItem();
+        this.buildFormatsRoot();
+        const formatRegistry = getFormatRegistry();
+        if (formatRegistry) {
+            this._formatsRegistrySub = formatRegistry.onDidChange(() => {
+                this.buildFormatsRoot();
+                this.fireTreeDataChanged();
+            });
+        }
+    }
+
+    /**
+     * Rebuilds the Formats tree root from the active format registry.
+     */
+    private buildFormatsRoot(): void {
+        const handlers = getFormatRegistry()?.getHandlers() ?? [];
+        this.formatsRoot.rebuild(handlers);
     }
 
     /**
@@ -3340,7 +3434,8 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             this.savedPlotsRoot,
             this.settingsRoot,
             this.gridSettingsRoot,
-            this.dashboardsRoot
+            this.dashboardsRoot,
+            this.formatsRoot
         ];
     }
 
@@ -3353,7 +3448,8 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             this.savedPlotsRoot,
             this.settingsRoot,
             this.gridSettingsRoot,
-            this.dashboardsRoot
+            this.dashboardsRoot,
+            this.formatsRoot
         ];
         if (roots.includes(element)) {
             return undefined;
@@ -3919,6 +4015,8 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
      */
     dispose(): void {
         this.fileExplorerRoot.dispose();
+        this._formatsRegistrySub?.dispose();
+        this._formatsRegistrySub = undefined;
         for (const w of this._configWatchers) { w.dispose(); }
         this._configWatchers = [];
     }

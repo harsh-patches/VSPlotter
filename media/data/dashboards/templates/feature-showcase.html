@@ -65,8 +65,8 @@
   Manifest-driven host chrome (new): report metadata header (report.runId/subtitle/fields),
   toolbar params bar with Save params (params: number / select / range), pass-warn-fail
   verdict banner rolled up from every check on the page (the hero "Primary run gates"
-  card is a narrower subset — FAIL in the banner is expected from intentional demo gates),
-  and baseline designation.
+  card also FAILs — expected, from the intentional tight Pressure demo gate), and baseline
+  designation.
 
   New in-template features: statistical depth (percentile / quantiles / stdSample /
   variance / corr / rolling / cumsum / linfit / histogram), `{{params.name}}` bounds in
@@ -537,9 +537,11 @@
         A guided walkthrough of every <code>&lt;vsp-*&gt;</code> tag — gates, plots, statistics,
         parameters, baseline deltas, and multi-source composition — against bundled sample CSVs.
         The report header, parameter bar, and pass/warn/fail verdict banner above are all driven
-        by this template's manifest. The FAIL verdict is expected: the banner rolls up every
-        check on the page, and one demo gate below is intentionally out of spec. The card to the
-        right tracks only the three primary run gates, which pass.
+        by this template's manifest. The FAIL verdict is expected: one intentionally tight
+        <strong>Pressure</strong> gate (max 2.4 vs peak ~2.53) fails in Declarative limits, and the
+        hero card to the right includes that same bound so it also shows FAIL. Temperature stays on
+        the accepted 125° story; the Parameters section later lets you stress that bound
+        interactively.
       </p>
       <div class="hero-chips" aria-label="Capabilities">
         <span>limits</span>
@@ -558,9 +560,9 @@
     </div>
     <div class="hero-verdict">
       <vsp-check source="run_001.csv"
-        label="Primary run gates"
-        expr="max(col('Temp')) <= 125 && crossings(col('Temp'), 100).length <= 5 && col('State')[data.rowCount - 1] === 'COOLDOWN'"
-        detail="'Peak, crossings, final state — excludes the intentional demo FAIL below'"></vsp-check>
+        label="Primary run gates (expected FAIL)"
+        expr="max(col('Temp')) <= 125 && crossings(col('Temp'), 100).length <= 5 && col('State')[data.rowCount - 1] === 'COOLDOWN' && max(col('Pressure')) <= 2.4"
+        detail="'expected FAIL — intentional tight Pressure ≤ 2.4 (peak=' + max(col('Pressure')).toFixed(2) + '); Temp/crossings/state OK'"></vsp-check>
     </div>
   </header>
 
@@ -572,7 +574,7 @@
   </div>
 
   <details class="showcase-toc" role="navigation" aria-label="Contents">
-    <summary>Contents <span class="toc-hint">gates · interactive · plots · multi-source · folds</span></summary>
+    <summary>Contents <span class="toc-hint">gates · params · plots · multi-source · folds</span></summary>
     <div class="toc-body">
     <div class="toc-group toc-group--gates">
       <span class="toc-group-label">Gates</span>
@@ -634,7 +636,11 @@
 
   <section class="report-section tone-gates" id="sec-checks">
     <h2>Acceptance criteria</h2>
-    <p class="lead">Declarative <code>limits-*</code> gates and freeform <code>expr</code>. Same bounds drive plot corridors in the next section.</p>
+    <p class="lead">
+      Primary gates for this run: Temp ≤ 125°, Pressure 0.5–3.0, crossings, and final state.
+      Declarative <code>limits-*</code> and freeform <code>expr</code> share the same bounds that
+      drive plot corridors in the next section (the intentional out-of-spec demo lives there too).
+    </p>
     <div class="check-overall">
       <vsp-check source="run_001.csv"
         label="Combined acceptance (this section's gates)"
@@ -661,9 +667,15 @@
 
   <section class="report-section tone-gates" id="sec-limits">
     <h2>Declarative limits</h2>
-    <p class="lead">Shared <code>limits-*</code> on checks and plots. Recipe cards below start expanded (use <strong>Expand all</strong> / <strong>Collapse all</strong> in the TOC). Scaffold <strong>Gate Card</strong> for the card shell alone.</p>
+    <p class="lead">
+      Shared <code>limits-*</code> on checks and plots. Temp cards reuse the accepted 125° / warn-at-120°
+      story; the <strong>Out of spec</strong> card deliberately tightens <em>Pressure</em> so FAIL /
+      fail-interval bands are obvious without conflicting with the parameterized Temp limit later.
+      Recipe cards start expanded (use <strong>Expand all</strong> / <strong>Collapse all</strong> in
+      the TOC). Scaffold <strong>Gate Card</strong> for the card shell alone.
+    </p>
     <details class="showcase-fold" open>
-      <summary>Recipe cards <span class="fold-hint">max · min · band · fail · warn · sigma</span></summary>
+      <summary>Recipe cards <span class="fold-hint">max · min · band · pressure-fail · warn · sigma</span></summary>
       <div class="showcase-fold-body">
 
     <article class="recipe">
@@ -718,14 +730,18 @@
       <div class="recipe-meta">
         <div class="recipe-kicker">Out of spec</div>
         <span class="recipe-status" aria-live="polite"></span>
-        <p class="recipe-note">Tight Temp ≤ 120° (run peaks near 124°) — this sample fails; plot shows fail-interval bands.</p>
-        <vsp-check source="run_001.csv" label="Peak temp ≤ 120°"
-          limits-column="Temp" limits-max="120" format="1"></vsp-check>
+        <p class="recipe-note">
+          Intentionally tight Pressure ≤ 2.4 (run peaks near 2.53) — this sample fails so the plot
+          can show fail-interval bands. Uses Pressure, not Temp, so it stays distinct from the
+          parameterized <code>tempLimit</code> demo later.
+        </p>
+        <vsp-check source="run_001.csv" label="Peak pressure ≤ 2.4 (tight demo)"
+          limits-column="Pressure" limits-max="2.4" format="2"></vsp-check>
       </div>
       <div class="recipe-plot">
-        <vsp-plot source="run_001.csv" x="Time" y="Temp"
-          limits-column="Temp" limits-max="120" limits-label="tight max"
-          title="Temp with tight max=120 (out-of-spec episodes)"></vsp-plot>
+        <vsp-plot source="run_001.csv" x="Time" y="Pressure"
+          limits-column="Pressure" limits-max="2.4" limits-label="tight max"
+          title="Pressure with tight max=2.4 (out-of-spec episodes)"></vsp-plot>
       </div>
     </article>
 
@@ -861,7 +877,8 @@
       <code>variance</code>, <code>corr</code> — plus series transforms <code>rolling</code>,
       <code>cumsum</code>, <code>histogram</code>, and <code>linfit</code> (least-squares vs the
       dashboard X, or <code>linfit(x, y)</code>). All are available in every <code>expr</code>,
-      <code>detail</code>, and <code>annotations</code> attribute.
+      <code>detail</code>, and <code>annotations</code> attribute. The next section wires the same
+      <code>percentile</code> / <code>rolling</code> helpers to toolbar params.
     </p>
     <div class="stat-row">
       <vsp-stat source="run_001.csv" label="Temp p95" expr="percentile(col('Temp'), 95)" format="1"></vsp-stat>
@@ -895,23 +912,26 @@
   <section class="report-section tone-params" id="sec-params">
     <h2>Declarative parameters</h2>
     <p class="lead">
-      The manifest declares <code>params</code> (number / select / range / column) and the host
-      renders the toolbar bar above — edit a value and every widget re-evaluates; <strong>Save
-      params</strong> persists the values to the dashboard config. Reference them as
-      <code>params.name</code> in expressions or as <code>{&#8203;{params.name}&#8203;}</code> in
-      <code>limits-*</code> bounds and template text. Current values:
-      tempLimit = <strong>{{params.tempLimit}}</strong>°, percentile =
-      <strong>{{params.pctile}}</strong>, rolling window = <strong>{{params.smoothWin}}</strong>.
+      Interactive sensitivity on the <em>accepted</em> Temp ≤ 125° gate — not the intentional
+      Pressure fail above. The manifest declares <code>params</code> (number / select / range /
+      column) and the host renders the toolbar bar — edit a value and every widget re-evaluates;
+      <strong>Save params</strong> persists defaults. Reference them as <code>params.name</code> in
+      expressions or as <code>{&#8203;{params.name}&#8203;}</code> in <code>limits-*</code> bounds
+      and template text. Current values: tempLimit =
+      <strong>{{params.tempLimit}}</strong>°, percentile =
+      <strong>{{params.pctile}}</strong>, rolling window =
+      <strong>{{params.smoothWin}}</strong> (same helpers as Statistical depth).
     </p>
 
     <article class="recipe tone-params">
       <div class="recipe-meta">
-        <div class="recipe-kicker">Param-driven gate</div>
+        <div class="recipe-kicker">Param-driven Temp gate</div>
         <span class="recipe-status" aria-live="polite"></span>
         <p class="recipe-note">
-          Both the check bound and the plot corridor read
-          <code>{&#8203;{params.tempLimit}&#8203;}</code> — drop the toolbar value below 124 to
-          watch this card flip to FAIL and the corridor shift.
+          Default <code>tempLimit=125</code> matches acceptance (PASS). Both the check bound and
+          the plot corridor read <code>{&#8203;{params.tempLimit}&#8203;}</code> — drop the toolbar
+          below ~124 to flip this card to FAIL and shift the corridor. That is interactive
+          sensitivity; the page's default FAIL remains the tight Pressure demo.
         </p>
         <div class="recipe-checks">
           <vsp-check source="run_001.csv" label="Peak temp ≤ tempLimit ({{params.tempLimit}}°)"

@@ -669,6 +669,26 @@ suite('dashboard: embedded manifest', () => {
         assert.ok(config!.params!.some(pd => pd.name === 'tempLimit'));
         assert.ok(body.includes('{{params.tempLimit}}'), 'body demos param interpolation');
         assert.ok(/link="[^"]+"/.test(body), 'body demos check link drill-down');
+        // Intentional default FAIL uses a tight Pressure gate — keep it distinct from
+        // the parameterized Temp sensitivity demo (tempLimit) so the report narrative stays coherent.
+        assert.ok(
+            /limits-column="Pressure"[\s\S]*?limits-max="2\.4"/.test(body) ||
+            /limits-column="Pressure"[^>]*limits-max="2\.4"/.test(body),
+            'body must include intentional Pressure ≤ 2.4 out-of-spec recipe'
+        );
+        assert.ok(
+            body.includes('Peak pressure ≤ 2.4') || body.includes('tight max=2.4'),
+            'Pressure fail demo must be labeled as the intentional out-of-spec example'
+        );
+        assert.ok(
+            body.includes('Primary run gates (expected FAIL)') &&
+            body.includes("max(col('Pressure')) <= 2.4"),
+            'hero Primary run gates must include the Pressure fail for verdict consistency'
+        );
+        assert.ok(
+            !/limits-column="Temp"[\s\S]{0,80}limits-max="120"/.test(body.replace(/\s+/g, ' ')),
+            'intentional fail must not reuse a hard-coded Temp ≤ 120 gate (conflicts with tempLimit)'
+        );
     });
 
     test('bundled parameterized-rolling manifest is valid and focused', () => {

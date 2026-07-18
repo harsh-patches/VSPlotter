@@ -29,6 +29,10 @@ You do **not** need to publish a VS Code extension. Converters are ordinary scri
 3. Add `.vsplotter/` to `.gitignore`
 4. Open `media/data/sample.parquet` (or any `.parquet`) and use **Create Plot** / **Create Grid** as usual
 
+## Confirming registration
+
+The **Formats** node in the VSPlotter Plots sidebar lists every registered handler — its name, claimed extensions, source (workspace `__formats__` vs the `formatHandlers` setting), command, and output template. If a handler you declared is missing there, it was not registered (e.g. invalid shape, or the config was only *loaded as an auto-plot config* rather than written to `.vscode/vsplotter.json`). Converter run logs still go to the **VSPlotter Formats** output channel.
+
 ## Handler contract
 
 Each entry under `__formats__` (or the `vsplotter.formatHandlers` setting) describes:

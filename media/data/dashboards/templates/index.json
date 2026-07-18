@@ -45,7 +45,7 @@
     {
       "id": "feature-showcase",
       "label": "Feature Showcase",
-      "description": "All dashboard HTML features against bundled sample data — statistics (percentile/rolling/corr/linfit), toolbar params, baseline delta/pct, report header + verdict, limits/warn, timing, multi-Y / subplots / EnumTest grid, series gates, implies, src()/when cross-file checks",
+      "description": "All dashboard HTML features against bundled sample data — statistics (percentile/rolling/corr/linfit), toolbar params (Temp sensitivity), intentional Pressure fail demo, baseline delta/pct, report header + verdict, limits/warn, timing, multi-Y / subplots / EnumTest grid, series gates, implies, src()/when cross-file checks",
       "file": "feature-showcase.html",
       "category": "Reference"
     }

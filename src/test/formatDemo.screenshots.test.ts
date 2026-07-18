@@ -303,7 +303,8 @@ suite('Format demo screenshots', function () {
             for (const root of [
                 plotTreeDataProvider.fileExplorerRoot,
                 plotTreeDataProvider.savedPlotsRoot,
-                plotTreeDataProvider.dashboardsRoot
+                plotTreeDataProvider.dashboardsRoot,
+                plotTreeDataProvider.formatsRoot
             ]) {
                 await treeView.reveal(root, { expand: 1, focus: true, select: false }).then(
                     () => undefined, () => undefined
@@ -315,6 +316,15 @@ suite('Format demo screenshots', function () {
         }
         await sleep(1200);
         shot('05-plots-tree');
+
+        // 5b) Formats tree node — scroll to and focus the registered-converters root
+        if (treeView) {
+            await treeView.reveal(plotTreeDataProvider.formatsRoot, {
+                expand: 2, focus: true, select: true
+            }).then(() => undefined, () => undefined);
+        }
+        await sleep(1000);
+        shot('05b-formats-node');
 
         // 6) Dashboard — open by exact name and wait for dashboard.js renderComplete via
         // programmatic export. Inspecting the HTML catches blank/error renders.

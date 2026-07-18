@@ -39,7 +39,9 @@ const DATA = path.join(EXT_ROOT, 'media', 'data');
 const SAMPLE_CSV = path.join(DATA, 'sampledata.csv');
 const RUNS_DIR = path.join(DATA, 'dashboards', 'runs');
 const REPORT_HTML = path.join(DATA, 'dashboards', 'report.html');
+const FEATURE_SHOWCASE_HTML = path.join(DATA, 'dashboards', 'templates', 'feature-showcase.html');
 const SAMPLE_DASHBOARDS = path.join(DATA, 'dashboards', 'vsplotter.dashboards.example.json');
+const SPLIT_DIR = path.join(DATA, 'dashboards', 'split');
 const DEMO_DIR = path.join(DATA, 'format-demo');
 const FAKE_FILE = path.join(DEMO_DIR, 'run.fake');
 const CONVERTER = path.join(DEMO_DIR, 'fake_to_csv.js');
@@ -334,6 +336,19 @@ suite('GUI regression screenshots', function () {
                     x: 'Time',
                     html: path.join(DATA, 'dashboards', 'templates', 'parameterized-rolling.html'),
                     files: [path.join(RUNS_DIR, 'run_001.csv')]
+                },
+                'Feature Showcase': {
+                    title: 'Feature Showcase',
+                    mode: 'composite',
+                    x: 'Time',
+                    html: FEATURE_SHOWCASE_HTML,
+                    baseline: 'run_001.csv',
+                    files: [
+                        ...runFiles,
+                        path.join(SPLIT_DIR, 'telemetry.csv'),
+                        path.join(SPLIT_DIR, 'process.csv'),
+                        SAMPLE_CSV
+                    ]
                 }
             }
         };
@@ -555,6 +570,37 @@ suite('GUI regression screenshots', function () {
             'limit corridor decor must be serialized into the export payload'
         );
         shot('08b-dashboard-parameterized-interactive');
+
+        await closePanels();
+
+        // Feature Showcase narrative: default FAIL from tight Pressure demo; Temp stays
+        // on the accepted / parameterized story.
+        const showcaseHtml = await exportRenderedDashboard(
+            'Feature Showcase',
+            'feature-showcase.html',
+            [
+                'Feature Showcase',
+                'Primary run gates (expected FAIL)',
+                'Peak pressure ≤ 2.4',
+                'tempLimit',
+                'Out of spec'
+            ]
+        );
+        assert.ok(
+            /Primary run gates \(expected FAIL\)[\s\S]*?check-fail|check-fail[\s\S]*?Primary run gates \(expected FAIL\)/.test(showcaseHtml) ||
+            showcaseHtml.includes('expected FAIL — intentional tight Pressure'),
+            'hero Primary run gates card must FAIL (expected) with the Pressure demo'
+        );
+        assert.ok(
+            showcaseHtml.includes('Pressure with tight max=2.4') ||
+            showcaseHtml.includes('Peak pressure ≤ 2.4'),
+            'showcase export must include the intentional Pressure fail recipe'
+        );
+        assert.ok(
+            !showcaseHtml.includes('Peak temp ≤ 120°'),
+            'showcase must not use a hard-coded Temp ≤ 120 as the intentional fail'
+        );
+        shot('08c-dashboard-feature-showcase');
     });
 
     // Pack: format  (matches --grep 'GUI regression.*(plot|grid)' via wording, and formats)

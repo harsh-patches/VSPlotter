@@ -16,7 +16,7 @@ Starter HTML fragments for **VSPlotter: New Dashboard from Template**. Each file
 | Run Report | `run-report.html` | Bundled `runs/run_001…004.csv` via `{{EXTENSION}}` |
 | Split Run | `split-run.html` | Bundled `telemetry.csv` + `process.csv` via `{{EXTENSION}}` |
 | Finance Dashboard | `finance-dashboard.html` | Bundled `finance/GOOG.csv` via `{{EXTENSION}}` |
-| Feature Showcase | `feature-showcase.html` | Bundled runs / split / `sampledata.csv` — params, baseline, report/verdict, statistics helpers, limits/timing, multi-Y / EnumTest grid |
+| Feature Showcase | `feature-showcase.html` | Bundled runs / split / `sampledata.csv` — params (Temp sensitivity), intentional Pressure fail, baseline, report/verdict, statistics helpers, limits/timing, multi-Y / EnumTest grid |
 
 When scaffolding into a workspace, non-blank starters **keep** `{{EXTENSION}}` sample `files` (so they open against bundled CSVs immediately). Other absolute `files` paths are dropped. Blank never gets bundled `files`.
 
