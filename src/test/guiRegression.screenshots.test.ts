@@ -90,8 +90,9 @@ function shot(name: string): void {
 async function exportRenderedDashboard(
     name: string,
     outputName: string,
-    expectedText: string[]
-): Promise<void> {
+    expectedText: string[],
+    format: 'static' | 'interactive' = 'static'
+): Promise<string> {
     fs.mkdirSync(EXPORTS, { recursive: true });
     const output = path.join(EXPORTS, outputName);
     if (fs.existsSync(output)) {
@@ -102,7 +103,7 @@ async function exportRenderedDashboard(
         name,
         output,
         scope: 'current',
-        format: 'static'
+        format
     });
 
     const deadline = Date.now() + 30000;
@@ -117,6 +118,27 @@ async function exportRenderedDashboard(
     for (const text of expectedText) {
         assert.ok(html.includes(text), `dashboard "${name}" export missing "${text}"`);
     }
+    return html;
+}
+
+/** Parse the interactive export widget payload (plots/grids) out of an exported HTML doc. */
+function parseInteractiveExportPayload(html: string): {
+    plots: Array<{
+        id: number;
+        data: unknown[][];
+        opts?: {
+            series?: Array<{ stroke?: string; label?: string }>;
+            scales?: { x?: { time?: boolean } };
+        };
+        decor?: { overlays?: unknown[]; annotations?: unknown[] };
+    }>;
+    grids: unknown[];
+} {
+    const m = html.match(
+        /<script type="application\/vnd\.vsplotter\.export\+json" id="vsp-export-payload">\s*([\s\S]*?)\s*<\/script>/
+    );
+    assert.ok(m, 'interactive export must embed a vsp-export-payload script');
+    return JSON.parse(m![1]);
 }
 
 function installFakeHandler(): void {
@@ -305,6 +327,13 @@ suite('GUI regression screenshots', function () {
                 'Signal Summary': {
                     ...signalSummary,
                     files: [SAMPLE_CSV]
+                },
+                'Parameterized Rolling': {
+                    title: 'Parameterized Rolling Checks',
+                    mode: 'per-file',
+                    x: 'Time',
+                    html: path.join(DATA, 'dashboards', 'templates', 'parameterized-rolling.html'),
+                    files: [path.join(RUNS_DIR, 'run_001.csv')]
                 }
             }
         };
@@ -450,6 +479,26 @@ suite('GUI regression screenshots', function () {
         }
         await sleep(1500);
         shot('06-explorer-refreshed');
+
+        // Context-menu "Open in VSCode Editor" on a File Explorer node opens the file
+        // in a regular editor tab.
+        const fileMap = plotTreeDataProvider.fileExplorerRoot.getFileItemMap();
+        const fileItem =
+            fileMap.get(SAMPLE_CSV) ??
+            [...fileMap.entries()].find(
+                ([p]) => path.resolve(p) === path.resolve(SAMPLE_CSV)
+            )?.[1];
+        assert.ok(fileItem, 'sampledata.csv must be present in the explorer file map');
+        await vscode.commands.executeCommand('vsplotter.openFileInEditor', fileItem);
+        await sleep(800);
+        const active = vscode.window.activeTextEditor;
+        assert.ok(active, 'expected an active text editor after Open in VSCode Editor');
+        assert.strictEqual(
+            path.resolve(active!.document.uri.fsPath),
+            path.resolve(SAMPLE_CSV),
+            'editor must show the tree node file'
+        );
+        shot('06b-open-in-editor');
     });
 
     // Pack: dashboard  (matches --grep 'GUI regression.*dashboard')
@@ -475,6 +524,37 @@ suite('GUI regression screenshots', function () {
             ['Signal Summary', 'Max Sin(x)', 'Sin+Cos | EnumTest']
         );
         shot('08-dashboard-sample');
+
+        await closePanels();
+
+        // Interactive export must remount plots with their real opts (series strokes,
+        // numeric x scale) and serialized limit-corridor decor — regression for the
+        // invisible plot line in exported parameterized dashboards.
+        const interactiveHtml = await exportRenderedDashboard(
+            'Parameterized Rolling',
+            'parameterized-rolling-interactive.html',
+            ['Parameterized rolling checks', 'VSPlotterPlotDecor'],
+            'interactive'
+        );
+        const payload = parseInteractiveExportPayload(interactiveHtml);
+        assert.ok(payload.plots.length >= 1, 'expected at least one exported plot');
+        const plot = payload.plots[0];
+        assert.ok(plot.data && plot.data.length >= 2, 'plot data must include x + y series');
+        const series = plot.opts?.series || [];
+        assert.ok(series.length >= 2, 'exported plot opts must include series definitions');
+        assert.ok(
+            typeof series[1].stroke === 'string' && series[1].stroke.length > 0,
+            'exported Y series must keep its stroke color (invisible-line regression)'
+        );
+        assert.strictEqual(
+            plot.opts?.scales?.x?.time, false,
+            'exported x scale must stay numeric (not fall back to uPlot time axis)'
+        );
+        assert.ok(
+            (plot.decor?.overlays || []).length >= 1,
+            'limit corridor decor must be serialized into the export payload'
+        );
+        shot('08b-dashboard-parameterized-interactive');
     });
 
     // Pack: format  (matches --grep 'GUI regression.*(plot|grid)' via wording, and formats)

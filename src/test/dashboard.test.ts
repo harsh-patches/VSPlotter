@@ -852,6 +852,7 @@ suite('dashboard: report, params, baseline, compare', () => {
             uPlotJs: '/*uplot*/',
             uPlotCss: '.uplot{}',
             runtimeJs: '/*runtime*/',
+            decorJs: '/*decor*/',
             metaLine: 'Exported test'
         });
         assert.ok(html.includes('id="vsp-export-print"'));
@@ -860,6 +861,9 @@ suite('dashboard: report, params, baseline, compare', () => {
         assert.ok(html.includes('data-vsp-plot="0"'));
         assert.ok(html.includes('/*uplot*/'));
         assert.ok(html.includes('/*runtime*/'));
+        // Decoration module must load before the runtime so exported plots keep overlays.
+        assert.ok(html.includes('/*decor*/'));
+        assert.ok(html.indexOf('/*decor*/') < html.indexOf('/*runtime*/'));
         const parsed = parseExportedDashboardManifest(html);
         assert.ok(parsed);
         assert.strictEqual(parsed!.version, 2);

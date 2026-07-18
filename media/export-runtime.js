@@ -37,6 +37,12 @@
             if (!opts.height) {
                 opts.height = Math.max(200, Math.floor(Number(host.getAttribute('data-height')) || 280));
             }
+            // Rebuild limit corridors / annotations / sigma bands / reference lines
+            // from the serialized decoration bundle (plugins cannot be serialized).
+            const decorApi = typeof window !== 'undefined' ? window.VSPlotterPlotDecor : null;
+            if (decorApi && p.decor) {
+                opts.plugins = decorApi.buildDecorPlugins(p.decor);
+            }
             try {
                 // eslint-disable-next-line no-undef
                 new uPlot(opts, p.data, host);

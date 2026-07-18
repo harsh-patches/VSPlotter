@@ -11,6 +11,8 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **Custom file formats**: `__formats__` / `formatHandlers` converters into the plot/grid/dashboard pipeline (Parquet/HDF5 examples, freshness sidecars, cleanup, trust consent). See [`docs/custom-formats.md`](docs/custom-formats.md).
 - **Grid Save to Config**: From an open grid, **Save grid view to auto-plot config** writes the current view into workspace `.vscode/vsplotter.json` under the file’s pattern.
 - **Enum legend index**: Setting **`vsplotter.enumLegendShowIndex`** (default `true`) shows `LABEL (index)` in the live legend for enumerated series; axis ticks always show the label only.
+- **Edit Dashboard Settings**: Context-menu action on a Plots-tree dashboard leaf opens the HTML template for HTML dashboards, or the `__dashboards__` entry in `.vscode/vsplotter.json` for JSON dashboards.
+- **Open in VSCode Editor**: Context-menu action on File Explorer nodes in the VSPlotter Plots tree opens the file in a regular editor tab.
 
 ### Changed
 - **VSPlotter activity bar**: The Plots tree lives in its own **VSPlotter** activity-bar container instead of nested under Explorer.
@@ -20,6 +22,8 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ### Fixed
 - **Grid pagination contribution defaults** now match runtime (`false` / `100000`).
 - **JSON Explorer/editor context menus**: Default `vsplotter.fileExtensions` is `[".csv", ".json"]` so `.json` files appear in VSPlotter menus without a manual settings change.
+- **Feature Showcase** hero card no longer reads as a contradictory overall PASS when the page verdict is FAIL — the card is labeled **Primary run gates** and the copy clarifies that the FAIL rolls up intentional demo gates below.
+- **Interactive dashboard HTML export**: remounted uPlot charts now keep series stroke colors, numeric X scales, and limit-corridor overlays (serialized at mount time). Fixes blank/invisible plot lines in exports such as Parameterized Rolling Checks.
 
 ## [1.9.0] - 2026-07-02
 

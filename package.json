@@ -77,6 +77,11 @@
         "icon": "$(copy)"
       },
       {
+        "command": "vsplotter.editDashboardSettings",
+        "title": "VSPlotter: Edit Dashboard Settings",
+        "icon": "$(edit)"
+      },
+      {
         "command": "vsplotter.cleanConvertedOutputs",
         "title": "VSPlotter: Clean Converted Outputs",
         "icon": "$(trash)"
@@ -145,6 +150,11 @@
         "command": "vsplotter.copyFilePath",
         "title": "VSPlotter: Copy File Path to Clipboard",
         "icon": "$(copy)"
+      },
+      {
+        "command": "vsplotter.openFileInEditor",
+        "title": "VSPlotter: Open in VSCode Editor",
+        "icon": "$(go-to-file)"
       },
       {
         "command": "vsplotter.copyJSONSettings",
@@ -293,6 +303,10 @@
           {
               "command": "vsplotter.exportDashboardTo",
               "when": "false"
+          },
+          {
+              "command": "vsplotter.openFileInEditor",
+              "when": "false"
           }
       ],
       "editor/title/context": [
@@ -349,6 +363,16 @@
           "command": "vsplotter.newDashboardFromTemplate",
           "when": "view == vsplotterPlots && viewItem == dashboardsRootItem",
           "group": "inline"
+        },
+        {
+          "command": "vsplotter.editDashboardSettings",
+          "when": "view == vsplotterPlots && (viewItem == dashboard || viewItem == dashboardJson)",
+          "group": "context"
+        },
+        {
+          "command": "vsplotter.openFileInEditor",
+          "when": "view == vsplotterPlots && viewItem == file",
+          "group": "context"
         },
         {
           "command": "vsplotter.copyFilePath",

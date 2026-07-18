@@ -1685,6 +1685,8 @@ export type InteractiveExportAssembleOptions = {
     uPlotJs: string;
     uPlotCss: string;
     runtimeJs: string;
+    /** Shared decoration plugin module (plot-decor.js) so exported plots keep overlays. */
+    decorJs?: string;
     /** Optional stamp / sources line for the header meta. */
     metaLine?: string;
     verdictHtml?: string;
@@ -1767,7 +1769,9 @@ export function assembleInteractiveExportHtml(opts: InteractiveExportAssembleOpt
         buildExportedDashboardManifestScript(manifest) +
         '\n<script>\n' +
         opts.uPlotJs +
-        '\n</script>\n<script>\n' +
+        '\n</script>\n' +
+        (opts.decorJs ? '<script>\n' + opts.decorJs + '\n</script>\n' : '') +
+        '<script>\n' +
         opts.runtimeJs +
         '\n</script>\n</body>\n</html>\n'
     );

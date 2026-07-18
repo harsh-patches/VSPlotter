@@ -1702,10 +1702,11 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
             const mediaRoot = path.join(context.extensionPath, 'media');
-            const [uPlotJs, uPlotCss, runtimeJs] = await Promise.all([
+            const [uPlotJs, uPlotCss, runtimeJs, decorJs] = await Promise.all([
                 fs.promises.readFile(path.join(mediaRoot, 'lib', 'uPlot.iife.min.js'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, 'lib', 'uPlot.min.css'), 'utf8'),
-                fs.promises.readFile(path.join(mediaRoot, 'export-runtime.js'), 'utf8')
+                fs.promises.readFile(path.join(mediaRoot, 'export-runtime.js'), 'utf8'),
+                fs.promises.readFile(path.join(mediaRoot, 'plot-decor.js'), 'utf8')
             ]);
             const manifestDef = message.manifest?.def as any;
             const trusted = vscode.workspace.isTrusted;
@@ -1747,6 +1748,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 uPlotJs,
                 uPlotCss,
                 runtimeJs,
+                decorJs,
                 metaLine: message.metaLine,
                 reportMetaHtml,
                 verdictHtml
@@ -2708,6 +2710,73 @@ export async function activate(context: vscode.ExtensionContext) {
             } catch (err) {
                 vscode.window.showErrorMessage(
                     'Failed to duplicate dashboard: ' +
+                        (err instanceof Error ? err.message : String(err))
+                );
+            }
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.editDashboardSettings', async (item?: PlotTreeItem) => {
+            let def = item?.dashboardDef;
+            if (!def) {
+                const defs = plotTreeDataProvider.getDashboards();
+                if (defs.length === 0) {
+                    vscode.window.showInformationMessage(
+                        'No dashboards defined. Add a "__dashboards__" section to .vscode/vsplotter.json (or run "New Dashboard from Template").'
+                    );
+                    return;
+                }
+                def = await pickDashboard(defs, 'Select a dashboard to edit');
+            }
+            if (!def) {
+                return;
+            }
+
+            try {
+                // HTML dashboards are authored in their template file; JSON dashboards in
+                // the __dashboards__ entry of .vscode/vsplotter.json.
+                if (def.html) {
+                    const baseDir =
+                        vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || context.extensionPath;
+                    const htmlPath = normalizeDashboardHtmlPath(def.html, baseDir);
+                    if (!fs.existsSync(htmlPath)) {
+                        vscode.window.showErrorMessage(
+                            `Dashboard HTML template not found: ${htmlPath}`
+                        );
+                        return;
+                    }
+                    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(htmlPath));
+                    await vscode.window.showTextDocument(doc);
+                    return;
+                }
+
+                const configPath = getWorkspaceVsplotterConfigPath();
+                if (!configPath || !fs.existsSync(configPath)) {
+                    vscode.window.showErrorMessage(
+                        'No .vscode/vsplotter.json found for this dashboard.'
+                    );
+                    return;
+                }
+                const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(configPath));
+                const editor = await vscode.window.showTextDocument(doc);
+                // Reveal the dashboard's entry inside the __dashboards__ section.
+                const text = doc.getText();
+                const sectionIdx = text.indexOf(`"${VS_DASHBOARDS_CONFIG_KEY}"`);
+                const needle = `"${def.name}"`;
+                const idx = text.indexOf(needle, sectionIdx >= 0 ? sectionIdx : 0);
+                if (idx >= 0) {
+                    const start = doc.positionAt(idx);
+                    const end = doc.positionAt(idx + needle.length);
+                    editor.selection = new vscode.Selection(start, end);
+                    editor.revealRange(
+                        new vscode.Range(start, end),
+                        vscode.TextEditorRevealType.InCenter
+                    );
+                }
+            } catch (err) {
+                vscode.window.showErrorMessage(
+                    'Failed to open dashboard settings: ' +
                         (err instanceof Error ? err.message : String(err))
                 );
             }
@@ -4571,6 +4640,25 @@ export async function activate(context: vscode.ExtensionContext) {
             } catch (error) {
                 const errorMessage = error instanceof Error ? error.message : String(error);
                 vscode.window.showErrorMessage(`Error opening saved plots: ${errorMessage}`);
+            }
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.openFileInEditor', async (item?: PlotTreeItem) => {
+            // Context-menu action on File Explorer tree nodes.
+            if (!item || !item.filename) {
+                vscode.window.showWarningMessage('No file selected to open in the editor.');
+                return;
+            }
+            try {
+                // `vscode.open` picks the right editor (text, hex/binary warning, custom).
+                await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(item.filename));
+            } catch (err) {
+                vscode.window.showErrorMessage(
+                    'Failed to open file in editor: ' +
+                        (err instanceof Error ? err.message : String(err))
+                );
             }
         })
     );

@@ -64,7 +64,9 @@
 
   Manifest-driven host chrome (new): report metadata header (report.runId/subtitle/fields),
   toolbar params bar with Save params (params: number / select / range), pass-warn-fail
-  verdict banner rolled up from every check on the page, and baseline designation.
+  verdict banner rolled up from every check on the page (the hero "Primary run gates"
+  card is a narrower subset — FAIL in the banner is expected from intentional demo gates),
+  and baseline designation.
 
   New in-template features: statistical depth (percentile / quantiles / stdSample /
   variance / corr / rolling / cumsum / linfit / histogram), `{{params.name}}` bounds in
@@ -535,8 +537,9 @@
         A guided walkthrough of every <code>&lt;vsp-*&gt;</code> tag — gates, plots, statistics,
         parameters, baseline deltas, and multi-source composition — against bundled sample CSVs.
         The report header, parameter bar, and pass/warn/fail verdict banner above are all driven
-        by this template's manifest (the FAIL verdict is expected: one gate below is intentionally
-        out of spec).
+        by this template's manifest. The FAIL verdict is expected: the banner rolls up every
+        check on the page, and one demo gate below is intentionally out of spec. The card to the
+        right tracks only the three primary run gates, which pass.
       </p>
       <div class="hero-chips" aria-label="Capabilities">
         <span>limits</span>
@@ -555,9 +558,9 @@
     </div>
     <div class="hero-verdict">
       <vsp-check source="run_001.csv"
-        label="Overall run acceptance"
+        label="Primary run gates"
         expr="max(col('Temp')) <= 125 && crossings(col('Temp'), 100).length <= 5 && col('State')[data.rowCount - 1] === 'COOLDOWN'"
-        detail="'All primary gates'"></vsp-check>
+        detail="'Peak, crossings, final state — excludes the intentional demo FAIL below'"></vsp-check>
     </div>
   </header>
 
@@ -634,7 +637,7 @@
     <p class="lead">Declarative <code>limits-*</code> gates and freeform <code>expr</code>. Same bounds drive plot corridors in the next section.</p>
     <div class="check-overall">
       <vsp-check source="run_001.csv"
-        label="Overall acceptance (all gates)"
+        label="Combined acceptance (this section's gates)"
         expr="max(col('Temp')) <= 125 && min(col('Temp')) >= 70 && crossings(col('Temp'), 100).length <= 5 && max(col('Pressure')) <= 3.0 && min(col('Pressure')) >= 0.5 && col('State')[data.rowCount - 1] === 'COOLDOWN'"
         detail="'Evaluated against ' + data.rowCount + ' samples'"></vsp-check>
     </div>
