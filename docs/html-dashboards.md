@@ -4,7 +4,7 @@ A complete guide to authoring **VSPlotter dashboards** — customizable panels t
 
 This guide prioritizes **HTML templates** (the richest layout control). It also covers **JSON widgets** and **JS hooks**, which share the same config key, file matching, modes, expression sandbox, and live refresh.
 
-> **Try it first:** run **VSPlotter: Show Sample Dashboard** and pick **Feature Showcase** (full `<vsp-*>` gallery), **Runs (HTML report)** (per-file report), **Split run (HTML)** (one pane from `telemetry.csv` + `process.csv` via `source`), or **Live Refresh Dashboard** (a writable workspace CSV you can edit while the panel is open). Bundled files live under [`media/data/dashboards/`](../media/data/dashboards/). The same picker also has JSON, sections, and JS hook examples, plus every bundled HTML template (Gate Card, Parameterized Rolling Checks, Run Report, Split Run, Finance Dashboard) except the Blank starter.
+> **Try it first:** run **VSPlotter: Show Sample Dashboard** and pick **Feature Showcase** (full `<vsp-*>` gallery), **Runs (HTML report)** (per-file report), **Split run (HTML)** (one pane from `telemetry.csv` + `process.csv` via `source`), **Market Comparison (aggregate)** (fictional tickers with risk gates), or **Live Refresh Dashboard** (a writable workspace CSV you can edit while the panel is open). Bundled files live under [`media/data/dashboards/`](../media/data/dashboards/). The same picker also has JSON, sections, and JS hook examples, plus every bundled HTML template (Gate Card, Parameterized Rolling Checks, Run Report, Split Run, Finance Dashboard) except the Blank starter.
 
 ### Contents
 
@@ -34,6 +34,7 @@ Use this section as a production checklist. Every recipe below is self-contained
 | Peer runs: overlay + one-row-per-file summary | JSON | `aggregate` | Recipe D |
 | Peer runs: full widget set stacked per file | JSON or HTML | `sections` | Recipe E |
 | Stock / datetime series (`Date`, `Adj Close`) | HTML | `per-file` | Recipe F · template **Finance Dashboard** |
+| Peer tickers: risk overlay + summary gates | JSON | `aggregate` | Sample **Market Comparison (aggregate)** |
 | Custom multi-file loop / ranked cards | JS hook | `per-file` | Recipe G |
 | Gallery of every `<vsp-*>` feature | HTML | `composite` | Scaffold **Feature Showcase** |
 
@@ -215,7 +216,7 @@ Cross-file boolean compounds also work via `src('telemetry.csv')` in `expr` when
 }
 ```
 
-In `aggregate`, plots overlay all matched files; `stat` / `check` / `events` become columns of a **one-row-per-file** summary table.
+In `aggregate`, plots overlay all matched files; `stat` / `check` / `events` become columns of a **one-row-per-file** summary table. For a finance-flavored aggregate with volatility / worst-day / max-move gates, open **Show Sample Dashboard → Market Comparison (aggregate)** (fictional tickers under [`media/data/finance/market/`](../media/data/finance/market/)).
 
 ### Recipe E — JSON sections (all files on one pane)
 
@@ -273,7 +274,7 @@ Same widgets as per-file, but every matched file is stacked (no File switcher):
   title="Adj Close"></vsp-plot>
 ```
 
-Datetime X works when `vsplotter.datetimeColumns.enabled` is on (default). Scaffold **Finance Dashboard** for the fuller report.
+Datetime X works when `vsplotter.datetimeColumns.enabled` is on (default). Scaffold **Finance Dashboard** for the fuller per-file report. For a multi-ticker aggregate with volatility / worst-day / max-move gates (and a `compare` table vs a baseline), open **Show Sample Dashboard → Market Comparison (aggregate)**.
 
 ### Recipe G — JS hook (multi-file cards)
 
@@ -612,6 +613,7 @@ Joining / merging rows across CSVs is **not required** and is not provided by th
 | Runs (JS hook) | JS → [`summary.vsplotter.js`](../media/data/dashboards/summary.vsplotter.js) |
 | Split run (composite) | JSON with per-widget `source` over `split/*.csv` |
 | Split run (HTML) | HTML → [`split-report.html`](../media/data/dashboards/split-report.html) |
+| Market Comparison (aggregate) | JSON over fictional [`finance/market/*.csv`](../media/data/finance/market/) (normalized price + daily-return overlays, risk gates, `baseline` / `compare`) |
 | Live Refresh Dashboard | HTML + writable workspace CSV |
 | Feature Showcase | HTML → [`templates/feature-showcase.html`](../media/data/dashboards/templates/feature-showcase.html) (embedded `{{EXTENSION}}` `files`) |
 
@@ -1427,7 +1429,7 @@ In `mode: "aggregate"`, plot widgets overlay all matched files; stats/checks/eve
 }
 ```
 
-See the bundled **Runs (per file)**, **Runs (aggregate)**, **Runs (both)**, and **Runs (sections)** entries in [`vsplotter.dashboards.example.json`](../media/data/dashboards/vsplotter.dashboards.example.json).
+See the bundled **Runs (per file)**, **Runs (aggregate)**, **Runs (both)**, **Runs (sections)**, and **Market Comparison (aggregate)** entries in [`vsplotter.dashboards.example.json`](../media/data/dashboards/vsplotter.dashboards.example.json).
 
 ### Composite: one run, multiple CSVs (no join)
 

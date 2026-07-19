@@ -275,6 +275,150 @@
       "html": "split-report.html"
     },
 
+    "Market Comparison (aggregate)": {
+      "title": "Market Comparison — aggregate",
+      "match": ".*finance/market/.*\\.csv$",
+      "mode": "aggregate",
+      "layout": "grid",
+      "columns": 4,
+      "x": "Date",
+      "baseline": "STEADY.csv",
+      "report": {
+        "subtitle": "Fictional peer tickers — not real market data",
+        "fields": {
+          "Universe": "STEADY · GROWTH · VOLATILE · DRAWDOWN",
+          "Risk gates": "σ ≤ 1.5% · worst day ≥ −3% · max |day| ≤ 3.5%"
+        }
+      },
+      "files": [
+        "{{EXTENSION}}/media/data/finance/market/STEADY.csv",
+        "{{EXTENSION}}/media/data/finance/market/GROWTH.csv",
+        "{{EXTENSION}}/media/data/finance/market/VOLATILE.csv",
+        "{{EXTENSION}}/media/data/finance/market/DRAWDOWN.csv"
+      ],
+      "widgets": [
+        {
+          "type": "markdown",
+          "span": 4,
+          "text": "# Market Comparison\nNormalized price and daily-return overlays across four fictional tickers, plus a one-row-per-file risk summary. **STEADY** is the baseline. **VOLATILE** / **DRAWDOWN** are expected to fail some gates."
+        },
+        {
+          "type": "plot",
+          "span": 4,
+          "title": "Normalized Price (start = 100)",
+          "x": "Date",
+          "y": ["Normalized Price"],
+          "overlayAlignMode": "interpolate"
+        },
+        {
+          "type": "plot",
+          "span": 4,
+          "title": "Daily Return (%)",
+          "x": "Date",
+          "y": ["Daily Return (%)"],
+          "overlayAlignMode": "interpolate",
+          "limits": { "column": "Daily Return (%)", "min": -3.5, "max": 3.5, "label": "±3.5%" }
+        },
+        {
+          "type": "stat",
+          "label": "Total return %",
+          "value": "(col('Normalized Price')[data.rowCount - 1] - 100)",
+          "format": "2"
+        },
+        {
+          "type": "stat",
+          "label": "σ (daily %)",
+          "value": "std(col('Daily Return (%)').slice(1))",
+          "format": "2"
+        },
+        {
+          "type": "stat",
+          "label": "Best day %",
+          "value": "max(col('Daily Return (%)').slice(1))",
+          "format": "2"
+        },
+        {
+          "type": "stat",
+          "label": "Worst day %",
+          "value": "min(col('Daily Return (%)').slice(1))",
+          "format": "2"
+        },
+        {
+          "type": "stat",
+          "label": "Max |day| %",
+          "value": "Math.max.apply(null, col('Daily Return (%)').slice(1).map(v => Math.abs(v)))",
+          "format": "2"
+        },
+        {
+          "type": "stat",
+          "label": "Trading days",
+          "value": "data.rowCount",
+          "format": "0"
+        },
+        {
+          "type": "check",
+          "label": "Volatility σ ≤ 1.5%",
+          "value": "std(col('Daily Return (%)').slice(1)) <= 1.5",
+          "detail": "std(col('Daily Return (%)').slice(1))",
+          "format": "2"
+        },
+        {
+          "type": "check",
+          "label": "Worst day ≥ −3%",
+          "value": "min(col('Daily Return (%)').slice(1)) >= -3",
+          "detail": "min(col('Daily Return (%)').slice(1))",
+          "format": "2"
+        },
+        {
+          "type": "check",
+          "label": "Max |day| ≤ 3.5%",
+          "value": "Math.max.apply(null, col('Daily Return (%)').slice(1).map(v => Math.abs(v))) <= 3.5",
+          "detail": "Math.max.apply(null, col('Daily Return (%)').slice(1).map(v => Math.abs(v)))",
+          "format": "2"
+        },
+        {
+          "type": "check",
+          "label": "All closes positive",
+          "value": "min(col('Adj Close')) > 0",
+          "detail": "min(col('Adj Close'))",
+          "format": "2"
+        },
+        {
+          "type": "compare",
+          "span": 4,
+          "title": "Risk metrics vs STEADY (baseline)",
+          "columns": [
+            {
+              "label": "Total return %",
+              "expr": "(col('Normalized Price')[data.rowCount - 1] - 100)",
+              "format": "2"
+            },
+            {
+              "label": "σ (daily %)",
+              "expr": "std(col('Daily Return (%)').slice(1))",
+              "format": "2"
+            },
+            {
+              "label": "Worst day %",
+              "expr": "min(col('Daily Return (%)').slice(1))",
+              "format": "2"
+            },
+            {
+              "label": "Max |day| %",
+              "expr": "Math.max.apply(null, col('Daily Return (%)').slice(1).map(v => Math.abs(v)))",
+              "format": "2"
+            }
+          ]
+        },
+        {
+          "type": "events",
+          "span": 4,
+          "title": "Days with |return| > 3%",
+          "value": "regions(col('Daily Return (%)'), v => Math.abs(v) > 3)"
+        }
+      ]
+    },
+
     "Live Refresh Dashboard": {
       "title": "Live Refresh Dashboard",
       "html": "live-refresh.html"
