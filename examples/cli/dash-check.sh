@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Demonstrate dash --check exit codes after evaluating <vsp-check> gates:
+#   PASS           → exit 0
+#   WARN           → exit 1  (default)
+#   WARN + --allow-warn → exit 0
+#   FAIL           → exit 1  (even with --allow-warn)
+# Uses tiny templates under examples/cli/ (not the full Gate Card gallery).
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$ROOT"
+
+pass_tpl="$ROOT/examples/cli/ci-gate-pass.html"
+warn_tpl="$ROOT/examples/cli/ci-gate-warn.html"
+fail_tpl="$ROOT/examples/cli/ci-gate-fail.html"
+
+echo "== PASS case (Peak temp ≤ 125°) =="
+set +e
+pass_json="$(node out/cli.js dash "$pass_tpl" --check --json)"
+pass_code=$?
+set -e
+echo "$pass_json"
+echo "exit=$pass_code (expect 0)"
+if [[ "$pass_code" -ne 0 ]]; then
+  echo "Expected PASS exit 0" >&2
+  exit 1
+fi
+echo "$pass_json" | grep -q '"verdict": "PASS"' || {
+  echo "Expected JSON verdict PASS" >&2
+  exit 1
+}
+echo "OK: PASS → exit 0"
+echo
+
+echo "== WARN case without --allow-warn (Peak temp warn@120 / max 125) =="
+set +e
+warn_json="$(node out/cli.js dash "$warn_tpl" --check --json)"
+warn_code=$?
+set -e
+echo "$warn_json"
+echo "exit=$warn_code (expect 1)"
+if [[ "$warn_code" -ne 1 ]]; then
+  echo "Expected WARN exit 1 without --allow-warn" >&2
+  exit 1
+fi
+echo "$warn_json" | grep -q '"verdict": "WARN"' || {
+  echo "Expected JSON verdict WARN" >&2
+  exit 1
+}
+echo "OK: WARN → exit 1 (default)"
+echo
+
+echo "== WARN case with --allow-warn =="
+set +e
+warn_ok_json="$(node out/cli.js dash "$warn_tpl" --check --allow-warn --json)"
+warn_ok_code=$?
+set -e
+echo "$warn_ok_json"
+echo "exit=$warn_ok_code (expect 0)"
+if [[ "$warn_ok_code" -ne 0 ]]; then
+  echo "Expected WARN exit 0 with --allow-warn" >&2
+  exit 1
+fi
+echo "$warn_ok_json" | grep -q '"verdict": "WARN"' || {
+  echo "Expected JSON verdict WARN" >&2
+  exit 1
+}
+echo "OK: WARN + --allow-warn → exit 0"
+echo
+
+echo "== FAIL case (Peak temp ≤ 120°, intentional) =="
+set +e
+fail_json="$(node out/cli.js dash "$fail_tpl" --check --json)"
+fail_code=$?
+set -e
+echo "$fail_json"
+echo "exit=$fail_code (expect 1)"
+if [[ "$fail_code" -ne 1 ]]; then
+  echo "Expected FAIL exit 1" >&2
+  exit 1
+fi
+echo "$fail_json" | grep -q '"verdict": "FAIL"' || {
+  echo "Expected JSON verdict FAIL" >&2
+  exit 1
+}
+echo "OK: FAIL → exit 1"
+echo
+
+echo "== FAIL still fails with --allow-warn =="
+set +e
+fail_aw_json="$(node out/cli.js dash "$fail_tpl" --check --allow-warn --json)"
+fail_aw_code=$?
+set -e
+echo "$fail_aw_json"
+echo "exit=$fail_aw_code (expect 1)"
+if [[ "$fail_aw_code" -ne 1 ]]; then
+  echo "Expected FAIL exit 1 even with --allow-warn" >&2
+  exit 1
+fi
+echo "OK: FAIL + --allow-warn → exit 1"
+echo
+echo "All check verdicts OK"

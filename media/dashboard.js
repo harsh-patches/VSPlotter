@@ -10,12 +10,52 @@
     'use strict';
 
     const A = window.VSPlotterAnalysis;
-    const vscode = acquireVsCodeApi();
+    // IDE: acquireVsCodeApi(). CLI offline folders: cli-webview-boot.js stubs it and may
+    // set window.__vsplotterDashProvider for local table/plot/grid RPC.
+    const vscode = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : null;
 
     let payload = null;
     let reqSeq = 0;
     const pending = {};
     const tableCache = {};
+
+    function hostPost(msg) {
+        if (
+            msg &&
+            msg.command === 'dashRequest' &&
+            typeof window.__vsplotterDashProvider === 'function'
+        ) {
+            Promise.resolve(window.__vsplotterDashProvider(msg))
+                .then(function (result) {
+                    window.dispatchEvent(
+                        new MessageEvent('message', {
+                            data: {
+                                command: 'dashResponse',
+                                requestId: msg.requestId,
+                                ok: true,
+                                result: result
+                            }
+                        })
+                    );
+                })
+                .catch(function (err) {
+                    window.dispatchEvent(
+                        new MessageEvent('message', {
+                            data: {
+                                command: 'dashResponse',
+                                requestId: msg.requestId,
+                                ok: false,
+                                error: (err && err.message) || String(err)
+                            }
+                        })
+                    );
+                });
+            return;
+        }
+        if (vscode) {
+            vscode.postMessage(msg);
+        }
+    }
 
     const rootEl = document.getElementById('dashboard-root');
     const titleEl = document.getElementById('dash-title');
@@ -286,7 +326,7 @@
         return new Promise((resolve, reject) => {
             const requestId = 'r' + ++reqSeq;
             pending[requestId] = { resolve, reject };
-            vscode.postMessage(Object.assign({ command: 'dashRequest', requestId, kind }, args));
+            hostPost(Object.assign({ command: 'dashRequest', requestId, kind }, args));
         });
     }
 
@@ -471,11 +511,16 @@
         if (generation != null && generation !== renderGeneration) {
             throw new Error('cancelled');
         }
+        // Host returns { headers, rows }; tolerate rowData aliases from older/offline shims.
+        const rows = Array.isArray(t.rows) ? t.rows : (Array.isArray(t.rowData) ? t.rowData : null);
+        if (!t || !Array.isArray(t.headers) || !rows) {
+            throw new Error('Invalid table payload for ' + file + ' (expected headers + rows)');
+        }
         const cols = {};
         for (const h of t.headers) {
-            cols[h] = t.rows.map(r => r[h]);
+            cols[h] = rows.map(r => r[h]);
         }
-        const cached = { file, headers: t.headers, rows: t.rows, cols };
+        const cached = { file, headers: t.headers, rows, cols };
         // Only cache if this render is still current (live refresh may have cleared the cache)
         if (generation == null || generation === renderGeneration) {
             tableCache[file] = cached;

@@ -67,6 +67,10 @@
             background: rgba(14, 99, 156, 0.45);
             color: #4FC1FF;
         }
+        /* CLI offline folders: hide host-only toolbar actions (no extension host). */
+        body.vsplotter-cli [data-ide-only="true"] {
+            display: none !important;
+        }
         .modal {
             display: none;
             position: fixed;
@@ -305,15 +309,15 @@
 <body>
     <div id="info-bar">
         <div id="export-toolbar">
-            <button type="button" class="toolbar-btn" onclick="openPlotSettingsModal()" title="Edit plot settings">
+            <button type="button" class="toolbar-btn" data-ide-only="true" onclick="openPlotSettingsModal()" title="Edit plot settings">
                 <span class="codicon codicon-gear"></span>
                 Settings
             </button>
-            <button type="button" class="toolbar-btn" id="btn-refresh-plot" onclick="requestRefreshPlot()" title="Reload plot from file or linked grid">
+            <button type="button" class="toolbar-btn" data-ide-only="true" id="btn-refresh-plot" onclick="requestRefreshPlot()" title="Reload plot from file or linked grid">
                 <span class="codicon codicon-refresh"></span>
                 Refresh
             </button>
-            <button type="button" class="toolbar-btn" id="btn-live-refresh" onclick="toggleLiveRefresh()" title="Auto-refresh when the data file changes on disk">
+            <button type="button" class="toolbar-btn" data-ide-only="true" id="btn-live-refresh" onclick="toggleLiveRefresh()" title="Auto-refresh when the data file changes on disk">
                 <span class="codicon codicon-pulse"></span>
                 <span id="live-refresh-label">Live</span>
             </button>
@@ -324,7 +328,7 @@
         <div id="file-info">
             <span class="file-path">File: <span id="file-path-text">Loading...</span></span>
             <span class="row-count">Rows: <span id="row-count-text">-</span></span>
-            <span id="live-refresh-status" class="live-refresh-status" style="font-size:11px;color:#888;margin-left:8px;"></span>
+            <span id="live-refresh-status" class="live-refresh-status" data-ide-only="true" style="font-size:11px;color:#888;margin-left:8px;"></span>
         </div>
     </div>
     <div id="chart"></div>
@@ -2834,6 +2838,17 @@ ${htmlContent}
             if (!canvas) { showExportStatus('No chart to export'); return; }
             
             const dataUrl = canvas.toDataURL('image/png');
+            // CLI / browser: download directly (no extension host save dialog).
+            if (typeof window !== 'undefined' && window.__VSPLOTTER_CLI_KIND__) {
+                const a = document.createElement('a');
+                a.href = dataUrl;
+                a.download = 'vsplotter-chart.png';
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                showExportStatus('Downloaded PNG');
+                return;
+            }
             vscode.postMessage({ command: 'saveChartAsPng', data: { dataUrl } });
             showExportStatus('Saving...');
         }

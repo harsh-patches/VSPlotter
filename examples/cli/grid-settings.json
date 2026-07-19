@@ -1,0 +1,10 @@
+{
+  "gridOptions": {
+    "pagination": true,
+    "paginationPageSize": 50
+  },
+  "userOptions": {
+    "enableColumnQuickFilter": true,
+    "enableAutofitOnLoad": true
+  }
+}

@@ -6205,6 +6205,10 @@ export function generateSubplotConfigs(
     const pfx = settings.plotComputedColumnPrefix;
     const xLabel =
         (options.series?.[0] as any)?.label || plotComputedColumnDisplayLabel(settings.x, pfx);
+    // Parent options carry the datetime X detection (scales.x.time from toPlotOptions);
+    // grouped panels rebuild their options and must inherit it or ticks fall back to
+    // raw epoch-second numbers.
+    const xIsDatetime = ((options.scales as ScalesConfig | undefined)?.x as uPlot.Scale | undefined)?.time === true;
 
     // Determine groups: use subplotGroups if defined, otherwise one series per subplot
     const hasGroups = settings.subplotGroups && settings.subplotGroups.length > 0;
@@ -6327,7 +6331,7 @@ export function generateSubplotConfigs(
             settings.plotComputedColumns,
             settings.plotComputedColumnPrefix
         );
-        const groupOpts = toPlotOptions(groupSettings, groupEnumOrUndefined);
+        const groupOpts = toPlotOptions(groupSettings, groupEnumOrUndefined, { xIsDatetime });
 
         // Override series colors with global continuous indexing
         groupOpts.series = groupOpts.series.map((s, seriesIdx) => {

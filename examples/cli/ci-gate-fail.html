@@ -1,0 +1,18 @@
+<script type="application/vnd.vsplotter+json" id="vsp-dashboard">
+{
+  "title": "CI Gate FAIL",
+  "mode": "per-file",
+  "x": "Time",
+  "files": [
+    "{{EXTENSION}}/media/data/dashboards/runs/run_001.csv"
+  ]
+}
+</script>
+<!--
+  Minimal CLI --check example: Peak Temp on run_001.csv is ~124, so max=120 → FAIL.
+  Run: node out/cli.js dash examples/cli/ci-gate-fail.html --check --json
+  Expect exit 1 and "verdict": "FAIL".
+-->
+<p>CI smoke — intentional tight gate (max 120° while data peaks ~124°).</p>
+<vsp-check label="Peak temp ≤ 120°"
+  limits-column="Temp" limits-max="120" format="1"></vsp-check>
