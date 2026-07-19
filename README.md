@@ -217,6 +217,9 @@ Define entries under **`__dashboards__`** in `.vscode/vsplotter.json` (JSON widg
 ```bash
 ./scripts/pack-dashboard.sh gate-card
 ./scripts/pack-dashboard.sh path/to/my-dashboard.html --out dist/report
+# CI gate (exit 1 unless overall verdict is PASS; --allow-warn accepts WARN):
+./scripts/pack-dashboard.sh path/to/my-dashboard.html --out dist/report --check
+./scripts/pack-dashboard.sh path/to/my-dashboard.html --out dist/report --check --allow-warn
 # open out/gate-card/index.html  (or dist/report/index.html)
 ```
 

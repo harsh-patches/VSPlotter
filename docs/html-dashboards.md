@@ -166,10 +166,13 @@ HTML-template dashboards can run **outside the IDE**, analogous to opening plots
 ./scripts/pack-dashboard.sh media/data/dashboards/templates/split-run.html --out public/split
 ./scripts/pack-dashboard.sh path/to/my-dashboard.html \
   --report-run-id "$CI_COMMIT_SHORT_SHA" \
-  --out public/report
+  --out public/report \
+  --check --allow-warn
 ```
 
 `pack-dashboard.sh` is pure Bash (Linux / Git Bash; ships in the VSIX). Open `<out>/index.html` (embedded data works with `file://`). Default output is `out/<template-stem>/`. Use `--files` to add/override CSVs; `--no-embed-data` ships shell + template only so consumers pick CSVs in the browser.
+
+**Headless CI gate:** `--check` evaluates declarative `<vsp-check limits-*>` gates against the embedded CSVs (same min/max/warn semantics as the IDE) and exits **1** if the rolled-up verdict is not PASS. Pass `--allow-warn` so WARN is accepted (only FAIL fails the job). Checks that use only `expr` / `timing` / `when` are reported as SKIP and do not affect the exit code.
 
 | | IDE dashboard | Standalone |
 |---|---|---|

@@ -13,7 +13,7 @@ This is a VS Code extension (VSPlotter) — a single-package TypeScript project,
 | Lint | `npm run lint` |
 | Test | `xvfb-run -a npm run test` |
 | Watch mode | `npm run watch` |
-| Pack standalone dashboard | `./scripts/pack-dashboard.sh <template-id\|path.html> [--out dir]` (Bash only — Linux / Git Bash; ships in the VSIX) |
+| Pack standalone dashboard | `./scripts/pack-dashboard.sh <template-id\|path.html> [--out dir] [--check] [--allow-warn]` (Bash; ships in the VSIX) |
 
 ### Testing caveats
 
