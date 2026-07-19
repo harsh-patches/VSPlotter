@@ -20,4 +20,4 @@ Starter HTML fragments for **VSPlotter: New Dashboard from Template**. Each file
 
 When scaffolding into a workspace, non-blank starters **keep** `{{EXTENSION}}` sample `files` (so they open against bundled CSVs immediately). Other absolute `files` paths are dropped. Blank never gets bundled `files`.
 
-See [docs/html-dashboards.md](../../../../docs/html-dashboards.md).
+See [docs/html-dashboards.md](../../../../docs/html-dashboards.md) (hub) and [docs/dashboard-cookbook.md](../../../../docs/dashboard-cookbook.md).

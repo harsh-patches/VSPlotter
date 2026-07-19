@@ -813,6 +813,80 @@ suite('dashboard: report, params, baseline, compare', () => {
         }));
     });
 
+    test('compare widget accepts column format and limits array', () => {
+        assert.ok(isValidWidget({
+            type: 'compare',
+            title: 'Risk',
+            columns: [
+                { label: 'σ', expr: "std(col('Daily Return (%)').slice(1))", format: '2' },
+                { label: 'Worst', expr: "min(col('Daily Return (%)').slice(1))", format: '2' }
+            ],
+            limits: [{ min: -0.5, max: 0.5 }, { min: -3, max: 0 }]
+        }));
+        assert.ok(isValidWidget({
+            type: 'compare',
+            columns: [{ label: 'Peak', expr: 'max(col("Temp"))', format: '1' }],
+            limits: { max: 125 }
+        }));
+        assert.ok(!isValidWidget({
+            type: 'compare',
+            columns: [{ label: 'Peak', expr: 'max(col("Temp"))', format: 2 as unknown as string }]
+        }));
+        assert.ok(!isValidWidget({
+            type: 'compare',
+            columns: [{ label: 'Peak' }]
+        }));
+    });
+
+    test('CompareWidget schema shape matches runtime format/limits contract', () => {
+        const schemaPath = path.join(__dirname, '..', '..', 'schemas', 'vsplotter.json');
+        const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
+        const compare = schema.definitions.CompareWidget;
+        const colProps = compare.properties.columns.items.properties;
+        assert.ok(colProps.format, 'schema must allow columns[].format');
+        assert.strictEqual(colProps.format.type, 'string');
+        assert.ok(compare.properties.limits.oneOf, 'schema limits must accept LimitSpec | LimitSpec[]');
+        assert.ok(!compare.properties.source, 'compare must not advertise unused source in schema');
+    });
+
+    test('bundled Market Comparison sample is valid and uses compare format', () => {
+        const samples = JSON.parse(fs.readFileSync(
+            path.join(__dirname, '..', '..', 'media', 'data', 'dashboards', 'vsplotter.dashboards.example.json'),
+            'utf8'
+        ));
+        const market = samples.__dashboards__['Market Comparison (aggregate)'];
+        assert.ok(market, 'Market Comparison sample must exist');
+        assert.ok(isValidDashboard(market));
+        assert.strictEqual(market.mode, 'aggregate');
+        assert.strictEqual(market.baseline, 'STEADY.csv');
+        assert.ok(new RegExp(market.match).test('/ws/media/data/finance/market/STEADY.csv'));
+        assert.ok(!new RegExp(market.match).test('/ws/media/data/finance/GOOG.csv'));
+        const compare = market.widgets.find((w: { type: string }) => w.type === 'compare');
+        assert.ok(compare);
+        assert.ok(compare.columns.every((c: { format?: string }) => typeof c.format === 'string'));
+        const parsed = parseDashboards({ Market: market });
+        assert.strictEqual(parsed.length, 1);
+        assert.strictEqual(parsed[0].name, 'Market');
+    });
+
+    test('finance template match excludes market peers; market match includes them', () => {
+        const financeHtml = fs.readFileSync(
+            path.join(__dirname, '..', '..', 'media', 'data', 'dashboards', 'templates', 'finance-dashboard.html'),
+            'utf8'
+        );
+        const { config } = parseEmbeddedDashboardManifest(financeHtml);
+        assert.ok(config?.match, 'finance template must declare match');
+        const financeRe = new RegExp(config!.match!);
+        assert.ok(financeRe.test('/ws/media/data/finance/GOOG.csv'));
+        assert.ok(financeRe.test('GOOG.csv'));
+        assert.ok(!financeRe.test('/ws/media/data/finance/market/STEADY.csv'));
+        assert.ok(!financeRe.test('/ws/media/data/finance/market/GROWTH.csv'));
+
+        const marketRe = /.*finance\/market\/.*\.csv$/;
+        assert.ok(marketRe.test('/ws/media/data/finance/market/STEADY.csv'));
+        assert.ok(!marketRe.test('/ws/media/data/finance/GOOG.csv'));
+    });
+
     test('parseDashboardsWithErrors reports invalid entries', () => {
         const { dashboards, errors } = parseDashboardsWithErrors({
             Good: { html: 'a.html' },
@@ -829,6 +903,18 @@ suite('dashboard: report, params, baseline, compare', () => {
         assert.strictEqual(resolveBaselineFile('golden.csv', files), '/data/runs/golden.csv');
         assert.strictEqual(resolveBaselineFile('run1.csv', files), '/data/runs/run1.csv');
         assert.strictEqual(resolveBaselineFile('/data/runs/run1.csv', files), '/data/runs/run1.csv');
+        assert.strictEqual(resolveBaselineFile('missing.csv', files), undefined);
+    });
+
+    test('resolveBaselineFile matches market peer basenames', () => {
+        const files = [
+            '/ext/media/data/finance/market/STEADY.csv',
+            '/ext/media/data/finance/market/GROWTH.csv',
+            '/ext/media/data/finance/market/VOLATILE.csv',
+            '/ext/media/data/finance/market/DRAWDOWN.csv'
+        ];
+        assert.strictEqual(resolveBaselineFile('STEADY.csv', files), files[0]);
+        assert.strictEqual(resolveBaselineFile('finance/market/GROWTH.csv', files), files[1]);
         assert.strictEqual(resolveBaselineFile('missing.csv', files), undefined);
     });
 

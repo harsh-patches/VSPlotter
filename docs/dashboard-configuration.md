@@ -1,0 +1,252 @@
+# Dashboard configuration
+
+Registration, file matching, modes, parameters, export, and samples for VSPlotter dashboards.
+
+Hub: [Dashboards](html-dashboards.md) · Cookbook: [dashboard-cookbook.md](dashboard-cookbook.md)
+
+## Opening and scaffolding
+
+### Open as Dashboard (HTML files)
+
+Right-click a `.html` template in the Explorer or editor title menu → **VSPlotter: Open as Dashboard**.
+
+| Situation | Behavior |
+|---|---|
+| Path matches a `__dashboards__` entry | Uses that definition; **field-level merge** with any embedded manifest (explicit JSON wins; omitted JSON fields fall through to HTML) |
+| Multiple registered entries for the same HTML | Quick pick among them, then merge |
+| No registration; HTML has a manifest | Synthetic def from the manifest |
+| No registration; no manifest | Ad-hoc `per-file` + CSV picker |
+| File looks like an **Export Dashboard** snapshot (`<!DOCTYPE>`, `export-doc`) | Rejected — open in a browser instead |
+
+### Embedded manifest
+
+Put optional metadata in the template itself (stripped before the fragment is injected into the webview):
+
+```html
+<script type="application/vnd.vsplotter+json" id="vsp-dashboard">
+{
+  "title": "Runs — HTML template",
+  "match": ".*runs/run_.*\\.csv$",
+  "mode": "per-file",
+  "x": "Time"
+}
+</script>
+```
+
+| Field | Notes |
+|---|---|
+| `title`, `mode`, `x`, `layout`, `columns` | Same meaning as JSON `__dashboards__` |
+| `match` / `glob` | Workspace file binding |
+| `files` | Explicit absolute paths; when present after merge, bypasses `match`/`glob`. Use `{{EXTENSION}}` for paths under the extension install dir (bundled demos) |
+| `report`, `baseline`, `params` | Same meaning as JSON `__dashboards__` — report metadata header, baseline run designation, and declarative toolbar parameters, all self-contained in the template (see the Feature Showcase template) |
+
+**JSON deferral:** register the HTML under `__dashboards__` with only `html` (and optional `title`) — omit `match` / `mode` / `x` so the embedded manifest owns file binding and defaults. Override any field in JSON when the same template needs different bindings:
+
+```json
+{
+  "__dashboards__": {
+    "Runs (HTML report)": {
+      "title": "Runs — HTML template",
+      "html": ".vscode/dashboards/report.html"
+    },
+    "Runs (subset)": {
+      "html": ".vscode/dashboards/report.html",
+      "match": ".*runs/run_001\\.csv$"
+    }
+  }
+}
+```
+
+File resolution order: `files` (after `{{EXTENSION}}`) → `match` / `glob` → multi-select workspace QuickPick (or folder scan → multi-select when the workspace has no data files / via Browse folder…).
+
+### Bundled templates & New Dashboard from Template
+
+**VSPlotter: New Dashboard from Template** (command palette, Plots title bar, or **+** on the **Dashboards** tree section) quick-picks:
+
+- **Bundled** starters from [`media/data/dashboards/templates/`](../media/data/dashboards/templates/)
+- **Workspace** entries from **`__templates__`** in `.vscode/vsplotter.json`
+
+It copies the HTML into `.vscode/dashboards/`. Every non-blank starter keeps (or restores) bundled `{{EXTENSION}}` sample `files` so the dashboard opens against extension sample CSVs immediately — including `source=` bindings like `telemetry.csv`, `process.csv`, and `sampledata.csv`. Other absolute `files` paths are dropped. **Blank** stays on workspace `match` only. It then registers the new file under **`__dashboards__`** in `.vscode/vsplotter.json` (so it appears in the Plots tree) and opens the file for editing.
+
+Use the **copy** icon on a dashboard leaf to **Duplicate Dashboard** — clones the `__dashboards__` entry under a new unique name (keeps the same `html` / `hook` path; does not copy the file). Right-click for **Edit Dashboard Settings**: HTML dashboards open the template file; JSON / JS-hook dashboards open `.vscode/vsplotter.json` with the `__dashboards__` entry selected. For JSON or JS-hook dashboards (no `html` field), the context menu also offers **Copy JSON Settings to Clipboard** (a single-entry `__dashboards__` snippet ready to paste into `.vscode/vsplotter.json`). Use the **trash** icon to remove a leaf: choose **Delete File** (unregister + delete the HTML) or **Remove from Tree** (unregister only). Export remains available from an open dashboard's toolbar / **VSPlotter: Export Dashboard**, not from the tree.
+
+| Template | Default data |
+|---|---|
+| **Blank** | Workspace `match` for any CSV/TSV — minimal shell + commented `<vsp-*>` examples (no bundled samples) |
+| **Gate Card** | Bundled `runs/run_001.csv` via `{{EXTENSION}}` — copy-paste check↔plot recipe cards (limits / warn / fail demos) |
+| **Parameterized Rolling Checks** | Bundled `runs/run_001.csv` via `{{EXTENSION}}` — compact toolbar-parameter example with raw and rolling-window checks, plus a plot `annotations` expression shading the intervals where the rolling mean exceeds the limit (bands move with both sliders) |
+| **Run Report** | Bundled `runs/run_001…004.csv` via `{{EXTENSION}}` (`Time`, `Temp`, `Pressure`, `State`) |
+| **Split Run** | Bundled `telemetry.csv` + `process.csv` via `{{EXTENSION}}` (composite `source`) |
+| **Finance Dashboard** | Bundled [`media/data/finance/GOOG.csv`](../media/data/finance/GOOG.csv) via `{{EXTENSION}}` |
+| **Feature Showcase** | Bundled runs / split / `sampledata.csv` via `{{EXTENSION}}` — statistics helpers (`percentile` / `rolling` / `corr` / `linfit`), toolbar params (Temp sensitivity), intentional Pressure fail demo, baseline `delta`/`pct`, report header + verdict, limits/warn, timing, multi-Y / subplots / EnumTest grid, series gates, implies, `src()` / `when` |
+
+Register your own polished starters:
+
+```json
+{
+  "__templates__": {
+    "Team weekly report": {
+      "description": "Our customized run report",
+      "html": ".vscode/dashboards/team-weekly.html"
+    }
+  }
+}
+```
+
+`__templates__` is for **scaffolding** only; `__dashboards__` opens live dashboards.
+
+### Export / print to PDF
+
+Use the toolbar **Export** button or **VSPlotter: Export Dashboard** to save a self-contained `.html` file. Export offers two formats (size-aware default):
+
+| Format | Behavior |
+|---|---|
+| **Interactive HTML** (default when estimated size is under ~8 MB) | Charts remount with uPlot (zoom/pan/legend); grids become lightweight sortable/filterable tables; data is embedded from the rendered snapshot. Includes a **Print / Save as PDF** button. |
+| **Static (print/PDF)** (default when interactive would be large) | Charts flattened to PNG images; AG Grid widgets replaced with static tables reflecting the **current filter/sort/column state**. Best for print fidelity and CI. |
+
+If interactive would exceed the size threshold, Export defaults to static and shows the estimated size; choosing interactive then asks for confirmation.
+
+CSS is inlined, and report metadata + pass/fail verdict appear in the header. For `per-file` / `both` dashboards with more than one matched file, a quick pick asks whether to export the **current file** or **all files** (one page-break section each; `both` mode also includes the aggregate block once). Live dashboards also ship print CSS, so **Ctrl+P** on an open panel is usable.
+
+Exports embed a live manifest (`application/vnd.vsplotter.dashboard+json`, **version 2**) with `mode: "interactive" | "static"`. HTML dashboards embed the template path plus a sanitized `htmlBody`; JS-hook dashboards embed the hook path plus `hookBody` (source). **Open as Dashboard → Re-open live** uses the embedded bodies when the original paths are unavailable. Hooks still do not run in Restricted Mode. Source CSVs still need to be resolvable (or pickable) for a useful live re-open.
+
+For tasks/CI (requires VS Code), run `vsplotter.exportDashboardTo` with args `{ "name": "Gate Card", "output": "${workspaceFolder}/out/gate.html", "scope": "all", "format": "static" }`. Omit `format` to use the size-aware default; pass `"interactive"` or `"static"` to force a mode.
+
+Limitations: JS-hook dashboards export whatever DOM is currently rendered (non-uPlot canvases fall back to a PNG snapshot inside interactive exports). Foreign/hand-edited HTML without a valid manifest stays rejected as a live dashboard.
+
+### Parameters
+
+Declare toolbar controls under `params` on the dashboard def (or in an HTML template's embedded manifest). Values are available as `params.name` in expressions, as `{{params.name}}` inside check/plot `limits` numeric bounds, and as `{{params.name}}` text interpolation anywhere in an HTML template body. Edit live, then **Save params** to persist defaults back into `.vscode/vsplotter.json`.
+
+```json
+"params": [
+  { "name": "tempLimit", "type": "number", "default": 125, "min": 0, "max": 200, "label": "Temp max" },
+  { "name": "series", "type": "column", "label": "Y column" }
+]
+```
+
+Types: `number`, `range`, `select` (with `options`), `column` (headers from the first matched file, or `source`).
+
+### Report metadata & baseline
+
+Optional `report: { runId, subtitle, fields, logo }` appears in the live header and export.
+
+```json
+"report": {
+  "subtitle": "Acceptance run",
+  "fields": { "Operator": "QA", "Fixture": "A3" },
+  "logo": ".vscode/branding/logo.png"
+}
+```
+
+Optional `baseline` (basename or path fragment) designates a golden file among the matched set. Expressions then gain:
+
+- `baseline` — handle with the same shape as `src()` (`baseline.col('Temp')`, …)
+- `delta(a, b)` / `pct(a, b)` — scalar helpers
+
+```html
+<vsp-stat label="Δ peak vs baseline"
+  expr="delta(max(col('Temp')), max(baseline.col('Temp')))" format="1"></vsp-stat>
+<vsp-stat label="% peak vs baseline"
+  expr="pct(max(col('Temp')), max(baseline.col('Temp')))" format="1"></vsp-stat>
+```
+
+In `aggregate` (or the aggregate half of `both`), JSON `type: "compare"` widgets build a per-file table of declared expressions. When a baseline is set, each cell shows value **and** delta text; optional `limits` color the **delta** (when present) or the raw value. There is no `<vsp-compare>` HTML tag — see [JSON widgets — compare](dashboard-json-widgets.md#compare--baseline-delta-table).
+
+### Performance settings
+
+- `vsplotter.dashboard.maxTableRows` (default 100000) — truncates dashboard table/grid payloads from the host.
+- `vsplotter.dashboard.maxPlotPoints` (default 50000) — downsamples dashboard plot series (stride) when longer.
+- Dashboard live refresh honors `vsplotter.liveRefresh.maxFileSizeMb` like charts/grids.
+
+---
+
+## Shared configuration
+
+
+Every **live** dashboard — HTML, JSON, or JS — lives under the reserved **`__dashboards__`** key in `.vscode/vsplotter.json`. HTML templates are not auto-discovered for the Plots tree unless registered there; **New Dashboard from Template** registers for you. You can also open HTML directly with **Open as Dashboard**, embed a manifest, or list starters under **`__templates__`**. The workspace JSON schema ([`schemas/vsplotter.json`](../schemas/vsplotter.json)) validates `__dashboards__`, `__templates__`, and `__overlays__` separately from file-pattern plot/grid presets.
+
+```json
+{
+  "__dashboards__": {
+    "My Report": {
+      "title": "Optional panel title",
+      "match": ".*data/run_.*\\.csv$",
+      "glob": "**/runs/*.csv",
+      "mode": "per-file",
+      "layout": "grid",
+      "columns": 4,
+      "x": "Time",
+      "html": ".vscode/dashboards/report.html"
+    }
+  }
+}
+```
+
+| Field | Required | Notes |
+|---|---|---|
+| `html` \| `widgets` \| `hook` | **one of** | Authoring layer. Prefer a single layer per dashboard. |
+| `x` | recommended | Default X series for event detectors (`crossings`, `transitions`, …). Falls back to row index. |
+| `match` | optional | Regex against workspace paths (`/` separators). Omit to defer to an HTML embedded manifest. |
+| `glob` | optional | VS Code file-search glob (alternative to `match`). |
+| `files` | optional | Explicit absolute paths (optional `{{EXTENSION}}` placeholder). When set, bypasses `match`/`glob`. |
+| `mode` | optional | `per-file` (default), `aggregate`, `both`, `sections`, or `composite`. |
+| `layout` | optional | `grid` (default), `rows`, or `columns` — mainly affects JSON widget layout. |
+| `columns` | optional | Column count for `layout: "grid"` (JSON); integer ≥ 1. |
+| `title` | optional | Display title; the map key is the dashboard name. |
+| `params` | optional | Toolbar controls (`number` / `range` / `select` / `column`); see [Parameters](#parameters). |
+| `report` | optional | Header/export metadata: `{ runId, subtitle, fields, logo }`. |
+| `baseline` | optional | Basename or path fragment of a golden file; enables `baseline` / `delta` / `pct` and `compare` deltas. |
+
+If neither `files` nor `match`/`glob` finds files, VSPlotter opens a multi-select QuickPick of workspace data files (same checkbox UI as plot/grid pickers). Empty workspaces (or **Browse folder…**) use a folder picker, then the same multi-select over files found under that folder. Right-clicking a folder restricts a `match`/`glob` dashboard to files under that folder.
+
+**Path tip:** put templates and hooks under `.vscode/dashboards/` and reference them as `.vscode/dashboards/report.html` so they travel with the project.
+
+### Folder modes (`mode`)
+
+| Mode | Behavior |
+|---|---|
+| **`per-file`** (default) | One section at a time with a **File** switcher in the toolbar. HTML templates shine here. |
+| **`aggregate`** | `plot` widgets overlay all files; `stat` / `events` / `check` collapse into a one-row-per-file **summary table**. Strongest with JSON widgets. Peer runs with a **shared schema**. |
+| **`both`** | Aggregate section on top, plus the per-file switcher below. |
+| **`sections`** | Every matched file renders as its own stacked section (same widgets/HTML) on a **single pane** — no switcher. Peer runs you want to scan together. |
+| **`composite`** | One pane; each widget/tag binds to a CSV via optional **`source`**. A **single logical run** split across files with different columns — **no join required**. |
+
+Joining / merging rows across CSVs is **not required** and is not provided by these modes. Summarize each file with its own widgets (or stack sections); optionally bind widgets to different files with `source`.
+
+### Toolbar & live refresh
+
+- A **`File:` / `Files:`** bar shows the current source file (follows the switcher) or, in `aggregate` / `sections` / `composite`, lists all source basenames (full paths in the tooltip).
+- **Open in Grid** opens that file in a full AG Grid table; for multi-file modes it opens a multi-select quick pick.
+- **Export** saves interactive or static self-contained HTML (see [Export / print to PDF](#export--print-to-pdf)); also available as **VSPlotter: Export Dashboard** / **`vsplotter.exportDashboardTo`**.
+- **Refresh** reloads from disk; **Live** toggles per-panel auto-reload (overrides `vsplotter.liveRefresh.enabled`).
+- With `vsplotter.liveRefresh.enabled`, open dashboards reload when any source file changes (honors `maxFileSizeMb`).
+- To test the complete watcher path, run **VSPlotter: Show Sample Dashboard → Live Refresh Dashboard**. The command copies `vsplotter-live-refresh-demo.csv` into the selected workspace and opens the CSV plus dashboard. Change or append a row and save; the stats, plots, and grid should update within `liveRefresh.throttleMs` (100 ms by default). Turn **Live: Off** and repeat to verify the panel override, then use **Refresh** to load the pending edit. The CSV uses the same schema as `scripts/live-refresh-demo.py` (development checkout), so `python3 scripts/live-refresh-demo.py stream --smooth --output vsplotter-live-refresh-demo.csv` streams rows into the open dashboard continuously.
+
+### Sample dashboards
+
+**VSPlotter: Show Sample Dashboard** loads bundled defs from [`media/data/dashboards/vsplotter.dashboards.example.json`](../media/data/dashboards/vsplotter.dashboards.example.json) (no workspace config required):
+
+| Sample | Layer |
+|---|---|
+| Signal Summary | JSON (single file; includes Sin+Cos\|EnumTest grid) |
+| Runs (per file / aggregate / both / sections) | JSON |
+| Runs (HTML report) | HTML → [`report.html`](../media/data/dashboards/report.html) |
+| Runs (JS hook) | JS → [`summary.vsplotter.js`](../media/data/dashboards/summary.vsplotter.js) |
+| Split run (composite) | JSON with per-widget `source` over `split/*.csv` |
+| Split run (HTML) | HTML → [`split-report.html`](../media/data/dashboards/split-report.html) |
+| Market Comparison (aggregate) | JSON over fictional [`finance/market/*.csv`](../media/data/finance/market/) (normalized price + daily-return overlays, risk gates, `baseline` / `compare`) |
+| Live Refresh Dashboard | HTML + writable workspace CSV |
+| Feature Showcase | HTML → [`templates/feature-showcase.html`](../media/data/dashboards/templates/feature-showcase.html) (embedded `{{EXTENSION}}` `files`) |
+
+The picker also lists every bundled HTML template from [`templates/index.json`](../media/data/dashboards/templates/index.json) except the Blank starter — Gate Card, Parameterized Rolling Checks, Run Report, Split Run (composite), Finance Dashboard, and Feature Showcase — each opened against its embedded `{{EXTENSION}}` sample `files`.
+
+---
+
+### Data sources and custom formats
+
+Dashboard loading uses the same host `parseFile` path as charts and grids. Registered converters under [`__formats__`](custom-formats.md) (Parquet, HDF5, …) work for HTML/JSON widgets and JS-hook `api.load` with **no dashboard API changes**.
+
+Interactive format parameters (e.g. HDF5 `--dataset`) are **not** prompted from a dashboard — open the file once interactively to pin a choice, then reopen the dashboard. Details: [Custom file formats — Interactive parameters](custom-formats.md#interactive-parameters) and [Trust and consent](custom-formats.md#trust-and-consent).
+
+

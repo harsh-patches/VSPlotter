@@ -1,7 +1,7 @@
 <script type="application/vnd.vsplotter+json" id="vsp-dashboard">
 {
   "title": "Finance Dashboard",
-  "match": "GOOG\\.csv|FB\\.csv|.*finance.*\\.csv$",
+  "match": "GOOG\\.csv$|FB\\.csv$|.*/finance/(GOOG|FB)\\.csv$",
   "mode": "per-file",
   "x": "Date",
   "files": [
@@ -16,8 +16,10 @@
   Expected columns: Date, Adj Close (optional Volume).
   Bundled sample: media/data/finance/GOOG.csv
   Point match/glob at your own stock CSVs after scaffolding.
+  Do not use a broad .*finance.* match — media/data/finance/market/* uses a
+  different schema (Daily Return (%), Normalized Price); see Cookbook Recipe H.
 
-  Full guide: docs/html-dashboards.md
+  Full guide: docs/html-dashboards.md (hub) · docs/dashboard-cookbook.md
 -->
 <style>
   .report { counter-reset: report-sec; }

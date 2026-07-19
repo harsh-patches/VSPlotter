@@ -1,0 +1,39 @@
+# VSPlotter documentation
+
+Navigation index for authoring guides and contributor docs. Product overview and commands live in the root [`README.md`](../README.md).
+
+## Getting started
+
+- [README — Features & Quick Start](../README.md)
+- [README — Dashboards](../README.md#dashboards)
+- [README — Custom file formats](../README.md#custom-file-formats)
+
+## Data ingestion
+
+- [Custom file formats](custom-formats.md) — Parquet, HDF5, subprocess / JS converters, freshness, trust
+
+## Dashboards
+
+| Doc | Role |
+|---|---|
+| [html-dashboards.md](html-dashboards.md) | **Stable hub** (Marketplace / bookmark URL) — orientation, quick start, troubleshooting |
+| [dashboard-cookbook.md](dashboard-cookbook.md) | Decision tree, sample schemas, Recipes A–I (incl. Market Comparison) |
+| [dashboard-configuration.md](dashboard-configuration.md) | Registration, modes, params, baseline, export, samples, custom-format data sources |
+| [dashboard-html-templates.md](dashboard-html-templates.md) | `<vsp-*>` tags and CSS layout patterns |
+| [dashboard-json-widgets.md](dashboard-json-widgets.md) | Widget reference, aggregate/composite, `compare` |
+| [dashboard-js-hooks.md](dashboard-js-hooks.md) | Hook contract, `api` / `ui` |
+| [dashboard-expressions.md](dashboard-expressions.md) | Expression sandbox, detectors, `src()`, baseline helpers |
+
+## Schemas and samples
+
+- JSON schema: [`schemas/vsplotter.json`](../schemas/vsplotter.json)
+- Dashboard samples: [`media/data/dashboards/`](../media/data/dashboards/)
+- Format demo: [`media/data/format-demo/`](../media/data/format-demo/)
+- Market peers CSVs: [`media/data/finance/market/`](../media/data/finance/market/)
+
+## Contributor / release
+
+- [AGENTS.md](../AGENTS.md) — Cursor Cloud commands and conventions
+- [Releasing](releasing.md)
+- [Agent GUI regression](agent-gui-regression.md)
+- [GUI regression prompt](prompts/gui-regression-run.md)

@@ -57,7 +57,7 @@ In the test window, confirm VSPlotter appears in **Extensions: Show Installed Ex
    - `git tag -l 'v*' --sort=-v:refname | head -20`
    - Compare to `package.json` version and both `package-lock.json` version locations (`version` and `packages[""].version`).
    - Follow in-progress-version rules: merge into the existing `## [x.y.z]` CHANGELOG section when that version is not tagged yet; do not bump prematurely.
-3. Audit user-facing commands, settings, and schema against README, [`docs/html-dashboards.md`](html-dashboards.md), [`docs/custom-formats.md`](custom-formats.md), and CHANGELOG. CHANGELOG should list consolidated user outcomes and **baseline-only** fixes (not branch-internal churn).
+3. Audit user-facing commands, settings, and schema against README, [`docs/README.md`](README.md) (index), the dashboard hub/chapters ([`html-dashboards.md`](html-dashboards.md)), [`docs/custom-formats.md`](custom-formats.md), and CHANGELOG. CHANGELOG should list consolidated user outcomes and **baseline-only** fixes (not branch-internal churn).
 4. Verify:
    ```bash
    npm ci

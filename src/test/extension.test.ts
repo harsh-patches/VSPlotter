@@ -2017,6 +2017,50 @@ suite('VSPlotter Test Suite', () => {
 		}
 	});
 
+	test('FormatHandler schema forbids module+args; runtime accepts case-normalized extensions', () => {
+		const { isValidFormatHandler, parseFormatHandlers } = require('../formats');
+		const schema = JSON.parse(fs.readFileSync(
+			path.join(__dirname, '..', '..', 'schemas', 'vsplotter.json'), 'utf8'
+		));
+		const fh = schema.definitions.FormatHandler;
+		const moduleBranch = fh.oneOf.find((b: { required?: string[] }) => b.required?.includes('module'));
+		assert.ok(moduleBranch, 'schema must have a module branch');
+		assert.ok(moduleBranch.not?.anyOf, 'module branch must forbid command and args');
+		const forbidden = moduleBranch.not.anyOf.map((n: { required: string[] }) => n.required[0]).sort();
+		assert.deepStrictEqual(forbidden, ['args', 'command']);
+		assert.ok(
+			/case-insensitive/i.test(fh.properties.extensions.description),
+			'extensions description should mention case-insensitive matching'
+		);
+		assert.strictEqual(isValidFormatHandler({
+			extensions: ['.PARQUET'],
+			command: 'python',
+			args: ['${file}', '${output}'],
+			output: '${fileDir}/out.csv'
+		}), true);
+		assert.strictEqual(isValidFormatHandler({
+			extensions: ['.x'],
+			module: 'x.js',
+			args: ['a'],
+			output: 'o.csv'
+		}), false);
+
+		const demo = JSON.parse(fs.readFileSync(
+			path.join(__dirname, '..', '..', 'media', 'data', 'format-demo', 'vsplotter.formats.example.json'),
+			'utf8'
+		));
+		const handlers = parseFormatHandlers(demo.__formats__, true);
+		assert.ok(handlers.some((h: { name: string }) => h.name === 'vspexample'));
+		assert.ok(handlers.some((h: { extensions: string[] }) =>
+			h.extensions.includes('.h5') && h.extensions.includes('.hdf5')));
+		for (const raw of Object.values(demo.__formats__) as unknown[]) {
+			assert.ok(isValidFormatHandler(raw), 'every bundled __formats__ entry must be valid');
+		}
+		const dash = demo.__dashboards__['Format Demo'];
+		assert.ok(Array.isArray(dash.files) && dash.files.length >= 2);
+		assert.ok(typeof dash.match === 'string');
+	});
+
 	test('AutoPlotConfig should handle empty pattern for global settings', () => {
 		const provider = new vsplotter.PlotTreeDataProvider();
 		

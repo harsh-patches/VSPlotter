@@ -1312,7 +1312,7 @@
     },
     "CompareWidget": {
       "type": "object",
-      "description": "Aggregate-mode comparison table: one row per matched file, columns are declared expressions with optional delta-vs-baseline coloring.",
+      "description": "Aggregate-mode (or aggregate half of both) comparison table: one row per matched file, columns are declared expressions. When a baseline is set, cells show value and delta text; optional limits color the delta (when present) or the value. JSON-only — there is no HTML <vsp-compare> tag.",
       "required": ["type", "columns"],
       "additionalProperties": false,
       "properties": {
@@ -1331,13 +1331,24 @@
                 "type": "string",
                 "minLength": 1,
                 "description": "Scalar expression evaluated per file (same sandbox as stat widgets)"
+              },
+              "format": {
+                "type": "string",
+                "description": "Decimal places for the resolved value (and delta when a baseline is set)"
               }
             }
           }
         },
         "limits": {
-          "$ref": "#/definitions/LimitSpec",
-          "description": "Optional warn/fail coloring on the numeric cell value (or its delta vs baseline)"
+          "description": "Optional warn/fail coloring on the numeric cell value (or its delta vs baseline). A single LimitSpec applies to every column; an array is indexed per column (falling back to [0]).",
+          "oneOf": [
+            { "$ref": "#/definitions/LimitSpec" },
+            {
+              "type": "array",
+              "items": { "$ref": "#/definitions/LimitSpec" },
+              "minItems": 1
+            }
+          ]
         },
         "span": { "$ref": "#/definitions/WidgetSpan" }
       }
@@ -1514,7 +1525,12 @@
         },
         {
           "required": ["module"],
-          "not": { "required": ["command"] }
+          "not": {
+            "anyOf": [
+              { "required": ["command"] },
+              { "required": ["args"] }
+            ]
+          }
         }
       ],
       "properties": {
@@ -1525,7 +1541,7 @@
             "type": "string",
             "pattern": "^\\.[A-Za-z0-9_+-]+$"
           },
-          "description": "File extensions this handler claims (lowercase with leading dot)."
+          "description": "File extensions this handler claims (leading dot required). Matching is case-insensitive; values are normalized to lowercase at runtime."
         },
         "command": {
           "type": "string",
@@ -1535,12 +1551,12 @@
         "args": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "Arguments after variable substitution (${file}, ${output}, ${workspaceFolder}, ${extensionPath}, …). Required with command."
+          "description": "Arguments after variable substitution (${file}, ${output}, ${workspaceFolder}, ${extensionPath}, …). Required with command; must not be set on module handlers."
         },
         "module": {
           "type": "string",
           "minLength": 1,
-          "description": "Path template to an in-process JS converter module (default-exported async function). Supports the same ${…} variables as args/output. Mutually exclusive with command/args."
+          "description": "Path template to an in-process JS converter module (default-exported function; async or sync). Supports ${file}, ${fileDir}, ${fileBasename}, ${fileBasenameNoExt}, ${workspaceFolder}, ${extensionPath} — not ${output}. Mutually exclusive with command/args."
         },
         "output": {
           "type": "string",

@@ -15,7 +15,7 @@ custom-format pipeline.
 
 > Companion reading: [`AGENTS.md`](../AGENTS.md) (build/test commands),
 > [`docs/custom-formats.md`](custom-formats.md) (formats contract),
-> [`docs/html-dashboards.md`](html-dashboards.md) (dashboards / `api.load`),
+> [`docs/html-dashboards.md`](html-dashboards.md) (dashboard hub; chapters cover `api.load`),
 > and the existing suites under [`src/test/`](../src/test/).
 >
 > **Handoff prompt for a runner agent:** paste [`docs/prompts/gui-regression-run.md`](prompts/gui-regression-run.md)
@@ -305,7 +305,7 @@ writing config, call `plotTreeDataProvider.reloadAutoPlotConfigs(vscode)` and `a
 | D14 new from template | — | `newDashboardFromTemplate` opens a quick pick (bundled + workspace) | scaffolds HTML into `.vscode/dashboards/` + registers | `dash-template` | quick-pick hang |
 | D15 errors | bad `col('Typo')` / missing html path | open | widget shows `err:` but rest renders; missing template → clear message | `dash-error` | whole webview blank/crash |
 
-Widget/mode reference lives in [`docs/html-dashboards.md`](html-dashboards.md); mirror its
+Widget/mode reference lives in the dashboard docs ([`html-dashboards.md`](html-dashboards.md) hub); mirror its
 column names exactly (`Time`, `Temp`, `Pressure`, `State` for runs; `Date`, `Adj Close` for
 finance) or checks report `err:`.
 

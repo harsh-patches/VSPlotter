@@ -32,7 +32,7 @@ After implementing a feature and running regression tests that produce PNG scree
 
 ### Documentation
 
-When adding user-facing features, update `README.md` with documentation (commands, settings, keyboard shortcuts, etc.). For dashboards, also update [`docs/html-dashboards.md`](docs/html-dashboards.md).
+When adding user-facing features, update `README.md` with documentation (commands, settings, keyboard shortcuts, etc.). For dashboards, update the hub [`docs/html-dashboards.md`](docs/html-dashboards.md) and the relevant chapter under `docs/dashboard-*.md` (see [`docs/README.md`](docs/README.md)). For custom formats, update [`docs/custom-formats.md`](docs/custom-formats.md).
 
 ### Commit messages
 
@@ -69,5 +69,5 @@ See [`docs/releasing.md`](docs/releasing.md) for the agent preparation checklist
 - `src/test/` — Mocha test suites
 - `media/` — webview HTML, CSS, bundled JS libraries (uPlot, AG Grid)
 - `media/data/` — shipped sample CSVs, auto-plot JSON, and dashboard samples (`dashboards/runs/`, `dashboards/split/`, HTML/JS templates)
-- `docs/html-dashboards.md` — dashboards authoring guide
+- `docs/` — documentation index ([`README.md`](docs/README.md)); dashboard hub + chapters; custom formats; releasing
 - `out/` — compiled JS output (git-ignored)

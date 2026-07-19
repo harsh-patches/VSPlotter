@@ -1,6 +1,6 @@
 # VSPlotter
 
-VSPlotter is a lightweight, high-performance plotting extension for Visual Studio Code. It lets you create plots, grids, and dashboards from CSV/TSV/JSON — and from other formats (Parquet, HDF5, …) via workspace converters — directly in the editor.
+VSPlotter is a lightweight, high-performance plotting extension for Visual Studio Code. It lets you create plots, grids, and dashboards from CSV/TSV/JSON — and from other formats (Parquet, HDF5, …) via format handlers — directly in the editor.
 
 ## Features
 
@@ -230,11 +230,11 @@ Minimal JSON example:
 }
 ```
 
-Full authoring guide (modes, tags, checks, params, export, trust): [`docs/html-dashboards.md`](docs/html-dashboards.md).
+Authoring docs: hub [`docs/html-dashboards.md`](docs/html-dashboards.md) · [cookbook](docs/dashboard-cookbook.md) (includes **Market Comparison**) · [configuration](docs/dashboard-configuration.md) · [HTML](docs/dashboard-html-templates.md) · [JSON](docs/dashboard-json-widgets.md) (`compare` / `baseline`) · [hooks](docs/dashboard-js-hooks.md) · [expressions](docs/dashboard-expressions.md). Index: [`docs/README.md`](docs/README.md).
 
 ## Custom file formats
 
-Converters under **`__formats__`** (or **`vsplotter.formatHandlers`**) write CSV/JSON to `${output}`; VSPlotter runs them when stale and feeds the plot/grid/dashboard pipeline. Handlers are either a subprocess (`command` + `args`, e.g. Python HDF5) or an in-process JS plugin (`module`). **Parquet is built-in** (in-process [`hyparquet`](https://www.npmjs.com/package/hyparquet), setting `vsplotter.builtinFormats.parquet`, default on). The Format Demo sample opens bundled `run.parquet` and/or `run.vspexample`. Workspace converters need a trusted workspace and first-run **Allow** consent. See [`docs/custom-formats.md`](docs/custom-formats.md).
+Converters under **`__formats__`** (or **`vsplotter.formatHandlers`**) write CSV/JSON to `${output}`; VSPlotter runs them when stale and feeds the plot/grid/dashboard pipeline. Handlers are either a subprocess (`command` + `args`, e.g. Python HDF5) or an in-process JS plugin (`module`). **Parquet is built-in** (in-process [`hyparquet`](https://www.npmjs.com/package/hyparquet), setting `vsplotter.builtinFormats.parquet`, default on). The Format Demo sample opens bundled `run.parquet` and/or `run.vspexample`. Workspace `__formats__` converters need a trusted workspace and first-run **Allow** consent. See [`docs/custom-formats.md`](docs/custom-formats.md).
 
 The **Formats** node in the VSPlotter Plots sidebar lists every registered converter (claimed extensions, source — built-in / workspace / settings — command or module, and output).
 

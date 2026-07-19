@@ -24,3 +24,6 @@ vsc-extension-quickstart.md
 **/*.ts
 **/*.vsix
 **/.vscode-test.*
+# Local/CI visual-regression review shots (gitignored; not product assets)
+media/gifs/gui-regression-shots/**
+media/gifs/format-demo-shots/**

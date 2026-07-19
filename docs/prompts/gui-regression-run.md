@@ -18,7 +18,7 @@ You are **not** fixing product bugs in this pass unless a harness/docs blocker p
 
 1. [`docs/agent-gui-regression.md`](../agent-gui-regression.md) — operating model, matrix, tiers, exit criteria, bug template
 2. [`AGENTS.md`](../../AGENTS.md) — build/test commands (`xvfb-run -a npm run test`, etc.)
-3. Skim as needed: [`docs/custom-formats.md`](../custom-formats.md), [`docs/html-dashboards.md`](../html-dashboards.md)
+3. Skim as needed: [`docs/custom-formats.md`](../custom-formats.md), [`docs/html-dashboards.md`](../html-dashboards.md) (hub; see [`docs/README.md`](../README.md))
 4. Wired suites: [`src/test/guiRegression.screenshots.test.ts`](../../src/test/guiRegression.screenshots.test.ts), [`src/test/formatDemo.screenshots.test.ts`](../../src/test/formatDemo.screenshots.test.ts)
 
 ## Constraints (do not violate)
