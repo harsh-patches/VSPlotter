@@ -2,9 +2,17 @@ out
 dist
 node_modules
 .vscode-test/
+.vsplotter/
 *.vsix
 .DS_Store
 src/test/testData
 data
 test
+!src/test/
+src/test/*
+!src/test/guiRegression.screenshots.test.ts
+!src/test/formatDemo.screenshots.test.ts
 !media/data
+docs/reports/
+media/gifs/gui-regression-shots/*.png
+media/gifs/format-demo-shots/*.png

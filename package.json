@@ -1,8 +1,8 @@
 {
   "name": "vsplotter",
   "displayName": "VS Plotter",
-  "description": "Lightweight, high-performance CSV Plotting extension for Visual Studio Code",
-  "version": "1.9.0",
+  "description": "Lightweight, high-performance plots, grids, and multi-file dashboards for CSV/JSON and convertible formats in Visual Studio Code",
+  "version": "1.10.0",
   "publisher": "RafaelArvelo",
   "engines": {
     "vscode": "^1.60.0"
@@ -12,6 +12,12 @@
   ],
   "activationEvents": [],
   "main": "./out/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Custom format converters (commands declared in __formats__ / formatHandlers) do not run in Restricted Mode. Dashboard expressions, JS hooks, and unsanitized HTML scripts/handlers are also disabled in Restricted Mode; JSON plots, grids, and markdown still render, and HTML templates are stripped of <script> tags and inline event handlers."
+    }
+  },
   "contributes": {
     "jsonValidation": [
       {
@@ -29,6 +35,56 @@
         "command": "vsplotter.showSampleChart",
         "title": "VSPlotter: Show Sample Plot",
         "icon": "$(chart)"
+      },
+      {
+        "command": "vsplotter.openDashboard",
+        "title": "VSPlotter: Open Dashboard",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "vsplotter.showSampleDashboard",
+        "title": "VSPlotter: Show Sample Dashboard",
+        "icon": "$(preview)"
+      },
+      {
+        "command": "vsplotter.exportDashboard",
+        "title": "VSPlotter: Export Dashboard",
+        "icon": "$(export)"
+      },
+      {
+        "command": "vsplotter.openHtmlAsDashboard",
+        "title": "VSPlotter: Open as Dashboard",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "vsplotter.exportDashboardTo",
+        "title": "VSPlotter: Export Dashboard to Path",
+        "icon": "$(export)"
+      },
+      {
+        "command": "vsplotter.newDashboardFromTemplate",
+        "title": "VSPlotter: New Dashboard from Template",
+        "icon": "$(plus)"
+      },
+      {
+        "command": "vsplotter.deleteDashboard",
+        "title": "VSPlotter: Delete Dashboard",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "vsplotter.duplicateDashboard",
+        "title": "VSPlotter: Duplicate Dashboard",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "vsplotter.editDashboardSettings",
+        "title": "VSPlotter: Edit Dashboard Settings",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "vsplotter.cleanConvertedOutputs",
+        "title": "VSPlotter: Clean Converted Outputs",
+        "icon": "$(trash)"
       },
       {
         "command": "vsplotter.createChart",
@@ -96,6 +152,11 @@
         "icon": "$(copy)"
       },
       {
+        "command": "vsplotter.openFileInEditor",
+        "title": "VSPlotter: Open in VSCode Editor",
+        "icon": "$(go-to-file)"
+      },
+      {
         "command": "vsplotter.copyJSONSettings",
         "title": "VSPlotter: Copy JSON Settings to Clipboard",
         "icon": "$(json)"
@@ -157,36 +218,40 @@
       }
     ],
     "keybindings": [
-        {
-            "command": "vsplotter.createChart",
-            "key": "ctrl+alt+p",
-            "when": "activeWebviewPanelId != 'AGGrid'"
-        },
-        {
-            "command": "vsplotter.createAGGrid",
-            "key": "ctrl+alt+g"
-        },
-        {
-            "command": "vsplotter.overlayPlot",
-            "key": "ctrl+alt+o"
-        },
-        {
-            "command": "vsplotter.showSampleChart",
-            "key": "ctrl+alt+d"
-        },
-        {
-            "command": "vsplotter.refreshExplorer",
-            "key": "ctrl+alt+r"
-        },
-        {
-            "command": "vsplotter.showSampleGrid",
-            "key": "ctrl+alt+t"
-        },
-        {
-            "command": "vsplotter.plotFromGrid",
-            "key": "ctrl+alt+p",
-            "when": "activeWebviewPanelId == 'AGGrid'"
-        }
+      {
+        "command": "vsplotter.createChart",
+        "key": "ctrl+alt+p",
+        "when": "activeWebviewPanelId != 'AGGrid'"
+      },
+      {
+        "command": "vsplotter.createAGGrid",
+        "key": "ctrl+alt+g"
+      },
+      {
+        "command": "vsplotter.overlayPlot",
+        "key": "ctrl+alt+o"
+      },
+      {
+        "command": "vsplotter.showSampleChart",
+        "key": "ctrl+alt+d"
+      },
+      {
+        "command": "vsplotter.openDashboard",
+        "key": "ctrl+alt+b"
+      },
+      {
+        "command": "vsplotter.refreshExplorer",
+        "key": "ctrl+alt+r"
+      },
+      {
+        "command": "vsplotter.showSampleGrid",
+        "key": "ctrl+alt+t"
+      },
+      {
+        "command": "vsplotter.plotFromGrid",
+        "key": "ctrl+alt+p",
+        "when": "activeWebviewPanelId == 'AGGrid'"
+      }
     ],
     "submenus": [
       {
@@ -197,28 +262,69 @@
     ],
     "menus": {
       "explorer/context": [
-          {
-              "command": "vsplotter.createChart",
-              "when": "resourceExtname == .csv || resourceExtname == .json",
-              "group": "navigation"
-          },
-          {
-              "command": "vsplotter.createAGGrid",
-              "when": "resourceExtname == .csv || resourceExtname == .json",
-              "group": "navigation"
-          }
+        {
+          "command": "vsplotter.createChart",
+          "when": "resourceExtname in vsplotter.supportedExtensions",
+          "group": "navigation"
+        },
+        {
+          "command": "vsplotter.createAGGrid",
+          "when": "resourceExtname in vsplotter.supportedExtensions",
+          "group": "navigation"
+        },
+        {
+          "command": "vsplotter.openDashboard",
+          "when": "explorerResourceIsFolder",
+          "group": "navigation"
+        },
+        {
+          "command": "vsplotter.openHtmlAsDashboard",
+          "when": "resourceExtname == .html",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "vsplotter.openDashboard"
+        },
+        {
+          "command": "vsplotter.showSampleDashboard"
+        },
+        {
+          "command": "vsplotter.exportDashboard"
+        },
+        {
+          "command": "vsplotter.newDashboardFromTemplate"
+        },
+        {
+          "command": "vsplotter.openHtmlAsDashboard",
+          "when": "false"
+        },
+        {
+          "command": "vsplotter.exportDashboardTo",
+          "when": "false"
+        },
+        {
+          "command": "vsplotter.openFileInEditor",
+          "when": "false"
+        }
       ],
       "editor/title/context": [
-          {
-              "command": "vsplotter.createChart",
-              "when": "resourceExtname == .csv || resourceExtname == .json",
-              "group": "navigation"
-          },
-          {
-              "command": "vsplotter.createAGGrid",
-              "when": "resourceExtname == .csv || resourceExtname == .json",
-              "group": "navigation"
-          }
+        {
+          "command": "vsplotter.createChart",
+          "when": "resourceExtname in vsplotter.supportedExtensions",
+          "group": "navigation"
+        },
+        {
+          "command": "vsplotter.createAGGrid",
+          "when": "resourceExtname in vsplotter.supportedExtensions",
+          "group": "navigation"
+        },
+        {
+          "command": "vsplotter.openHtmlAsDashboard",
+          "when": "resourceExtname == .html",
+          "group": "navigation"
+        }
       ],
       "view/item/context": [
         {
@@ -235,6 +341,38 @@
           "command": "vsplotter.createAGGrid",
           "when": "view == vsplotterPlots && (viewItem == file || viewItem == savedPlotFile)",
           "group": "inline"
+        },
+        {
+          "command": "vsplotter.openDashboard",
+          "when": "view == vsplotterPlots && (viewItem == dashboard || viewItem == dashboardJson)",
+          "group": "inline"
+        },
+        {
+          "command": "vsplotter.duplicateDashboard",
+          "when": "view == vsplotterPlots && (viewItem == dashboard || viewItem == dashboardJson)",
+          "group": "inline",
+          "order": 2
+        },
+        {
+          "command": "vsplotter.deleteDashboard",
+          "when": "view == vsplotterPlots && (viewItem == dashboard || viewItem == dashboardJson)",
+          "group": "inline",
+          "order": 3
+        },
+        {
+          "command": "vsplotter.newDashboardFromTemplate",
+          "when": "view == vsplotterPlots && viewItem == dashboardsRootItem",
+          "group": "inline"
+        },
+        {
+          "command": "vsplotter.editDashboardSettings",
+          "when": "view == vsplotterPlots && (viewItem == dashboard || viewItem == dashboardJson)",
+          "group": "context"
+        },
+        {
+          "command": "vsplotter.openFileInEditor",
+          "when": "view == vsplotterPlots && viewItem == file",
+          "group": "context"
         },
         {
           "command": "vsplotter.copyFilePath",
@@ -267,7 +405,7 @@
         },
         {
           "command": "vsplotter.copyJSONSettings",
-          "when": "view == vsplotterPlots && (viewItem == file || viewItem == plot || viewItem == overlayPlot || viewItem == savedPlotFile || viewItem == gridSettings)",
+          "when": "view == vsplotterPlots && (viewItem == file || viewItem == plot || viewItem == overlayPlot || viewItem == savedPlotFile || viewItem == gridSettings || viewItem == dashboardJson)",
           "group": "context"
         }
       ],
@@ -324,6 +462,18 @@
           "order": 2
         },
         {
+          "command": "vsplotter.openDashboard",
+          "when": "view == vsplotterPlots",
+          "group": "navigation",
+          "order": 2.5
+        },
+        {
+          "command": "vsplotter.newDashboardFromTemplate",
+          "when": "view == vsplotterPlots",
+          "group": "navigation",
+          "order": 2.6
+        },
+        {
           "command": "vsplotter.saveConfigToFile",
           "when": "view == vsplotterPlots",
           "group": "navigation",
@@ -337,8 +487,17 @@
         }
       ]
     },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "vsplotter",
+          "title": "VSPlotter",
+          "icon": "$(graph)"
+        }
+      ]
+    },
     "views": {
-      "explorer": [
+      "vsplotter": [
         {
           "id": "vsplotterPlots",
           "name": "VSPlotter Plots"
@@ -352,8 +511,8 @@
         "description": "Learn how to use the VSPlotter Extension",
         "steps": [
           {
-            "id" : "create-plot-walkthrough",
-            "title" : "VSPlotter: Create plot from file",
+            "id": "create-plot-walkthrough",
+            "title": "VSPlotter: Create plot from file",
             "description": "Open a .csv file and run the `VSPlotter: Create plot from file` from the Command Palette",
             "media": {
               "image": "media/gifs/create-plot.gif",
@@ -378,12 +537,18 @@
           "description": "Color of the grid lines."
         },
         "vsplotter.plotWidth": {
-          "type": ["number", "null"],
+          "type": [
+            "number",
+            "null"
+          ],
           "default": null,
           "description": "Width of the plot window. Set to 0 or null for automatic width that fills the panel."
         },
         "vsplotter.plotHeight": {
-          "type": ["number", "null"],
+          "type": [
+            "number",
+            "null"
+          ],
           "default": null,
           "description": "Height of the plot window. Set to 0 or null for automatic height that fills the panel."
         },
@@ -412,6 +577,11 @@
           "default": true,
           "description": "Enable enumeration of non-numeric data. Disabling may increase performance but will not plot string data"
         },
+        "vsplotter.enumLegendShowIndex": {
+          "type": "boolean",
+          "default": true,
+          "description": "When true, the live legend for enumerated (string) series shows LABEL (index) (e.g. PASS (2)). When false, shows the label only (e.g. PASS). Axis ticks always show the label only."
+        },
         "vsplotter.datetimeColumns.enabled": {
           "type": "boolean",
           "default": true,
@@ -420,14 +590,14 @@
         "vsplotter.liveRefresh.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "When enabled, open file-based plots and grids refresh automatically when their data files change on disk (throttled). Use the chart toolbar Live toggle to override per plot."
+          "description": "When enabled, open file-based plots, grids, and dashboards refresh automatically when their data files change on disk (throttled). Use the chart or dashboard toolbar Live toggle to override per panel."
         },
         "vsplotter.liveRefresh.throttleMs": {
           "type": "number",
-          "default": 500,
-          "minimum": 100,
+          "default": 100,
+          "minimum": 50,
           "maximum": 10000,
-          "description": "Minimum interval (ms) between live plot/grid reloads while a file is changing."
+          "description": "Minimum interval (ms) between live plot/grid reloads while a file is changing. The default 100 keeps ~10 Hz streams smooth; raise it for very large files or slow disks."
         },
         "vsplotter.liveRefresh.refreshGrids": {
           "type": "boolean",
@@ -447,32 +617,110 @@
         },
         "vsplotter.fileExtensions": {
           "type": "array",
-          "default": [".csv"],
-          "description": "List of file extensions to use for plotting"
+          "default": [
+            ".csv",
+            ".json"
+          ],
+          "description": "List of file extensions to use for plotting. Format-handler extensions from __formats__ / formatHandlers are merged in automatically."
+        },
+        "vsplotter.formatHandlers": {
+          "type": "object",
+          "default": {},
+          "description": "Map of format-handler name → converter definition (same shape as __formats__ in .vscode/vsplotter.json). See docs/custom-formats.md."
+        },
+        "vsplotter.formats.deleteOutputAfterLoad": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, delete converted CSV/JSON output files after parsing (per-handler deleteOutputAfterLoad overrides this)."
+        },
+        "vsplotter.builtinFormats.parquet": {
+          "type": "boolean",
+          "default": true,
+          "description": "Register the built-in Parquet converter (in-process hyparquet plugin) for .parquet files. Disable to turn it off, or override via __formats__ / formatHandlers."
         },
         "vsplotter.seriesColors": {
           "type": "array",
           "default": [
-            ["Blue", "rgba(0, 0, 255, 0.025)"],
-            ["Red", "rgba(255, 0, 0, 0.025)"],
-            ["Green", "rgba(0, 128, 0, 0.025)"],
-            ["Orange", "rgba(255, 165, 0, 0.025)"],
-            ["Maroon", "rgba(128, 0, 0, 0.025)"],
-            ["Cyan", "rgba(0, 255, 255, 0.025)"],
-            ["White", "rgba(255, 255, 255, 0.025)"],
-            ["Yellow", "rgba(255, 255, 0, 0.025)"],
-            ["Violet", "rgba(238, 130, 238, 0.025)"],
-            ["Purple", "rgba(128, 0, 128, 0.025)"],
-            ["Aqua", "rgba(0, 255, 255, 0.025)"],
-            ["Lime", "rgba(0, 255, 0, 0.025)"],
-            ["Olive", "rgba(128, 128, 0, 0.025)"],
-            ["Fuchsia", "rgba(255, 0, 255, 0.025)"],
-            ["Navy", "rgba(0, 0, 128, 0.025)"],
-            ["Silver", "rgba(192, 192, 192, 0.025)"],
-            ["Teal", "rgba(0, 128, 128, 0.025)"],
-            ["Magenta", "rgba(255, 0, 255, 0.025)"],
-            ["Indigo", "rgba(75, 0, 130, 0.025)"],
-            ["Turquoise", "rgba(64, 224, 208, 0.025)"]
+            [
+              "Blue",
+              "rgba(0, 0, 255, 0.025)"
+            ],
+            [
+              "Red",
+              "rgba(255, 0, 0, 0.025)"
+            ],
+            [
+              "Green",
+              "rgba(0, 128, 0, 0.025)"
+            ],
+            [
+              "Orange",
+              "rgba(255, 165, 0, 0.025)"
+            ],
+            [
+              "Maroon",
+              "rgba(128, 0, 0, 0.025)"
+            ],
+            [
+              "Cyan",
+              "rgba(0, 255, 255, 0.025)"
+            ],
+            [
+              "White",
+              "rgba(255, 255, 255, 0.025)"
+            ],
+            [
+              "Yellow",
+              "rgba(255, 255, 0, 0.025)"
+            ],
+            [
+              "Violet",
+              "rgba(238, 130, 238, 0.025)"
+            ],
+            [
+              "Purple",
+              "rgba(128, 0, 128, 0.025)"
+            ],
+            [
+              "Aqua",
+              "rgba(0, 255, 255, 0.025)"
+            ],
+            [
+              "Lime",
+              "rgba(0, 255, 0, 0.025)"
+            ],
+            [
+              "Olive",
+              "rgba(128, 128, 0, 0.025)"
+            ],
+            [
+              "Fuchsia",
+              "rgba(255, 0, 255, 0.025)"
+            ],
+            [
+              "Navy",
+              "rgba(0, 0, 128, 0.025)"
+            ],
+            [
+              "Silver",
+              "rgba(192, 192, 192, 0.025)"
+            ],
+            [
+              "Teal",
+              "rgba(0, 128, 128, 0.025)"
+            ],
+            [
+              "Magenta",
+              "rgba(255, 0, 255, 0.025)"
+            ],
+            [
+              "Indigo",
+              "rgba(75, 0, 130, 0.025)"
+            ],
+            [
+              "Turquoise",
+              "rgba(64, 224, 208, 0.025)"
+            ]
           ],
           "description": "Default colors for plot series represented by line color name and fill RGBA value."
         },
@@ -503,7 +751,11 @@
         },
         "vsplotter.gridOptions.domLayout": {
           "type": "string",
-          "enum": ["normal", "autoHeight", "print"],
+          "enum": [
+            "normal",
+            "autoHeight",
+            "print"
+          ],
           "default": "normal",
           "description": "Layout mode"
         },
@@ -514,12 +766,12 @@
         },
         "vsplotter.gridOptions.pagination": {
           "type": "boolean",
-          "default": true,
+          "default": false,
           "description": "Enable pagination for the grid"
         },
         "vsplotter.gridOptions.paginationPageSize": {
           "type": "number",
-          "default": 100,
+          "default": 100000,
           "description": "Number of rows per page in the grid"
         },
         "vsplotter.gridOptions.rowBuffer": {
@@ -613,35 +865,119 @@
         "vsplotter.gridUserOptions.columnTypes": {
           "type": "object",
           "default": null,
-          "description": "Default column type overrides for grids. Keys are exact column names or regex patterns (when not an exact header). Values are \"number\" or \"text\". Also supported in .vscode/vsplotter.json grid presets (global \"\" and file-pattern keys); file-specific presets override globals when opening a grid.",
+          "description": "Default column type overrides for grids (workspace-wide). Keys are exact column names or regex patterns (when not an exact header). Values are \"number\" or \"text\". Also supported in .vscode/vsplotter.json grid presets: use a file-path pattern for auto-apply on open, or the global \"\" key for Saved Grid Settings presets that apply only when clicked (not silently merged).",
           "additionalProperties": {
             "type": "string",
-            "enum": ["number", "text"]
+            "enum": [
+              "number",
+              "text"
+            ]
           }
         },
         "vsplotter.gridUserOptions.styles": {
           "type": "object",
           "default": {
-            "cell-pass": { "backgroundColor": "green", "fontWeight": "bold", "color": "white" },
-            "cell-fail": { "backgroundColor": "darkred", "fontWeight": "bold", "color": "white" },
-            "cell-ok": { "backgroundColor": "lightgreen", "fontWeight": "bold", "color": "black" },
-            "cell-warning": { "backgroundColor": "yellow", "fontWeight": "bold", "color": "black", "fontStyle": "italic" },
-            "cell-error": { "backgroundColor": "coral", "fontWeight": "bold", "color": "black" },
-            "cell-info": { "backgroundColor": "blue", "fontWeight": "bold", "color": "white" },
-            "cell-special": { "backgroundColor": "purple", "fontWeight": "bold", "color": "white" },
-            "cell-green": { "backgroundColor": "#0e7d20", "fontWeight": "bold", "color": "white" },
-            "cell-lightgreen": { "backgroundColor": "#4ec9b0", "color": "#1e1e1e", "fontWeight": "bold" },
-            "cell-red": { "backgroundColor": "#f14c4c", "fontWeight": "bold", "color": "white" },
-            "cell-darkred": { "backgroundColor": "#8B0000", "fontWeight": "bold", "color": "white" },
-            "cell-blue": { "backgroundColor": "#0e639c", "fontWeight": "bold", "color": "white" },
-            "cell-lightblue": { "backgroundColor": "#4FC1FF", "color": "#1e1e1e", "fontWeight": "bold" },
-            "cell-yellow": { "backgroundColor": "#dcdcaa", "fontWeight": "bold", "color": "#1e1e1e" },
-            "cell-orange": { "backgroundColor": "#ce9178", "fontWeight": "bold", "color": "#1e1e1e" },
-            "cell-purple": { "backgroundColor": "#c586c0", "fontWeight": "bold", "color": "white" },
-            "cell-pink": { "backgroundColor": "#d16d9e", "fontWeight": "bold", "color": "white" },
-            "cell-cyan": { "backgroundColor": "#11a8cd", "fontWeight": "bold", "color": "white" },
-            "cell-gray": { "backgroundColor": "#6e6e6e", "fontWeight": "bold", "color": "white" },
-            "cell-lightgray": { "backgroundColor": "#9d9d9d", "color": "#1e1e1e", "fontWeight": "bold" }
+            "cell-pass": {
+              "backgroundColor": "green",
+              "fontWeight": "bold",
+              "color": "white"
+            },
+            "cell-fail": {
+              "backgroundColor": "darkred",
+              "fontWeight": "bold",
+              "color": "white"
+            },
+            "cell-ok": {
+              "backgroundColor": "lightgreen",
+              "fontWeight": "bold",
+              "color": "black"
+            },
+            "cell-warning": {
+              "backgroundColor": "yellow",
+              "fontWeight": "bold",
+              "color": "black",
+              "fontStyle": "italic"
+            },
+            "cell-error": {
+              "backgroundColor": "coral",
+              "fontWeight": "bold",
+              "color": "black"
+            },
+            "cell-info": {
+              "backgroundColor": "blue",
+              "fontWeight": "bold",
+              "color": "white"
+            },
+            "cell-special": {
+              "backgroundColor": "purple",
+              "fontWeight": "bold",
+              "color": "white"
+            },
+            "cell-green": {
+              "backgroundColor": "#0e7d20",
+              "fontWeight": "bold",
+              "color": "white"
+            },
+            "cell-lightgreen": {
+              "backgroundColor": "#4ec9b0",
+              "color": "#1e1e1e",
+              "fontWeight": "bold"
+            },
+            "cell-red": {
+              "backgroundColor": "#f14c4c",
+              "fontWeight": "bold",
+              "color": "white"
+            },
+            "cell-darkred": {
+              "backgroundColor": "#8B0000",
+              "fontWeight": "bold",
+              "color": "white"
+            },
+            "cell-blue": {
+              "backgroundColor": "#0e639c",
+              "fontWeight": "bold",
+              "color": "white"
+            },
+            "cell-lightblue": {
+              "backgroundColor": "#4FC1FF",
+              "color": "#1e1e1e",
+              "fontWeight": "bold"
+            },
+            "cell-yellow": {
+              "backgroundColor": "#dcdcaa",
+              "fontWeight": "bold",
+              "color": "#1e1e1e"
+            },
+            "cell-orange": {
+              "backgroundColor": "#ce9178",
+              "fontWeight": "bold",
+              "color": "#1e1e1e"
+            },
+            "cell-purple": {
+              "backgroundColor": "#c586c0",
+              "fontWeight": "bold",
+              "color": "white"
+            },
+            "cell-pink": {
+              "backgroundColor": "#d16d9e",
+              "fontWeight": "bold",
+              "color": "white"
+            },
+            "cell-cyan": {
+              "backgroundColor": "#11a8cd",
+              "fontWeight": "bold",
+              "color": "white"
+            },
+            "cell-gray": {
+              "backgroundColor": "#6e6e6e",
+              "fontWeight": "bold",
+              "color": "white"
+            },
+            "cell-lightgray": {
+              "backgroundColor": "#9d9d9d",
+              "color": "#1e1e1e",
+              "fontWeight": "bold"
+            }
           },
           "description": "Custom CSS styles for AG Grid cell classes. Use cell class names as keys (e.g., 'cell-pass', 'cell-fail') and CSS property objects as values.",
           "additionalProperties": {
@@ -678,7 +1014,12 @@
         },
         "vsplotter.openInSubPlots": {
           "type": "string",
-          "enum": ["none", "vertical", "horizontal", "grid"],
+          "enum": [
+            "none",
+            "vertical",
+            "horizontal",
+            "grid"
+          ],
           "default": "none",
           "description": "Default subplot layout for multiple Y-axis series. Options: 'none' (overlay on same plot), 'vertical' (stack vertically), 'horizontal' (arrange side-by-side), 'grid' (arrange in a grid).",
           "enumDescriptions": [
@@ -695,7 +1036,13 @@
         },
         "vsplotter.csvDelimiter": {
           "type": "string",
-          "enum": ["auto", ",", "\\t", ";", "|"],
+          "enum": [
+            "auto",
+            ",",
+            "\\t",
+            ";",
+            "|"
+          ],
           "enumDescriptions": [
             "Auto-detect delimiter from file content",
             "Comma (default CSV)",
@@ -710,6 +1057,18 @@
           "type": "boolean",
           "default": true,
           "description": "Compute column statistics (count, min, max, mean, median, std dev) for the grid view. Disabling can improve performance for large files."
+        },
+        "vsplotter.dashboard.maxTableRows": {
+          "type": "number",
+          "default": 100000,
+          "minimum": 0,
+          "description": "Maximum number of rows a dashboard reads per source table. Larger files are truncated (the dashboard shows a truncation note). Set to 0 for no limit."
+        },
+        "vsplotter.dashboard.maxPlotPoints": {
+          "type": "number",
+          "default": 50000,
+          "minimum": 0,
+          "description": "Maximum number of points per series rendered in dashboard plots. Larger series are downsampled (stride). Set to 0 for no limit."
         }
       }
     }
@@ -738,5 +1097,8 @@
     "type": "git",
     "url": "https://gitlab.com/rafyarvelo/vsplotter.git"
   },
-  "icon": "vsplotter-icon.png"
+  "icon": "vsplotter-icon.png",
+  "dependencies": {
+    "hyparquet": "^1.26.2"
+  }
 }

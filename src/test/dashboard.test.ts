@@ -1,0 +1,1110 @@
+import * as assert from 'assert';
+import {
+    isValidWidget,
+    isValidDashboard,
+    parseDashboards,
+    hasDashboardsSection,
+    buildTemplateVars,
+    interpolateTemplate,
+    VS_DASHBOARDS_CONFIG_KEY,
+    VS_TEMPLATES_CONFIG_KEY,
+    parseEmbeddedDashboardManifest,
+    isValidEmbeddedDashboardConfig,
+    isExportedDashboardHtml,
+    dashboardHtmlPathsEqual,
+    findDashboardDefsForHtmlPath,
+    mergeDashboardDef,
+    substituteExtensionPaths,
+    prepareManifestForWorkspace,
+    defaultBundledTemplateFiles,
+    buildAdHocDashboardDef,
+    parseTemplates,
+    isValidTemplate,
+    hasTemplatesSection,
+    slugifyTemplateName,
+    EXTENSION_PATH_PLACEHOLDER,
+    isValidLimitSpec,
+    evalLimitGate,
+    isValidTimingSpec,
+    evalTimingGate,
+    isValidWindowMeasureSpec,
+    evalWhenGate,
+    uniqueDashboardName,
+    dashboardDefToConfigValue,
+    duplicateDashboardDef,
+    isValidReportMeta,
+    isValidParamDefs,
+    parseDashboardsWithErrors,
+    resolveBaselineFile,
+    paramDefaults,
+    interpolateParamsInLimit,
+    buildExportedDashboardManifestScript,
+    parseExportedDashboardManifest,
+    tryParseLiveDashboardFromExport,
+    assembleInteractiveExportHtml,
+    formatExportByteSize,
+    INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES,
+    EXPORT_MANIFEST_MARKER,
+    EXPORT_PAYLOAD_MARKER,
+    sanitizeHtmlForUntrusted,
+    isPathUnderRoot
+} from '../dashboard';
+import * as fs from 'fs';
+import * as path from 'path';
+
+suite('dashboard: widget validation', () => {
+    test('accepts each widget type', () => {
+        assert.ok(isValidWidget({ type: 'markdown', text: 'hi' }));
+        assert.ok(isValidWidget({ type: 'stat', label: 'Peak', value: 'max(col("T"))' }));
+        assert.ok(isValidWidget({ type: 'events', title: 'x', value: 'transitions(col("S"))' }));
+        assert.ok(isValidWidget({ type: 'plot', x: 'T', y: ['A'] }));
+        assert.ok(isValidWidget({ type: 'grid', userOptions: {} }));
+        assert.ok(isValidWidget({
+            type: 'grid',
+            gridOptions: { pagination: true, paginationPageSize: 10 },
+            userOptions: { visibleColumns: ['A'] }
+        }));
+        assert.ok(isValidWidget({ type: 'check', label: 'Peak', value: 'max(col("T")) < 100' }));
+        assert.ok(isValidWidget({ type: 'check', label: 'Peak', limits: { column: 'Temp', max: 125 } }));
+        assert.ok(isValidWidget({
+            type: 'check',
+            label: 'Enter RUN',
+            timing: { column: 'State', enter: 'RUN', within: 50 }
+        }));
+        assert.ok(isValidWidget({
+            type: 'check',
+            label: 'Temp during RUN',
+            when: {
+                window: { source: 'process.csv', column: 'State', equals: 'RUN' },
+                measure: { source: 'telemetry.csv', column: 'Temp', agg: 'max', max: 125 }
+            }
+        }));
+        assert.ok(isValidWidget({ type: 'check', label: 'Soft', value: 'false', severity: 'warn' }));
+        assert.ok(isValidWidget({
+            type: 'plot',
+            x: 'T',
+            y: ['Temp'],
+            limits: { column: 'Temp', max: 125, label: 'spec max' }
+        }));
+    });
+
+    test('accepts optional source on widgets', () => {
+        assert.ok(isValidWidget({ type: 'stat', label: 'Peak', value: 'max(col("T"))', source: 'telemetry.csv' }));
+        assert.ok(isValidWidget({ type: 'plot', x: 'T', y: ['A'], source: 'telemetry.csv' }));
+        assert.ok(isValidWidget({ type: 'grid', source: 'process.csv' }));
+        assert.ok(isValidWidget({ type: 'events', title: 'x', value: 'transitions(col("S"))', source: 'process.csv' }));
+        assert.ok(isValidWidget({ type: 'check', label: 'ok', value: 'true', source: 'telemetry.csv' }));
+        assert.ok(isValidWidget({ type: 'markdown', text: 'hi', source: 'telemetry.csv' }));
+    });
+
+    test('rejects malformed widgets', () => {
+        assert.ok(!isValidWidget({ type: 'unknown' }));
+        assert.ok(!isValidWidget({ type: 'stat', label: 'x' }));
+        assert.ok(!isValidWidget({ type: 'markdown' }));
+        assert.ok(!isValidWidget({ type: 'plot', y: 'notArray' }));
+        assert.ok(!isValidWidget({ type: 'check', label: 'x' }));
+        assert.ok(!isValidWidget({ type: 'check', label: 'Peak', limits: { max: 125 } }));
+        assert.ok(!isValidWidget({ type: 'check', label: 'Peak', limits: { column: 'Temp' } }));
+        assert.ok(!isValidWidget({ type: 'plot', y: ['Temp'], limits: { column: 'Temp' } }));
+        assert.ok(!isValidWidget({ type: 'stat', label: 'Peak', value: '1', source: 5 } as unknown));
+        assert.ok(!isValidWidget(null));
+    });
+});
+
+suite('dashboard: LimitSpec helpers', () => {
+    test('isValidLimitSpec requires min and/or max', () => {
+        assert.ok(isValidLimitSpec({ max: 125 }));
+        assert.ok(isValidLimitSpec({ min: 0, max: 10 }));
+        assert.ok(isValidLimitSpec({ column: 'Temp', max: 125 }, true));
+        assert.ok(isValidLimitSpec({ max: 125, warnMax: 120 }));
+        assert.ok(!isValidLimitSpec({ column: 'Temp' }));
+        assert.ok(!isValidLimitSpec({ max: 125 }, true));
+        assert.ok(!isValidLimitSpec({ min: 10, max: 5 }));
+        assert.ok(!isValidLimitSpec({ max: 100, warnMax: 110 })); // warn outside hard
+        assert.ok(!isValidLimitSpec({ max: Number.NaN }));
+        assert.ok(!isValidLimitSpec(null));
+    });
+
+    test('isValidLimitSpec accepts {{params.*}} bound references', () => {
+        assert.ok(isValidLimitSpec({ max: '{{params.tempLimit}}' }));
+        assert.ok(isValidLimitSpec({ min: '{{params.lo}}', max: '{{params.hi}}' }));
+        assert.ok(isValidLimitSpec({ column: 'Temp', max: '{{params.tempLimit}}', warnMax: 100 }, true));
+        // Numeric ordering still enforced when both sides are numbers
+        assert.ok(!isValidLimitSpec({ min: 10, max: 5 }));
+        // Param refs skip numeric ordering vs numbers
+        assert.ok(isValidLimitSpec({ min: '{{params.lo}}', max: 5 }));
+        assert.ok(!isValidLimitSpec({ max: '{{params.}}' }));
+        assert.ok(!isValidLimitSpec({ max: '{{foo.bar}}' }));
+        assert.ok(
+            isValidDashboard({
+                widgets: [{ type: 'check', label: 'T', limits: { column: 'Temp', max: '{{params.tempLimit}}' } }],
+                params: [{ name: 'tempLimit', type: 'number', default: 120 }]
+            })
+        );
+    });
+
+    test('evalLimitGate passes when series stays within bounds', () => {
+        const pass = evalLimitGate({ column: 'Temp', max: 125 }, [100, 110, 120]);
+        assert.strictEqual(pass.passed, true);
+        assert.strictEqual(pass.status, 'pass');
+        assert.strictEqual(pass.seriesMax, 120);
+        assert.ok(pass.detail.includes('max=120'));
+
+        const fail = evalLimitGate({ column: 'Temp', max: 125 }, [100, 130]);
+        assert.strictEqual(fail.passed, false);
+        assert.strictEqual(fail.status, 'fail');
+        assert.strictEqual(fail.seriesMax, 130);
+
+        const band = evalLimitGate({ min: 0.5, max: 3 }, [0.4, 1, 2]);
+        assert.strictEqual(band.passed, false);
+        assert.strictEqual(band.seriesMin, 0.4);
+
+        const empty = evalLimitGate({ max: 10 }, [null, undefined, 'x'] as Array<number | null | undefined | string>);
+        assert.strictEqual(empty.passed, false);
+        assert.strictEqual(empty.status, 'fail');
+    });
+
+    test('evalLimitGate grades warn inside hard bounds', () => {
+        const warn = evalLimitGate({ max: 125, warnMax: 115 }, [100, 120]);
+        assert.strictEqual(warn.status, 'warn');
+        assert.strictEqual(warn.passed, false);
+
+        const hard = evalLimitGate({ max: 125, warnMax: 115 }, [100, 130]);
+        assert.strictEqual(hard.status, 'fail');
+
+        const ok = evalLimitGate({ min: 0, max: 100, warnMin: 10, warnMax: 90 }, [20, 80]);
+        assert.strictEqual(ok.status, 'pass');
+        assert.strictEqual(ok.passed, true);
+    });
+});
+
+suite('dashboard: TimingSpec helpers', () => {
+    const x = [0, 10, 40, 50, 90, 100];
+    const y = ['IDLE', 'WARMUP', 'RUN', 'RUN', 'COOLDOWN', 'COOLDOWN'];
+
+    test('isValidTimingSpec requires column and a constraint', () => {
+        assert.ok(isValidTimingSpec({ column: 'State', enter: 'RUN', within: 50 }));
+        assert.ok(isValidTimingSpec({ column: 'State', hold: 'RUN', holdMin: 10 }));
+        assert.ok(isValidTimingSpec({ column: 'State', sequence: ['IDLE', 'RUN'] }));
+        assert.ok(isValidTimingSpec({ column: 'State', from: 'RUN', to: 'COOLDOWN', gapMax: 5 }));
+        assert.ok(!isValidTimingSpec({ column: 'State' }));
+        assert.ok(!isValidTimingSpec({ column: 'State', enter: 'RUN' })); // needs within/warnWithin
+        assert.ok(!isValidTimingSpec({ enter: 'RUN', within: 50 })); // needs column
+        assert.ok(!isValidTimingSpec({ column: 'State', within: 10, warnWithin: 20 })); // soft outside hard
+    });
+
+    test('evalTimingGate enter/hold/sequence/gap', () => {
+        const enter = evalTimingGate({ column: 'State', enter: 'RUN', within: 50 }, x, y);
+        assert.strictEqual(enter.status, 'pass');
+        assert.strictEqual(enter.metrics.enterElapsed, 40);
+
+        const late = evalTimingGate({ column: 'State', enter: 'RUN', within: 30 }, x, y);
+        assert.strictEqual(late.status, 'fail');
+
+        const warnEnter = evalTimingGate(
+            { column: 'State', enter: 'RUN', within: 50, warnWithin: 30 },
+            x,
+            y
+        );
+        assert.strictEqual(warnEnter.status, 'warn');
+
+        const hold = evalTimingGate({ column: 'State', enter: 'RUN', holdMin: 10 }, x, y);
+        assert.strictEqual(hold.status, 'pass');
+        assert.strictEqual(hold.metrics.maxDwell, 50);
+
+        const seq = evalTimingGate(
+            { column: 'State', sequence: ['IDLE', 'WARMUP', 'RUN', 'COOLDOWN'] },
+            x,
+            y
+        );
+        assert.strictEqual(seq.status, 'pass');
+
+        const gap = evalTimingGate(
+            { column: 'State', from: 'RUN', to: 'COOLDOWN', gapMax: 0 },
+            x,
+            y
+        );
+        assert.strictEqual(gap.status, 'pass');
+        assert.strictEqual(gap.metrics.gap, 0);
+    });
+
+    test('evalTimingGate falls back to index X when X series is missing', () => {
+        // Host uses firstFiniteX → 0 and toNumericSeries index fill; must not hard-fail.
+        const y = ['IDLE', 'RUN', 'RUN', 'COOLDOWN'];
+        const enter = evalTimingGate(
+            { column: 'State', enter: 'RUN', within: 10 },
+            undefined,
+            y
+        );
+        assert.strictEqual(enter.status, 'pass');
+        assert.ok(enter.metrics.enterElapsed !== undefined);
+        assert.strictEqual(enter.metrics.enterElapsed, 1);
+    });
+});
+
+suite('dashboard: WindowMeasureSpec helpers', () => {
+    test('isValidWindowMeasureSpec', () => {
+        assert.ok(isValidWindowMeasureSpec({
+            window: { source: 'process.csv', column: 'State', equals: 'RUN' },
+            measure: { source: 'telemetry.csv', column: 'Temp', agg: 'max', max: 125 }
+        }));
+        assert.ok(!isValidWindowMeasureSpec({
+            window: { source: 'process.csv', column: 'State', equals: 'RUN' },
+            measure: { source: 'telemetry.csv', column: 'Temp', agg: 'max' }
+        }));
+    });
+
+    test('evalWhenGate aggregates measure samples inside window regions', () => {
+        const wX = [0, 1, 2, 3, 4, 5];
+        const wY = ['IDLE', 'RUN', 'RUN', 'IDLE', 'RUN', 'IDLE'];
+        const mX = [0, 1, 2, 3, 4, 5];
+        const mY = [10, 100, 110, 50, 120, 40];
+        const pass = evalWhenGate(
+            {
+                window: { source: 'p', column: 'State', equals: 'RUN' },
+                measure: { source: 't', column: 'Temp', agg: 'max', max: 125 }
+            },
+            wX,
+            wY,
+            mX,
+            mY
+        );
+        assert.strictEqual(pass.status, 'pass');
+        assert.strictEqual(pass.value, 120);
+        assert.strictEqual(pass.regionCount, 2);
+
+        const fail = evalWhenGate(
+            {
+                window: { source: 'p', column: 'State', equals: 'RUN' },
+                measure: { source: 't', column: 'Temp', agg: 'max', max: 105 }
+            },
+            wX,
+            wY,
+            mX,
+            mY
+        );
+        assert.strictEqual(fail.status, 'fail');
+
+        const warn = evalWhenGate(
+            {
+                window: { source: 'p', column: 'State', equals: 'RUN' },
+                measure: { source: 't', column: 'Temp', agg: 'max', max: 125, warnMax: 115 }
+            },
+            wX,
+            wY,
+            mX,
+            mY
+        );
+        assert.strictEqual(warn.status, 'warn');
+
+        const empty = evalWhenGate(
+            {
+                window: { source: 'p', column: 'State', equals: 'MISSING' },
+                measure: { source: 't', column: 'Temp', agg: 'max', max: 125 }
+            },
+            wX,
+            wY,
+            mX,
+            mY
+        );
+        assert.strictEqual(empty.status, 'fail');
+        assert.strictEqual(empty.regionCount, 0);
+    });
+});
+
+suite('dashboard: definition validation', () => {
+    test('accepts widgets/html/hook definitions', () => {
+        assert.ok(isValidDashboard({ widgets: [{ type: 'markdown', text: 'x' }] }));
+        assert.ok(isValidDashboard({ html: 'report.html' }));
+        assert.ok(isValidDashboard({ hook: 'summary.vsplotter.js' }));
+        assert.ok(isValidDashboard({ mode: 'aggregate', match: '.*\\.csv$', widgets: [] }));
+        assert.ok(isValidDashboard({ mode: 'sections', widgets: [{ type: 'stat', label: 'n', value: 'data.rowCount' }] }));
+        assert.ok(isValidDashboard({
+            mode: 'composite',
+            match: '.*split/.*\\.csv$',
+            widgets: [
+                { type: 'stat', source: 'telemetry.csv', label: 'Peak', value: 'max(col("Temp"))' },
+                { type: 'events', source: 'process.csv', title: 'States', value: 'transitions(col("State"))' }
+            ]
+        }));
+    });
+
+    test('rejects empty or malformed definitions', () => {
+        assert.ok(!isValidDashboard({}));
+        assert.ok(!isValidDashboard({ mode: 'bogus', widgets: [] }));
+        assert.ok(!isValidDashboard({ widgets: [{ type: 'stat', label: 'x' }] }));
+        assert.ok(!isValidDashboard({ html: 5 }));
+        assert.ok(!isValidDashboard({ html: 'a.html', title: 1 as any }));
+        assert.ok(!isValidDashboard({ html: 'a.html', x: 3 as any }));
+        assert.ok(!isValidDashboard({ html: 'a.html', columns: '3' as any }));
+        assert.ok(isValidDashboard({ html: 'a.html', title: 'T', x: 'Time', columns: 2 }));
+    });
+});
+
+suite('dashboard: serialize and duplicate', () => {
+    test('dashboardDefToConfigValue omits name and deep-clones widgets', () => {
+        const widgets = [{ type: 'stat' as const, label: 'Peak', value: 'max(col("T"))' }];
+        const def = {
+            name: 'Runs',
+            title: 'Run Report',
+            match: '.*runs/.*\\.csv$',
+            mode: 'per-file' as const,
+            x: 'Time',
+            widgets,
+            html: '.vscode/dashboards/report.html'
+        };
+        const value = dashboardDefToConfigValue(def);
+        assert.strictEqual('name' in value, false);
+        assert.strictEqual(value.title, 'Run Report');
+        assert.strictEqual(value.html, '.vscode/dashboards/report.html');
+        assert.strictEqual(value.mode, 'per-file');
+        assert.deepStrictEqual(value.widgets, widgets);
+        assert.notStrictEqual(value.widgets, widgets);
+        (value.widgets as typeof widgets)[0].label = 'mutated';
+        assert.strictEqual(widgets[0].label, 'Peak');
+    });
+
+    test('uniqueDashboardName appends (n) when taken', () => {
+        const existing = new Set(['Runs', 'Runs (2)']);
+        assert.strictEqual(uniqueDashboardName('Runs', existing), 'Runs (3)');
+        assert.strictEqual(uniqueDashboardName('Other', existing), 'Other');
+    });
+
+    test('duplicateDashboardDef preserves html path and uniquifies name/title', () => {
+        const def = {
+            name: 'Runs',
+            title: 'Run Report',
+            html: '.vscode/dashboards/report.html',
+            match: '.*runs/.*\\.csv$',
+            mode: 'per-file' as const
+        };
+        const { name, value } = duplicateDashboardDef(
+            def,
+            new Set(['Runs']),
+            new Set(['Run Report'])
+        );
+        assert.strictEqual(name, 'Runs (2)');
+        assert.strictEqual(value.title, 'Run Report (2)');
+        assert.strictEqual(value.html, '.vscode/dashboards/report.html');
+        assert.strictEqual(value.match, '.*runs/.*\\.csv$');
+        assert.strictEqual('name' in value, false);
+    });
+
+    test('duplicateDashboardDef clones JSON widgets without inventing a title', () => {
+        const def = {
+            name: 'Signal',
+            mode: 'aggregate' as const,
+            widgets: [{ type: 'markdown' as const, text: 'hi' }]
+        };
+        const { name, value } = duplicateDashboardDef(def, new Set(['Signal']));
+        assert.strictEqual(name, 'Signal (2)');
+        assert.strictEqual(value.title, undefined);
+        assert.deepStrictEqual(value.widgets, [{ type: 'markdown', text: 'hi' }]);
+        assert.strictEqual(value.html, undefined);
+    });
+});
+
+suite('dashboard: parse and detect', () => {
+    test('parseDashboards fills name and skips invalid', () => {
+        const raw = {
+            Good: { widgets: [{ type: 'markdown', text: 'x' }] },
+            Bad: { nope: true }
+        };
+        const parsed = parseDashboards(raw);
+        assert.strictEqual(parsed.length, 1);
+        assert.strictEqual(parsed[0].name, 'Good');
+    });
+
+    test('parseDashboards round-trips sections/composite and source', () => {
+        const raw = {
+            Sections: {
+                mode: 'sections',
+                widgets: [{ type: 'stat', label: 'Peak', value: 'max(col("Temp"))' }]
+            },
+            Composite: {
+                mode: 'composite',
+                widgets: [
+                    { type: 'stat', source: 'telemetry.csv', label: 'Peak', value: 'max(col("Temp"))' },
+                    { type: 'plot', source: 'telemetry.csv', y: ['Temp'] }
+                ]
+            }
+        };
+        const parsed = parseDashboards(raw);
+        assert.strictEqual(parsed.length, 2);
+        const byName = Object.fromEntries(parsed.map(d => [d.name, d]));
+        assert.strictEqual(byName.Sections.mode, 'sections');
+        assert.strictEqual(byName.Composite.mode, 'composite');
+        const w0 = byName.Composite.widgets![0] as { source?: string };
+        assert.strictEqual(w0.source, 'telemetry.csv');
+    });
+
+    test('hasDashboardsSection detects the reserved key', () => {
+        assert.ok(hasDashboardsSection({ [VS_DASHBOARDS_CONFIG_KEY]: { A: { html: 'x' } } }));
+        assert.ok(!hasDashboardsSection({ '': [] }));
+        assert.ok(!hasDashboardsSection(null));
+    });
+});
+
+suite('dashboard: template interpolation', () => {
+    test('buildTemplateVars derives basename and dir', () => {
+        const vars = buildTemplateVars('/a/b/run_001.csv', 42, ['Time', 'Temp']);
+        assert.strictEqual(vars['file.basename'], 'run_001.csv');
+        assert.strictEqual(vars['file.dir'], '/a/b');
+        assert.strictEqual(vars['data.rowCount'], 42);
+        assert.strictEqual(vars['data.headers'], 'Time, Temp');
+    });
+
+    test('interpolateTemplate replaces known keys and keeps unknown', () => {
+        const vars = buildTemplateVars('/a/b/run.csv', 10, ['X']);
+        const out = interpolateTemplate('# {{file.basename}} rows={{ data.rowCount }} {{missing}}', vars);
+        assert.strictEqual(out, '# run.csv rows=10 {{missing}}');
+    });
+});
+
+suite('dashboard: embedded manifest', () => {
+    const sampleHtml = `
+<script type="application/vnd.vsplotter+json" id="vsp-dashboard">
+{
+  "title": "Runs — HTML template",
+  "match": ".*runs/run_.*\\\\.csv$",
+  "mode": "per-file",
+  "x": "Time"
+}
+</script>
+<style>.x{}</style>
+<div>hello</div>`;
+
+    test('parseEmbeddedDashboardManifest extracts config and strips body', () => {
+        const { config, body } = parseEmbeddedDashboardManifest(sampleHtml);
+        assert.ok(config);
+        assert.strictEqual(config!.title, 'Runs — HTML template');
+        assert.strictEqual(config!.mode, 'per-file');
+        assert.strictEqual(config!.x, 'Time');
+        assert.ok(config!.match!.includes('runs'));
+        assert.ok(!body.includes('application/vnd.vsplotter+json'));
+        assert.ok(body.includes('<div>hello</div>'));
+    });
+
+    test('malformed JSON yields no config but still strips script', () => {
+        const html = `<script type="application/vnd.vsplotter+json">{bad}</script><p>ok</p>`;
+        const { config, body } = parseEmbeddedDashboardManifest(html);
+        assert.strictEqual(config, undefined);
+        assert.ok(body.includes('<p>ok</p>'));
+        assert.ok(!body.includes('vnd.vsplotter'));
+    });
+
+    test('isValidEmbeddedDashboardConfig rejects invalid mode', () => {
+        assert.ok(isValidEmbeddedDashboardConfig({ mode: 'per-file', x: 'Time' }));
+        assert.ok(!isValidEmbeddedDashboardConfig({ mode: 'bogus' }));
+        assert.ok(!isValidEmbeddedDashboardConfig({ files: [] }));
+        assert.ok(isValidEmbeddedDashboardConfig({ files: ['/a.csv'] }));
+    });
+
+    test('embedded manifest carries report/baseline/params', () => {
+        const html = `<script type="application/vnd.vsplotter+json">
+{
+  "title": "Showcase",
+  "mode": "composite",
+  "report": { "runId": "r-1", "subtitle": "sub", "fields": { "Rig": "A" } },
+  "baseline": "run_001.csv",
+  "params": [
+    { "name": "tempLimit", "type": "number", "default": 125, "min": 100, "max": 140 }
+  ]
+}
+</script><div>body</div>`;
+        const { config } = parseEmbeddedDashboardManifest(html);
+        assert.ok(config);
+        assert.strictEqual(config!.report!.runId, 'r-1');
+        assert.strictEqual(config!.baseline, 'run_001.csv');
+        assert.strictEqual(config!.params!.length, 1);
+        assert.strictEqual(config!.params![0].name, 'tempLimit');
+
+        // Invalid new fields reject the whole manifest.
+        assert.ok(!isValidEmbeddedDashboardConfig({ report: { runId: 5 } }));
+        assert.ok(!isValidEmbeddedDashboardConfig({ baseline: '' }));
+        assert.ok(!isValidEmbeddedDashboardConfig({ params: [{ name: '1bad', type: 'number' }] }));
+
+        // Merge: JSON wins, omitted fields fall through to the embedded manifest.
+        const merged = mergeDashboardDef({ name: 'S', html: 's.html', baseline: 'run_002.csv' }, config);
+        assert.strictEqual(merged.baseline, 'run_002.csv');
+        assert.strictEqual(merged.report!.runId, 'r-1');
+        assert.strictEqual(merged.params![0].name, 'tempLimit');
+    });
+
+    test('isExportedDashboardHtml detects snapshots', () => {
+        assert.ok(isExportedDashboardHtml('<!DOCTYPE html>\n<html><body class="export-doc">'));
+        assert.ok(isExportedDashboardHtml('<html><body class="export-doc"><header class="export-header">'));
+        assert.ok(!isExportedDashboardHtml('<style></style><vsp-stat label="x" expr="1"></vsp-stat>'));
+    });
+
+    test('dashboardHtmlPathsEqual normalizes relative vs absolute', () => {
+        assert.ok(dashboardHtmlPathsEqual(
+            'report.html',
+            '/ws/.vscode/dashboards/report.html',
+            '/ws/.vscode/dashboards'
+        ));
+        assert.ok(dashboardHtmlPathsEqual(
+            '.vscode/dashboards/report.html',
+            '/ws/.vscode/dashboards/report.html',
+            '/ws'
+        ));
+        assert.ok(!dashboardHtmlPathsEqual('a.html', 'b.html', '/ws'));
+    });
+
+    test('findDashboardDefsForHtmlPath matches registered html paths', () => {
+        const defs = parseDashboards({
+            A: { html: '.vscode/dashboards/report.html', title: 'A' },
+            B: { html: 'other.html' },
+            C: { widgets: [{ type: 'markdown', text: 'x' }] }
+        });
+        const found = findDashboardDefsForHtmlPath(
+            defs,
+            '/ws/.vscode/dashboards/report.html',
+            '/ws'
+        );
+        assert.strictEqual(found.length, 1);
+        assert.strictEqual(found[0].name, 'A');
+    });
+
+    test('mergeDashboardDef: JSON match overrides; omitted inherits embedded', () => {
+        const json = { name: 'Runs', html: 'report.html', match: '.*run_001\\.csv$' };
+        const embedded = {
+            title: 'From HTML',
+            match: '.*runs/run_.*\\.csv$',
+            mode: 'per-file' as const,
+            x: 'Time'
+        };
+        const merged = mergeDashboardDef(json, embedded);
+        assert.strictEqual(merged.match, '.*run_001\\.csv$');
+        assert.strictEqual(merged.title, 'From HTML');
+        assert.strictEqual(merged.mode, 'per-file');
+        assert.strictEqual(merged.x, 'Time');
+        assert.strictEqual(merged.name, 'Runs');
+        assert.strictEqual(merged.html, 'report.html');
+    });
+
+    test('mergeDashboardDef: omitted JSON match inherits embedded', () => {
+        const json = { name: 'Runs', html: 'report.html', title: 'JSON title' };
+        const embedded = { match: '.*runs/.*\\.csv$', mode: 'sections' as const };
+        const merged = mergeDashboardDef(json, embedded);
+        assert.strictEqual(merged.match, '.*runs/.*\\.csv$');
+        assert.strictEqual(merged.title, 'JSON title');
+        assert.strictEqual(merged.mode, 'sections');
+    });
+
+    test('substituteExtensionPaths expands placeholder', () => {
+        const out = substituteExtensionPaths(
+            [`${EXTENSION_PATH_PLACEHOLDER}/media/data/sampledata.csv`, '/abs/a.csv'],
+            '/ext/root'
+        );
+        assert.strictEqual(out[0], '/ext/root/media/data/sampledata.csv');
+        assert.strictEqual(out[1], '/abs/a.csv');
+    });
+
+    test('defaultBundledTemplateFiles covers non-blank starters only', () => {
+        assert.strictEqual(defaultBundledTemplateFiles('blank'), undefined);
+        assert.ok(defaultBundledTemplateFiles('run-report')?.some(f => f.includes('run_001.csv')));
+        assert.ok(defaultBundledTemplateFiles('parameterized-rolling')?.some(f => f.includes('run_001.csv')));
+        assert.ok(defaultBundledTemplateFiles('split-run')?.some(f => f.includes('telemetry.csv')));
+        assert.ok(defaultBundledTemplateFiles('finance-dashboard')?.some(f => f.includes('GOOG.csv')));
+        assert.ok(defaultBundledTemplateFiles('feature-showcase')?.some(f => f.includes('sampledata.csv')));
+        // split-run must not be classified as run-report
+        assert.ok(!defaultBundledTemplateFiles('split-run')?.some(f => f.includes('/runs/')));
+    });
+
+    test('prepareManifestForWorkspace keeps EXTENSION files for showcase', () => {
+        const html = `<script type="application/vnd.vsplotter+json">
+{"title":"Showcase","mode":"composite","x":"Time","files":[
+  "{{EXTENSION}}/media/data/dashboards/split/telemetry.csv",
+  "{{EXTENSION}}/media/data/dashboards/split/process.csv",
+  "{{EXTENSION}}/media/data/sampledata.csv"
+]}
+</script><div>body</div>`;
+        const out = prepareManifestForWorkspace(html, 'feature-showcase');
+        const { config } = parseEmbeddedDashboardManifest(out);
+        assert.ok(out.includes('application/vnd.vsplotter+json'));
+        assert.ok(config?.files?.some(f => f.includes('{{EXTENSION}}') && f.includes('telemetry.csv')));
+        assert.ok(config?.files?.some(f => f.includes('sampledata.csv')));
+        assert.strictEqual(config?.mode, 'composite');
+        assert.ok(out.includes('<div>body</div>'));
+    });
+
+    test('prepareManifestForWorkspace restores bundled files when stripped', () => {
+        const html = `<script type="application/vnd.vsplotter+json">
+{"title":"Run Report","mode":"per-file","x":"Time","files":["/abs/machine/a.csv"]}
+</script><div>body</div>`;
+        const out = prepareManifestForWorkspace(html, 'run-report');
+        const { config } = parseEmbeddedDashboardManifest(out);
+        assert.ok(!out.includes('/abs/machine'));
+        assert.ok(config?.files?.length === 4);
+        assert.ok(config?.files?.every(f => f.includes('{{EXTENSION}}') && f.includes('/runs/')));
+        assert.strictEqual(config?.mode, 'per-file');
+        assert.strictEqual(config?.x, 'Time');
+    });
+
+    test('prepareManifestForWorkspace blank keeps match and drops files', () => {
+        const html = `<script type="application/vnd.vsplotter+json">
+{"title":"Blank Dashboard","match":".*\\\\.(csv|tsv)$","mode":"per-file","files":["{{EXTENSION}}/media/data/sampledata.csv"]}
+</script><div>body</div>`;
+        const out = prepareManifestForWorkspace(html, 'blank');
+        const { config } = parseEmbeddedDashboardManifest(out);
+        assert.strictEqual(config?.title, 'Blank Dashboard');
+        assert.strictEqual(config?.match, '.*\\.(csv|tsv)$');
+        assert.strictEqual(config?.mode, 'per-file');
+        assert.ok(!config?.files);
+        assert.ok(out.includes('<div>body</div>'));
+    });
+
+    test('bundled feature-showcase manifest is valid and declares new features', () => {
+        const p = path.join(
+            __dirname, '..', '..',
+            'media', 'data', 'dashboards', 'templates', 'feature-showcase.html'
+        );
+        const { config, body } = parseEmbeddedDashboardManifest(fs.readFileSync(p, 'utf8'));
+        assert.ok(config, 'showcase manifest must parse and validate');
+        assert.strictEqual(config!.mode, 'composite');
+        assert.strictEqual(config!.baseline, 'run_001.csv');
+        assert.ok(config!.report && config!.report.runId);
+        assert.ok(Array.isArray(config!.params) && config!.params!.length >= 1);
+        assert.ok(config!.params!.some(pd => pd.name === 'tempLimit'));
+        assert.ok(body.includes('{{params.tempLimit}}'), 'body demos param interpolation');
+        assert.ok(/link="[^"]+"/.test(body), 'body demos check link drill-down');
+        // Intentional default FAIL uses a tight Pressure gate — keep it distinct from
+        // the parameterized Temp sensitivity demo (tempLimit) so the report narrative stays coherent.
+        assert.ok(
+            /limits-column="Pressure"[\s\S]*?limits-max="2\.4"/.test(body) ||
+            /limits-column="Pressure"[^>]*limits-max="2\.4"/.test(body),
+            'body must include intentional Pressure ≤ 2.4 out-of-spec recipe'
+        );
+        assert.ok(
+            body.includes('Peak pressure ≤ 2.4') || body.includes('tight max=2.4'),
+            'Pressure fail demo must be labeled as the intentional out-of-spec example'
+        );
+        assert.ok(
+            body.includes('Primary run gates (expected FAIL)') &&
+            body.includes("max(col('Pressure')) <= 2.4"),
+            'hero Primary run gates must include the Pressure fail for verdict consistency'
+        );
+        assert.ok(
+            !/limits-column="Temp"[\s\S]{0,80}limits-max="120"/.test(body.replace(/\s+/g, ' ')),
+            'intentional fail must not reuse a hard-coded Temp ≤ 120 gate (conflicts with tempLimit)'
+        );
+    });
+
+    test('bundled live-refresh dashboard and writable seed stay in sync', () => {
+        const dashboardDir = path.join(
+            __dirname, '..', '..', 'media', 'data', 'dashboards'
+        );
+        const template = fs.readFileSync(path.join(dashboardDir, 'live-refresh.html'), 'utf8');
+        const { config, body } = parseEmbeddedDashboardManifest(template);
+        assert.ok(config, 'live-refresh manifest must parse and validate');
+        assert.strictEqual(config!.title, 'Live Refresh Dashboard');
+        assert.strictEqual(config!.mode, 'per-file');
+        assert.strictEqual(config!.x, 'timestamp');
+        assert.ok(body.includes("col('temperature')"));
+        assert.ok(body.includes('vsplotter-live-refresh-demo.csv'));
+        assert.ok(
+            body.includes('scripts/live-refresh-demo.py'),
+            'body must document the streaming-script workflow'
+        );
+
+        // Seed schema must match scripts/live-refresh-demo.py HEADER so the
+        // same dashboard works for manual edits and the streaming script.
+        const seed = fs.readFileSync(path.join(dashboardDir, 'live-refresh-seed.csv'), 'utf8');
+        const expectedHeader = 'timestamp,sine,signal,temperature,throughput,alert,phase';
+        assert.strictEqual(seed.split(/\r?\n/, 1)[0], expectedHeader);
+        const script = fs.readFileSync(
+            path.join(__dirname, '..', '..', 'scripts', 'live-refresh-demo.py'), 'utf8'
+        );
+        assert.ok(script.includes(`"${expectedHeader}\\n"`), 'script HEADER must match seed header');
+
+        const samples = JSON.parse(
+            fs.readFileSync(path.join(dashboardDir, 'vsplotter.dashboards.example.json'), 'utf8')
+        );
+        assert.strictEqual(
+            samples.__dashboards__['Live Refresh Dashboard'].html,
+            'live-refresh.html'
+        );
+    });
+
+    test('bundled parameterized-rolling manifest is valid and focused', () => {
+        const p = path.join(
+            __dirname, '..', '..',
+            'media', 'data', 'dashboards', 'templates', 'parameterized-rolling.html'
+        );
+        const { config, body } = parseEmbeddedDashboardManifest(fs.readFileSync(p, 'utf8'));
+        assert.ok(config, 'parameterized rolling manifest must parse and validate');
+        assert.strictEqual(config!.mode, 'per-file');
+        assert.ok(config!.params?.some(pd => pd.name === 'window'));
+        assert.ok(config!.params?.some(pd => pd.name === 'maxTemp'));
+        assert.ok(body.includes("rolling(col('Temp'), params.window, 'mean')"));
+        assert.ok(body.includes('params.maxTemp'));
+    });
+
+    test('buildAdHocDashboardDef uses filename stem and embedded fields', () => {
+        const def = buildAdHocDashboardDef('/ws/report.html', {
+            title: 'Custom',
+            match: '.*\\.csv$',
+            x: 'Time'
+        });
+        assert.strictEqual(def.name, 'report');
+        assert.strictEqual(def.title, 'Custom');
+        assert.strictEqual(def.html, '/ws/report.html');
+        assert.strictEqual(def.match, '.*\\.csv$');
+        assert.strictEqual(def.mode, 'per-file');
+    });
+});
+
+suite('dashboard: templates registry', () => {
+    test('isValidTemplate and parseTemplates', () => {
+        assert.ok(isValidTemplate({ html: '.vscode/dashboards/a.html' }));
+        assert.ok(!isValidTemplate({ description: 'no html' }));
+        const parsed = parseTemplates({
+            Good: { html: 'a.html', description: 'desc' },
+            Bad: { nope: true }
+        });
+        assert.strictEqual(parsed.length, 1);
+        assert.strictEqual(parsed[0].name, 'Good');
+        assert.strictEqual(parsed[0].description, 'desc');
+    });
+
+    test('hasTemplatesSection detects reserved key', () => {
+        assert.ok(hasTemplatesSection({ [VS_TEMPLATES_CONFIG_KEY]: { A: { html: 'x' } } }));
+        assert.ok(!hasTemplatesSection({ [VS_DASHBOARDS_CONFIG_KEY]: {} }));
+    });
+
+    test('slugifyTemplateName', () => {
+        assert.strictEqual(slugifyTemplateName('Run Report'), 'run-report');
+        assert.strictEqual(slugifyTemplateName('Finance Dashboard!'), 'finance-dashboard');
+    });
+});
+
+suite('dashboard: report, params, baseline, compare', () => {
+    test('isValidReportMeta', () => {
+        assert.ok(isValidReportMeta({ runId: 'build-1', subtitle: 'nightly' }));
+        assert.ok(isValidReportMeta({ fields: { Operator: 'Ada' }, logo: 'logo.png' }));
+        assert.ok(!isValidReportMeta({ runId: 1 as any }));
+        assert.ok(!isValidReportMeta({ fields: { a: 1 as any } }));
+    });
+
+    test('isValidParamDefs', () => {
+        assert.ok(isValidParamDefs([
+            { name: 'tempLimit', type: 'number', default: 100, min: 0, max: 200 },
+            { name: 'col', type: 'column' },
+            { name: 'mode', type: 'select', options: ['a', 'b'] }
+        ]));
+        assert.ok(!isValidParamDefs([{ name: '1bad', type: 'number' }]));
+        assert.ok(!isValidParamDefs([{ name: 'x', type: 'bogus' as any }]));
+    });
+
+    test('dashboard accepts report/params/baseline and compare widget', () => {
+        assert.ok(isValidDashboard({
+            report: { runId: 'r1' },
+            baseline: 'golden.csv',
+            params: [{ name: 'limit', type: 'number', default: 10 }],
+            widgets: [
+                { type: 'check', label: 'T', limits: { column: 'Temp', max: 100 }, link: 'Temp plot' },
+                { type: 'compare', title: 'Runs', columns: [{ label: 'Max T', expr: 'max(col("Temp"))' }] }
+            ]
+        }));
+        assert.ok(!isValidDashboard({
+            baseline: '',
+            widgets: [{ type: 'markdown', text: 'x' }]
+        }));
+    });
+
+    test('compare widget accepts column format and limits array', () => {
+        assert.ok(isValidWidget({
+            type: 'compare',
+            title: 'Risk',
+            columns: [
+                { label: 'σ', expr: "std(col('Daily Return (%)').slice(1))", format: '2' },
+                { label: 'Worst', expr: "min(col('Daily Return (%)').slice(1))", format: '2' }
+            ],
+            limits: [{ min: -0.5, max: 0.5 }, { min: -3, max: 0 }]
+        }));
+        assert.ok(isValidWidget({
+            type: 'compare',
+            columns: [{ label: 'Peak', expr: 'max(col("Temp"))', format: '1' }],
+            limits: { max: 125 }
+        }));
+        assert.ok(!isValidWidget({
+            type: 'compare',
+            columns: [{ label: 'Peak', expr: 'max(col("Temp"))', format: 2 as unknown as string }]
+        }));
+        assert.ok(!isValidWidget({
+            type: 'compare',
+            columns: [{ label: 'Peak' }]
+        }));
+    });
+
+    test('CompareWidget schema shape matches runtime format/limits contract', () => {
+        const schemaPath = path.join(__dirname, '..', '..', 'schemas', 'vsplotter.json');
+        const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
+        const compare = schema.definitions.CompareWidget;
+        const colProps = compare.properties.columns.items.properties;
+        assert.ok(colProps.format, 'schema must allow columns[].format');
+        assert.strictEqual(colProps.format.type, 'string');
+        assert.ok(compare.properties.limits.oneOf, 'schema limits must accept LimitSpec | LimitSpec[]');
+        assert.ok(!compare.properties.source, 'compare must not advertise unused source in schema');
+    });
+
+    test('bundled Market Comparison sample is valid and uses compare format', () => {
+        const samples = JSON.parse(fs.readFileSync(
+            path.join(__dirname, '..', '..', 'media', 'data', 'dashboards', 'vsplotter.dashboards.example.json'),
+            'utf8'
+        ));
+        const market = samples.__dashboards__['Market Comparison (aggregate)'];
+        assert.ok(market, 'Market Comparison sample must exist');
+        assert.ok(isValidDashboard(market));
+        assert.strictEqual(market.mode, 'aggregate');
+        assert.strictEqual(market.baseline, 'STEADY.csv');
+        assert.ok(new RegExp(market.match).test('/ws/media/data/finance/market/STEADY.csv'));
+        assert.ok(!new RegExp(market.match).test('/ws/media/data/finance/GOOG.csv'));
+        const compare = market.widgets.find((w: { type: string }) => w.type === 'compare');
+        assert.ok(compare);
+        assert.ok(compare.columns.every((c: { format?: string }) => typeof c.format === 'string'));
+        const parsed = parseDashboards({ Market: market });
+        assert.strictEqual(parsed.length, 1);
+        assert.strictEqual(parsed[0].name, 'Market');
+    });
+
+    test('finance template match excludes market peers; market match includes them', () => {
+        const financeHtml = fs.readFileSync(
+            path.join(__dirname, '..', '..', 'media', 'data', 'dashboards', 'templates', 'finance-dashboard.html'),
+            'utf8'
+        );
+        const { config } = parseEmbeddedDashboardManifest(financeHtml);
+        assert.ok(config?.match, 'finance template must declare match');
+        const financeRe = new RegExp(config!.match!);
+        assert.ok(financeRe.test('/ws/media/data/finance/GOOG.csv'));
+        assert.ok(financeRe.test('GOOG.csv'));
+        assert.ok(!financeRe.test('/ws/media/data/finance/market/STEADY.csv'));
+        assert.ok(!financeRe.test('/ws/media/data/finance/market/GROWTH.csv'));
+
+        const marketRe = /.*finance\/market\/.*\.csv$/;
+        assert.ok(marketRe.test('/ws/media/data/finance/market/STEADY.csv'));
+        assert.ok(!marketRe.test('/ws/media/data/finance/GOOG.csv'));
+    });
+
+    test('parseDashboardsWithErrors reports invalid entries', () => {
+        const { dashboards, errors } = parseDashboardsWithErrors({
+            Good: { html: 'a.html' },
+            Bad: { mode: 'nope' }
+        });
+        assert.strictEqual(dashboards.length, 1);
+        assert.strictEqual(errors.length, 1);
+        assert.strictEqual(errors[0].name, 'Bad');
+        assert.ok(errors[0].reason.length > 0);
+    });
+
+    test('resolveBaselineFile matches basename and path fragment', () => {
+        const files = ['/data/runs/run1.csv', '/data/runs/golden.csv', '/data/other/run2.csv'];
+        assert.strictEqual(resolveBaselineFile('golden.csv', files), '/data/runs/golden.csv');
+        assert.strictEqual(resolveBaselineFile('run1.csv', files), '/data/runs/run1.csv');
+        assert.strictEqual(resolveBaselineFile('/data/runs/run1.csv', files), '/data/runs/run1.csv');
+        assert.strictEqual(resolveBaselineFile('missing.csv', files), undefined);
+    });
+
+    test('resolveBaselineFile matches market peer basenames', () => {
+        const files = [
+            '/ext/media/data/finance/market/STEADY.csv',
+            '/ext/media/data/finance/market/GROWTH.csv',
+            '/ext/media/data/finance/market/VOLATILE.csv',
+            '/ext/media/data/finance/market/DRAWDOWN.csv'
+        ];
+        assert.strictEqual(resolveBaselineFile('STEADY.csv', files), files[0]);
+        assert.strictEqual(resolveBaselineFile('finance/market/GROWTH.csv', files), files[1]);
+        assert.strictEqual(resolveBaselineFile('missing.csv', files), undefined);
+    });
+
+    test('paramDefaults and interpolateParamsInLimit', () => {
+        const params = [
+            { name: 'tempLimit', type: 'number' as const, default: 120 },
+            { name: 'lo', type: 'number' as const, default: 0 }
+        ];
+        assert.deepStrictEqual(paramDefaults(params), { tempLimit: 120, lo: 0 });
+        const limit = interpolateParamsInLimit(
+            { column: 'Temp', max: '{{params.tempLimit}}' as any, min: '{{params.lo}}' as any },
+            { tempLimit: 125, lo: 5 }
+        );
+        assert.strictEqual(limit.max, 125);
+        assert.strictEqual(limit.min, 5);
+    });
+
+    test('export manifest round-trip enables re-open live', () => {
+        const def = {
+            name: 'Gate',
+            title: 'Gate Card',
+            mode: 'per-file' as const,
+            x: 'Time',
+            widgets: [{ type: 'check' as const, label: 'Ok', value: 'true' }],
+            report: { runId: '42' },
+            baseline: 'golden.csv',
+            params: [{ name: 'limit', type: 'number' as const, default: 10 }]
+        };
+        const files = ['/data/a.csv'];
+        const manifest = {
+            version: 2 as const,
+            mode: 'interactive' as const,
+            def: { ...dashboardDefToConfigValue(def), name: def.name } as any,
+            files,
+            params: { limit: 11 }
+        };
+        const html2 =
+            '<!DOCTYPE html><html><body class="export-doc"><header class="export-header"></header>' +
+            buildExportedDashboardManifestScript(manifest) +
+            '</body></html>';
+        assert.ok(isExportedDashboardHtml(html2));
+        const parsed = parseExportedDashboardManifest(html2);
+        assert.ok(parsed);
+        assert.strictEqual(parsed!.version, 2);
+        assert.strictEqual(parsed!.mode, 'interactive');
+        assert.strictEqual(parsed!.def.name, 'Gate');
+        const live = tryParseLiveDashboardFromExport(html2);
+        assert.ok(live);
+        assert.strictEqual(live!.def.name, 'Gate');
+        assert.deepStrictEqual(live!.files, files);
+        assert.strictEqual(live!.params!.limit, 11);
+        assert.ok(html2.includes(EXPORT_MANIFEST_MARKER));
+    });
+
+    test('assembleInteractiveExportHtml embeds payload, runtime markers, and print control', () => {
+        const def = {
+            name: 'Gate',
+            title: 'Gate Card',
+            mode: 'per-file' as const,
+            x: 'Time',
+            widgets: [{ type: 'stat' as const, label: 'N', value: '1' }]
+        };
+        const html = assembleInteractiveExportHtml({
+            title: 'Gate Card',
+            bodyHtml: '<div data-vsp-plot="0"></div><div data-vsp-grid="0"></div>',
+            css: '.dash-widget{margin:0;}',
+            payloadJson: JSON.stringify({
+                plots: [{ id: 0, data: [[0, 1], [1, 2]], opts: { title: 'T' } }],
+                grids: [{ id: 0, headers: ['A'], rows: [{ A: 1 }] }]
+            }),
+            manifest: {
+                version: 2,
+                mode: 'interactive',
+                def: { ...dashboardDefToConfigValue(def), name: def.name } as any,
+                files: ['/a.csv']
+            },
+            uPlotJs: '/*uplot*/',
+            uPlotCss: '.uplot{}',
+            runtimeJs: '/*runtime*/',
+            decorJs: '/*decor*/',
+            metaLine: 'Exported test'
+        });
+        assert.ok(html.includes('id="vsp-export-print"'));
+        assert.ok(html.includes(EXPORT_PAYLOAD_MARKER));
+        assert.ok(html.includes(EXPORT_MANIFEST_MARKER));
+        assert.ok(html.includes('data-vsp-plot="0"'));
+        assert.ok(html.includes('/*uplot*/'));
+        assert.ok(html.includes('/*runtime*/'));
+        // Decoration module must load before the runtime so exported plots keep overlays.
+        assert.ok(html.includes('/*decor*/'));
+        assert.ok(html.indexOf('/*decor*/') < html.indexOf('/*runtime*/'));
+        const parsed = parseExportedDashboardManifest(html);
+        assert.ok(parsed);
+        assert.strictEqual(parsed!.version, 2);
+        assert.strictEqual(parsed!.mode, 'interactive');
+        assert.ok(formatExportByteSize(INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES).endsWith('MB'));
+    });
+
+    test('HTML dashboard manifest round-trip (interactive + static) preserves html/hook/htmlBody', () => {
+        const def = {
+            name: 'Showcase',
+            title: 'Feature Showcase',
+            mode: 'per-file' as const,
+            x: 'Time',
+            html: 'templates/feature-showcase.html',
+            hook: 'hooks/optional.js',
+            params: [{ name: 'limit', type: 'number' as const, default: 10 }],
+            report: { runId: 'r1', logo: 'https://example.com/logo.png' }
+        };
+        const htmlBody = '<div class="body"><vsp-stat label="N" expr="1"></vsp-stat></div>';
+        for (const mode of ['interactive', 'static'] as const) {
+            const manifest = {
+                version: 2 as const,
+                mode,
+                def: { ...dashboardDefToConfigValue(def), name: def.name } as any,
+                files: ['/data/a.csv'],
+                params: { limit: 12 },
+                htmlBody
+            };
+            const html =
+                '<!DOCTYPE html><html><body class="export-doc">' +
+                buildExportedDashboardManifestScript(manifest) +
+                '</body></html>';
+            const parsed = parseExportedDashboardManifest(html);
+            assert.ok(parsed, mode);
+            assert.strictEqual(parsed!.mode, mode);
+            assert.strictEqual(parsed!.def.html, 'templates/feature-showcase.html');
+            assert.strictEqual(parsed!.def.hook, 'hooks/optional.js');
+            assert.strictEqual(parsed!.htmlBody, htmlBody);
+            assert.strictEqual(parsed!.params!.limit, 12);
+            const live = tryParseLiveDashboardFromExport(html);
+            assert.ok(live);
+            assert.strictEqual(live!.htmlBody, htmlBody);
+        }
+    });
+
+    test('hook dashboard manifest round-trip (interactive + static) preserves hookBody', () => {
+        const def = {
+            name: 'HookRuns',
+            title: 'Runs (JS hook)',
+            mode: 'per-file' as const,
+            x: 'Time',
+            hook: 'hooks/summary.vsplotter.js'
+        };
+        const hookBody =
+            'export default async function ({ files, api, ui }) {\n  ui.markdown("# hi");\n}\n';
+        for (const mode of ['interactive', 'static'] as const) {
+            const manifest = {
+                version: 2 as const,
+                mode,
+                def: { ...dashboardDefToConfigValue(def), name: def.name } as any,
+                files: ['/data/a.csv'],
+                hookBody
+            };
+            const html =
+                '<!DOCTYPE html><html><body class="export-doc">' +
+                buildExportedDashboardManifestScript(manifest) +
+                '</body></html>';
+            const parsed = parseExportedDashboardManifest(html);
+            assert.ok(parsed, mode);
+            assert.strictEqual(parsed!.mode, mode);
+            assert.strictEqual(parsed!.def.hook, 'hooks/summary.vsplotter.js');
+            assert.strictEqual(parsed!.hookBody, hookBody);
+            assert.strictEqual(parsed!.htmlBody, undefined);
+            const live = tryParseLiveDashboardFromExport(html);
+            assert.ok(live);
+            assert.strictEqual(live!.hookBody, hookBody);
+        }
+    });
+
+    test('isPathUnderRoot rejects traversal outside allowed roots', () => {
+        assert.ok(isPathUnderRoot('/workspace/proj/logo.png', '/workspace/proj'));
+        assert.ok(isPathUnderRoot('/workspace/proj', '/workspace/proj'));
+        assert.ok(!isPathUnderRoot('/etc/passwd', '/workspace/proj'));
+        assert.ok(!isPathUnderRoot('/workspace/other/logo.png', '/workspace/proj'));
+        // Caller collapses `..` and resolves symlinks (fs.realpath) before checking;
+        // any real path outside the allowed roots must fail.
+        assert.ok(!isPathUnderRoot('/workspace/secret.png', '/workspace/proj'));
+        assert.ok(isPathUnderRoot('C:/Users/me/proj/a.png', 'C:/Users/me/proj'));
+        assert.ok(!isPathUnderRoot('C:/Users/me/other/a.png', 'C:/Users/me/proj'));
+    });
+
+    test('sanitizeHtmlForUntrusted strips scripts and handlers', () => {
+        const dirty =
+            '<div onclick="alert(1)"><script>evil()</script><a href="javascript:alert(2)">x</a></div>';
+        const clean = sanitizeHtmlForUntrusted(dirty);
+        assert.ok(!/<script/i.test(clean));
+        assert.ok(!/onclick/i.test(clean));
+        assert.ok(!/javascript:/i.test(clean));
+        assert.ok(clean.includes('<div'));
+        assert.ok(clean.includes('>x</a>'));
+    });
+});

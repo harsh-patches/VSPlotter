@@ -26,6 +26,10 @@ Usage:
 
   # Burst mode: 10 rows at once every 2s (stress throttling)
   python3 scripts/live-refresh-demo.py burst --batch 10 --interval 2
+
+  # Stream into the bundled Live Refresh Dashboard sample (same CSV schema;
+  # VSPlotter: Show Sample Dashboard → Live Refresh Dashboard creates the file)
+  python3 scripts/live-refresh-demo.py stream --smooth --output vsplotter-live-refresh-demo.csv
 """
 
 from __future__ import annotations
@@ -73,7 +77,7 @@ def _format_row(t_sec: float, ts: datetime, rng: random.Random) -> str:
 
 def _throttle_hint_ms(dt: float) -> int:
     """Recommend vsplotter.liveRefresh.throttleMs for the chosen sample period."""
-    return max(100, int(round(dt * 1000)))
+    return max(50, int(round(dt * 1000)))
 
 
 def write_init(out: Path, history: int, dt: float, rng: random.Random) -> None:

@@ -530,8 +530,10 @@
             }
             return k;
         }
-        /** Workspace vsplotter.liveRefresh.enabled (per-plot xColumnType: datetime overrides when off). */
+        /** Workspace vsplotter.datetimeColumns.enabled (per-plot xColumnType: datetime overrides when off). */
         let datetimeColumnsEnabledFromHost = true;
+        /** Workspace vsplotter.enumLegendShowIndex — live legend LABEL (index) vs label only. */
+        let enumLegendShowIndexFromHost = true;
         let liveRefreshWorkspaceEnabled = false;
         let liveRefreshPanelEnabled = undefined;
 
@@ -607,6 +609,7 @@
             delete copy.plotComputedColumnPrefixDefault;
             delete copy.defaultOverlayAlignMode;
             delete copy.datetimeColumnsEnabled;
+            delete copy.enumLegendShowIndex;
             delete copy.liveRefreshEnabled;
             delete copy.liveRefreshPanelEnabled;
             return copy;
@@ -2322,6 +2325,41 @@
             info.opts.axes[0].values = convertFunc;
         }
 
+        /** Live legend formatter: "PASS (2)" or just "PASS" per vsplotter.enumLegendShowIndex. */
+        function formatEnumLegendValue(labels) {
+            return (u, v, si, idx) => {
+                if (idx == null) {
+                    return '--';
+                }
+                if (v == null || v === undefined) {
+                    return '';
+                }
+                const i = Math.round(v);
+                const label = labels[i];
+                if (label == null || label === '') {
+                    return String(v);
+                }
+                if (enumLegendShowIndexFromHost) {
+                    return label + ' (' + i + ')';
+                }
+                return label;
+            };
+        }
+
+        function applyEnumLegendToSeries(series, scaleKeys, labels) {
+            if (!Array.isArray(series) || !labels) {
+                return;
+            }
+            const keys = scaleKeys instanceof Set ? scaleKeys : new Set(scaleKeys);
+            const valueFmt = formatEnumLegendValue(labels);
+            for (let i = 1; i < series.length; i++) {
+                const s = series[i];
+                if (s && typeof s === 'object' && keys.has(s.scale)) {
+                    s.value = valueFmt;
+                }
+            }
+        }
+
         function applyEnumFunctions(info) {
             if (!info.enumAxisConfigs) {
                 return;
@@ -2344,6 +2382,7 @@
                     }
                     info.opts.scales[config.axisName].values = convertFunc;
                 }
+                applyEnumLegendToSeries(info.opts.series, [config.axisName], config.labels);
             });
         }
 
@@ -2374,6 +2413,11 @@
                     scales[scaleKey] = { range: config.range };
                 }
                 scales[scaleKey].values = convertFunc;
+                applyEnumLegendToSeries(
+                    subplotConfig.opts.series,
+                    [config.axisName, scaleKey],
+                    config.labels
+                );
             });
         }
 
@@ -2813,6 +2857,11 @@ ${htmlContent}
                 datetimeColumnsEnabledFromHost = false;
             } else if (raw.datetimeColumnsEnabled !== undefined) {
                 datetimeColumnsEnabledFromHost = true;
+            }
+            if (raw.enumLegendShowIndex === false) {
+                enumLegendShowIndexFromHost = false;
+            } else if (raw.enumLegendShowIndex !== undefined) {
+                enumLegendShowIndexFromHost = true;
             }
             if (raw.liveRefreshEnabled === true) {
                 liveRefreshWorkspaceEnabled = true;

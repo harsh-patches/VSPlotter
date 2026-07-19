@@ -1,0 +1,440 @@
+{
+  "__dashboards__": {
+    "Signal Summary": {
+      "title": "Signal Summary (single file)",
+      "mode": "per-file",
+      "layout": "grid",
+      "columns": 3,
+      "x": "X",
+      "widgets": [
+        {
+          "type": "markdown",
+          "span": 3,
+          "text": "# Signal Summary\n**File:** `{{file.basename}}`  ·  **Rows:** {{data.rowCount}}"
+        },
+        { "type": "stat", "label": "Max Sin(x)", "value": "max(col('Sin(x)'))", "format": "3" },
+        { "type": "stat", "label": "First zero crossing (X)", "value": "firstCross(col('Sin(x)'), 0)?.x", "format": "3" },
+        { "type": "stat", "label": "EnumTest transitions", "value": "transitions(col('EnumTest')).length" },
+        { "type": "stat", "label": "Samples with Sin(x) ≥ 0.5", "value": "countWhere(col('Sin(x)'), v => v >= 0.5)" },
+        { "type": "stat", "label": "Positive Sin(x) episodes", "value": "regions(col('Sin(x)'), v => v > 0).length" },
+        { "type": "stat", "label": "Samples with Cos(x) in (−0.5, 0.5)", "value": "countWhere(col('Cos(x)'), v => v > -0.5 && v < 0.5)" },
+        { "type": "check", "label": "Sin(x) bounded within ±1.01", "value": "max(col('Sin(x)')) <= 1.01 && min(col('Sin(x)')) >= -1.01", "detail": "max(col('Sin(x)'))", "format": "3" },
+        { "type": "check", "label": "Sin(x) crosses zero", "value": "crossings(col('Sin(x)'), 0).length > 0", "detail": "crossings(col('Sin(x)'), 0).length + ' crossings'" },
+        {
+          "type": "plot",
+          "span": 3,
+          "title": "Sin+Cos | EnumTest (sample-style grid)",
+          "x": "X",
+          "y": ["Sin(x)", "Cos(x)", "EnumTest"],
+          "subplots": "grid",
+          "subplotGroups": [["Sin(x)", "Cos(x)"], ["EnumTest"]],
+          "annotations": "crossings(col('Sin(x)'), 0)"
+        },
+        {
+          "type": "plot",
+          "span": 3,
+          "title": "Sin(x) with ±2σ series band",
+          "x": "X",
+          "y": ["Sin(x)"],
+          "sigmaBounds": { "column": "Sin(x)", "k": 2, "mode": "series" }
+        },
+        {
+          "type": "events",
+          "span": 2,
+          "title": "EnumTest transitions",
+          "value": "transitions(col('EnumTest'))"
+        },
+        {
+          "type": "grid",
+          "span": 1,
+          "title": "Data",
+          "userOptions": { "visibleColumns": ["X", "Sin(x)", "Cos(x)", "EnumTest"] },
+          "gridOptions": { "pagination": true, "paginationPageSize": 10 }
+        }
+      ]
+    },
+
+    "Runs (per file)": {
+      "title": "Runs — per file",
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "per-file",
+      "layout": "grid",
+      "columns": 4,
+      "x": "Time",
+      "widgets": [
+        {
+          "type": "markdown",
+          "span": 4,
+          "text": "# Run report — `{{file.basename}}`\nColumns: {{data.headers}}"
+        },
+        { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
+        { "type": "stat", "label": "First 100° crossing (t)", "value": "firstCross(col('Temp'), 100)?.x", "format": "1" },
+        { "type": "stat", "label": "100° crossings", "value": "crossings(col('Temp'), 100).length" },
+        { "type": "stat", "label": "State transitions", "value": "transitions(col('State')).length" },
+        { "type": "stat", "label": "Samples above 110°", "value": "countWhere(col('Temp'), v => v > 110)" },
+        { "type": "stat", "label": "Episodes above 100°", "value": "regions(col('Temp'), v => v > 100).length" },
+        { "type": "stat", "label": "Samples in RUN state", "value": "countWhere(col('State'), v => v === 'RUN')" },
+        { "type": "stat", "label": "Mean Pressure", "value": "mean(col('Pressure'))", "format": "1" },
+        { "type": "check", "label": "Peak temp ≤ 125°", "limits": { "column": "Temp", "max": 125 }, "format": "1" },
+        { "type": "check", "label": "≤ 5 crossings of 100°", "value": "crossings(col('Temp'), 100).length <= 5", "detail": "crossings(col('Temp'), 100).length + ' crossings'" },
+        { "type": "check", "label": "Pressure ≤ 3.0", "limits": { "column": "Pressure", "max": 3 }, "format": "2" },
+        { "type": "check", "label": "Ends in COOLDOWN", "value": "col('State')[data.rowCount - 1] === 'COOLDOWN'", "detail": "col('State')[data.rowCount - 1]" },
+        {
+          "type": "plot",
+          "span": 4,
+          "title": "Temp / Pressure vs Time",
+          "x": "Time",
+          "y": ["Temp", "Pressure"],
+          "annotations": "crossings(col('Temp'), 100)",
+          "limits": { "column": "Temp", "max": 125, "label": "max" }
+        },
+        {
+          "type": "plot",
+          "span": 4,
+          "title": "Temp with ±2σ band",
+          "x": "Time",
+          "y": ["Temp"],
+          "sigmaBounds": { "column": "Temp", "k": 2 }
+        },
+        {
+          "type": "events",
+          "span": 2,
+          "title": "State transitions",
+          "value": "transitions(col('State'))"
+        },
+        {
+          "type": "events",
+          "span": 2,
+          "title": "Temp pulses above 100",
+          "value": "pulses(col('Temp'), 100)"
+        }
+      ]
+    },
+
+    "Runs (aggregate)": {
+      "title": "Runs — aggregate",
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "aggregate",
+      "layout": "grid",
+      "columns": 2,
+      "x": "Time",
+      "widgets": [
+        {
+          "type": "markdown",
+          "span": 2,
+          "text": "# Runs — folder summary\nOverlaid temperature across all runs plus a one-row-per-file summary."
+        },
+        {
+          "type": "plot",
+          "span": 2,
+          "title": "Temp overlay",
+          "x": "Time",
+          "y": ["Temp"],
+          "overlayAlignMode": "interpolate"
+        },
+        { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
+        { "type": "stat", "label": "First 100° crossing (t)", "value": "firstCross(col('Temp'), 100)?.x", "format": "1" },
+        { "type": "check", "label": "Peak ≤ 125°", "value": "max(col('Temp')) <= 125" },
+        { "type": "check", "label": "≤ 5 crossings", "value": "crossings(col('Temp'), 100).length <= 5" },
+        { "type": "events", "title": "100° crossings", "value": "crossings(col('Temp'), 100)" },
+        { "type": "events", "title": "State transitions", "value": "transitions(col('State'))" }
+      ]
+    },
+
+    "Runs (both)": {
+      "title": "Runs — aggregate + per file",
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "both",
+      "layout": "grid",
+      "columns": 4,
+      "x": "Time",
+      "widgets": [
+        {
+          "type": "markdown",
+          "span": 4,
+          "text": "# Runs — combined view\nAggregate section on top, per-file details below (use the File selector)."
+        },
+        { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
+        { "type": "stat", "label": "First 100° crossing (t)", "value": "firstCross(col('Temp'), 100)?.x", "format": "1" },
+        { "type": "stat", "label": "100° crossings", "value": "crossings(col('Temp'), 100).length" },
+        { "type": "stat", "label": "State transitions", "value": "transitions(col('State')).length" },
+        {
+          "type": "plot",
+          "span": 4,
+          "title": "Temp / Pressure vs Time",
+          "x": "Time",
+          "y": ["Temp", "Pressure"],
+          "annotations": "crossings(col('Temp'), 100)"
+        },
+        {
+          "type": "events",
+          "span": 4,
+          "title": "State transitions",
+          "value": "transitions(col('State'))"
+        }
+      ]
+    },
+
+    "Runs (HTML report)": {
+      "title": "Runs — HTML template",
+      "html": "report.html"
+    },
+
+    "Runs (JS hook)": {
+      "title": "Runs — JS hook",
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "per-file",
+      "x": "Time",
+      "hook": "summary.vsplotter.js"
+    },
+
+    "Runs (sections)": {
+      "title": "Runs — sections (all files on one pane)",
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "sections",
+      "layout": "grid",
+      "columns": 4,
+      "x": "Time",
+      "widgets": [
+        {
+          "type": "markdown",
+          "span": 4,
+          "text": "# `{{file.basename}}`\nColumns: {{data.headers}} · {{data.rowCount}} rows"
+        },
+        { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
+        { "type": "stat", "label": "100° crossings", "value": "crossings(col('Temp'), 100).length" },
+        { "type": "stat", "label": "State transitions", "value": "transitions(col('State')).length" },
+        { "type": "stat", "label": "Mean Pressure", "value": "mean(col('Pressure'))", "format": "1" },
+        { "type": "check", "label": "Peak ≤ 125°", "value": "max(col('Temp')) <= 125", "detail": "max(col('Temp'))", "format": "1" },
+        { "type": "check", "label": "≤ 5 crossings", "value": "crossings(col('Temp'), 100).length <= 5", "detail": "crossings(col('Temp'), 100).length + ' crossings'" },
+        {
+          "type": "plot",
+          "span": 4,
+          "title": "Temp / Pressure",
+          "x": "Time",
+          "y": ["Temp", "Pressure"],
+          "annotations": "crossings(col('Temp'), 100)"
+        }
+      ]
+    },
+
+    "Split run (composite)": {
+      "title": "Split run — composite (JSON)",
+      "match": ".*split/(telemetry|process)\\.csv$",
+      "mode": "composite",
+      "layout": "grid",
+      "columns": 4,
+      "x": "Time",
+      "widgets": [
+        {
+          "type": "markdown",
+          "span": 4,
+          "text": "# Split-run summary\nTelemetry and process CSVs on one pane — each widget binds via `source` (no join)."
+        },
+        { "type": "stat", "source": "telemetry.csv", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
+        { "type": "stat", "source": "telemetry.csv", "label": "100° crossings", "value": "crossings(col('Temp'), 100).length" },
+        { "type": "stat", "source": "telemetry.csv", "label": "Mean Pressure", "value": "mean(col('Pressure'))", "format": "2" },
+        { "type": "stat", "source": "process.csv", "label": "State transitions", "value": "transitions(col('State')).length" },
+        { "type": "check", "source": "telemetry.csv", "label": "Peak ≤ 125°", "value": "max(col('Temp')) <= 125", "detail": "max(col('Temp'))", "format": "1" },
+        { "type": "check", "source": "process.csv", "label": "Ends in COOLDOWN", "value": "col('State')[data.rowCount - 1] === 'COOLDOWN'", "detail": "col('State')[data.rowCount - 1]" },
+        {
+          "type": "plot",
+          "source": "telemetry.csv",
+          "span": 4,
+          "title": "Temp / Pressure (telemetry.csv)",
+          "x": "Time",
+          "y": ["Temp", "Pressure"],
+          "annotations": "crossings(col('Temp'), 100)"
+        },
+        {
+          "type": "events",
+          "source": "process.csv",
+          "span": 4,
+          "title": "State transitions (process.csv)",
+          "value": "transitions(col('State'))"
+        },
+        {
+          "type": "grid",
+          "source": "telemetry.csv",
+          "span": 2,
+          "title": "telemetry.csv",
+          "userOptions": { "visibleColumns": ["Time", "Temp", "Pressure"] }
+        },
+        {
+          "type": "grid",
+          "source": "process.csv",
+          "span": 2,
+          "title": "process.csv",
+          "userOptions": { "visibleColumns": ["Time", "State"] }
+        }
+      ]
+    },
+
+    "Split run (HTML)": {
+      "title": "Split run — HTML composite",
+      "html": "split-report.html"
+    },
+
+    "Market Comparison (aggregate)": {
+      "title": "Market Comparison — aggregate",
+      "match": ".*finance/market/.*\\.csv$",
+      "mode": "aggregate",
+      "layout": "grid",
+      "columns": 4,
+      "x": "Date",
+      "baseline": "STEADY.csv",
+      "report": {
+        "subtitle": "Fictional peer tickers — not real market data",
+        "fields": {
+          "Universe": "STEADY · GROWTH · VOLATILE · DRAWDOWN",
+          "Risk gates": "σ ≤ 1.5% · worst day ≥ −3% · max |day| ≤ 3.5%"
+        }
+      },
+      "files": [
+        "{{EXTENSION}}/media/data/finance/market/STEADY.csv",
+        "{{EXTENSION}}/media/data/finance/market/GROWTH.csv",
+        "{{EXTENSION}}/media/data/finance/market/VOLATILE.csv",
+        "{{EXTENSION}}/media/data/finance/market/DRAWDOWN.csv"
+      ],
+      "widgets": [
+        {
+          "type": "markdown",
+          "span": 4,
+          "text": "# Market Comparison\nNormalized price and daily-return overlays across four fictional tickers, plus a one-row-per-file risk summary. **STEADY** is the baseline. **VOLATILE** / **DRAWDOWN** are expected to fail some gates."
+        },
+        {
+          "type": "plot",
+          "span": 4,
+          "title": "Normalized Price (start = 100)",
+          "x": "Date",
+          "y": ["Normalized Price"],
+          "overlayAlignMode": "interpolate"
+        },
+        {
+          "type": "plot",
+          "span": 4,
+          "title": "Daily Return (%)",
+          "x": "Date",
+          "y": ["Daily Return (%)"],
+          "overlayAlignMode": "interpolate",
+          "limits": { "column": "Daily Return (%)", "min": -3.5, "max": 3.5, "label": "±3.5%" }
+        },
+        {
+          "type": "stat",
+          "label": "Total return %",
+          "value": "(col('Normalized Price')[data.rowCount - 1] - 100)",
+          "format": "2"
+        },
+        {
+          "type": "stat",
+          "label": "σ (daily %)",
+          "value": "std(col('Daily Return (%)').slice(1))",
+          "format": "2"
+        },
+        {
+          "type": "stat",
+          "label": "Best day %",
+          "value": "max(col('Daily Return (%)').slice(1))",
+          "format": "2"
+        },
+        {
+          "type": "stat",
+          "label": "Worst day %",
+          "value": "min(col('Daily Return (%)').slice(1))",
+          "format": "2"
+        },
+        {
+          "type": "stat",
+          "label": "Max |day| %",
+          "value": "Math.max.apply(null, col('Daily Return (%)').slice(1).map(v => Math.abs(v)))",
+          "format": "2"
+        },
+        {
+          "type": "stat",
+          "label": "Trading days",
+          "value": "data.rowCount",
+          "format": "0"
+        },
+        {
+          "type": "check",
+          "label": "Volatility σ ≤ 1.5%",
+          "value": "std(col('Daily Return (%)').slice(1)) <= 1.5",
+          "detail": "std(col('Daily Return (%)').slice(1))",
+          "format": "2"
+        },
+        {
+          "type": "check",
+          "label": "Worst day ≥ −3%",
+          "value": "min(col('Daily Return (%)').slice(1)) >= -3",
+          "detail": "min(col('Daily Return (%)').slice(1))",
+          "format": "2"
+        },
+        {
+          "type": "check",
+          "label": "Max |day| ≤ 3.5%",
+          "value": "Math.max.apply(null, col('Daily Return (%)').slice(1).map(v => Math.abs(v))) <= 3.5",
+          "detail": "Math.max.apply(null, col('Daily Return (%)').slice(1).map(v => Math.abs(v)))",
+          "format": "2"
+        },
+        {
+          "type": "check",
+          "label": "All closes positive",
+          "value": "min(col('Adj Close')) > 0",
+          "detail": "min(col('Adj Close'))",
+          "format": "2"
+        },
+        {
+          "type": "compare",
+          "span": 4,
+          "title": "Risk metrics vs STEADY (baseline)",
+          "columns": [
+            {
+              "label": "Total return %",
+              "expr": "(col('Normalized Price')[data.rowCount - 1] - 100)",
+              "format": "2"
+            },
+            {
+              "label": "σ (daily %)",
+              "expr": "std(col('Daily Return (%)').slice(1))",
+              "format": "2"
+            },
+            {
+              "label": "Worst day %",
+              "expr": "min(col('Daily Return (%)').slice(1))",
+              "format": "2"
+            },
+            {
+              "label": "Max |day| %",
+              "expr": "Math.max.apply(null, col('Daily Return (%)').slice(1).map(v => Math.abs(v)))",
+              "format": "2"
+            }
+          ]
+        },
+        {
+          "type": "events",
+          "span": 4,
+          "title": "Days with |return| > 3%",
+          "value": "regions(col('Daily Return (%)'), v => Math.abs(v) > 3)"
+        }
+      ]
+    },
+
+    "Live Refresh Dashboard": {
+      "title": "Live Refresh Dashboard",
+      "html": "live-refresh.html"
+    },
+
+    "Feature Showcase": {
+      "title": "Feature Showcase — HTML gallery",
+      "mode": "composite",
+      "html": "templates/feature-showcase.html"
+    }
+  },
+
+  "__templates__": {
+    "Team weekly report": {
+      "description": "Example: register a polished HTML starter for New Dashboard from Template",
+      "html": ".vscode/dashboards/team-weekly.html"
+    }
+  }
+}

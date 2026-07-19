@@ -1,0 +1,53 @@
+{
+  "templates": [
+    {
+      "id": "blank",
+      "label": "Blank",
+      "description": "Minimal starter with boilerplate plus commented widget examples",
+      "file": "blank.html",
+      "category": "Starter"
+    },
+    {
+      "id": "gate-card",
+      "label": "Gate Card",
+      "description": "Check ↔ plot recipe cards — copy-paste shell for paired limits gates and corridors",
+      "file": "gate-card.html",
+      "category": "Starter"
+    },
+    {
+      "id": "parameterized-rolling",
+      "label": "Parameterized Rolling Checks",
+      "description": "Small parameter-driven raw and rolling-window check example",
+      "file": "parameterized-rolling.html",
+      "category": "Starter"
+    },
+    {
+      "id": "run-report",
+      "label": "Run Report",
+      "description": "Per-file run summary with KPIs, checks, plot, events, and grid",
+      "file": "run-report.html",
+      "category": "Operations"
+    },
+    {
+      "id": "split-run",
+      "label": "Split Run (composite)",
+      "description": "One pane from multiple CSVs via source attributes",
+      "file": "split-run.html",
+      "category": "Operations"
+    },
+    {
+      "id": "finance-dashboard",
+      "label": "Finance Dashboard",
+      "description": "Date / Adj Close trend report for stock CSVs",
+      "file": "finance-dashboard.html",
+      "category": "Finance"
+    },
+    {
+      "id": "feature-showcase",
+      "label": "Feature Showcase",
+      "description": "All dashboard HTML features against bundled sample data — statistics (percentile/rolling/corr/linfit), toolbar params (Temp sensitivity), intentional Pressure fail demo, baseline delta/pct, report header + verdict, limits/warn, timing, multi-Y / subplots / EnumTest grid, series gates, implies, src()/when cross-file checks",
+      "file": "feature-showcase.html",
+      "category": "Reference"
+    }
+  ]
+}

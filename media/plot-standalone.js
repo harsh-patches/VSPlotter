@@ -515,6 +515,57 @@ function getDisplayNameFromIdentifier(identifier) {
 }
 
 /**
+ * Extract column names a computed `valueGetter` string references via
+ * `data["X"]` / `params.data['X']` / `getValue("X")` / `params.getValue('X')`.
+ * @param {string} expr
+ * @returns {string[]}
+ */
+function extractValueGetterColumnRefs(expr) {
+    if (typeof expr !== 'string' || !expr) {
+        return [];
+    }
+    const refs = new Set();
+    const patterns = [
+        /data\s*\[\s*["']([^"']+)["']\s*\]/g,
+        /getValue\s*\(\s*["']([^"']+)["']\s*\)/g
+    ];
+    for (const re of patterns) {
+        let m;
+        while ((m = re.exec(expr)) !== null) {
+            refs.add(m[1]);
+        }
+    }
+    return Array.from(refs);
+}
+
+/**
+ * Whether a preset column def belongs to the file currently loaded in the grid.
+ * A plain field must exist in the data headers; a computed (valueGetter) column
+ * must reference only columns present in the file. Prevents phantom columns and
+ * "Invalid Number" cells when unrelated presets (e.g. global `""`) are merged in.
+ * @param {object} colDef
+ * @param {Set<string>} headerSet
+ * @returns {boolean}
+ */
+function gridPresetColumnAppliesToFile(colDef, headerSet) {
+    if (!colDef || !colDef.field) {
+        return false;
+    }
+    if (headerSet.has(colDef.field)) {
+        return true;
+    }
+    const getterExpr =
+        colDef._valueGetterString ||
+        (typeof colDef.valueGetter === 'string' ? colDef.valueGetter : undefined);
+    if (getterExpr) {
+        const refs = extractValueGetterColumnRefs(getterExpr);
+        // Keep only if it references at least one real column and no missing ones.
+        return refs.length > 0 && refs.every(name => headerSet.has(name));
+    }
+    return false;
+}
+
+/**
  * Flatten columnDefs including nested column groups (AG Grid `children`).
  * @param {object[]|undefined} defs
  * @returns {object[]}
@@ -773,6 +824,14 @@ function createSidebarControls(columnDefs) {
     const container = document.getElementById("column-controls");
     container.innerHTML = "";
 
+    // If visibleColumns comes from an unrelated preset (no overlap with this file's
+    // columns), ignore it here so every column shows as checked instead of all-hidden.
+    const columnFields = new Set((columnDefs || []).map(col => col.colId || col.field));
+    const visibleColumnsRelevant =
+        visibleColumns !== null &&
+        Array.isArray(visibleColumns) &&
+        visibleColumns.some(name => columnFields.has(name));
+
     // Create master toggle
     const masterDiv = document.createElement("div");
     masterDiv.className = "column-toggle";
@@ -845,7 +904,7 @@ function createSidebarControls(columnDefs) {
         checkbox.type = "checkbox";
         checkbox.id = `col-${colIdentifier}`;
         // Check if visibleColumns is set; if so, use it to determine checkbox state
-        if (visibleColumns !== null && Array.isArray(visibleColumns)) {
+        if (visibleColumnsRelevant) {
             checkbox.checked = visibleColumns.includes(colIdentifier);
         } else {
             checkbox.checked = true;
@@ -1101,9 +1160,16 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
             return defaultCol;
         });
 
-        // Add any new columns from user settings not in defaults
+        // Add any new columns from user settings not in defaults.
+        // Skip preset columns that do not belong to this file: a plain field not in
+        // the data headers is a phantom column, and a computed (valueGetter) column
+        // that references headers this file lacks would only render "Invalid Number".
+        const headerSet = new Set(parsedData.headers);
         for (const userCol of userOptions.columnDefs) {
             if (!mergedColumns.some(c => c.field === userCol.field)) {
+                if (!gridPresetColumnAppliesToFile(userCol, headerSet)) {
+                    continue;
+                }
                 const newCol = { ...userCol };
                 // Preserve string versions
                 if (userCol.cellClassRules && typeof Object.values(userCol.cellClassRules)[0] === 'string') {
@@ -1141,13 +1207,19 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
         rowData: parsedData.rowData,
         ...userOptions,
         onGridReady: (params) => {
-            // Apply visible columns setting if specified
+            // Apply visible columns setting if specified. Ignore a list that does not
+            // intersect this file's columns (e.g. a global "" preset built for a different
+            // dataset) so we do not hide every real column and show an empty grid.
             if (visibleColumns !== null && Array.isArray(visibleColumns) && visibleColumns.length > 0) {
-                const columnStates = userOptions.columnDefs.map(col => ({
-                    colId: col.field,
-                    hide: !visibleColumns.includes(col.field)
-                }));
-                params.api.applyColumnState({ state: columnStates, applyOrder: false });
+                const fileFields = new Set(userOptions.columnDefs.map(col => col.field));
+                const relevantVisible = visibleColumns.filter(name => fileFields.has(name));
+                if (relevantVisible.length > 0) {
+                    const columnStates = userOptions.columnDefs.map(col => ({
+                        colId: col.field,
+                        hide: !relevantVisible.includes(col.field)
+                    }));
+                    params.api.applyColumnState({ state: columnStates, applyOrder: false });
+                }
             }
             
             // Apply AG Grid column filters if specified
@@ -1614,6 +1686,87 @@ function saveSettingsToFile() {
         a.click();
         URL.revokeObjectURL(url);
         console.log('Saved settings to file');
+    }
+}
+
+/**
+ * Save the current grid view into the workspace auto-plot config
+ * (`.vscode/vsplotter.json`) under the current file's pattern.
+ */
+function saveSettingsToConfig() {
+    const settings = getCurrentGridSettings();
+    if (!settings) {
+        return;
+    }
+
+    if (!isVsCodeEnvironment()) {
+        // Standalone: same as Save to File (no workspace config)
+        saveSettingsToFile();
+        return;
+    }
+
+    // Always pin the current view state for auto-config merges. Omitting
+    // visibleColumns when all columns are shown lets earlier global "" presets
+    // keep their sampledata column lists when this file is opened later.
+    const visibleCols = [];
+    document.querySelectorAll("#column-controls input[type='checkbox']").forEach(checkbox => {
+        if (checkbox.checked && checkbox.dataset.column) {
+            visibleCols.push(checkbox.dataset.column);
+        }
+    });
+    if (visibleCols.length > 0) {
+        settings.userOptions.visibleColumns = visibleCols;
+    }
+    settings.userOptions.columnFilters =
+        (gridInstance && gridInstance.getFilterModel()) || {};
+
+    const btn = document.getElementById('save-to-config-btn');
+    if (btn) {
+        btn.classList.add('disabled');
+        btn.style.pointerEvents = 'none';
+        btn.style.opacity = '0.5';
+    }
+    const statusEl = document.getElementById('loading-status');
+    if (statusEl) {
+        statusEl.style.display = 'inline';
+        statusEl.textContent = 'Saving to auto-plot config…';
+    }
+
+    vscode.postMessage({
+        command: 'saveGridSettingsToConfig',
+        data: { settings: settings }
+    });
+}
+
+function handleGridSettingsSaveResult(message) {
+    const btn = document.getElementById('save-to-config-btn');
+    if (btn) {
+        btn.classList.remove('disabled');
+        btn.style.pointerEvents = '';
+        btn.style.opacity = '';
+    }
+    const statusEl = document.getElementById('loading-status');
+    if (message.ok) {
+        if (statusEl) {
+            statusEl.style.display = 'inline';
+            statusEl.textContent = 'Saved to auto-plot config';
+            setTimeout(() => {
+                if (statusEl.textContent === 'Saved to auto-plot config') {
+                    statusEl.textContent = '';
+                    statusEl.style.display = 'none';
+                }
+            }, 2500);
+        }
+    } else {
+        if (statusEl) {
+            statusEl.style.display = 'none';
+            statusEl.textContent = '';
+        }
+        const err = message.error || 'Unknown error';
+        console.error('Failed to save grid view to auto-plot config:', err);
+        if (err !== 'Save cancelled') {
+            alert('Failed to save grid view to auto-plot config: ' + err);
+        }
     }
 }
 
@@ -3417,6 +3570,9 @@ function handleVSCodeMessage(message) {
                 ) {
                     VsplotterComputedColumnEditor.handlePlotExprAnalyzed(message);
                 }
+                break;
+            case 'gridSettingsSaveResult':
+                handleGridSettingsSaveResult(message);
                 break;
         }
     } else {

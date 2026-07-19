@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <!-- CSP_SOURCE is webview.cspSource — full asWebviewUri URIs are not valid CSP
+         sources in remote setups (the authority may contain characters like %2B). -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https: {{CSP_SOURCE}}; script-src 'unsafe-inline' 'unsafe-eval' {{CSP_SOURCE}}; style-src 'unsafe-inline' {{CSP_SOURCE}}; font-src {{CSP_SOURCE}} data:;">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="{{MEDIA_URI}}/lib/uPlot.min.css">
+    <link rel="stylesheet" href="{{MEDIA_URI}}/darktheme.css">
+    <link rel="stylesheet" href="{{MEDIA_URI}}/lib/codicon.css">
+    <style>
+        html, body { height: 100%; }
+        body {
+            margin: 0;
+            padding: 0;
+            display: flex;
+            flex-direction: column;
+            font-family: var(--vscode-font-family, 'Segoe UI', sans-serif);
+            color: var(--vscode-foreground, #ccc);
+            background: var(--vscode-editor-background, #1e1e1e);
+        }
+        #dashboard-toolbar {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 8px 12px;
+            border-bottom: 1px solid var(--vscode-panel-border, #454545);
+            background: var(--vscode-editor-background, #1e1e1e);
+            flex: 0 0 auto;
+            flex-wrap: wrap;
+        }
+        #dashboard-toolbar .title {
+            font-weight: 600;
+            font-size: 14px;
+        }
+        #dashboard-toolbar select {
+            background: var(--vscode-input-background, #3c3c3c);
+            color: var(--vscode-input-foreground, #ccc);
+            border: 1px solid var(--vscode-input-border, #454545);
+            border-radius: 3px;
+            padding: 3px 6px;
+            font-size: 12px;
+        }
+        #dashboard-toolbar .spacer { flex: 1; }
+        #dashboard-toolbar .info { font-size: 12px; color: #999; }
+        .toolbar-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 4px 10px;
+            background: transparent;
+            color: var(--vscode-foreground, #ccc);
+            border: 1px solid var(--vscode-panel-border, #454545);
+            border-radius: 3px;
+            cursor: pointer;
+            font-size: 12px;
+            white-space: nowrap;
+        }
+        .toolbar-btn:hover { background: var(--vscode-toolbar-hoverBackground, rgba(255,255,255,0.06)); }
+        #dashboard-fileinfo {
+            flex: 0 0 auto;
+            padding: 4px 12px;
+            font-size: 11px;
+            color: #888;
+            background: var(--vscode-editor-background, #1e1e1e);
+            border-bottom: 1px solid var(--vscode-panel-border, #454545);
+            font-family: 'Consolas', 'Monaco', monospace;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        #dashboard-fileinfo .file-path-label { color: #4FC1FF; }
+        #dashboard-root { padding: 12px; flex: 1 1 auto; overflow: auto; min-height: 0; }
+        .dash-section { margin-bottom: 24px; }
+        .dash-section > .section-heading {
+            font-size: 13px;
+            font-weight: 600;
+            color: #4FC1FF;
+            margin: 4px 0 10px 0;
+            padding-bottom: 4px;
+            border-bottom: 1px solid var(--vscode-panel-border, #454545);
+        }
+        .dash-grid-layout {
+            display: grid;
+            grid-template-columns: repeat(var(--dash-cols, 2), minmax(0, 1fr));
+            gap: 12px;
+        }
+        .dash-rows-layout { display: flex; flex-direction: column; gap: 12px; }
+        .dash-columns-layout { display: flex; flex-direction: row; gap: 12px; flex-wrap: wrap; }
+        .dash-widget {
+            background: var(--vscode-editorWidget-background, rgba(255,255,255,0.03));
+            border: 1px solid var(--vscode-panel-border, #454545);
+            border-radius: 6px;
+            padding: 10px 12px;
+            box-sizing: border-box;
+            min-width: 0;
+            overflow: visible;
+        }
+        .widget-actions { display: flex; justify-content: flex-end; margin-bottom: 4px; }
+        .widget-actions .link-btn {
+            background: transparent;
+            border: none;
+            color: #4FC1FF;
+            cursor: pointer;
+            font-size: 11px;
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 2px 4px;
+        }
+        .widget-actions .link-btn:hover { text-decoration: underline; }
+        .dash-widget.span-2 { grid-column: span 2; }
+        .dash-widget.span-3 { grid-column: span 3; }
+        .dash-widget.span-4 { grid-column: span 4; }
+        .widget-title { font-size: 12px; font-weight: 600; color: #ccc; margin-bottom: 6px; }
+        .stat-card { display: flex; flex-direction: column; gap: 2px; }
+        .stat-card .stat-label { font-size: 11px; color: #999; }
+        .stat-card .stat-value { font-size: 22px; font-weight: 600; color: #4FC1FF; }
+        .stat-card .stat-value.error { font-size: 12px; color: #f48771; font-weight: 400; }
+        .dash-widget.check-pass { border-left: 3px solid #4EC9B0; }
+        .dash-widget.check-warn { border-left: 3px solid #d7ba7d; }
+        .dash-widget.check-fail { border-left: 3px solid #f14c4c; }
+        .dash-widget.check-err { border-left: 3px solid #e2c08d; }
+        .check-card { display: flex; flex-direction: column; gap: 6px; }
+        .check-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+        .check-label { font-size: 12px; font-weight: 600; color: #ddd; }
+        .check-detail { font-size: 11px; color: #999; font-family: 'Consolas', 'Monaco', monospace; }
+        .check-badge {
+            font-size: 10px; font-weight: 700; letter-spacing: 0.05em;
+            padding: 2px 9px; border-radius: 10px; white-space: nowrap;
+        }
+        .check-cell { font-weight: 700; font-size: 10px; letter-spacing: 0.04em; }
+        .badge-pass { color: #4EC9B0; background: rgba(78,201,176,0.14); border: 1px solid rgba(78,201,176,0.45); }
+        .badge-warn { color: #d7ba7d; background: rgba(215,186,125,0.14); border: 1px solid rgba(215,186,125,0.45); }
+        .badge-fail { color: #f14c4c; background: rgba(241,76,76,0.14); border: 1px solid rgba(241,76,76,0.45); }
+        .badge-err { color: #e2c08d; background: rgba(226,192,141,0.14); border: 1px solid rgba(226,192,141,0.45); }
+        .check-cell.badge-pass, .check-cell.badge-warn, .check-cell.badge-fail, .check-cell.badge-err {
+            background: transparent; border: none; padding: 0;
+        }
+        .check-cell.badge-pass { color: #4EC9B0; }
+        .check-cell.badge-warn { color: #d7ba7d; }
+        .check-cell.badge-fail { color: #f14c4c; }
+        .check-cell.badge-err { color: #e2c08d; }
+        table.dash-table { width: 100%; border-collapse: collapse; font-size: 11px;
+            font-family: 'Consolas', 'Monaco', monospace; }
+        table.dash-table th, table.dash-table td {
+            text-align: right; padding: 3px 8px; border-bottom: 1px solid rgba(255,255,255,0.08); white-space: nowrap; }
+        table.dash-table th { color: #4FC1FF; position: sticky; top: 0; background: var(--vscode-editor-background, #1e1e1e); }
+        table.dash-table th:first-child, table.dash-table td:first-child { text-align: left; }
+        .events-scroll { max-height: 240px; overflow: auto; }
+        .dash-plot { width: 100%; }
+        .dash-grid-host { width: 100%; height: 320px; }
+        .dash-error { color: #f48771; font-size: 12px; font-family: 'Consolas','Monaco',monospace; white-space: pre-wrap; }
+        .markdown-body h1 { font-size: 18px; margin: 4px 0; }
+        .markdown-body h2 { font-size: 16px; margin: 4px 0; }
+        .markdown-body h3 { font-size: 14px; margin: 4px 0; }
+        .markdown-body p { margin: 4px 0; font-size: 13px; }
+        .markdown-body code { background: rgba(255,255,255,0.08); padding: 1px 4px; border-radius: 3px; }
+        vsp-stat, vsp-plot, vsp-grid, vsp-events, vsp-markdown, vsp-check, vsp-compare { display: block; }
+        .toolbar-btn.live-on { color: #4EC9B0; border-color: rgba(78,201,176,0.5); }
+        .toolbar-btn.live-off { color: #999; }
+        #params-bar {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            flex-wrap: wrap;
+            padding: 6px 12px;
+            flex: 0 0 auto;
+            background: var(--vscode-editor-background, #1e1e1e);
+            border-bottom: 1px solid var(--vscode-panel-border, #454545);
+        }
+        .params-bar label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #bbb; }
+        .params-bar input, .params-bar select {
+            background: var(--vscode-input-background, #3c3c3c);
+            color: var(--vscode-input-foreground, #ccc);
+            border: 1px solid var(--vscode-input-border, #454545);
+            border-radius: 3px;
+            padding: 2px 6px;
+            font-size: 12px;
+        }
+        .params-bar .param-range-value { min-width: 28px; text-align: right; color: #ccc; font-family: 'Consolas','Monaco',monospace; }
+        .dash-verdict {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 13px;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            padding: 8px 14px;
+            margin: 0 0 16px 0;
+            border-radius: 6px;
+            border: 1px solid transparent;
+        }
+        .dash-verdict .verdict-counts { font-weight: 400; font-size: 11px; letter-spacing: 0; opacity: 0.85; }
+        .dash-verdict.dash-verdict-pass { color: #4EC9B0; background: rgba(78,201,176,0.12); border-color: rgba(78,201,176,0.45); }
+        .dash-verdict.dash-verdict-warn { color: #d7ba7d; background: rgba(215,186,125,0.12); border-color: rgba(215,186,125,0.45); }
+        .dash-verdict.dash-verdict-fail { color: #f14c4c; background: rgba(241,76,76,0.12); border-color: rgba(241,76,76,0.45); }
+        .dash-report-header { margin: 0 0 16px 0; }
+        .dash-report-header .report-logo { max-height: 48px; max-width: 200px; display: block; margin-bottom: 8px; }
+        .dash-report-header .report-runid { font-size: 12px; color: #4FC1FF; font-family: 'Consolas','Monaco',monospace; }
+        .dash-report-header .report-subtitle { font-size: 13px; color: #bbb; margin-top: 2px; }
+        .dash-report-header table.dash-table { width: auto; margin-top: 8px; }
+        @keyframes widget-flash-kf {
+            0% { outline-color: rgba(79,193,255,0.95); }
+            100% { outline-color: rgba(79,193,255,0); }
+        }
+        .widget-flash {
+            outline: 2px solid rgba(79,193,255,0.95);
+            outline-offset: 2px;
+            border-radius: 6px;
+            animation: widget-flash-kf 1.2s ease-out;
+        }
+        @media print {
+            #dashboard-toolbar, #dashboard-fileinfo, #params-bar { display: none !important; }
+            body { background: #fff; color: #111; }
+            .export-header { border-bottom: 1px solid #ccc; margin-bottom: 16px; padding-bottom: 8px; }
+            .dash-section, .dash-widget, .export-page { page-break-inside: avoid; }
+            .export-page { page-break-after: always; }
+            .export-page:last-child { page-break-after: auto; }
+            .widget-actions { display: none !important; }
+        }
+    </style>
+</head>
+<body>
+    <div id="dashboard-toolbar">
+        <span class="title" id="dash-title">Dashboard</span>
+        <span id="file-switcher-wrap" style="display:none;">
+            <label for="file-switcher" style="font-size:12px;color:#999;">File:</label>
+            <select id="file-switcher"></select>
+        </span>
+        <button type="button" class="toolbar-btn" id="open-grid-btn" title="Open the current source file in a grid table">
+            <span class="codicon codicon-table"></span>
+            Open in Grid
+        </button>
+        <button type="button" class="toolbar-btn" id="export-btn" title="Export this dashboard as interactive or static HTML (Print → PDF from a browser)">
+            <span class="codicon codicon-export"></span>
+            Export
+        </button>
+        <button type="button" class="toolbar-btn" id="refresh-btn" title="Reload this dashboard from disk">
+            <span class="codicon codicon-refresh"></span>
+            Refresh
+        </button>
+        <button type="button" class="toolbar-btn" id="live-btn" title="Toggle live refresh for this dashboard">
+            <span class="codicon codicon-sync"></span>
+            Live
+        </button>
+        <span class="spacer"></span>
+        <span class="info" id="dash-info"></span>
+    </div>
+    <div id="dashboard-fileinfo">
+        <span class="file-path-label">File:</span> <span id="file-path-text">—</span>
+    </div>
+    <div id="dashboard-root"></div>
+
+    <script src="{{MEDIA_URI}}/lib/ag-grid-community.min.js"></script>
+    <script src="{{MEDIA_URI}}/lib/uPlot.iife.min.js"></script>
+    <script src="{{MEDIA_URI}}/export-uplot.js"></script>
+    <script src="{{MEDIA_URI}}/plot-decor.js"></script>
+    <script src="{{MEDIA_URI}}/dashboard-analysis.js"></script>
+    <script src="{{MEDIA_URI}}/dashboard.js"></script>
+</body>
+</html>

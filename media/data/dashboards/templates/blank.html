@@ -1,0 +1,86 @@
+<script type="application/vnd.vsplotter+json" id="vsp-dashboard">
+{
+  "title": "Blank Dashboard",
+  "match": ".*\\.(csv|tsv)$",
+  "mode": "per-file"
+}
+</script>
+
+<!--
+  VSPlotter blank dashboard (HTML fragment — no <html>/<head>/<body>).
+
+  1. Edit the manifest above: tighten `match` / `glob`, set `mode`, and add `"x": "YourXColumn"`.
+  2. Uncomment examples below and rename columns to match your CSV.
+  3. Full guide: docs/html-dashboards.md (hub) · docs/dashboard-cookbook.md
+
+  Tags: <vsp-stat> <vsp-check> <vsp-plot> <vsp-events> <vsp-grid> <vsp-markdown>
+  Tokens: {{file.basename}} {{file.path}} {{data.rowCount}} {{data.headers}}
+-->
+<style>
+  .blank-hero { margin-bottom: 16px; }
+  .blank-hero h1 { margin: 0 0 4px 0; font-size: 20px; }
+  .blank-hero .sub {
+    color: #999; font-size: 12px;
+    font-family: 'Consolas', 'Monaco', monospace;
+  }
+  .stat-row, .check-row { display: flex; gap: 12px; flex-wrap: wrap; margin: 12px 0; }
+  .stat-row vsp-stat { flex: 1 1 160px; }
+  .check-row vsp-check { flex: 1 1 240px; display: flex; }
+  .check-row vsp-check .dash-widget { flex: 1; }
+  .hint {
+    margin-top: 18px; padding: 10px 12px;
+    border: 1px dashed var(--vscode-panel-border, #454545);
+    border-radius: 8px; color: #aaa; font-size: 12px; line-height: 1.45;
+  }
+  .hint code { color: var(--vscode-textPreformat-foreground, #d7ba7d); }
+</style>
+
+<div class="blank-hero">
+  <h1>Blank Dashboard</h1>
+  <div class="sub">{{file.basename}} · {{data.rowCount}} rows · columns: {{data.headers}}</div>
+</div>
+
+<vsp-markdown text="Edit this template: update the embedded manifest `match` / `x`, then uncomment the examples below and rename columns to match your CSV."></vsp-markdown>
+
+<div class="hint">
+  Tip: open this file from the Plots tree after scaffolding, or use
+  <strong>Open as Dashboard</strong> while editing. See <code>docs/html-dashboards.md</code> (hub) · <code>docs/dashboard-cookbook.md</code>.
+</div>
+
+<!--
+  --- Examples (uncomment and edit column names) -----------------------------
+
+  <div class="stat-row">
+    <vsp-stat label="Rows" expr="data.rowCount" format="0"></vsp-stat>
+    <vsp-stat label="Peak Value" expr="max(col('Value'))" format="2"></vsp-stat>
+    <vsp-stat label="Mean Value" expr="mean(col('Value'))" format="2"></vsp-stat>
+  </div>
+
+  <div class="check-row">
+    <vsp-check
+      label="Value within limits"
+      limits-column="Value"
+      limits-min="0"
+      limits-max="100"
+      format="2"></vsp-check>
+  </div>
+
+  <vsp-plot
+    x="Time"
+    y="Value"
+    title="Value vs Time"
+    annotations="crossings(col('Value'), 50)"
+    sigma="2"
+    sigma-column="Value"
+    limits-column="Value"
+    limits-min="0"
+    limits-max="100"
+    limits-label="operating band"></vsp-plot>
+
+  <vsp-events title="State transitions" expr="transitions(col('State'))"></vsp-events>
+
+  <vsp-grid visible="Time,Value,State" pagination="true" page-size="25"></vsp-grid>
+
+  Optional markdown block:
+  <vsp-markdown text="# Notes\nReplace column names (`Time`, `Value`, `State`) with your headers."></vsp-markdown>
+-->

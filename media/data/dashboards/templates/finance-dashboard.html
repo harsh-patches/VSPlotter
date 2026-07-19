@@ -1,0 +1,172 @@
+<script type="application/vnd.vsplotter+json" id="vsp-dashboard">
+{
+  "title": "Finance Dashboard",
+  "match": "GOOG\\.csv$|FB\\.csv$|.*/finance/(GOOG|FB)\\.csv$",
+  "mode": "per-file",
+  "x": "Date",
+  "files": [
+    "{{EXTENSION}}/media/data/finance/GOOG.csv"
+  ]
+}
+</script>
+
+<!--
+  Finance-style HTML dashboard template.
+
+  Expected columns: Date, Adj Close (optional Volume).
+  Bundled sample: media/data/finance/GOOG.csv
+  Point match/glob at your own stock CSVs after scaffolding.
+  Do not use a broad .*finance.* match — media/data/finance/market/* uses a
+  different schema (Daily Return (%), Normalized Price); see Cookbook Recipe H.
+
+  Full guide: docs/html-dashboards.md (hub) · docs/dashboard-cookbook.md
+-->
+<style>
+  .report { counter-reset: report-sec; }
+  .report-hero {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 20px; flex-wrap: wrap;
+    padding: 16px 18px; margin-bottom: 16px;
+    border: 1px solid var(--vscode-panel-border, #454545);
+    border-left: 4px solid #4FC1FF; border-radius: 10px;
+    background:
+      linear-gradient(135deg, rgba(79,193,255,0.18), rgba(79,193,255,0.02) 60%),
+      var(--vscode-editorWidget-background, rgba(255,255,255,0.03));
+  }
+  .report-hero .hero-eyebrow {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
+    color: #4FC1FF; margin-bottom: 4px;
+  }
+  .report-hero h1 { margin: 0; font-size: 22px; line-height: 1.1; }
+  .report-hero .hero-sub {
+    color: #999; font-size: 12px; margin-top: 6px;
+    font-family: 'Consolas', 'Monaco', monospace;
+  }
+  .report-hero .hero-verdict { flex: 0 1 320px; }
+  .kpi-band { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+  .kpi-band vsp-stat { flex: 1 1 150px; }
+  .kpi-band vsp-stat .stat-value { font-size: 26px; }
+  .report-toc {
+    position: sticky; top: 0; z-index: 5;
+    display: flex; align-items: baseline; gap: 14px;
+    padding: 8px 12px; margin-bottom: 18px;
+    background: var(--vscode-editor-background, #1e1e1e);
+    border: 1px solid var(--vscode-panel-border, #454545); border-radius: 8px;
+  }
+  .report-toc .toc-title {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase;
+    color: #999; white-space: nowrap;
+  }
+  .report-toc ol {
+    counter-reset: toc; list-style: none; margin: 0; padding: 0;
+    display: flex; flex-wrap: wrap; gap: 6px 18px;
+  }
+  .report-toc li { counter-increment: toc; }
+  .report-toc a {
+    color: var(--vscode-textLink-foreground, #4FC1FF); text-decoration: none; font-size: 12px;
+  }
+  .report-toc a::before { content: counter(toc) ". "; color: #777; }
+  .report-section { margin: 22px 0; scroll-margin-top: 56px; }
+  .report-section > h2 {
+    font-size: 15px; margin: 0 0 4px 0; padding-bottom: 4px;
+    border-bottom: 1px solid var(--vscode-panel-border, #454545);
+  }
+  .report-section > h2::before {
+    counter-increment: report-sec; content: counter(report-sec) ". ";
+    color: #4FC1FF; font-weight: 700;
+  }
+  .report-section .lead { color: #aaa; font-size: 12px; margin: 4px 0 12px 0; }
+  .stat-row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .stat-row vsp-stat { flex: 1 1 160px; }
+  .check-row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .check-row vsp-check { flex: 1 1 240px; display: flex; }
+  .check-row vsp-check .dash-widget { flex: 1; }
+  .back-top { display: inline-block; margin-top: 10px; font-size: 11px; color: #777; text-decoration: none; }
+  .back-top:hover { color: #4FC1FF; }
+  @media print {
+    .report-toc, .back-top { display: none !important; }
+  }
+</style>
+
+<div class="report" id="report-top">
+  <header class="report-hero">
+    <div class="hero-main">
+      <div class="hero-eyebrow">VSPlotter · Finance</div>
+      <h1>{{file.basename}}</h1>
+      <div class="hero-sub">{{data.rowCount}} trading days · Adj Close trend</div>
+    </div>
+    <div class="hero-verdict">
+      <vsp-check
+        label="Price data present"
+        expr="data.rowCount > 0 && max(col('Adj Close')) > 0"
+        detail="'n=' + data.rowCount"></vsp-check>
+    </div>
+  </header>
+
+  <div class="kpi-band">
+    <vsp-stat label="Latest close" expr="col('Adj Close')[data.rowCount - 1]" format="2"></vsp-stat>
+    <vsp-stat label="Period high" expr="max(col('Adj Close'))" format="2"></vsp-stat>
+    <vsp-stat label="Period low" expr="min(col('Adj Close'))" format="2"></vsp-stat>
+    <vsp-stat label="Mean close" expr="mean(col('Adj Close'))" format="2"></vsp-stat>
+  </div>
+
+  <nav class="report-toc" aria-label="Contents">
+    <span class="toc-title">Contents</span>
+    <ol>
+      <li><a href="#sec-summary">Summary</a></li>
+      <li><a href="#sec-checks">Checks</a></li>
+      <li><a href="#sec-trend">Price trend</a></li>
+      <li><a href="#sec-raw">Raw data</a></li>
+    </ol>
+  </nav>
+
+  <section class="report-section" id="sec-summary">
+    <h2>Summary</h2>
+    <p class="lead">Headline Adj Close statistics for <code>{{file.basename}}</code>.</p>
+    <div class="stat-row">
+      <vsp-stat label="High" expr="max(col('Adj Close'))" format="2"></vsp-stat>
+      <vsp-stat label="Low" expr="min(col('Adj Close'))" format="2"></vsp-stat>
+      <vsp-stat label="Range" expr="max(col('Adj Close')) - min(col('Adj Close'))" format="2"></vsp-stat>
+      <vsp-stat label="σ (close)" expr="std(col('Adj Close'))" format="2"></vsp-stat>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+
+  <section class="report-section" id="sec-checks">
+    <h2>Checks</h2>
+    <p class="lead">Simple gates useful for a manager-facing finance snapshot.</p>
+    <div class="check-row">
+      <vsp-check label="Has Adj Close column"
+        expr="col('Adj Close').length === data.rowCount"
+        detail="data.rowCount + ' rows'"></vsp-check>
+      <vsp-check label="Latest above period mean"
+        expr="col('Adj Close')[data.rowCount - 1] >= mean(col('Adj Close'))"
+        detail="col('Adj Close')[data.rowCount - 1]" format="2"></vsp-check>
+      <vsp-check label="No zero closes"
+        expr="countWhere(col('Adj Close'), v => v === 0) === 0"
+        detail="countWhere(col('Adj Close'), v => v === 0) + ' zeros'"></vsp-check>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+
+  <section class="report-section" id="sec-trend">
+    <h2>Price trend</h2>
+    <p class="lead">Adj Close over Date with mean ±2σ control band and high/low reference lines.</p>
+    <div class="report-block">
+      <vsp-plot x="Date" y="Adj Close"
+        sigma="2" sigma-column="Adj Close"
+        refline="min,max" refline-column="Adj Close"
+        title="Adj Close"></vsp-plot>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+
+  <section class="report-section" id="sec-raw">
+    <h2>Raw data</h2>
+    <p class="lead">Underlying rows (paginate for longer series).</p>
+    <div class="report-block">
+      <vsp-grid visible="Date,Adj Close,Volume" pagination="true" page-size="20"></vsp-grid>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+</div>

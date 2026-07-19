@@ -1,11 +1,29 @@
 .vscode/**
 .vscode-test/**
+.devcontainer/**
+.vsplotter/**
 src/**
+data/**
+test/**
+out/test/**
+out/* copy.js
+out/*.backup.js
+node_modules/**
+!node_modules/hyparquet/**
+docs/**
+scripts/**
 .gitignore
+.gitlab-ci.yml
 .yarnrc
+.vscode-test.mjs
+AGENTS.md
 vsc-extension-quickstart.md
 **/tsconfig.json
 **/.eslintrc.json
 **/*.map
 **/*.ts
+**/*.vsix
 **/.vscode-test.*
+# Local/CI visual-regression review shots (gitignored; not product assets)
+media/gifs/gui-regression-shots/**
+media/gifs/format-demo-shots/**

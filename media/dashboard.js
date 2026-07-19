@@ -1,0 +1,3900 @@
+/*
+ * VSPlotter dashboard webview runtime.
+ *
+ * Renders dashboards from a small payload posted by the extension host and pulls plot/grid/table
+ * data on demand over an RPC (dashRequest/dashResponse). Untrusted expressions (stat/events/
+ * annotations) and JS hooks run here in a `new Function` sandbox against a curated context; only
+ * the host touches disk.
+ */
+(function () {
+    'use strict';
+
+    const A = window.VSPlotterAnalysis;
+    const vscode = acquireVsCodeApi();
+
+    let payload = null;
+    let reqSeq = 0;
+    const pending = {};
+    const tableCache = {};
+
+    const rootEl = document.getElementById('dashboard-root');
+    const titleEl = document.getElementById('dash-title');
+    const infoEl = document.getElementById('dash-info');
+    const fileInfoTextEl = document.getElementById('file-path-text');
+    const switcherWrap = document.getElementById('file-switcher-wrap');
+    const switcherEl = document.getElementById('file-switcher');
+    const openGridBtn = document.getElementById('open-grid-btn');
+    const exportBtn = document.getElementById('export-btn');
+    const refreshBtn = document.getElementById('refresh-btn');
+    const liveBtn = document.getElementById('live-btn');
+
+    let currentFile = null;
+    /** Rolling accumulation of check states for the verdict banner. */
+    let checkRollup = [];
+    /** Current dashboard parameter values (name → number|string). */
+    let paramValues = {};
+    /** Whether live refresh is enabled for this panel (mirrors the toolbar toggle). */
+    let liveEnabled = true;
+    /** Set when the host requests a programmatic export to a specific path. */
+    let exportOutputPath = null;
+    /** @type {{ host: HTMLElement, chart: object, observer?: ResizeObserver }[]} */
+    const plotCharts = [];
+    /** @type {{ host: HTMLElement, api: object, timer?: ReturnType<typeof setTimeout> }[]} */
+    const gridInstances = [];
+    let dashSyncSeq = 0;
+    /** Bumped on every top-level / file-section render to drop stale async work. */
+    let renderGeneration = 0;
+    /**
+     * Where render helpers append content. Normally the live `#dashboard-root`;
+     * during a full re-render it points at a detached staging tree so the old
+     * content stays visible (no strobe/blink) until the new content is swapped in.
+     */
+    let renderTarget = rootEl;
+    /** Live `#perfile-holder` element (kept as a reference: staged nodes move into the live DOM). */
+    let perfileHolder = null;
+    /** Serialize full renders: streams can post payloads faster than a render completes. */
+    let renderInFlight = false;
+    /** Pending re-render request; `false` keepCache wins so live refresh stays fresh. */
+    let queuedRender = null;
+
+    /**
+     * Render now, or coalesce into one follow-up pass if a render is already running.
+     * Without this, rapid live-refresh payloads cancel every render mid-flight and the
+     * dashboard only settles when the stream stops.
+     */
+    function scheduleRenderDashboard(keepCache) {
+        if (renderInFlight) {
+            queuedRender = { keepCache: queuedRender ? (queuedRender.keepCache && !!keepCache) : !!keepCache };
+            return;
+        }
+        renderInFlight = true;
+        renderDashboard(keepCache)
+            .catch(err => showFatal(err))
+            .then(() => {
+                renderInFlight = false;
+                if (queuedRender) {
+                    const next = queuedRender;
+                    queuedRender = null;
+                    scheduleRenderDashboard(next.keepCache);
+                }
+            });
+    }
+
+    function destroyPlotEntry(entry) {
+        if (!entry) {
+            return;
+        }
+        try {
+            if (entry.observer) {
+                entry.observer.disconnect();
+            }
+        } catch (_) { /* ignore */ }
+        try {
+            if (entry.chart && typeof entry.chart.destroy === 'function') {
+                entry.chart.destroy();
+            }
+        } catch (_) { /* ignore */ }
+    }
+
+    function clearPlotCharts() {
+        for (let i = 0; i < plotCharts.length; i++) {
+            destroyPlotEntry(plotCharts[i]);
+        }
+        plotCharts.length = 0;
+        clearGridInstances();
+    }
+
+    function clearPlotChartsIn(container) {
+        if (!container) {
+            clearPlotCharts();
+            return;
+        }
+        for (let i = plotCharts.length - 1; i >= 0; i--) {
+            if (container.contains(plotCharts[i].host)) {
+                destroyPlotEntry(plotCharts[i]);
+                plotCharts.splice(i, 1);
+            }
+        }
+        clearGridInstancesIn(container);
+    }
+
+    function clearGridInstances() {
+        for (let i = 0; i < gridInstances.length; i++) {
+            const g = gridInstances[i];
+            if (g.timer != null) {
+                clearTimeout(g.timer);
+            }
+            try {
+                if (g.api && typeof g.api.destroy === 'function') {
+                    g.api.destroy();
+                }
+            } catch (_) { /* ignore */ }
+        }
+        gridInstances.length = 0;
+    }
+
+    function clearGridInstancesIn(container) {
+        for (let i = gridInstances.length - 1; i >= 0; i--) {
+            const g = gridInstances[i];
+            if (container.contains(g.host)) {
+                if (g.timer != null) {
+                    clearTimeout(g.timer);
+                }
+                try {
+                    if (g.api && typeof g.api.destroy === 'function') {
+                        g.api.destroy();
+                    }
+                } catch (_) { /* ignore */ }
+                gridInstances.splice(i, 1);
+            }
+        }
+    }
+
+    function cancelPendingRequests() {
+        for (const id of Object.keys(pending)) {
+            const p = pending[id];
+            delete pending[id];
+            try {
+                p.reject(new Error('cancelled'));
+            } catch (_) { /* ignore */ }
+        }
+    }
+
+    /**
+     * Mount plots/grids that were rendered into a detached (double-buffered) tree.
+     * Their deferred rAF/timeout mounts no-op while disconnected; run them now that
+     * the staged content has been swapped into the live DOM.
+     */
+    function flushDeferredMounts() {
+        for (const e of plotCharts) {
+            if (!e.chart && typeof e.build === 'function' && e.host.isConnected) {
+                try {
+                    e.build();
+                } catch (_) { /* chart build reports its own errors */ }
+            }
+        }
+        for (const g of gridInstances) {
+            if (!g.api && g.host.isConnected) {
+                if (g.timer != null) {
+                    clearTimeout(g.timer);
+                    g.timer = null;
+                }
+                initGridNow(g);
+            }
+        }
+    }
+
+    /** Create the AG Grid instance; the host must already be attached so it can size itself. */
+    function initGridNow(tracked) {
+        if (tracked.api) {
+            return;
+        }
+        try {
+            // eslint-disable-next-line no-undef
+            tracked.api = agGrid.createGrid(tracked.host, tracked.options);
+        } catch (e) {
+            tracked.host.appendChild(el('div', 'dash-error', 'grid error: ' + e.message));
+        }
+    }
+
+    /** Defer AG Grid creation until the host is attached so the grid can size itself. */
+    function scheduleGridInit(tracked) {
+        if (tracked.api || tracked.timer != null) {
+            return;
+        }
+        tracked.timer = setTimeout(() => {
+            tracked.timer = null;
+            if (!tracked.host.isConnected) {
+                return;
+            }
+            initGridNow(tracked);
+        }, 0);
+    }
+
+    function setFileInfoText(text) {
+        if (fileInfoTextEl) {
+            fileInfoTextEl.textContent = text || '—';
+            fileInfoTextEl.title = text || '';
+        }
+    }
+
+    function setCurrentFile(f) {
+        currentFile = f;
+        if (f) {
+            setFileInfoText(f);
+        }
+    }
+
+    // Header "Open in Grid": open the current file directly, but for multi-file
+    // modes with no single "current" file ask the host to show a multi-select picker.
+    function handleOpenInGrid() {
+        const files = (payload && payload.files) || [];
+        const mode = (payload && payload.mode) || 'per-file';
+        if ((mode === 'aggregate' || mode === 'sections' || mode === 'composite') && files.length > 1) {
+            vscode.postMessage({ command: 'openInGrid', files: files });
+        } else if (currentFile) {
+            vscode.postMessage({ command: 'openInGrid', file: currentFile });
+        } else if (files.length) {
+            vscode.postMessage({ command: 'openInGrid', file: files[0] });
+        }
+    }
+
+    if (openGridBtn) {
+        openGridBtn.addEventListener('click', handleOpenInGrid);
+    }
+
+    if (exportBtn) {
+        exportBtn.addEventListener('click', () => {
+            vscode.postMessage({
+                command: 'requestExportOptions',
+                estimatedInteractiveBytes: estimateInteractiveExportBytes()
+            });
+        });
+    }
+
+    function syncLiveButton() {
+        if (!liveBtn) {
+            return;
+        }
+        liveBtn.classList.toggle('live-on', liveEnabled);
+        liveBtn.classList.toggle('live-off', !liveEnabled);
+        liveBtn.title = liveEnabled
+            ? 'Live refresh is on — click to disable'
+            : 'Live refresh is off — click to enable';
+        liveBtn.innerHTML = '';
+        const icon = el('span', 'codicon codicon-' + (liveEnabled ? 'sync' : 'sync-ignored'));
+        liveBtn.appendChild(icon);
+        liveBtn.appendChild(document.createTextNode(liveEnabled ? 'Live: On' : 'Live: Off'));
+    }
+
+    if (refreshBtn) {
+        refreshBtn.addEventListener('click', () => {
+            vscode.postMessage({ command: 'reloadDashboard', params: paramValues });
+        });
+    }
+
+    if (liveBtn) {
+        liveBtn.addEventListener('click', () => {
+            liveEnabled = !liveEnabled;
+            syncLiveButton();
+            vscode.postMessage({ command: 'setDashboardLiveRefresh', enabled: liveEnabled });
+        });
+    }
+
+    // ---- RPC ----------------------------------------------------------------
+    function request(kind, args) {
+        return new Promise((resolve, reject) => {
+            const requestId = 'r' + ++reqSeq;
+            pending[requestId] = { resolve, reject };
+            vscode.postMessage(Object.assign({ command: 'dashRequest', requestId, kind }, args));
+        });
+    }
+
+    window.addEventListener('message', event => {
+        const m = event.data;
+        if (!m) {
+            return;
+        }
+        if (m.command === 'dashResponse') {
+            const p = pending[m.requestId];
+            if (p) {
+                delete pending[m.requestId];
+                if (m.ok) {
+                    p.resolve(m.result);
+                } else {
+                    p.reject(new Error(m.error || 'request failed'));
+                }
+            }
+            return;
+        }
+        if (m.command === 'createDashboard') {
+            const prevParams = paramValues;
+            payload = m.data;
+            paramValues = Object.assign({}, (payload && payload.paramValues) || {});
+            // Keep in-session edits across Refresh / live reload unless the host
+            // already supplied explicit paramValues (e.g. re-open live, Save params).
+            if (m.preserveParams && prevParams && typeof prevParams === 'object') {
+                Object.keys(prevParams).forEach(function (k) {
+                    if (prevParams[k] !== undefined) {
+                        paramValues[k] = prevParams[k];
+                    }
+                });
+            }
+            liveEnabled = !(payload && payload.liveRefreshEnabled === false);
+            syncLiveButton();
+            checkRollup = [];
+            scheduleRenderDashboard(false);
+            return;
+        }
+        if (m.command === 'provideExportEstimate') {
+            vscode.postMessage({
+                command: 'exportEstimate',
+                estimatedInteractiveBytes: estimateInteractiveExportBytes()
+            });
+            return;
+        }
+        if (m.command === 'exportDashboard') {
+            exportOutputPath = m.outputPath != null ? m.outputPath : null;
+            let format = m.format === 'interactive' || m.format === 'static' ? m.format : null;
+            if (!format) {
+                // Size-aware default when the host omits format (e.g. exportDashboardTo).
+                const threshold =
+                    (payload && payload.interactiveExportSizeThresholdBytes) ||
+                    8 * 1024 * 1024;
+                format =
+                    estimateInteractiveExportBytes() > threshold
+                        ? 'static'
+                        : 'interactive';
+            }
+            handleExport(m.scope === 'all' ? 'all' : 'current', format).catch(err => {
+                if (infoEl) {
+                    infoEl.textContent = 'Export failed';
+                }
+                showFatal(err);
+            });
+        }
+    });
+
+    // ---- helpers ------------------------------------------------------------
+    function el(tag, cls, text) {
+        const e = document.createElement(tag);
+        if (cls) {
+            e.className = cls;
+        }
+        if (text != null) {
+            e.textContent = text;
+        }
+        return e;
+    }
+
+    function basenameOf(p) {
+        const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+        return i >= 0 ? p.slice(i + 1) : p;
+    }
+    function dirOf(p) {
+        const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+        return i >= 0 ? p.slice(0, i) : '';
+    }
+
+    /**
+     * Map a widget/tag `source` string to a matched file path.
+     * Tries exact path, then path suffix / endsWith, then basename.
+     */
+    function resolveFile(source) {
+        if (!source || !payload || !payload.files || !payload.files.length) {
+            return null;
+        }
+        const files = payload.files;
+        for (let i = 0; i < files.length; i++) {
+            if (files[i] === source) {
+                return files[i];
+            }
+        }
+        const srcBase = basenameOf(source);
+        for (let i = 0; i < files.length; i++) {
+            const f = files[i];
+            if (f.endsWith('/' + source) || f.endsWith('\\' + source)) {
+                return f;
+            }
+        }
+        for (let i = 0; i < files.length; i++) {
+            if (basenameOf(files[i]) === srcBase) {
+                return files[i];
+            }
+        }
+        for (let i = 0; i < files.length; i++) {
+            if (files[i].endsWith(source)) {
+                return files[i];
+            }
+        }
+        return null;
+    }
+
+    /** Fill the file bar with all source basenames; full paths go in the tooltip. */
+    function renderSourceList() {
+        const files = (payload && payload.files) || [];
+        const names = files.map(basenameOf);
+        const summary = files.length
+            ? files.length + ' file' + (files.length === 1 ? '' : 's') + ': ' + names.join(', ')
+            : '—';
+        setFileInfoText(summary);
+        if (fileInfoTextEl) {
+            fileInfoTextEl.title = files.join('\n');
+        }
+        const labelEl = document.querySelector('#dashboard-fileinfo .file-path-label');
+        if (labelEl) {
+            labelEl.textContent = files.length > 1 ? 'Files:' : 'File:';
+        }
+    }
+
+    function sourceErrorWidget(widget, source) {
+        const node = widgetShell(widget, (widget && (widget.title || widget.label)) || 'Widget');
+        node.appendChild(el('div', 'dash-error', 'source not found: ' + source));
+        return node;
+    }
+
+    /** Resolve widget.source against matched files; fall back to defaultTable. */
+    async function tableForWidget(widget, defaultTable) {
+        if (!widget || !widget.source) {
+            return { table: defaultTable, error: null };
+        }
+        const resolved = resolveFile(widget.source);
+        if (!resolved) {
+            return { table: null, error: widget.source };
+        }
+        return { table: await getTable(resolved), error: null };
+    }
+
+    function toNum(v) {
+        if (typeof v === 'number') {
+            return v;
+        }
+        if (v == null || v === '') {
+            return null;
+        }
+        const n = Number(v);
+        return Number.isFinite(n) ? n : null;
+    }
+
+    function showFatal(err) {
+        clearPlotChartsIn(rootEl);
+        rootEl.innerHTML = '';
+        const box = el('div', 'dash-error', 'Dashboard error: ' + (err && err.message ? err.message : String(err)));
+        rootEl.appendChild(box);
+    }
+
+    async function getTable(file, generation) {
+        if (tableCache[file]) {
+            return tableCache[file];
+        }
+        const t = await request('table', { file });
+        if (generation != null && generation !== renderGeneration) {
+            throw new Error('cancelled');
+        }
+        const cols = {};
+        for (const h of t.headers) {
+            cols[h] = t.rows.map(r => r[h]);
+        }
+        const cached = { file, headers: t.headers, rows: t.rows, cols };
+        // Only cache if this render is still current (live refresh may have cleared the cache)
+        if (generation == null || generation === renderGeneration) {
+            tableCache[file] = cached;
+        }
+        return cached;
+    }
+
+    // ---- sandbox context ----------------------------------------------------
+    function bindEvents(defaultX) {
+        return {
+            crossings: (y, level, dir) => A.crossings(defaultX, y, level, dir),
+            firstCross: (y, level, dir) => A.firstCross(defaultX, y, level, dir),
+            lastCross: (y, level, dir) => A.lastCross(defaultX, y, level, dir),
+            transitions: y => A.transitions(defaultX, y),
+            pulses: (y, level) => A.pulses(defaultX, y, level),
+            peaks: (y, opts) => A.peaks(defaultX, y, opts),
+            plateaus: (y, tol) => A.plateaus(defaultX, y, tol),
+            outliers: (y, k) => A.outliers(defaultX, y, k),
+            dwell: (y, value) => A.dwell(defaultX, y, value),
+            countWhere: (y, pred) => A.countWhere(y, pred),
+            regions: (y, pred) => A.regions(defaultX, y, pred),
+            firstWhere: (y, pred) => A.firstWhere(defaultX, y, pred),
+            timeWhen: (y, pred) => A.timeWhen(defaultX, y, pred),
+            maxDwell: (y, value) => A.maxDwell(defaultX, y, value),
+            maxRegionWidth: (y, pred) => A.maxRegionWidth(defaultX, y, pred),
+            timeUntil: (y, from, to) => A.timeUntil(defaultX, y, from, to),
+            statePath: y => A.statePath(y),
+            matchesSequence: (y, seq) => A.matchesSequence(y, seq),
+            forwardDelta: A.forwardDelta,
+            uniformStep: (y, step, opts) => A.uniformStep(y, step, opts),
+            stepViolations: (y, step, opts) => A.stepViolations(defaultX, y, step, opts),
+            isMonotonic: (y, opts) => A.isMonotonic(y, opts),
+            monotonicViolations: (y, opts) => A.monotonicViolations(defaultX, y, opts),
+            implies: (n, ante, cons) => A.implies(n, ante, cons),
+            violationCount: (n, ante, cons) => A.violationCount(n, ante, cons),
+            violations: (n, ante, cons) => A.violations(defaultX, n, ante, cons)
+        };
+    }
+
+    function buildSrcHandle(table) {
+        const defaultXName = payload.x;
+        const defaultX = defaultXName && table.cols[defaultXName]
+            ? table.cols[defaultXName].map(toNum)
+            : null;
+        const col = name => (table.cols[name] ? table.cols[name] : []);
+        const stats = makeStats();
+        const events = bindEvents(defaultX);
+        const handle = {
+            col: col,
+            file: { path: table.file, basename: basenameOf(table.file), dir: dirOf(table.file) },
+            data: { rowCount: table.rows.length, headers: table.headers },
+            stats: stats,
+            events: events,
+            params: paramValues
+        };
+        Object.assign(handle, stats, events);
+        return handle;
+    }
+
+    function makeStats() {
+        return {
+            min: A.min, max: A.max, mean: A.mean, median: A.median, std: A.std, sum: A.sum, count: A.count,
+            variance: A.variance, stdSample: A.stdSample, percentile: A.percentile, quantiles: A.quantiles,
+            histogram: A.histogram, corr: A.corr, rolling: A.rolling, cumsum: A.cumsum, linfit: A.linfit,
+            decimate: A.decimate, resample: A.resample, numeric: A.numeric, delta: A.delta, pct: A.pct
+        };
+    }
+
+    function buildCtx(table) {
+        const defaultXName = payload.x;
+        const defaultX = defaultXName && table.cols[defaultXName]
+            ? table.cols[defaultXName].map(toNum)
+            : null;
+        const col = name => (table.cols[name] ? table.cols[name] : []);
+        const stats = makeStats();
+        const events = bindEvents(defaultX);
+        // Expression-style linfit: linfit(y) uses default X; linfit(x, y) when both series given.
+        const linfitExpr = (a, b) => (b === undefined ? A.linfit(defaultX, a) : A.linfit(a, b));
+        const ctx = {
+            col: col,
+            x: col,
+            file: { path: table.file, basename: basenameOf(table.file), dir: dirOf(table.file) },
+            data: { rowCount: table.rows.length, headers: table.headers },
+            stats: stats,
+            events: events,
+            Math: Math,
+            src: name => {
+                const file = resolveFile(name);
+                if (!file) {
+                    throw new Error(
+                        "src('" + name + "'): unresolved file — include it in the dashboard files " +
+                        'and prefer mode: "composite" so tables are prefetched'
+                    );
+                }
+                const cached = tableCache[file];
+                if (!cached) {
+                    throw new Error(
+                        "src('" + name + "'): table not loaded — use mode: \"composite\" to prefetch all files"
+                    );
+                }
+                return buildSrcHandle(cached);
+            }
+        };
+        Object.assign(ctx, stats, events, { linfit: linfitExpr });
+        // Declarative toolbar parameters, available as `params.name` in expressions.
+        ctx.params = paramValues;
+        // Baseline run handle for comparison expressions (when a baseline is prefetched).
+        if (payload.baselineFile && tableCache[payload.baselineFile]) {
+            ctx.baseline = buildSrcHandle(tableCache[payload.baselineFile]);
+        }
+        return ctx;
+    }
+
+    function isTrusted() {
+        return payload && payload.workspaceTrusted !== false;
+    }
+
+    function evalExpr(expr, ctx) {
+        if (!isTrusted()) {
+            throw new Error('Workspace is untrusted — expressions are restricted');
+        }
+        // eslint-disable-next-line no-new-func
+        const fn = new Function('__ctx', 'with (__ctx) { return (' + expr + '); }');
+        return fn(ctx);
+    }
+
+    /**
+     * Resolve a numeric bound that may be a literal number or a `{{params.name}}` reference.
+     * Mirrors the host `resolveParamBound`.
+     */
+    function resolveParamBoundLocal(value, params) {
+        if (typeof value === 'number' && Number.isFinite(value)) {
+            return value;
+        }
+        if (typeof value === 'string') {
+            const m = /^\s*\{\{\s*params\.([\w-]+)\s*\}\}\s*$/.exec(value);
+            if (m) {
+                const resolved = params ? params[m[1]] : undefined;
+                const n = typeof resolved === 'number' ? resolved : Number(resolved);
+                return Number.isFinite(n) ? n : undefined;
+            }
+            const n = Number(value);
+            return Number.isFinite(n) ? n : undefined;
+        }
+        return undefined;
+    }
+
+    /** Clone a limit spec resolving `{{params.name}}` string bounds against current paramValues. */
+    function interpolateLimitParams(limit) {
+        if (!limit || typeof limit !== 'object' || Array.isArray(limit)) {
+            return limit;
+        }
+        const out = Object.assign({}, limit);
+        const keys = ['min', 'max', 'warnMin', 'warnMax'];
+        for (let i = 0; i < keys.length; i++) {
+            const key = keys[i];
+            const raw = limit[key];
+            const resolved = resolveParamBoundLocal(raw, paramValues);
+            if (resolved !== undefined) {
+                out[key] = resolved;
+            } else if (typeof raw === 'string') {
+                delete out[key];
+            }
+        }
+        return out;
+    }
+
+    /** Slugify a label/id into a stable widget id for linking/scroll targets. */
+    function slugify(s) {
+        return String(s == null ? '' : s)
+            .toLowerCase()
+            .trim()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '');
+    }
+
+    function escapeHtml(s) {
+        return String(s)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    /**
+     * Strip scripts / inline handlers when the workspace is untrusted.
+     * Mirrors host sanitizeHtmlForUntrusted.
+     */
+    function sanitizeHtmlForUntrustedLocal(html) {
+        if (!html) {
+            return html;
+        }
+        let out = String(html).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+        out = out.replace(/<script\b[^>]*\/>/gi, '');
+        out = out.replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+        out = out.replace(
+            /\s(href|src|xlink:href)\s*=\s*(["'])\s*javascript:[\s\S]*?\2/gi,
+            ' $1=$2#$2'
+        );
+        return out;
+    }
+
+    function templateVars(table) {
+        const vars = {
+            'file.path': table.file,
+            'file.basename': basenameOf(table.file),
+            'file.dir': dirOf(table.file),
+            'data.rowCount': table.rows.length,
+            'data.headers': table.headers.join(', ')
+        };
+        // Toolbar parameter values, e.g. `{{params.tempLimit}}` in text or attributes.
+        for (const k of Object.keys(paramValues || {})) {
+            vars['params.' + k] = paramValues[k];
+        }
+        return vars;
+    }
+
+    /**
+     * Replace `{{key}}` tokens. Values are HTML-escaped by default (body injected via
+     * innerHTML); pass `raw` for text consumed by tinyMarkdown, which escapes itself.
+     */
+    function interpolate(text, vars, raw) {
+        return text.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (match, key) => {
+            const v = vars[key];
+            if (v === undefined || v === null) {
+                return match;
+            }
+            return raw ? String(v) : escapeHtml(String(v));
+        });
+    }
+
+    // ---- widget renderers ---------------------------------------------------
+    function formatValue(v, format) {
+        if (v == null) {
+            return '—';
+        }
+        if (typeof v === 'object') {
+            try {
+                return JSON.stringify(v);
+            } catch (e) {
+                return String(v);
+            }
+        }
+        if (typeof v === 'number') {
+            if (!Number.isFinite(v)) {
+                return String(v);
+            }
+            if (format != null && /^\d+$/.test(String(format))) {
+                return v.toFixed(parseInt(format, 10));
+            }
+            if (Number.isInteger(v)) {
+                return String(v);
+            }
+            return String(Math.round(v * 1e4) / 1e4);
+        }
+        return String(v);
+    }
+
+    function tinyMarkdown(text) {
+        const wrap = el('div', 'markdown-body');
+        const inline = s => escapeHtml(s).replace(/`([^`]+)`/g, '<code>$1</code>');
+        const lines = text.split(/\r?\n/);
+        for (const line of lines) {
+            const t = line.trim();
+            if (!t) {
+                continue;
+            }
+            let node;
+            if (t.startsWith('### ')) {
+                node = el('h3');
+                node.innerHTML = inline(t.slice(4));
+            } else if (t.startsWith('## ')) {
+                node = el('h2');
+                node.innerHTML = inline(t.slice(3));
+            } else if (t.startsWith('# ')) {
+                node = el('h1');
+                node.innerHTML = inline(t.slice(2));
+            } else {
+                node = el('p');
+                node.innerHTML = inline(t);
+            }
+            wrap.appendChild(node);
+        }
+        return wrap;
+    }
+
+    function escapeHtml(s) {
+        return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    }
+
+    function widgetShell(widget, titleText) {
+        const w = el('div', 'dash-widget');
+        const span = widget && widget.span ? Math.min(4, Math.max(1, widget.span)) : 1;
+        if (span > 1) {
+            w.classList.add('span-' + span);
+        }
+        const idSource = (widget && widget.id) || titleText ||
+            (widget && (widget.title || widget.label)) || '';
+        const slug = slugify(idSource);
+        if (slug) {
+            w.setAttribute('data-widget-id', slug);
+        }
+        if (titleText) {
+            w.appendChild(el('div', 'widget-title', titleText));
+        }
+        return w;
+    }
+
+    /** Smooth-scroll to a widget by its data-widget-id and briefly flash it. */
+    function scrollToWidget(id) {
+        if (!id) {
+            return;
+        }
+        const escape = (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape : null;
+        const node = (escape ? rootEl.querySelector('[data-widget-id="' + escape(id) + '"]') : null) ||
+            Array.prototype.slice.call(rootEl.querySelectorAll('[data-widget-id]'))
+                .find(n => n.getAttribute('data-widget-id') === id);
+        if (node) {
+            node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            node.classList.add('widget-flash');
+            setTimeout(() => node.classList.remove('widget-flash'), 1200);
+        }
+    }
+
+    /** Column a check gates on (limits/timing), used to auto-link to a matching plot. */
+    function checkGateColumn(widget) {
+        if (widget.limits) {
+            const l = Array.isArray(widget.limits) ? widget.limits[0] : widget.limits;
+            if (l && l.column) {
+                return l.column;
+            }
+        }
+        if (widget.timing && widget.timing.column) {
+            return widget.timing.column;
+        }
+        return null;
+    }
+
+    /** Find the slug/id of a JSON plot widget whose Y series include `col`. */
+    function findPlotWidgetIdForColumn(col) {
+        if (!col || !payload || !Array.isArray(payload.widgets)) {
+            return null;
+        }
+        for (const w of payload.widgets) {
+            if (!w || w.type !== 'plot') {
+                continue;
+            }
+            const ys = Array.isArray(w.y) ? w.y : (w.y ? [w.y] : []);
+            if (ys.indexOf(col) >= 0) {
+                const slug = slugify(w.id || w.title || w.label || '');
+                if (slug) {
+                    return slug;
+                }
+            }
+        }
+        return null;
+    }
+
+    function renderStat(widget, ctx) {
+        const w = widgetShell(widget);
+        const card = el('div', 'stat-card');
+        card.appendChild(el('div', 'stat-label', widget.label));
+        let valEl;
+        try {
+            const v = evalExpr(widget.value, ctx);
+            valEl = el('div', 'stat-value', formatValue(v, widget.format));
+        } catch (e) {
+            valEl = el('div', 'stat-value error', 'err: ' + e.message);
+        }
+        card.appendChild(valEl);
+        w.appendChild(card);
+        return w;
+    }
+
+    function isLimitLike(v) {
+        return v && typeof v === 'object' && !Array.isArray(v) &&
+            (typeof v.min === 'number' || typeof v.max === 'number');
+    }
+
+    function isTimingLike(v) {
+        return v && typeof v === 'object' && !Array.isArray(v) && typeof v.column === 'string' && (
+            v.enter !== undefined || v.holdMin != null || v.holdMax != null ||
+            v.warnHoldMin != null || (Array.isArray(v.sequence) && v.sequence.length) ||
+            v.from !== undefined
+        );
+    }
+
+    function isWhenLike(v) {
+        return v && typeof v === 'object' && !Array.isArray(v) &&
+            v.window && typeof v.window === 'object' &&
+            v.measure && typeof v.measure === 'object';
+    }
+
+    function formatLimitDetail(gate, limit, format) {
+        const parts = [];
+        const fmt = v => (Number.isFinite(v) ? formatValue(v, format) : 'n/a');
+        if (limit.min != null || limit.warnMin != null) {
+            parts.push('min=' + fmt(gate.seriesMin));
+        }
+        if (limit.max != null || limit.warnMax != null) {
+            parts.push('max=' + fmt(gate.seriesMax));
+        }
+        return parts.length ? parts.join(', ') : gate.detail;
+    }
+
+    function evalLimitGateLocal(limit, series) {
+        // Mirrors src/dashboard.ts evalLimitGate for the webview (no TS import).
+        let seriesMin = Infinity;
+        let seriesMax = -Infinity;
+        let count = 0;
+        for (let i = 0; i < series.length; i++) {
+            const n = toNum(series[i]);
+            if (!Number.isFinite(n)) {
+                continue;
+            }
+            count++;
+            if (n < seriesMin) {
+                seriesMin = n;
+            }
+            if (n > seriesMax) {
+                seriesMax = n;
+            }
+        }
+        if (count === 0) {
+            seriesMin = NaN;
+            seriesMax = NaN;
+        }
+        const minOk = limit.min == null || (Number.isFinite(seriesMin) && seriesMin >= limit.min);
+        const maxOk = limit.max == null || (Number.isFinite(seriesMax) && seriesMax <= limit.max);
+        let status = minOk && maxOk ? 'pass' : 'fail';
+        if (status === 'pass') {
+            const warnMinOk = limit.warnMin == null ||
+                (Number.isFinite(seriesMin) && seriesMin >= limit.warnMin);
+            const warnMaxOk = limit.warnMax == null ||
+                (Number.isFinite(seriesMax) && seriesMax <= limit.warnMax);
+            if (!warnMinOk || !warnMaxOk) {
+                status = 'warn';
+            }
+        }
+        return {
+            status: status,
+            passed: status === 'pass',
+            seriesMin: seriesMin,
+            seriesMax: seriesMax,
+            detail: formatLimitDetail(
+                { seriesMin: seriesMin, seriesMax: seriesMax, detail: '' },
+                limit,
+                undefined
+            )
+        };
+    }
+
+    function firstFiniteXLocal(xSeries, len) {
+        if (xSeries) {
+            for (let i = 0; i < len; i++) {
+                const n = toNum(xSeries[i]);
+                if (Number.isFinite(n)) {
+                    return n;
+                }
+            }
+        }
+        // Match host evalTimingGate: fall back to index origin (0) when X is missing.
+        return 0;
+    }
+
+    /** Align with host toNumericSeries: missing X → row indices. */
+    function xSeriesOrIndex(xSeries, len) {
+        if (xSeries && xSeries.length) {
+            return xSeries;
+        }
+        const out = [];
+        for (let i = 0; i < len; i++) {
+            out.push(i);
+        }
+        return out;
+    }
+
+    function worseStatus(a, b) {
+        const rank = { pass: 0, warn: 1, fail: 2 };
+        return (rank[b] || 0) > (rank[a] || 0) ? b : a;
+    }
+
+    function evalTimingGateLocal(spec, xSeries, ySeries) {
+        // Mirrors src/dashboard.ts evalTimingGate; series math via VSPlotterAnalysis.
+        const y = ySeries || [];
+        const xEff = xSeriesOrIndex(xSeries, y.length);
+        const x0 = firstFiniteXLocal(xEff, y.length);
+        let status = 'pass';
+        const parts = [];
+
+        if (spec.enter !== undefined && (spec.within != null || spec.warnWithin != null)) {
+            const t = A.timeWhen(xEff, y, v => v === spec.enter);
+            if (t == null) {
+                status = worseStatus(status, 'fail');
+                parts.push('enter ' + String(spec.enter) + ': missing');
+            } else {
+                const elapsed = t - x0;
+                parts.push('enter@' + elapsed);
+                if (spec.within != null && elapsed > spec.within) {
+                    status = worseStatus(status, 'fail');
+                } else if (spec.warnWithin != null && elapsed > spec.warnWithin) {
+                    status = worseStatus(status, 'warn');
+                }
+            }
+        }
+
+        const holdValue = spec.hold !== undefined ? spec.hold : spec.enter;
+        if (holdValue !== undefined &&
+            (spec.holdMin != null || spec.holdMax != null || spec.warnHoldMin != null)) {
+            const dwell = A.maxDwell(xEff, y, holdValue);
+            parts.push('hold(' + String(holdValue) + ')=' + dwell);
+            if (spec.holdMin != null && dwell < spec.holdMin) {
+                status = worseStatus(status, 'fail');
+            } else if (spec.warnHoldMin != null && dwell < spec.warnHoldMin) {
+                status = worseStatus(status, 'warn');
+            }
+            if (spec.holdMax != null && dwell > spec.holdMax) {
+                status = worseStatus(status, 'fail');
+            }
+        }
+
+        if (Array.isArray(spec.sequence) && spec.sequence.length) {
+            const ok = A.matchesSequence(y, spec.sequence);
+            parts.push(ok ? 'sequence ok' : 'sequence miss');
+            if (!ok) {
+                status = worseStatus(status, 'fail');
+            }
+        }
+
+        if (spec.from !== undefined && spec.to !== undefined &&
+            (spec.gapMax != null || spec.warnGapMax != null)) {
+            const gap = A.timeUntil(xEff, y, spec.from, spec.to);
+            if (gap == null) {
+                status = worseStatus(status, 'fail');
+                parts.push('gap ' + String(spec.from) + '→' + String(spec.to) + ': n/a');
+            } else {
+                parts.push('gap=' + gap);
+                if (spec.gapMax != null && gap > spec.gapMax) {
+                    status = worseStatus(status, 'fail');
+                } else if (spec.warnGapMax != null && gap > spec.warnGapMax) {
+                    status = worseStatus(status, 'warn');
+                }
+            }
+        }
+
+        return {
+            status: status,
+            passed: status === 'pass',
+            detail: parts.length ? parts.join('; ') : (spec.label || 'timing')
+        };
+    }
+
+    async function evalWhenGateLocal(spec) {
+        // Loads both sources via getTable; core mask/agg mirrors src/dashboard.ts.
+        const winFile = resolveFile(spec.window.source);
+        const measFile = resolveFile(spec.measure.source);
+        if (!winFile) {
+            throw new Error('when.window.source unresolved: ' + spec.window.source);
+        }
+        if (!measFile) {
+            throw new Error('when.measure.source unresolved: ' + spec.measure.source);
+        }
+        const winTable = await getTable(winFile);
+        const measTable = await getTable(measFile);
+        const winXName = spec.window.x || payload.x;
+        const measXName = spec.measure.x || payload.x;
+        const winX = winXName && winTable.cols[winXName]
+            ? winTable.cols[winXName].map(toNum)
+            : null;
+        const measX = measXName && measTable.cols[measXName]
+            ? measTable.cols[measXName].map(toNum)
+            : null;
+        const winY = winTable.cols[spec.window.column] || [];
+        const measY = measTable.cols[spec.measure.column] || [];
+        const wins = A.regions(winX, winY, v => v === spec.window.equals);
+        if (!wins.length) {
+            return {
+                status: 'fail',
+                detail: 'no windows where ' + spec.window.column + '=' + String(spec.window.equals)
+            };
+        }
+        const masked = [];
+        for (let i = 0; i < measY.length; i++) {
+            const xv = measX ? toNum(measX[i]) : i;
+            if (!Number.isFinite(xv)) {
+                continue;
+            }
+            let inWin = false;
+            for (const r of wins) {
+                const lo = r.x;
+                const hi = r.xEnd != null ? r.xEnd : r.x;
+                if (xv >= lo && xv <= hi) {
+                    inWin = true;
+                    break;
+                }
+            }
+            if (!inWin) {
+                continue;
+            }
+            const n = toNum(measY[i]);
+            if (Number.isFinite(n)) {
+                masked.push(n);
+            }
+        }
+        if (!masked.length) {
+            return {
+                status: 'fail',
+                detail: 'no measure samples in ' + wins.length + ' window(s)'
+            };
+        }
+        let value;
+        if (spec.measure.agg === 'min') {
+            value = A.min(masked);
+        } else if (spec.measure.agg === 'mean') {
+            value = A.mean(masked);
+        } else {
+            value = A.max(masked);
+        }
+        let status = 'pass';
+        if ((spec.measure.min != null && !(value >= spec.measure.min)) ||
+            (spec.measure.max != null && !(value <= spec.measure.max))) {
+            status = 'fail';
+        } else if (
+            (spec.measure.warnMin != null && !(value >= spec.measure.warnMin)) ||
+            (spec.measure.warnMax != null && !(value <= spec.measure.warnMax))
+        ) {
+            status = 'warn';
+        }
+        return {
+            status: status,
+            detail: spec.measure.agg + '=' + value +
+                ' (' + masked.length + ' samples, ' + wins.length + ' window(s))'
+        };
+    }
+
+    async function evalCheck(widget, ctx) {
+        const out = { state: 'fail', detail: null };
+        // Resolve `{{params.name}}` string bounds against the current parameter values.
+        const resolvedLimits = widget.limits && !Array.isArray(widget.limits)
+            ? interpolateLimitParams(widget.limits)
+            : widget.limits;
+        try {
+            if (widget.when && isWhenLike(widget.when)) {
+                const gate = await evalWhenGateLocal(widget.when);
+                out.state = gate.status;
+                if (!widget.detail) {
+                    out.detail = gate.detail;
+                }
+            } else if (widget.timing && isTimingLike(widget.timing)) {
+                const colName = widget.timing.column;
+                if (!colName || !ctx) {
+                    out.state = 'err';
+                    out.detail = 'timing.column required';
+                } else {
+                    const defaultXName = payload.x;
+                    const xSeries = defaultXName && ctx.col(defaultXName)
+                        ? ctx.col(defaultXName).map(toNum)
+                        : null;
+                    const gate = evalTimingGateLocal(widget.timing, xSeries, ctx.col(colName));
+                    out.state = gate.status;
+                    if (!widget.detail) {
+                        out.detail = gate.detail;
+                    }
+                }
+            } else if (resolvedLimits && isLimitLike(resolvedLimits)) {
+                const colName = resolvedLimits.column;
+                if (!colName || !ctx) {
+                    out.state = 'err';
+                    out.detail = 'limits.column required';
+                } else {
+                    const gate = evalLimitGateLocal(resolvedLimits, ctx.col(colName));
+                    out.state = gate.status;
+                    if (!widget.detail) {
+                        out.detail = formatLimitDetail(gate, resolvedLimits, widget.format);
+                    }
+                }
+            } else {
+                const v = evalExpr(widget.value, ctx);
+                if (v === 'pass' || v === 'warn' || v === 'fail') {
+                    out.state = v;
+                } else if (v) {
+                    out.state = 'pass';
+                } else {
+                    out.state = widget.severity === 'warn' ? 'warn' : 'fail';
+                }
+            }
+        } catch (e) {
+            out.state = 'err';
+            out.detail = 'err: ' + e.message;
+        }
+        if (widget.detail) {
+            try {
+                out.detail = formatValue(evalExpr(widget.detail, ctx), widget.format);
+            } catch (e) {
+                out.detail = 'err: ' + e.message;
+            }
+        }
+        return out;
+    }
+
+    function attrNum(node, name) {
+        const a = node.getAttribute(name);
+        if (a == null || a === '') {
+            return undefined;
+        }
+        const n = Number(a);
+        return Number.isFinite(n) ? n : undefined;
+    }
+
+    function attrScalar(node, name) {
+        const a = node.getAttribute(name);
+        if (a == null || a === '') {
+            return undefined;
+        }
+        const n = Number(a);
+        if (Number.isFinite(n) && String(n) === a.trim()) {
+            return n;
+        }
+        return a;
+    }
+
+    /** True when an attribute value is a `{{params.name}}` reference (resolved at eval time). */
+    function isParamBoundRef(v) {
+        return typeof v === 'string' && /^\s*\{\{\s*params\.[\w-]+\s*\}\}\s*$/.test(v);
+    }
+
+    function limitsFromNode(node) {
+        const col = node.getAttribute('limits-column');
+        const minAttr = node.getAttribute('limits-min');
+        const maxAttr = node.getAttribute('limits-max');
+        const warnMinAttr = node.getAttribute('limits-warn-min');
+        const warnMaxAttr = node.getAttribute('limits-warn-max');
+        const label = node.getAttribute('limits-label') || undefined;
+        if ((minAttr == null || minAttr === '') && (maxAttr == null || maxAttr === '')) {
+            return undefined;
+        }
+        const limits = {};
+        if (col) {
+            limits.column = col;
+        }
+        // Bounds accept literal numbers or `{{params.name}}` references
+        // (kept as strings and resolved against paramValues at eval/draw time).
+        const setBound = (key, raw) => {
+            if (raw == null || raw === '') {
+                return;
+            }
+            if (isParamBoundRef(raw)) {
+                limits[key] = raw;
+                return;
+            }
+            const n = Number(raw);
+            if (Number.isFinite(n)) {
+                limits[key] = n;
+            }
+        };
+        setBound('min', minAttr);
+        setBound('max', maxAttr);
+        setBound('warnMin', warnMinAttr);
+        setBound('warnMax', warnMaxAttr);
+        if (label) {
+            limits.label = label;
+        }
+        if (limits.min == null && limits.max == null) {
+            return undefined;
+        }
+        return limits;
+    }
+
+    function timingFromNode(node) {
+        const column = node.getAttribute('timing-column');
+        if (!column) {
+            return undefined;
+        }
+        const timing = { column: column };
+        const enter = attrScalar(node, 'timing-enter');
+        if (enter !== undefined) {
+            timing.enter = enter;
+        }
+        const within = attrNum(node, 'timing-within');
+        if (within !== undefined) {
+            timing.within = within;
+        }
+        const warnWithin = attrNum(node, 'timing-warn-within');
+        if (warnWithin !== undefined) {
+            timing.warnWithin = warnWithin;
+        }
+        const hold = attrScalar(node, 'timing-hold');
+        if (hold !== undefined) {
+            timing.hold = hold;
+        }
+        const holdMin = attrNum(node, 'timing-hold-min');
+        if (holdMin !== undefined) {
+            timing.holdMin = holdMin;
+        }
+        const holdMax = attrNum(node, 'timing-hold-max');
+        if (holdMax !== undefined) {
+            timing.holdMax = holdMax;
+        }
+        const warnHoldMin = attrNum(node, 'timing-warn-hold-min');
+        if (warnHoldMin !== undefined) {
+            timing.warnHoldMin = warnHoldMin;
+        }
+        const seqAttr = node.getAttribute('timing-sequence');
+        if (seqAttr != null && seqAttr !== '') {
+            timing.sequence = seqAttr.split(',').map(s => {
+                const t = s.trim();
+                const n = Number(t);
+                return Number.isFinite(n) && String(n) === t ? n : t;
+            }).filter(s => s !== '');
+        }
+        const from = attrScalar(node, 'timing-from');
+        if (from !== undefined) {
+            timing.from = from;
+        }
+        const to = attrScalar(node, 'timing-to');
+        if (to !== undefined) {
+            timing.to = to;
+        }
+        const gapMax = attrNum(node, 'timing-gap-max');
+        if (gapMax !== undefined) {
+            timing.gapMax = gapMax;
+        }
+        const warnGapMax = attrNum(node, 'timing-warn-gap-max');
+        if (warnGapMax !== undefined) {
+            timing.warnGapMax = warnGapMax;
+        }
+        // Mirror host validation: need at least one constraint.
+        const hasEnter = timing.enter !== undefined &&
+            (timing.within != null || timing.warnWithin != null);
+        const holdValue = timing.hold !== undefined ? timing.hold : timing.enter;
+        const hasHold = holdValue !== undefined &&
+            (timing.holdMin != null || timing.holdMax != null || timing.warnHoldMin != null);
+        const hasSeq = Array.isArray(timing.sequence) && timing.sequence.length > 0;
+        const hasGap = timing.from !== undefined && timing.to !== undefined &&
+            (timing.gapMax != null || timing.warnGapMax != null);
+        if (!hasEnter && !hasHold && !hasSeq && !hasGap) {
+            return undefined;
+        }
+        return timing;
+    }
+
+    function whenFromNode(node) {
+        const wSrc = node.getAttribute('when-window-source');
+        const wCol = node.getAttribute('when-window-column');
+        const wEq = node.getAttribute('when-window-equals');
+        const mSrc = node.getAttribute('when-measure-source');
+        const mCol = node.getAttribute('when-measure-column');
+        const agg = node.getAttribute('when-measure-agg') || 'max';
+        if (!wSrc || !wCol || wEq == null || wEq === '' || !mSrc || !mCol) {
+            return undefined;
+        }
+        const measure = { source: mSrc, column: mCol, agg: agg };
+        const min = attrNum(node, 'when-measure-min');
+        if (min !== undefined) {
+            measure.min = min;
+        }
+        const max = attrNum(node, 'when-measure-max');
+        if (max !== undefined) {
+            measure.max = max;
+        }
+        const warnMin = attrNum(node, 'when-measure-warn-min');
+        if (warnMin !== undefined) {
+            measure.warnMin = warnMin;
+        }
+        const warnMax = attrNum(node, 'when-measure-warn-max');
+        if (warnMax !== undefined) {
+            measure.warnMax = warnMax;
+        }
+        if (measure.min == null && measure.max == null) {
+            return undefined;
+        }
+        const eqNum = Number(wEq);
+        const equals = Number.isFinite(eqNum) && String(eqNum) === wEq.trim() ? eqNum : wEq;
+        return {
+            window: { source: wSrc, column: wCol, equals: equals },
+            measure: measure
+        };
+    }
+
+    function checkBadgeLabel(state) {
+        if (state === 'pass') {
+            return 'PASS';
+        }
+        if (state === 'warn') {
+            return 'WARN';
+        }
+        if (state === 'err') {
+            return 'ERROR';
+        }
+        return 'FAIL';
+    }
+
+    async function renderCheck(widget, ctx) {
+        const w = widgetShell(widget);
+        const res = await evalCheck(widget, ctx);
+        checkRollup.push({ label: widget.label, state: res.state });
+        w.classList.add('check-' + res.state);
+
+        // Optional link to a related plot: explicit widget.link, else auto-detect a plot
+        // whose Y series include the check's gated column.
+        let linkTarget = null;
+        if (widget.link) {
+            linkTarget = slugify(widget.link);
+        } else {
+            const gateCol = checkGateColumn(widget);
+            if (gateCol) {
+                linkTarget = findPlotWidgetIdForColumn(gateCol);
+            }
+        }
+        if (linkTarget) {
+            const actions = el('div', 'widget-actions');
+            const btn = el('button', 'link-btn');
+            btn.type = 'button';
+            btn.title = 'Scroll to the related plot';
+            btn.appendChild(el('span', 'codicon codicon-graph-line'));
+            btn.appendChild(document.createTextNode('Show on plot'));
+            btn.addEventListener('click', () => scrollToWidget(linkTarget));
+            actions.appendChild(btn);
+            w.appendChild(actions);
+        }
+
+        const card = el('div', 'check-card');
+        const head = el('div', 'check-head');
+        head.appendChild(el('div', 'check-label', widget.label));
+        head.appendChild(el('span', 'check-badge badge-' + res.state, checkBadgeLabel(res.state)));
+        card.appendChild(head);
+        if (res.detail != null) {
+            card.appendChild(el('div', 'check-detail', res.detail));
+        }
+        w.appendChild(card);
+        return w;
+    }
+
+    function renderEventsTable(events) {
+        const scroll = el('div', 'events-scroll');
+        const table = el('table', 'dash-table');
+        const thead = el('thead');
+        const isTransition = events.length > 0 && events[0] && events[0].kind === 'transition';
+        const cols = isTransition ? ['#', 'x', 'from', 'to'] : ['#', 'x', 'kind', 'y'];
+        const htr = el('tr');
+        for (const c of cols) {
+            htr.appendChild(el('th', null, c));
+        }
+        thead.appendChild(htr);
+        table.appendChild(thead);
+        const tbody = el('tbody');
+        events.forEach((ev, i) => {
+            const tr = el('tr');
+            if (isTransition) {
+                tr.appendChild(el('td', null, String(i + 1)));
+                tr.appendChild(el('td', null, formatValue(ev.x)));
+                tr.appendChild(el('td', null, String(ev.from)));
+                tr.appendChild(el('td', null, String(ev.to)));
+            } else {
+                tr.appendChild(el('td', null, String(i + 1)));
+                tr.appendChild(el('td', null, formatValue(ev.x)));
+                tr.appendChild(el('td', null, ev.kind || ''));
+                tr.appendChild(el('td', null, formatValue(ev.y)));
+            }
+            tbody.appendChild(tr);
+        });
+        table.appendChild(tbody);
+        scroll.appendChild(table);
+        return scroll;
+    }
+
+    function renderEvents(widget, ctx) {
+        const w = widgetShell(widget, widget.title);
+        try {
+            const evs = evalExpr(widget.value, ctx) || [];
+            if (!Array.isArray(evs)) {
+                w.appendChild(el('div', 'dash-error', 'events expression did not return an array'));
+            } else if (evs.length === 0) {
+                w.appendChild(el('div', 'stat-label', 'No events'));
+            } else {
+                w.appendChild(renderEventsTable(evs));
+            }
+        } catch (e) {
+            w.appendChild(el('div', 'dash-error', 'err: ' + e.message));
+        }
+        return w;
+    }
+
+    // Decoration plugins (annotations / sigma bands / reference lines / limit corridors)
+    // live in plot-decor.js so interactive HTML exports can rebuild them offline.
+    const PlotDecor = window.VSPlotterPlotDecor;
+
+    function computeLimitOverlays(widget, ctx, aggregate) {
+        if (!widget.limits) {
+            return { overlays: [], failEvents: [] };
+        }
+        const cfgs = Array.isArray(widget.limits) ? widget.limits : [widget.limits];
+        const overlays = [];
+        const failEvents = [];
+        for (const rawCfg of cfgs) {
+            // Resolve `{{params.name}}` string bounds so param-driven corridors track the toolbar.
+            const cfg = interpolateLimitParams(rawCfg);
+            if (!cfg || (cfg.min == null && cfg.max == null)) {
+                continue;
+            }
+            const min = Number.isFinite(cfg.min) ? cfg.min : undefined;
+            const max = Number.isFinite(cfg.max) ? cfg.max : undefined;
+            const warnMin = Number.isFinite(cfg.warnMin) ? cfg.warnMin : undefined;
+            const warnMax = Number.isFinite(cfg.warnMax) ? cfg.warnMax : undefined;
+            if (min == null && max == null) {
+                continue;
+            }
+            const colName = cfg.column || (Array.isArray(widget.y) ? widget.y[0] : widget.y);
+            let status = 'pass';
+            if (ctx && colName) {
+                const gate = evalLimitGateLocal({
+                    min: min, max: max, warnMin: warnMin, warnMax: warnMax
+                }, ctx.col(colName));
+                status = gate.status;
+                // Fail-interval bands only on hard fail (not warn-only).
+                if (!aggregate && status === 'fail') {
+                    const vals = ctx.col(colName);
+                    const outOfSpec = (v) => {
+                        const n = toNum(v);
+                        if (!Number.isFinite(n)) {
+                            return false;
+                        }
+                        if (min != null && n < min) {
+                            return true;
+                        }
+                        if (max != null && n > max) {
+                            return true;
+                        }
+                        return false;
+                    };
+                    // ctx.regions binds the dashboard default X (same as annotations helpers).
+                    const regions = (ctx.regions ? ctx.regions(vals, outOfSpec) : []) || [];
+                    for (const ev of regions) {
+                        failEvents.push({
+                            index: ev.index,
+                            x: ev.x,
+                            endIndex: ev.endIndex,
+                            xEnd: ev.xEnd,
+                            width: ev.width,
+                            kind: 'limit-fail',
+                            color: 'rgba(241,76,76,0.16)'
+                        });
+                    }
+                }
+            }
+            overlays.push({
+                min: min,
+                max: max,
+                warnMin: warnMin,
+                warnMax: warnMax,
+                label: cfg.label || undefined,
+                scale: cfg.scale || 'numeric',
+                status: status,
+                passed: status === 'pass'
+            });
+        }
+        return { overlays: overlays, failEvents: failEvents };
+    }
+
+    function buildUplotOpts(resolved, width, annotations, bands, refLines, limitOverlays) {
+        const opts = JSON.parse(JSON.stringify(resolved.opts || {}));
+        opts.width = width;
+        if (!opts.height) {
+            opts.height = 280;
+        }
+        // The widget shell renders its own title, so drop uPlot's built-in title
+        // to avoid a duplicated (and sometimes clipped) header above the chart.
+        delete opts.title;
+        if (resolved.enumAxisConfigs && Array.isArray(opts.axes)) {
+            for (const cfg of resolved.enumAxisConfigs) {
+                for (const ax of opts.axes) {
+                    if (ax && ax.scale === cfg.axisName) {
+                        ax.values = (u, splits) => splits.map(v => (cfg.labels[v] != null ? cfg.labels[v] : v));
+                    }
+                }
+                if (Array.isArray(opts.series) && cfg.labels) {
+                    const showIndex = !payload || payload.enumLegendShowIndex !== false;
+                    const valueFmt = (u, v, si, idx) => {
+                        if (idx == null) {
+                            return '--';
+                        }
+                        if (v == null || v === undefined) {
+                            return '';
+                        }
+                        const i = Math.round(v);
+                        const label = cfg.labels[i];
+                        if (label == null || label === '') {
+                            return String(v);
+                        }
+                        if (showIndex) {
+                            return label + ' (' + i + ')';
+                        }
+                        return label;
+                    };
+                    for (let i = 1; i < opts.series.length; i++) {
+                        const s = opts.series[i];
+                        if (s && typeof s === 'object' && s.scale === cfg.axisName) {
+                            s.value = valueFmt;
+                        }
+                    }
+                }
+            }
+        }
+        if (PlotDecor && typeof PlotDecor.buildDecorPlugins === 'function') {
+            opts.plugins = PlotDecor.buildDecorPlugins({
+                overlays: limitOverlays,
+                annotations: annotations,
+                bands: bands,
+                refLines: refLines
+            });
+        } else {
+            opts.plugins = [];
+        }
+        return opts;
+    }
+
+    function mountUplot(host, resolvedLike, data, annotations, bands, refLines, limitOverlays, syncCtx) {
+        let chart = null;
+        let observer = null;
+        // `opts` / `decor` are kept for interactive export: uPlot instances do not
+        // expose their construction options, so they must be captured at mount time.
+        const entry = {
+            host: host,
+            chart: null,
+            observer: null,
+            opts: null,
+            decor: {
+                overlays: limitOverlays || [],
+                annotations: annotations || [],
+                bands: bands || [],
+                refLines: refLines || []
+            }
+        };
+        const build = () => {
+            if (!host.isConnected) {
+                return;
+            }
+            const rect = host.getBoundingClientRect();
+            const width = Math.max(220, Math.floor(rect.width || host.clientWidth || 600) - 2);
+            if (chart) {
+                if (Math.abs(chart.width - width) > 1) {
+                    chart.setSize({ width: width, height: chart.height });
+                }
+                return;
+            }
+            const opts = buildUplotOpts(resolvedLike, width, annotations, bands, refLines, limitOverlays);
+            entry.opts = opts;
+            if (syncCtx && syncCtx.key) {
+                opts.cursor = Object.assign({}, opts.cursor || {}, {
+                    sync: {
+                        key: syncCtx.key,
+                        setSeries: true
+                    }
+                });
+                const peers = syncCtx.peers;
+                if (peers) {
+                    const prevHooks = opts.hooks || {};
+                    const prevSetScale = prevHooks.setScale
+                        ? (Array.isArray(prevHooks.setScale) ? prevHooks.setScale.slice() : [prevHooks.setScale])
+                        : [];
+                    prevSetScale.push((u, key) => {
+                        if (key !== 'x') {
+                            return;
+                        }
+                        for (let i = 0; i < peers.length; i++) {
+                            const other = peers[i];
+                            if (other && other !== u && other.setScale) {
+                                other.setScale('x', { min: u.scales.x.min, max: u.scales.x.max });
+                            }
+                        }
+                    });
+                    opts.hooks = Object.assign({}, prevHooks, { setScale: prevSetScale });
+                }
+            }
+            try {
+                // eslint-disable-next-line no-undef
+                chart = new uPlot(opts, data, host);
+                entry.chart = chart;
+                if (syncCtx && syncCtx.peers) {
+                    syncCtx.peers.push(chart);
+                }
+            } catch (e) {
+                host.appendChild(el('div', 'dash-error', 'plot error: ' + e.message));
+            }
+        };
+        // Build after layout so we measure the real (post-grid) width, then track resizes.
+        // Staged (detached) hosts no-op here; flushDeferredMounts runs build post-swap.
+        entry.build = build;
+        requestAnimationFrame(build);
+        if (typeof ResizeObserver !== 'undefined') {
+            observer = new ResizeObserver(() => build());
+            observer.observe(host);
+            entry.observer = observer;
+        }
+        plotCharts.push(entry);
+    }
+
+    function renderPlotInto(w, resolved, annotations, bands, refLines, limitOverlays) {
+        const subplots = resolved.subplots;
+        if (subplots && subplots.length) {
+            // eslint-disable-next-line no-undef
+            const sync = typeof uPlot !== 'undefined' && uPlot.sync
+                ? uPlot.sync('dash-subplots-' + (++dashSyncSeq))
+                : null;
+            const syncCtx = sync ? { key: sync.key, peers: [] } : null;
+            for (const sp of subplots) {
+                const host = el('div', 'dash-plot');
+                w.appendChild(host);
+                mountUplot(
+                    host,
+                    { opts: sp.opts, enumAxisConfigs: sp.enumAxisConfigs },
+                    sp.data,
+                    annotations,
+                    bands,
+                    refLines,
+                    limitOverlays,
+                    syncCtx
+                );
+            }
+        } else {
+            const host = el('div', 'dash-plot');
+            w.appendChild(host);
+            mountUplot(host, resolved, resolved.data, annotations, bands, refLines, limitOverlays, null);
+        }
+    }
+
+    async function renderPlot(widget, ctx, files, aggregate) {
+        const w = widgetShell(widget, widget.title || null);
+        try {
+            let resolved;
+            if (aggregate) {
+                resolved = await request('overlayPlot', { files: files, widget: sanitizePlotWidget(widget) });
+            } else {
+                resolved = await request('plot', { file: ctx.file.path, widget: sanitizePlotWidget(widget) });
+            }
+            let annotations = [];
+            let annotationError = null;
+            if (widget.annotations) {
+                if (typeof widget.annotations === 'string' && ctx) {
+                    try {
+                        annotations = evalExpr(widget.annotations, ctx) || [];
+                    } catch (e) {
+                        annotations = [];
+                        annotationError = e && e.message ? e.message : String(e);
+                    }
+                } else if (Array.isArray(widget.annotations)) {
+                    annotations = widget.annotations;
+                }
+            }
+            if (!Array.isArray(annotations)) {
+                annotations = [];
+            }
+            const bands = computeSigmaBands(widget, ctx, aggregate);
+            const refLines = computeReferenceLines(widget, ctx, aggregate);
+            const limitInfo = computeLimitOverlays(widget, ctx, aggregate);
+            if (limitInfo.failEvents.length) {
+                annotations = annotations.concat(limitInfo.failEvents);
+            }
+            renderPlotInto(w, resolved, annotations, bands, refLines, limitInfo.overlays);
+            if (annotationError) {
+                w.appendChild(el('div', 'dash-error', 'annotation error: ' + annotationError));
+            }
+        } catch (e) {
+            w.appendChild(el('div', 'dash-error', 'plot error: ' + e.message));
+        }
+        return w;
+    }
+
+    function computeSigmaBands(widget, ctx, aggregate) {
+        if (!widget.sigmaBounds || !ctx || aggregate) {
+            return [];
+        }
+        const cfgs = Array.isArray(widget.sigmaBounds) ? widget.sigmaBounds : [widget.sigmaBounds];
+        const bands = [];
+        for (const cfg of cfgs) {
+            const colName = cfg.column || (Array.isArray(widget.y) ? widget.y[0] : widget.y);
+            if (!colName) {
+                continue;
+            }
+            const vals = ctx.col(colName).map(toNum);
+            const s = A.std(vals);
+            if (!Number.isFinite(s)) {
+                continue;
+            }
+            const k = cfg.k != null ? cfg.k : 2;
+            const scale = cfg.scale || 'numeric';
+            const mode = cfg.mode === 'series' ? 'series' : 'control';
+            if (mode === 'series') {
+                bands.push({ mode: 'series', values: vals, half: k * s, k: k, scale: scale });
+                continue;
+            }
+            const m = A.mean(vals);
+            if (!Number.isFinite(m)) {
+                continue;
+            }
+            // Default "numeric" matches toPlotOptions for non-enum Y series (not uPlot's "y").
+            bands.push({
+                mode: 'control',
+                center: m,
+                lower: m - k * s,
+                upper: m + k * s,
+                k: k,
+                scale: scale
+            });
+        }
+        return bands;
+    }
+
+    const REFLINE_STATS = { min: A.min, max: A.max, mean: A.mean, median: A.median };
+
+    function computeReferenceLines(widget, ctx, aggregate) {
+        if (!widget.referenceLines || !ctx || aggregate) {
+            return [];
+        }
+        const cfgs = Array.isArray(widget.referenceLines) ? widget.referenceLines : [widget.referenceLines];
+        const lines = [];
+        for (const cfg of cfgs) {
+            if (!cfg) {
+                continue;
+            }
+            let value = cfg.value;
+            if (!Number.isFinite(value)) {
+                const colName = cfg.column || (Array.isArray(widget.y) ? widget.y[0] : widget.y);
+                if (!colName) {
+                    continue;
+                }
+                const statName = cfg.stat && REFLINE_STATS[cfg.stat] ? cfg.stat : 'max';
+                const reducer = REFLINE_STATS[statName];
+                value = reducer(ctx.col(colName).map(toNum));
+            }
+            if (!Number.isFinite(value)) {
+                continue;
+            }
+            lines.push({
+                value: value,
+                label: cfg.label || undefined,
+                color: cfg.color || undefined,
+                scale: cfg.scale || 'numeric'
+            });
+        }
+        return lines;
+    }
+
+    function sanitizePlotWidget(widget) {
+        return {
+            x: widget.x,
+            y: widget.y,
+            opts: widget.opts,
+            subplots: widget.subplots,
+            subplotGroups: widget.subplotGroups,
+            plotComputedColumns: widget.plotComputedColumns,
+            plotComputedColumnPrefix: widget.plotComputedColumnPrefix,
+            overlayAlignMode: widget.overlayAlignMode,
+            xColumnType: widget.xColumnType,
+            datetimeTimezone: widget.datetimeTimezone
+        };
+    }
+
+    function compileColumnDefs(gridInfo) {
+        let defs = gridInfo.gridOptions && gridInfo.gridOptions.columnDefs;
+        if (!defs || !defs.length) {
+            defs = (gridInfo.data.headers || []).map(h => ({ field: h, headerName: h }));
+        }
+        const vis = gridInfo.userOptions && gridInfo.userOptions.visibleColumns;
+        const visSet = vis && vis.length ? new Set(vis) : null;
+        return defs.map(orig => {
+            const c = Object.assign({ sortable: true, filter: true, resizable: true }, orig);
+            if (typeof c.valueGetter === 'string') {
+                const src = c.valueGetter;
+                try {
+                    // eslint-disable-next-line no-new-func
+                    c.valueGetter = new Function('params', 'return ' + src);
+                } catch (e) {
+                    delete c.valueGetter;
+                }
+            }
+            if (visSet && c.field) {
+                c.hide = !visSet.has(c.field);
+            }
+            return c;
+        });
+    }
+
+    // Match media/plot-standalone.js DEFAULT_USER_GRID_OPTIONS / src DEFAULT_GRID_OPTIONS.
+    // Used only as a fallback when the host omits a key; host-resolved settings (and widget
+    // gridOptions) always win via Object.assign below — do not treat these as dashboard overrides.
+    const DASH_GRID_DEFAULTS = {
+        defaultColDef: {
+            width: 125,
+            sortable: false,
+            resizable: true,
+            filter: true,
+            editable: false
+        },
+        domLayout: 'normal',
+        enableCellTextSelection: false,
+        rowBuffer: 20,
+        pagination: false,
+        paginationPageSize: 100000,
+        suppressAnimationFrame: true,
+        suppressColumnMoveAnimation: true,
+        suppressCellFocus: true,
+        suppressColumnVirtualisation: false,
+        suppressRowTransform: true,
+        suppressRowVirtualisation: false
+    };
+
+    function renderGrid(widget, gridInfo) {
+        const w = widgetShell(widget, widget.title || null);
+        const host = el('div', 'dash-grid-host ag-theme-alpine-dark');
+        w.appendChild(host);
+        const fromHost = gridInfo.gridOptions || {};
+        const headers = (gridInfo.data && gridInfo.data.headers) || [];
+        const rowData = (gridInfo.data && gridInfo.data.rowData) || [];
+        const vis = gridInfo.userOptions && gridInfo.userOptions.visibleColumns;
+        const exportHeaders = vis && vis.length ? vis.slice() : headers.slice();
+        host._vsExportGrid = { headers: exportHeaders, rows: rowData };
+        const options = Object.assign({}, DASH_GRID_DEFAULTS, fromHost, {
+            columnDefs: compileColumnDefs(gridInfo),
+            rowData: rowData,
+            defaultColDef: Object.assign(
+                {},
+                DASH_GRID_DEFAULTS.defaultColDef,
+                fromHost.defaultColDef || {}
+            )
+        });
+        const tracked = { host: host, api: null, timer: null, options: options };
+        gridInstances.push(tracked);
+        scheduleGridInit(tracked);
+        return w;
+    }
+
+    // ---- layout -------------------------------------------------------------
+    function makeLayoutContainer() {
+        const layout = payload.layout || 'grid';
+        const container = el('div', 'dash-' + layout + '-layout');
+        if (layout === 'grid') {
+            container.style.setProperty('--dash-cols', String(payload.columns || 2));
+        }
+        return container;
+    }
+
+    async function renderWidgetsForFile(table) {
+        const container = makeLayoutContainer();
+        for (const widget of payload.widgets || []) {
+            const resolved = await tableForWidget(widget, table);
+            if (resolved.error) {
+                container.appendChild(sourceErrorWidget(widget, resolved.error));
+                continue;
+            }
+            const tbl = resolved.table;
+            const ctx = buildCtx(tbl);
+            let node;
+            if (widget.type === 'markdown') {
+                node = widgetShell(widget);
+                node.appendChild(tinyMarkdown(interpolate(widget.text, templateVars(tbl), true)));
+            } else if (widget.type === 'stat') {
+                node = renderStat(widget, ctx);
+            } else if (widget.type === 'check') {
+                node = await renderCheck(widget, ctx);
+            } else if (widget.type === 'events') {
+                node = renderEvents(widget, ctx);
+            } else if (widget.type === 'plot') {
+                node = await renderPlot(widget, ctx, [tbl.file], false);
+            } else if (widget.type === 'grid') {
+                try {
+                    const gridInfo = await request('grid', {
+                        file: tbl.file,
+                        widget: { gridOptions: widget.gridOptions, userOptions: widget.userOptions, title: widget.title }
+                    });
+                    node = renderGrid(widget, gridInfo);
+                } catch (e) {
+                    node = widgetShell(widget, widget.title || 'Grid');
+                    node.appendChild(el('div', 'dash-error', 'grid error: ' + e.message));
+                }
+            }
+            if (node) {
+                container.appendChild(node);
+            }
+        }
+        return container;
+    }
+
+    async function renderAggregateSection() {
+        const section = el('div', 'dash-section');
+        section.appendChild(el('div', 'section-heading', 'Aggregate — ' + payload.files.length + ' files'));
+        const container = makeLayoutContainer();
+
+        // Load all tables for per-file expression evaluation.
+        const tables = {};
+        for (const f of payload.files) {
+            tables[f] = await getTable(f);
+        }
+
+        // markdown once, plots as overlays, stat/events/check collapsed into a summary table.
+        const statWidgets = [];
+        const eventWidgets = [];
+        const checkWidgets = [];
+        for (const widget of payload.widgets || []) {
+            if (widget.type === 'markdown') {
+                const anyTable = tables[payload.files[0]];
+                const node = widgetShell(widget);
+                node.appendChild(tinyMarkdown(interpolate(widget.text, templateVars(anyTable), true)));
+                container.appendChild(node);
+            } else if (widget.type === 'plot') {
+                const node = await renderPlot(widget, null, payload.files, true);
+                container.appendChild(node);
+            } else if (widget.type === 'compare') {
+                container.appendChild(renderCompareWidget(widget, tables));
+            } else if (widget.type === 'grid') {
+                const first = payload.files[0];
+                try {
+                    const gridInfo = await request('grid', {
+                        file: first,
+                        widget: {
+                            gridOptions: widget.gridOptions,
+                            userOptions: widget.userOptions,
+                            title: widget.title
+                        }
+                    });
+                    const node = renderGrid(widget, gridInfo);
+                    node.appendChild(el('div', 'check-detail',
+                        'Showing ' + basenameOf(first) + ' (first file)'));
+                    container.appendChild(node);
+                } catch (e) {
+                    const node = widgetShell(widget, widget.title || 'Grid');
+                    node.appendChild(el('div', 'dash-error', 'grid error: ' + e.message));
+                    container.appendChild(node);
+                }
+            } else if (widget.type === 'stat') {
+                statWidgets.push(widget);
+            } else if (widget.type === 'check') {
+                checkWidgets.push(widget);
+            } else if (widget.type === 'events') {
+                eventWidgets.push(widget);
+            }
+        }
+
+        if (statWidgets.length || eventWidgets.length || checkWidgets.length) {
+            const summary = widgetShell({ span: payload.columns || 2 }, 'Per-file summary');
+            summary.appendChild(await buildSummaryTable(tables, statWidgets, eventWidgets, checkWidgets));
+            container.appendChild(summary);
+        }
+        section.appendChild(container);
+        return section;
+    }
+
+    async function buildSummaryTable(tables, statWidgets, eventWidgets, checkWidgets) {
+        checkWidgets = checkWidgets || [];
+        const scroll = el('div', 'events-scroll');
+        const table = el('table', 'dash-table');
+        const thead = el('thead');
+        const htr = el('tr');
+        htr.appendChild(el('th', null, 'File'));
+        for (const s of statWidgets) {
+            htr.appendChild(el('th', null, s.label));
+        }
+        for (const c of checkWidgets) {
+            htr.appendChild(el('th', null, c.label));
+        }
+        for (const ev of eventWidgets) {
+            htr.appendChild(el('th', null, ev.title + ' (n)'));
+        }
+        thead.appendChild(htr);
+        table.appendChild(thead);
+        const tbody = el('tbody');
+        for (const f of payload.files) {
+            const ctx = buildCtx(tables[f]);
+            const tr = el('tr');
+            tr.appendChild(el('td', null, basenameOf(f)));
+            for (const s of statWidgets) {
+                let cell;
+                try {
+                    cell = formatValue(evalExpr(s.value, ctx), s.format);
+                } catch (e) {
+                    cell = 'err';
+                }
+                tr.appendChild(el('td', null, cell));
+            }
+            for (const c of checkWidgets) {
+                const res = await evalCheck(c, ctx);
+                const td = el('td');
+                td.appendChild(el('span', 'check-cell badge-' + res.state, checkBadgeLabel(res.state)));
+                tr.appendChild(td);
+            }
+            for (const ev of eventWidgets) {
+                let cell;
+                try {
+                    const arr = evalExpr(ev.value, ctx);
+                    cell = Array.isArray(arr) ? String(arr.length) : '—';
+                } catch (e) {
+                    cell = 'err';
+                }
+                tr.appendChild(el('td', null, cell));
+            }
+            tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        scroll.appendChild(table);
+        return scroll;
+    }
+
+    /**
+     * Multi-run comparison table (aggregate mode). Rows are matched files; columns are
+     * declared expressions. When a baseline file is known, each non-baseline cell also
+     * shows the delta vs the baseline value. Cells are colored via optional limits.
+     */
+    function renderCompareWidget(widget, tables) {
+        const w = widgetShell({ span: widget.span || (payload.columns || 2), id: widget.id, title: widget.title },
+            widget.title || 'Comparison');
+        const columns = Array.isArray(widget.columns) ? widget.columns : [];
+        const limits = widget.limits
+            ? (Array.isArray(widget.limits) ? widget.limits : [widget.limits])
+            : null;
+        const baselineFile = payload.baselineFile && tables[payload.baselineFile]
+            ? payload.baselineFile
+            : null;
+
+        // Precompute baseline values per column.
+        const baselineVals = [];
+        if (baselineFile) {
+            const bctx = buildCtx(tables[baselineFile]);
+            for (let ci = 0; ci < columns.length; ci++) {
+                try {
+                    baselineVals.push(toNum(evalExpr(columns[ci].expr, bctx)));
+                } catch (e) {
+                    baselineVals.push(null);
+                }
+            }
+        }
+
+        const scroll = el('div', 'events-scroll');
+        const table = el('table', 'dash-table');
+        const thead = el('thead');
+        const htr = el('tr');
+        htr.appendChild(el('th', null, 'File'));
+        for (const c of columns) {
+            htr.appendChild(el('th', null, c.label));
+        }
+        thead.appendChild(htr);
+        table.appendChild(thead);
+
+        const tbody = el('tbody');
+        for (const f of payload.files) {
+            const tr = el('tr');
+            const fileCell = el('td', null, basenameOf(f));
+            if (baselineFile && f === baselineFile) {
+                fileCell.textContent = basenameOf(f) + ' (baseline)';
+            }
+            tr.appendChild(fileCell);
+            const ctx = buildCtx(tables[f]);
+            columns.forEach((c, ci) => {
+                const td = el('td');
+                let value;
+                try {
+                    value = evalExpr(c.expr, ctx);
+                } catch (e) {
+                    td.textContent = 'err';
+                    tr.appendChild(td);
+                    return;
+                }
+                const num = toNum(value);
+                let text = formatValue(value, c.format);
+                let deltaVal = null;
+                if (baselineFile && f !== baselineFile &&
+                    baselineVals[ci] != null && num != null) {
+                    deltaVal = A.delta(num, baselineVals[ci]);
+                    if (Number.isFinite(deltaVal)) {
+                        const sign = deltaVal > 0 ? '+' : '';
+                        text += ' (' + sign + formatValue(deltaVal, c.format) + ')';
+                    }
+                }
+                td.textContent = text;
+                if (limits) {
+                    const lim = limits[ci] || limits[0];
+                    if (lim) {
+                        const resolved = interpolateLimitParams(lim);
+                        const sample = deltaVal != null && Number.isFinite(deltaVal)
+                            ? [deltaVal]
+                            : (num != null ? [num] : []);
+                        if (sample.length) {
+                            const gate = evalLimitGateLocal(resolved, sample);
+                            td.classList.add('check-cell', 'badge-' + gate.status);
+                        }
+                    }
+                }
+                tr.appendChild(td);
+            });
+            tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        scroll.appendChild(table);
+        w.appendChild(scroll);
+        return w;
+    }
+
+    // ---- Layer 2: HTML template ---------------------------------------------
+    async function tableForSourceAttr(node, defaultTable) {
+        const src = node.getAttribute('source');
+        if (!src) {
+            return { table: defaultTable, error: null };
+        }
+        const resolved = resolveFile(src);
+        if (!resolved) {
+            return { table: null, error: src };
+        }
+        return { table: await getTable(resolved), error: null };
+    }
+
+    function mountSourceError(node, source) {
+        node.textContent = '';
+        node.appendChild(el('div', 'dash-error', 'source not found: ' + source));
+    }
+
+    /** Parse a JSON object from an HTML attribute; returns null on missing/invalid. */
+    function parseJsonAttr(node, name) {
+        const raw = node.getAttribute(name);
+        if (raw == null || raw === '') {
+            return null;
+        }
+        try {
+            const parsed = JSON.parse(raw);
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+        } catch (e) {
+            console.warn('Invalid JSON in ' + name + ' attribute:', e);
+            return null;
+        }
+    }
+
+    /**
+     * Build grid widget options from a `<vsp-grid>` element.
+     * Supports `grid-options` / `user-options` JSON attrs, plus convenience
+     * `pagination`, `page-size`, and `visible` (visibleColumns).
+     */
+    function gridWidgetFromNode(node) {
+        const gridOptions = Object.assign({}, parseJsonAttr(node, 'grid-options') || {});
+        const userOptions = Object.assign({}, parseJsonAttr(node, 'user-options') || {});
+        const vis = (node.getAttribute('visible') || '').split(',').map(s => s.trim()).filter(Boolean);
+        if (vis.length) {
+            userOptions.visibleColumns = vis;
+        }
+        if (node.hasAttribute('pagination')) {
+            const p = (node.getAttribute('pagination') || '').trim().toLowerCase();
+            gridOptions.pagination = !(p === 'false' || p === '0' || p === 'off' || p === 'no');
+        }
+        if (node.hasAttribute('page-size')) {
+            const n = Number(node.getAttribute('page-size'));
+            if (Number.isFinite(n) && n > 0) {
+                gridOptions.paginationPageSize = n;
+            }
+        }
+        const title = node.getAttribute('title') || undefined;
+        const widget = { type: 'grid' };
+        if (Object.keys(gridOptions).length) {
+            widget.gridOptions = gridOptions;
+        }
+        if (Object.keys(userOptions).length) {
+            widget.userOptions = userOptions;
+        }
+        if (title) {
+            widget.title = title;
+        }
+        return widget;
+    }
+
+    /** Wire Expand all / Collapse all buttons in HTML templates (`data-folds="expand|collapse"`). */
+    function wireFoldControls(root) {
+        const buttons = root.querySelectorAll('[data-folds]');
+        for (let i = 0; i < buttons.length; i++) {
+            const btn = buttons[i];
+            if (btn.__vspFoldsWired) {
+                continue;
+            }
+            btn.__vspFoldsWired = true;
+            btn.addEventListener('click', function (ev) {
+                ev.preventDefault();
+                const action = (btn.getAttribute('data-folds') || '').toLowerCase();
+                const open = action === 'expand';
+                const scopeRoot = btn.closest('[data-folds-root]') || root;
+                const folds = scopeRoot.querySelectorAll('details.showcase-fold, details[data-fold]');
+                for (let j = 0; j < folds.length; j++) {
+                    folds[j].open = open;
+                }
+            });
+        }
+    }
+
+    async function renderHtmlTemplate(table) {
+        const container = el('div');
+        let htmlSrc = payload.html || '';
+        if (!isTrusted()) {
+            htmlSrc = sanitizeHtmlForUntrustedLocal(htmlSrc);
+        }
+        container.innerHTML = interpolate(htmlSrc, templateVars(table));
+        wireFoldControls(container);
+
+        const stats = Array.prototype.slice.call(container.querySelectorAll('vsp-stat'));
+        for (const node of stats) {
+            const resolved = await tableForSourceAttr(node, table);
+            if (resolved.error) {
+                mountSourceError(node, resolved.error);
+                continue;
+            }
+            const label = node.getAttribute('label') || '';
+            const expr = node.getAttribute('expr') || node.getAttribute('value') || '';
+            const format = node.getAttribute('format') || undefined;
+            node.innerHTML = '';
+            node.appendChild(renderStat({ type: 'stat', label, value: expr, format }, buildCtx(resolved.table)));
+        }
+
+        const mdNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-markdown'));
+        for (const node of mdNodes) {
+            const resolved = await tableForSourceAttr(node, table);
+            if (resolved.error) {
+                mountSourceError(node, resolved.error);
+                continue;
+            }
+            const text = node.getAttribute('text') || node.textContent || '';
+            node.textContent = '';
+            node.appendChild(tinyMarkdown(interpolate(text, templateVars(resolved.table), true)));
+        }
+
+        const eventNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-events'));
+        for (const node of eventNodes) {
+            const resolved = await tableForSourceAttr(node, table);
+            if (resolved.error) {
+                mountSourceError(node, resolved.error);
+                continue;
+            }
+            const title = node.getAttribute('title') || 'Events';
+            const expr = node.getAttribute('expr') || node.getAttribute('value') || '';
+            node.textContent = '';
+            node.appendChild(renderEvents({ type: 'events', title, value: expr }, buildCtx(resolved.table)));
+        }
+
+        const checkNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-check'));
+        for (const node of checkNodes) {
+            const resolved = await tableForSourceAttr(node, table);
+            if (resolved.error) {
+                mountSourceError(node, resolved.error);
+                continue;
+            }
+            const label = node.getAttribute('label') || '';
+            const expr = node.getAttribute('expr') || node.getAttribute('value') || '';
+            const detail = node.getAttribute('detail') || undefined;
+            const format = node.getAttribute('format') || undefined;
+            const severity = node.getAttribute('severity') || undefined;
+            const link = node.getAttribute('link') || undefined;
+            const limits = limitsFromNode(node);
+            const timing = timingFromNode(node);
+            const when = whenFromNode(node);
+            const checkWidget = { type: 'check', label, detail, format };
+            if (limits) {
+                checkWidget.limits = limits;
+            }
+            if (timing) {
+                checkWidget.timing = timing;
+            }
+            if (when) {
+                checkWidget.when = when;
+            }
+            if (expr) {
+                checkWidget.value = expr;
+            }
+            if (severity === 'warn' || severity === 'error') {
+                checkWidget.severity = severity;
+            }
+            if (link) {
+                checkWidget.link = link;
+            }
+            node.textContent = '';
+            node.appendChild(await renderCheck(checkWidget, buildCtx(resolved.table)));
+        }
+
+        const plotNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-plot'));
+        for (const node of plotNodes) {
+            const resolved = await tableForSourceAttr(node, table);
+            if (resolved.error) {
+                mountSourceError(node, resolved.error);
+                continue;
+            }
+            const widget = {
+                type: 'plot',
+                x: node.getAttribute('x') || undefined,
+                y: (node.getAttribute('y') || '').split(',').map(s => s.trim()).filter(Boolean),
+                annotations: node.getAttribute('annotations') || undefined,
+                title: node.getAttribute('title') || undefined
+            };
+            const subplotsAttr = node.getAttribute('subplots');
+            if (subplotsAttr) {
+                widget.subplots = subplotsAttr.trim();
+            }
+            const groupsAttr = node.getAttribute('subplot-groups');
+            if (groupsAttr != null && groupsAttr !== '') {
+                // "Temp|Pressure" or "Temp,Pressure|State" → [["Temp"],["Pressure"]] / [["Temp","Pressure"],["State"]]
+                widget.subplotGroups = groupsAttr.split('|').map(g =>
+                    g.split(',').map(s => s.trim()).filter(Boolean)
+                ).filter(g => g.length);
+            }
+            const overlayAlign = node.getAttribute('overlay-align-mode') || node.getAttribute('overlay-align');
+            if (overlayAlign) {
+                widget.overlayAlignMode = overlayAlign.trim();
+            }
+            const sigma = node.getAttribute('sigma');
+            if (sigma != null && sigma !== '') {
+                const sigmaMode = node.getAttribute('sigma-mode');
+                widget.sigmaBounds = {
+                    k: Number(sigma) || 2,
+                    column: node.getAttribute('sigma-column') || undefined,
+                    mode: sigmaMode === 'series' ? 'series' : (sigmaMode === 'control' ? 'control' : undefined)
+                };
+            }
+            const refline = node.getAttribute('refline');
+            if (refline != null && refline !== '') {
+                const column = node.getAttribute('refline-column') || undefined;
+                const color = node.getAttribute('refline-color') || undefined;
+                const label = node.getAttribute('refline-label') || undefined;
+                const tokens = refline.split(',').map(s => s.trim()).filter(Boolean);
+                const lines = [];
+                for (const tok of tokens) {
+                    if (REFLINE_STATS[tok]) {
+                        lines.push({
+                            stat: tok,
+                            column,
+                            color,
+                            // Shared label applies only when a single token is present.
+                            label: tokens.length === 1 ? label : undefined
+                        });
+                    } else {
+                        const num = Number(tok);
+                        if (Number.isFinite(num)) {
+                            lines.push({
+                                value: num,
+                                column,
+                                color,
+                                label: tokens.length === 1 ? label : undefined
+                            });
+                        }
+                    }
+                }
+                if (lines.length) {
+                    widget.referenceLines = lines.length === 1 ? lines[0] : lines;
+                }
+            }
+            const limits = limitsFromNode(node);
+            if (limits) {
+                widget.limits = limits;
+            }
+            // overlay-sources="a.csv,b.csv" → multi-file overlay (same as JSON mode: aggregate)
+            let plotFiles = [resolved.table.file];
+            let aggregate = false;
+            const overlaySources = node.getAttribute('overlay-sources');
+            if (overlaySources != null && overlaySources !== '') {
+                const names = overlaySources.split(',').map(s => s.trim()).filter(Boolean);
+                const resolvedFiles = [];
+                const missing = [];
+                for (let i = 0; i < names.length; i++) {
+                    const f = resolveFile(names[i]);
+                    if (f) {
+                        if (resolvedFiles.indexOf(f) < 0) {
+                            resolvedFiles.push(f);
+                        }
+                    } else {
+                        missing.push(names[i]);
+                    }
+                }
+                if (missing.length) {
+                    node.textContent = '';
+                    node.appendChild(el('div', 'dash-error',
+                        'overlay-sources not found: ' + missing.join(', ')));
+                    continue;
+                }
+                if (resolvedFiles.length >= 2) {
+                    plotFiles = resolvedFiles;
+                    aggregate = true;
+                } else if (resolvedFiles.length === 1) {
+                    plotFiles = resolvedFiles;
+                }
+            }
+            node.textContent = '';
+            // Make the plot a drill-down target for check `link` attrs (the shell's
+            // data-widget-id is dropped when children are re-parented into <vsp-plot>).
+            const plotSlug = slugify(node.getAttribute('id') || widget.title || '');
+            if (plotSlug && !node.hasAttribute('data-widget-id')) {
+                node.setAttribute('data-widget-id', plotSlug);
+            }
+            const rendered = await renderPlot(
+                widget,
+                aggregate ? null : buildCtx(resolved.table),
+                plotFiles,
+                aggregate
+            );
+            while (rendered.firstChild) {
+                node.appendChild(rendered.firstChild);
+            }
+        }
+
+        const gridNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-grid'));
+        for (const node of gridNodes) {
+            const resolved = await tableForSourceAttr(node, table);
+            if (resolved.error) {
+                mountSourceError(node, resolved.error);
+                continue;
+            }
+            const widget = gridWidgetFromNode(node);
+            node.textContent = '';
+            try {
+                const gridInfo = await request('grid', {
+                    file: resolved.table.file,
+                    widget: {
+                        gridOptions: widget.gridOptions,
+                        userOptions: widget.userOptions,
+                        title: widget.title
+                    }
+                });
+                const rendered = renderGrid(widget, gridInfo);
+                while (rendered.firstChild) {
+                    node.appendChild(rendered.firstChild);
+                }
+            } catch (e) {
+                node.appendChild(el('div', 'dash-error', 'grid error: ' + e.message));
+            }
+        }
+        return container;
+    }
+
+    // ---- Layer 3: JS hook ---------------------------------------------------
+    function makeHookUi(container) {
+        const layout = makeLayoutContainer();
+        container.appendChild(layout);
+        return {
+            markdown: text => layout.appendChild((() => { const w = widgetShell({}); w.appendChild(tinyMarkdown(text)); return w; })()),
+            stat: (label, value, format) => {
+                const w = widgetShell({});
+                const card = el('div', 'stat-card');
+                card.appendChild(el('div', 'stat-label', label));
+                card.appendChild(el('div', 'stat-value', formatValue(value, format)));
+                w.appendChild(card);
+                layout.appendChild(w);
+            },
+            events: (title, evs) => {
+                const w = widgetShell({ span: 2 }, title);
+                w.appendChild(Array.isArray(evs) && evs.length ? renderEventsTable(evs) : el('div', 'stat-label', 'No events'));
+                layout.appendChild(w);
+            },
+            check: (label, passOrSpec, detail) => {
+                const mount = (state, detailText) => {
+                    const w = widgetShell({});
+                    w.classList.add('check-' + state);
+                    const card = el('div', 'check-card');
+                    const head = el('div', 'check-head');
+                    head.appendChild(el('div', 'check-label', label));
+                    head.appendChild(el('span', 'check-badge badge-' + state, checkBadgeLabel(state)));
+                    card.appendChild(head);
+                    if (detailText != null) {
+                        card.appendChild(el('div', 'check-detail', formatValue(detailText)));
+                    }
+                    w.appendChild(card);
+                    layout.appendChild(w);
+                };
+                if (isWhenLike(passOrSpec)) {
+                    return (async () => {
+                        try {
+                            const res = await evalCheck(
+                                { type: 'check', label: label, when: passOrSpec },
+                                null
+                            );
+                            mount(res.state, detail != null ? detail : res.detail);
+                        } catch (e) {
+                            mount('err', 'err: ' + e.message);
+                        }
+                    })();
+                }
+                if (isTimingLike(passOrSpec) || isLimitLike(passOrSpec)) {
+                    return (async () => {
+                        const file = (passOrSpec && passOrSpec.file) || hookState.currentFile;
+                        try {
+                            const table = await getTable(file);
+                            const widget = { type: 'check', label: label };
+                            if (isTimingLike(passOrSpec)) {
+                                widget.timing = passOrSpec;
+                            } else {
+                                widget.limits = passOrSpec;
+                            }
+                            const res = await evalCheck(widget, buildCtx(table));
+                            mount(res.state, detail != null ? detail : res.detail);
+                        } catch (e) {
+                            mount('err', 'err: ' + e.message);
+                        }
+                    })();
+                }
+                if (passOrSpec === 'pass' || passOrSpec === 'warn' || passOrSpec === 'fail') {
+                    mount(passOrSpec, detail);
+                    return;
+                }
+                mount(passOrSpec ? 'pass' : 'fail', detail);
+            },
+            plot: async (widget) => {
+                const file = (widget && widget.file) || hookState.currentFile;
+                const table = await getTable(file);
+                const node = await renderPlot(widget || {}, buildCtx(table), [file], false);
+                layout.appendChild(node);
+            },
+            grid: async (widget) => {
+                const file = (widget && widget.file) || hookState.currentFile;
+                try {
+                    const gridInfo = await request('grid', {
+                        file: file,
+                        columns: widget && widget.columns,
+                        options: widget && widget.options
+                    });
+                    const node = renderGrid(widget || {}, gridInfo);
+                    layout.appendChild(node);
+                } catch (e) {
+                    layout.appendChild(el('div', 'dash-error', 'grid error: ' + e.message));
+                }
+            }
+        };
+    }
+
+    const hookState = { currentFile: null };
+
+    async function runHook(container, selectedFile) {
+        if (!isTrusted()) {
+            container.appendChild(el('div', 'dash-error',
+                'Workspace is untrusted — JS hooks are disabled. Trust this workspace to run dashboard hooks.'));
+            return;
+        }
+        const files = payload.files.slice();
+        hookState.currentFile = selectedFile || files[0];
+        const defaultXName = payload.x;
+        // Resolve default X from the current file once loaded; exprEvents rebinds per load via api.load.
+        let exprDefaultX = null;
+        const api = {
+            load: async f => {
+                hookState.currentFile = f;
+                const t = await getTable(f);
+                exprDefaultX = defaultXName && t.cols[defaultXName]
+                    ? t.cols[defaultXName].map(toNum)
+                    : null;
+                return { path: f, headers: t.headers, rows: t.rows, col: n => t.cols[n] || [] };
+            },
+            files: files,
+            analysis: A,
+            stats: makeStats(),
+            events: {
+                crossings: A.crossings, firstCross: A.firstCross, lastCross: A.lastCross,
+                transitions: A.transitions, pulses: A.pulses, peaks: A.peaks,
+                plateaus: A.plateaus, outliers: A.outliers, dwell: A.dwell,
+                countWhere: A.countWhere, regions: A.regions,
+                firstWhere: A.firstWhere, timeWhen: A.timeWhen,
+                maxDwell: A.maxDwell, maxRegionWidth: A.maxRegionWidth,
+                timeUntil: A.timeUntil, statePath: A.statePath,
+                matchesSequence: A.matchesSequence,
+                forwardDelta: A.forwardDelta, uniformStep: A.uniformStep,
+                stepViolations: A.stepViolations,
+                isMonotonic: A.isMonotonic, monotonicViolations: A.monotonicViolations,
+                implies: A.implies, violationCount: A.violationCount, violations: A.violations
+            },
+            // Expression-arity detectors: X pre-bound from the dashboard `x` column of the last api.load.
+            get exprEvents() {
+                return bindEvents(exprDefaultX);
+            }
+        };
+        const ui = makeHookUi(container);
+        let src = payload.hook.replace(/export\s+default\s+/, 'module.exports = ');
+        const module = { exports: {} };
+        // eslint-disable-next-line no-new-func
+        new Function('module', 'exports', src)(module, module.exports);
+        const fn = module.exports && module.exports.default ? module.exports.default : module.exports;
+        if (typeof fn !== 'function') {
+            throw new Error('Hook module must export a default function');
+        }
+        await fn({ files: files, api: api, ui: ui });
+    }
+
+    // ---- top-level render ---------------------------------------------------
+    function sectionHeading(text) {
+        const heading = el('div', 'section-heading');
+        heading.appendChild(el('span', null, text));
+        return heading;
+    }
+
+    /**
+     * Render the per-file section. Standalone (file switcher, exports) it owns its
+     * generation and finalizes the render. When `nested` is passed by a full
+     * dashboard render it reuses that render's generation and staged holder, and
+     * leaves finalization to the caller.
+     */
+    async function renderSelectedFileSection(nested) {
+        let generation;
+        let holder;
+        if (nested) {
+            generation = nested.generation;
+            holder = nested.holder;
+        } else {
+            generation = ++renderGeneration;
+            cancelPendingRequests();
+            holder = (perfileHolder && perfileHolder.isConnected)
+                ? perfileHolder
+                : document.getElementById('perfile-holder');
+        }
+        if (!holder) {
+            return;
+        }
+        clearPlotChartsIn(holder);
+        const file = switcherEl.value || payload.files[0];
+        setCurrentFile(file);
+        const labelEl = document.querySelector('#dashboard-fileinfo .file-path-label');
+        if (labelEl) {
+            labelEl.textContent = 'File:';
+        }
+        holder.innerHTML = '';
+        let table;
+        try {
+            table = await getTable(file, generation);
+        } catch (e) {
+            if (generation !== renderGeneration || (e && e.message === 'cancelled')) {
+                return;
+            }
+            throw e;
+        }
+        if (generation !== renderGeneration) {
+            return;
+        }
+        // Verdict reflects the currently displayed file only.
+        checkRollup = [];
+        const section = el('div', 'dash-section');
+        section.appendChild(sectionHeading(basenameOf(file)));
+        if (payload.hook) {
+            await runHook(section, file);
+        } else if (payload.html) {
+            section.appendChild(await renderHtmlTemplate(table));
+        } else {
+            section.appendChild(await renderWidgetsForFile(table));
+        }
+        if (generation !== renderGeneration) {
+            return;
+        }
+        holder.appendChild(section);
+        if (!nested) {
+            finishRender();
+        }
+    }
+
+    async function renderSectionsMode() {
+        switcherWrap.style.display = 'none';
+        renderSourceList();
+        if (payload.hook) {
+            const section = el('div', 'dash-section');
+            section.appendChild(sectionHeading(payload.files.length + ' files'));
+            await runHook(section, payload.files[0]);
+            renderTarget.appendChild(section);
+            return;
+        }
+        for (const f of payload.files) {
+            const table = await getTable(f);
+            const section = el('div', 'dash-section');
+            section.appendChild(sectionHeading(basenameOf(f)));
+            if (payload.html) {
+                section.appendChild(await renderHtmlTemplate(table));
+            } else {
+                section.appendChild(await renderWidgetsForFile(table));
+            }
+            renderTarget.appendChild(section);
+        }
+    }
+
+    async function prefetchAllTables() {
+        await Promise.all((payload.files || []).map(f => getTable(f)));
+    }
+
+    async function renderCompositeMode() {
+        switcherWrap.style.display = 'none';
+        renderSourceList();
+        // Prefetch every matched file so expr src('basename') can resolve synchronously.
+        await prefetchAllTables();
+        const defaultFile = payload.files[0];
+        const table = await getTable(defaultFile);
+        const section = el('div', 'dash-section');
+        if (payload.hook) {
+            await runHook(section, defaultFile);
+        } else if (payload.html) {
+            section.appendChild(await renderHtmlTemplate(table));
+        } else {
+            section.appendChild(await renderWidgetsForFile(table));
+        }
+        renderTarget.appendChild(section);
+    }
+
+    // ---- report header / params bar / verdict banner ------------------------
+    /** Prepend a report metadata block (runId / subtitle / fields) into `container`. */
+    function renderReportHeader(container) {
+        if (!payload || !payload.report) {
+            return;
+        }
+        const r = payload.report;
+        const box = el('div', 'dash-report-header');
+        if (r.logo && typeof r.logo === 'string') {
+            const img = el('img', 'report-logo');
+            img.src = r.logo;
+            img.alt = '';
+            img.style.maxHeight = '48px';
+            img.style.maxWidth = '200px';
+            img.style.display = 'block';
+            img.style.marginBottom = '8px';
+            box.appendChild(img);
+        }
+        if (r.runId) {
+            box.appendChild(el('div', 'report-runid', 'Run: ' + r.runId));
+        }
+        if (r.subtitle) {
+            box.appendChild(el('div', 'report-subtitle', r.subtitle));
+        }
+        if (r.fields && typeof r.fields === 'object') {
+            const keys = Object.keys(r.fields);
+            if (keys.length) {
+                const table = el('table', 'dash-table');
+                const tbody = el('tbody');
+                for (const k of keys) {
+                    const tr = el('tr');
+                    tr.appendChild(el('td', null, k));
+                    tr.appendChild(el('td', null, String(r.fields[k])));
+                    tbody.appendChild(tr);
+                }
+                table.appendChild(tbody);
+                box.appendChild(table);
+            }
+        }
+        if (box.childNodes.length) {
+            container.insertBefore(box, container.firstChild);
+        }
+    }
+
+    /** Coerce a control's raw string value to number for numeric param types. */
+    function coerceParamValue(param, raw) {
+        if (param.type === 'number' || param.type === 'range') {
+            const n = Number(raw);
+            return Number.isFinite(n) ? n : raw;
+        }
+        return raw;
+    }
+
+    function buildParamControl(param) {
+        const current = paramValues[param.name];
+        if (param.type === 'select' || param.type === 'column') {
+            const sel = el('select');
+            let opts = [];
+            if (param.type === 'select') {
+                opts = (param.options || []).map(o => (o && typeof o === 'object'
+                    ? { value: o.value, label: o.label != null ? o.label : String(o.value) }
+                    : { value: o, label: String(o) }));
+            } else {
+                const file = (param.source ? resolveFile(param.source) : null) ||
+                    (payload.files && payload.files[0]);
+                const cached = file && tableCache[file];
+                const headers = cached ? cached.headers : [];
+                opts = headers.map(h => ({ value: h, label: h }));
+            }
+            if (!opts.length && current != null) {
+                opts = [{ value: current, label: String(current) }];
+            }
+            for (const o of opts) {
+                const opt = el('option', null, o.label);
+                opt.value = String(o.value);
+                if (current != null && String(o.value) === String(current)) {
+                    opt.selected = true;
+                }
+                sel.appendChild(opt);
+            }
+            sel.addEventListener('change', () => {
+                paramValues[param.name] = coerceParamValue(param, sel.value);
+                rerenderKeepingCache();
+            });
+            return sel;
+        }
+        if (param.type === 'range') {
+            const wrap = el('span');
+            const input = el('input');
+            input.type = 'range';
+            if (typeof param.min === 'number') {
+                input.min = String(param.min);
+            }
+            if (typeof param.max === 'number') {
+                input.max = String(param.max);
+            }
+            if (typeof param.step === 'number') {
+                input.step = String(param.step);
+            }
+            if (current != null) {
+                input.value = String(current);
+            }
+            const out = el('span', 'param-range-value', current != null ? String(current) : '');
+            input.addEventListener('input', () => {
+                out.textContent = input.value;
+            });
+            input.addEventListener('change', () => {
+                paramValues[param.name] = coerceParamValue(param, input.value);
+                rerenderKeepingCache();
+            });
+            wrap.appendChild(input);
+            wrap.appendChild(out);
+            return wrap;
+        }
+        const input = el('input');
+        input.type = 'number';
+        if (typeof param.min === 'number') {
+            input.min = String(param.min);
+        }
+        if (typeof param.max === 'number') {
+            input.max = String(param.max);
+        }
+        if (typeof param.step === 'number') {
+            input.step = String(param.step);
+        }
+        if (current != null) {
+            input.value = String(current);
+        }
+        input.addEventListener('change', () => {
+            paramValues[param.name] = coerceParamValue(param, input.value);
+            rerenderKeepingCache();
+        });
+        return input;
+    }
+
+    /** Create/update the parameter bar between the file info bar and the dashboard root. */
+    function renderParamsBar() {
+        const params = (payload && payload.params) || [];
+        let bar = document.getElementById('params-bar');
+        if (!params.length) {
+            if (bar) {
+                bar.parentNode.removeChild(bar);
+            }
+            return;
+        }
+        if (!bar) {
+            bar = el('div', 'params-bar');
+            bar.id = 'params-bar';
+            if (rootEl.parentNode) {
+                rootEl.parentNode.insertBefore(bar, rootEl);
+            }
+        }
+        bar.className = 'params-bar';
+        bar.innerHTML = '';
+        for (const p of params) {
+            if (!p || !p.name) {
+                continue;
+            }
+            const label = el('label');
+            label.appendChild(document.createTextNode((p.label || p.name) + ':'));
+            const control = buildParamControl(p);
+            if (control) {
+                label.appendChild(control);
+            }
+            bar.appendChild(label);
+        }
+        const saveBtn = el('button', 'toolbar-btn');
+        saveBtn.type = 'button';
+        saveBtn.title = 'Persist current parameter values to the dashboard config';
+        saveBtn.appendChild(el('span', 'codicon codicon-save'));
+        saveBtn.appendChild(document.createTextNode('Save params'));
+        saveBtn.addEventListener('click', () => {
+            vscode.postMessage({
+                command: 'saveDashboardParams',
+                name: payload.name,
+                params: paramValues,
+                values: paramValues
+            });
+        });
+        bar.appendChild(saveBtn);
+    }
+
+    /** Re-render the dashboard from the current paramValues without dropping cached tables. */
+    function rerenderKeepingCache() {
+        scheduleRenderDashboard(true);
+    }
+
+    /** Compute + insert the pass/warn/fail verdict banner from the accumulated check states. */
+    function updateVerdictBanner() {
+        const existing = document.getElementById('dash-verdict');
+        if (existing) {
+            existing.parentNode.removeChild(existing);
+        }
+        if (!checkRollup.length) {
+            return;
+        }
+        let worst = 'pass';
+        let pass = 0;
+        let warn = 0;
+        let fail = 0;
+        for (const c of checkRollup) {
+            const st = c.state === 'err' ? 'fail' : c.state;
+            worst = worseStatus(worst, st);
+            if (c.state === 'pass') {
+                pass++;
+            } else if (c.state === 'warn') {
+                warn++;
+            } else {
+                fail++;
+            }
+        }
+        const label = worst === 'pass' ? 'PASS' : (worst === 'warn' ? 'WARN' : 'FAIL');
+        const banner = el('div', 'dash-verdict dash-verdict-' + worst);
+        banner.id = 'dash-verdict';
+        banner.appendChild(el('span', null, 'Verdict: ' + label));
+        banner.appendChild(el('span', 'verdict-counts',
+            pass + ' pass · ' + warn + ' warn · ' + fail + ' fail'));
+        rootEl.insertBefore(banner, rootEl.firstChild);
+    }
+
+    /** Finalize a render pass: refresh the verdict banner and notify the host. */
+    function finishRender() {
+        updateVerdictBanner();
+        try {
+            vscode.postMessage({ command: 'renderComplete' });
+        } catch (_) { /* ignore */ }
+    }
+
+    async function renderDashboard(keepCache) {
+        const generation = ++renderGeneration;
+        cancelPendingRequests();
+        if (!keepCache) {
+            // Fresh data on every (re)render, e.g. live refresh.
+            for (const k of Object.keys(tableCache)) {
+                delete tableCache[k];
+            }
+        }
+        checkRollup = [];
+        titleEl.textContent = payload.title || payload.name || 'Dashboard';
+        infoEl.textContent = payload.files.length + ' file' + (payload.files.length === 1 ? '' : 's');
+
+        // Double-buffer: build into a detached tree while the previous content stays
+        // visible, then swap in one operation. Prevents the blank/strobe effect when
+        // live refresh re-renders several times per second.
+        const staging = el('div');
+        renderTarget = staging;
+        try {
+            await renderDashboardBody(generation, staging);
+        } catch (e) {
+            clearPlotChartsIn(staging);
+            throw e;
+        } finally {
+            renderTarget = rootEl;
+        }
+        if (generation !== renderGeneration) {
+            // Superseded mid-render — drop the staged tree and its unmounted widgets.
+            clearPlotChartsIn(staging);
+            return;
+        }
+        const prevScrollTop = rootEl.scrollTop;
+        const prevScrollLeft = rootEl.scrollLeft;
+        clearPlotChartsIn(rootEl);
+        rootEl.innerHTML = '';
+        while (staging.firstChild) {
+            rootEl.appendChild(staging.firstChild);
+        }
+        flushDeferredMounts();
+        if (prevScrollTop || prevScrollLeft) {
+            rootEl.scrollTop = prevScrollTop;
+            rootEl.scrollLeft = prevScrollLeft;
+            // Charts/grids may still be sizing; re-apply once layout settles.
+            requestAnimationFrame(() => {
+                if (Math.abs(rootEl.scrollTop - prevScrollTop) > 1) {
+                    rootEl.scrollTop = prevScrollTop;
+                }
+            });
+        }
+        finishRender();
+    }
+
+    async function renderDashboardBody(generation, staging) {
+        switcherWrap.style.display = 'none';
+
+        const mode = payload.mode || 'per-file';
+
+        // Default the toolbar "Open in Grid" target to the first file (per-file view overrides).
+        setCurrentFile(payload.files[0]);
+
+        // Prefetch the baseline (for ctx.baseline) and, when column params are declared,
+        // the first file so column pickers can list real headers.
+        if (payload.baselineFile) {
+            try {
+                await getTable(payload.baselineFile, generation);
+            } catch (_) { /* ignore */ }
+        }
+        if ((payload.params || []).some(p => p && p.type === 'column')) {
+            try {
+                await getTable(payload.files[0], generation);
+            } catch (_) { /* ignore */ }
+        }
+        if (generation !== renderGeneration) {
+            return;
+        }
+
+        renderReportHeader(staging);
+        renderParamsBar();
+
+        if (mode === 'sections') {
+            await renderSectionsMode();
+            return;
+        }
+        if (mode === 'composite') {
+            await renderCompositeMode();
+            return;
+        }
+
+        // Aggregate / both: list all sources in the file bar.
+        if ((mode === 'aggregate' || mode === 'both') && payload.files.length > 1) {
+            renderSourceList();
+        }
+
+        if (mode === 'aggregate' || mode === 'both') {
+            const agg = await renderAggregateSection();
+            staging.appendChild(agg);
+        }
+
+        const usesFileView = mode === 'per-file' || mode === 'both';
+        if (usesFileView && mode !== 'aggregate') {
+            if (payload.files.length > 1) {
+                // Preserve the current selection across live-refresh and param rerenders.
+                const prevFile = switcherEl ? switcherEl.value : null;
+                switcherWrap.style.display = '';
+                switcherEl.innerHTML = '';
+                for (const f of payload.files) {
+                    const opt = el('option', null, basenameOf(f));
+                    opt.value = f;
+                    switcherEl.appendChild(opt);
+                }
+                if (prevFile && payload.files.indexOf(prevFile) >= 0) {
+                    switcherEl.value = prevFile;
+                }
+                switcherEl.onchange = () => renderSelectedFileSection().catch(showFatal);
+            }
+            const holder = el('div');
+            holder.id = 'perfile-holder';
+            perfileHolder = holder;
+            staging.appendChild(holder);
+            await renderSelectedFileSection({ generation: generation, holder: holder });
+        }
+    }
+
+    // ---- export (self-contained HTML / print-to-PDF) -------------------------
+    function settleLayout() {
+        return new Promise(resolve => {
+            requestAnimationFrame(() => {
+                requestAnimationFrame(() => {
+                    setTimeout(resolve, 80);
+                });
+            });
+        });
+    }
+
+    function restoreInfoText() {
+        if (infoEl && payload) {
+            infoEl.textContent =
+                payload.files.length + ' file' + (payload.files.length === 1 ? '' : 's');
+        }
+    }
+
+    function collectExportCss() {
+        let css = '';
+        document.querySelectorAll('style').forEach(s => {
+            css += s.textContent || '';
+        });
+        try {
+            for (let i = 0; i < document.styleSheets.length; i++) {
+                const sheet = document.styleSheets[i];
+                if (
+                    sheet.href &&
+                    (sheet.href.indexOf('uPlot') >= 0 || sheet.href.indexOf('darktheme') >= 0)
+                ) {
+                    try {
+                        const rules = sheet.cssRules || sheet.rules;
+                        if (rules) {
+                            for (let j = 0; j < rules.length; j++) {
+                                css += rules[j].cssText || '';
+                            }
+                        }
+                    } catch (_) { /* CORS */ }
+                }
+            }
+        } catch (_) { /* ignore */ }
+        css +=
+            '@media print{' +
+            'body{background:#fff;color:#111;}' +
+            '.export-header{border-bottom:1px solid #ccc;margin-bottom:16px;padding-bottom:8px;}' +
+            '.dash-section,.dash-widget,.export-page{page-break-inside:avoid;}' +
+            '.export-page{page-break-after:always;}' +
+            '.export-page:last-child{page-break-after:auto;}' +
+            '.widget-actions,#dashboard-toolbar,#dashboard-fileinfo{display:none!important;}' +
+            '}' +
+            '.export-doc{margin:0;padding:16px;font-family:system-ui,Segoe UI,sans-serif;' +
+            'background:#1e1e1e;color:#ccc;}' +
+            '.export-header{margin-bottom:16px;}' +
+            '.export-header h1{font-size:18px;margin:0 0 6px 0;}' +
+            '.export-meta{font-size:12px;color:#999;}' +
+            '.export-page{margin-bottom:24px;}' +
+            '.export-plot-img{display:block;max-width:100%;height:auto;background:#1e1e1e;}' +
+            '.export-grid{max-height:none!important;overflow:visible!important;}' +
+            'table.dash-table.export-grid td,table.dash-table.export-grid th{font-size:10px;}' +
+            '.widget-actions{display:none!important;}';
+        return css;
+    }
+
+    function buildStaticGridHtml(info) {
+        const headers = (info && info.headers) || [];
+        const rows = (info && info.rows) || [];
+        let html = '<div class="events-scroll export-grid"><table class="dash-table export-grid"><thead><tr>';
+        for (let i = 0; i < headers.length; i++) {
+            html += '<th>' + escapeHtml(headers[i]) + '</th>';
+        }
+        html += '</tr></thead><tbody>';
+        for (let r = 0; r < rows.length; r++) {
+            html += '<tr>';
+            for (let c = 0; c < headers.length; c++) {
+                const v = rows[r][headers[c]];
+                html += '<td>' + escapeHtml(v == null ? '' : v) + '</td>';
+            }
+            html += '</tr>';
+        }
+        html += '</tbody></table></div>';
+        return html;
+    }
+
+    async function plotHostToImg(entry) {
+        const Exp = window.VSPlotterExportUPlot;
+        let canvas = null;
+        if (Exp && typeof Exp.exportUPlotToCanvas === 'function') {
+            try {
+                canvas = await Exp.exportUPlotToCanvas(entry.chart);
+            } catch (_) {
+                canvas = null;
+            }
+        }
+        if (!canvas && entry.chart && entry.chart.ctx && entry.chart.ctx.canvas) {
+            canvas = entry.chart.ctx.canvas;
+        }
+        if (!canvas) {
+            return null;
+        }
+        const img = document.createElement('img');
+        img.className = 'export-plot-img';
+        img.alt = 'plot';
+        img.src = canvas.toDataURL('image/png');
+        const rect = entry.host.getBoundingClientRect();
+        if (rect.width) {
+            img.style.width = Math.round(rect.width) + 'px';
+        }
+        return img;
+    }
+
+    async function flattenAndSerialize(sourceRoot) {
+        const clone = sourceRoot.cloneNode(true);
+        clone.querySelectorAll('.widget-actions').forEach(n => n.remove());
+
+        const livePlots = sourceRoot.querySelectorAll('.dash-plot');
+        const clonePlots = clone.querySelectorAll('.dash-plot');
+        for (let i = 0; i < livePlots.length; i++) {
+            const liveHost = livePlots[i];
+            const cloneHost = clonePlots[i];
+            if (!cloneHost) {
+                continue;
+            }
+            const entry = plotCharts.find(p => p.host === liveHost);
+            if (!entry) {
+                // Fallback: raw canvas snapshot
+                const cv = liveHost.querySelector('canvas');
+                if (cv) {
+                    const img = document.createElement('img');
+                    img.className = 'export-plot-img';
+                    img.alt = 'plot';
+                    img.src = cv.toDataURL('image/png');
+                    cloneHost.innerHTML = '';
+                    cloneHost.appendChild(img);
+                }
+                continue;
+            }
+            const img = await plotHostToImg(entry);
+            cloneHost.innerHTML = '';
+            if (img) {
+                cloneHost.appendChild(img);
+            }
+        }
+
+        const liveGrids = sourceRoot.querySelectorAll('.dash-grid-host');
+        const cloneGrids = clone.querySelectorAll('.dash-grid-host');
+        for (let i = 0; i < liveGrids.length; i++) {
+            const liveHost = liveGrids[i];
+            const cloneHost = cloneGrids[i];
+            if (!cloneHost) {
+                continue;
+            }
+            // Prefer live AG Grid state (respects current column order / filter / sort);
+            // fall back to the raw export snapshot captured at render time.
+            let info = null;
+            const tracked = gridInstances.find(g => g.host === liveHost);
+            if (tracked && tracked.api) {
+                try {
+                    const api = tracked.api;
+                    const cols = api.getAllDisplayedColumns ? api.getAllDisplayedColumns() : [];
+                    const headers = cols
+                        .map(c => c.getColDef().field || c.getColDef().headerName)
+                        .filter(Boolean);
+                    const rows = [];
+                    api.forEachNodeAfterFilterAndSort(node => {
+                        if (node.data) {
+                            rows.push(node.data);
+                        }
+                    });
+                    info = { headers: headers, rows: rows };
+                } catch (_) {
+                    info = null;
+                }
+            }
+            if (!info) {
+                info = liveHost._vsExportGrid;
+            }
+            const wrapper = document.createElement('div');
+            wrapper.innerHTML = info
+                ? buildStaticGridHtml(info)
+                : '<div class="dash-error">Grid data unavailable for export</div>';
+            cloneHost.parentNode.replaceChild(wrapper.firstChild, cloneHost);
+        }
+
+        return sourceRoot === rootEl || (sourceRoot && sourceRoot.id === 'perfile-holder')
+            ? clone.innerHTML
+            : clone.outerHTML;
+    }
+
+    /** Report metadata block (runId / subtitle / fields / logo) for the export header. */
+    function buildReportMetaHtml() {
+        const report = payload && payload.report;
+        if (!report) {
+            return '';
+        }
+        let html = '';
+        if (report.logo && typeof report.logo === 'string') {
+            html +=
+                '<div class="export-meta"><img class="report-logo" src="' +
+                escapeHtml(report.logo) +
+                '" alt="" style="max-height:48px;max-width:200px;display:block;margin-bottom:8px;"></div>\n';
+        }
+        if (report.runId) {
+            html += '<div class="export-meta">Run: ' + escapeHtml(report.runId) + '</div>\n';
+        }
+        if (report.subtitle) {
+            html += '<div class="export-meta">' + escapeHtml(report.subtitle) + '</div>\n';
+        }
+        if (report.fields && typeof report.fields === 'object') {
+            const keys = Object.keys(report.fields);
+            if (keys.length) {
+                html += '<table class="dash-table" style="width:auto;margin-top:6px;"><tbody>';
+                for (const k of keys) {
+                    html += '<tr><td>' + escapeHtml(k) + '</td><td>' +
+                        escapeHtml(String(report.fields[k])) + '</td></tr>';
+                }
+                html += '</tbody></table>\n';
+            }
+        }
+        return html;
+    }
+
+    /** Verdict summary line derived from the accumulated check states (if any). */
+    function buildVerdictHtml() {
+        if (!checkRollup.length) {
+            return '';
+        }
+        let worst = 'pass';
+        let pass = 0;
+        let warn = 0;
+        let fail = 0;
+        for (const c of checkRollup) {
+            const st = c.state === 'err' ? 'fail' : c.state;
+            worst = worseStatus(worst, st);
+            if (c.state === 'pass') {
+                pass++;
+            } else if (c.state === 'warn') {
+                warn++;
+            } else {
+                fail++;
+            }
+        }
+        const label = worst === 'pass' ? 'PASS' : (worst === 'warn' ? 'WARN' : 'FAIL');
+        return '<div class="dash-verdict dash-verdict-' + worst + '">' +
+            '<span>Verdict: ' + label + '</span>' +
+            '<span class="verdict-counts">' + pass + ' pass · ' + warn +
+            ' warn · ' + fail + ' fail</span></div>\n';
+    }
+
+    /** Build the dashboard `def` slice for an export manifest (paths + widgets). */
+    function buildExportManifestDef() {
+        const def = {
+            name: payload.name,
+            title: payload.title,
+            mode: payload.mode,
+            x: payload.x,
+            widgets: payload.widgets,
+            report: payload.report,
+            baseline: payload.baseline,
+            params: payload.params,
+            files: payload.files
+        };
+        if (payload.htmlPath) {
+            def.html = payload.htmlPath;
+        } else if (payload.html) {
+            // Ad-hoc HTML without a path still needs a declared html field for validation.
+            def.html = 'embedded.html';
+        }
+        if (payload.hookPath) {
+            def.hook = payload.hookPath;
+        } else if (payload.hook) {
+            def.hook = 'embedded.js';
+        }
+        return def;
+    }
+
+    /** Embeddable manifest so an exported HTML file can be re-opened live. */
+    function buildManifestScript(exportMode) {
+        const manifest = {
+            version: 2,
+            mode: exportMode === 'interactive' ? 'interactive' : 'static',
+            def: buildExportManifestDef(),
+            files: payload.files,
+            params: paramValues
+        };
+        if (payload.html) {
+            manifest.htmlBody = isTrusted()
+                ? payload.html
+                : sanitizeHtmlForUntrustedLocal(payload.html);
+        }
+        if (payload.hook) {
+            // Hook source is only executed when the workspace is trusted on re-open.
+            manifest.hookBody = payload.hook;
+        }
+        // Escape `<` so a `</script>` cannot appear inside the JSON payload.
+        const json = JSON.stringify(manifest).replace(/</g, '\\u003c');
+        return '<script type="application/vnd.vsplotter.dashboard+json" ' +
+            'id="vsp-dashboard-manifest">\n' + json + '\n</script>';
+    }
+
+    function assembleDocument(bodyHtml, exportMode) {
+        const title = (payload && (payload.title || payload.name)) || 'Dashboard';
+        const files = (payload && payload.files) || [];
+        const stamp = new Date().toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
+        const fileList = files.map(basenameOf).join(', ');
+        const css = collectExportCss();
+        const mode = exportMode === 'interactive' ? 'interactive' : 'static';
+        return (
+            '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="UTF-8">\n' +
+            '<meta name="viewport" content="width=device-width, initial-scale=1.0">\n' +
+            '<title>' +
+            escapeHtml(title) +
+            '</title>\n<style>\n' +
+            css +
+            '\n</style>\n</head>\n<body class="export-doc">\n' +
+            '<header class="export-header">\n' +
+            '<h1>' +
+            escapeHtml(title) +
+            '</h1>\n' +
+            buildReportMetaHtml() +
+            '<div class="export-meta">Exported ' +
+            escapeHtml(stamp) +
+            (fileList ? ' · Sources: ' + escapeHtml(fileList) : '') +
+            '</div>\n' +
+            '<div class="export-meta">Tip: use your browser&apos;s Print → Save as PDF for a PDF copy.</div>\n' +
+            '</header>\n' +
+            buildVerdictHtml() +
+            '<main id="dashboard-root">\n' +
+            bodyHtml +
+            '\n</main>\n' +
+            buildManifestScript(mode) +
+            '\n</body>\n</html>\n'
+        );
+    }
+
+    /** Rough size of an interactive export (assets + series + grid rows). */
+    function estimateInteractiveExportBytes() {
+        // uPlot IIFE + CSS + export-runtime + HTML chrome
+        let bytes = 70000;
+        for (let i = 0; i < plotCharts.length; i++) {
+            const chart = plotCharts[i] && plotCharts[i].chart;
+            const data = chart && chart.data;
+            if (!data || !data.length) {
+                continue;
+            }
+            const pts = (data[0] && data[0].length) || 0;
+            bytes += pts * data.length * 12;
+        }
+        for (let i = 0; i < gridInstances.length; i++) {
+            const tracked = gridInstances[i];
+            let rows = 0;
+            let cols = 1;
+            if (tracked && tracked.api && typeof tracked.api.forEachNodeAfterFilterAndSort === 'function') {
+                try {
+                    const displayed = tracked.api.getAllDisplayedColumns
+                        ? tracked.api.getAllDisplayedColumns()
+                        : [];
+                    cols = Math.max(1, displayed.length || 1);
+                    tracked.api.forEachNodeAfterFilterAndSort(function () {
+                        rows++;
+                    });
+                } catch (_) {
+                    rows = 0;
+                }
+            } else if (tracked && tracked.host && tracked.host._vsExportGrid) {
+                const info = tracked.host._vsExportGrid;
+                rows = (info.rows && info.rows.length) || 0;
+                cols = Math.max(1, (info.headers && info.headers.length) || 1);
+            }
+            bytes += rows * cols * 24;
+        }
+        // Multi-file "all" may multiply roughly by file count for per-file modes.
+        const mode = (payload && payload.mode) || 'per-file';
+        if (
+            payload &&
+            payload.files &&
+            payload.files.length > 1 &&
+            (mode === 'per-file' || mode === 'both')
+        ) {
+            bytes = Math.round(bytes * Math.min(payload.files.length, 8));
+        }
+        return bytes;
+    }
+
+    function jsonSafeClone(value) {
+        try {
+            return JSON.parse(JSON.stringify(value));
+        } catch (_) {
+            return undefined;
+        }
+    }
+
+    function sanitizeSeriesArr(series) {
+        if (!Array.isArray(series)) {
+            return [{}, {}];
+        }
+        return series.map(function (s) {
+            if (!s || typeof s !== 'object') {
+                return {};
+            }
+            const out = {};
+            const keys = [
+                'label',
+                'stroke',
+                'fill',
+                'width',
+                'spanGaps',
+                'show',
+                'scale',
+                'dash',
+                'points',
+                'value'
+            ];
+            for (let i = 0; i < keys.length; i++) {
+                const k = keys[i];
+                if (s[k] !== undefined && typeof s[k] !== 'function') {
+                    const cloned = jsonSafeClone(s[k]);
+                    if (cloned !== undefined) {
+                        out[k] = cloned;
+                    }
+                }
+            }
+            return out;
+        });
+    }
+
+    function sanitizePlotOpts(entry) {
+        const u = entry && entry.chart;
+        // uPlot instances do not expose their construction options, so use the
+        // opts captured at mount time (series strokes, axes, scales.x.time=false, …).
+        const raw = (entry && entry.opts) || {};
+        const out = {};
+        const title = raw.title;
+        if (typeof title === 'string') {
+            out.title = title;
+        }
+        out.series = sanitizeSeriesArr(raw.series);
+        if (raw.axes) {
+            const axes = jsonSafeClone(raw.axes);
+            if (axes) {
+                out.axes = axes;
+            }
+        }
+        if (raw.scales) {
+            const scales = jsonSafeClone(raw.scales);
+            if (scales) {
+                out.scales = scales;
+            }
+        }
+        if (raw.legend) {
+            const legend = jsonSafeClone(raw.legend);
+            if (legend) {
+                out.legend = legend;
+            }
+        }
+        if (raw.cursor) {
+            const cursor = jsonSafeClone(raw.cursor);
+            if (cursor) {
+                // Drop function hooks inside cursor
+                if (cursor.dataIdx && typeof cursor.dataIdx === 'function') {
+                    delete cursor.dataIdx;
+                }
+                out.cursor = cursor;
+            }
+        }
+        try {
+            const rect = u.root && u.root.getBoundingClientRect ? u.root.getBoundingClientRect() : null;
+            if (rect && rect.width) {
+                out.width = Math.round(rect.width);
+            }
+            if (rect && rect.height) {
+                out.height = Math.round(rect.height);
+            }
+        } catch (_) { /* ignore */ }
+        if (typeof u.width === 'number') {
+            out.width = u.width;
+        }
+        if (typeof u.height === 'number') {
+            out.height = u.height;
+        }
+        return out;
+    }
+
+    function readGridExportInfo(liveHost) {
+        let info = null;
+        const tracked = gridInstances.find(function (g) {
+            return g.host === liveHost;
+        });
+        if (tracked && tracked.api) {
+            try {
+                const api = tracked.api;
+                const cols = api.getAllDisplayedColumns ? api.getAllDisplayedColumns() : [];
+                const headers = cols
+                    .map(function (c) {
+                        return c.getColDef().field || c.getColDef().headerName;
+                    })
+                    .filter(Boolean);
+                const rows = [];
+                api.forEachNodeAfterFilterAndSort(function (node) {
+                    if (node.data) {
+                        rows.push(node.data);
+                    }
+                });
+                info = { headers: headers, rows: rows };
+            } catch (_) {
+                info = null;
+            }
+        }
+        if (!info) {
+            info = liveHost._vsExportGrid || null;
+        }
+        return info;
+    }
+
+    /**
+     * Clone dashboard DOM for interactive export: plots/grids become placeholders;
+     * series/grid data accumulates into `acc`.
+     */
+    function serializeInteractive(sourceRoot, acc) {
+        const clone = sourceRoot.cloneNode(true);
+        clone.querySelectorAll('.widget-actions').forEach(function (n) {
+            n.remove();
+        });
+
+        const livePlots = sourceRoot.querySelectorAll('.dash-plot');
+        const clonePlots = clone.querySelectorAll('.dash-plot');
+        for (let i = 0; i < livePlots.length; i++) {
+            const liveHost = livePlots[i];
+            const cloneHost = clonePlots[i];
+            if (!cloneHost) {
+                continue;
+            }
+            const entry = plotCharts.find(function (p) {
+                return p.host === liveHost;
+            });
+            const id = acc.plots.length;
+            cloneHost.setAttribute('data-vsp-plot', String(id));
+            cloneHost.innerHTML = '';
+            if (entry && entry.chart && entry.chart.data) {
+                const opts = sanitizePlotOpts(entry);
+                if (opts.height) {
+                    cloneHost.setAttribute('data-height', String(opts.height));
+                    cloneHost.style.minHeight = opts.height + 'px';
+                }
+                acc.plots.push({
+                    id: id,
+                    data: jsonSafeClone(entry.chart.data),
+                    opts: opts,
+                    decor: jsonSafeClone(entry.decor) || undefined
+                });
+            } else {
+                // Non-uPlot canvas: fall back to a static PNG snapshot inside the placeholder.
+                const cv = liveHost.querySelector('canvas');
+                if (cv) {
+                    try {
+                        const img = document.createElement('img');
+                        img.className = 'export-plot-img';
+                        img.alt = 'plot';
+                        img.src = cv.toDataURL('image/png');
+                        cloneHost.removeAttribute('data-vsp-plot');
+                        cloneHost.appendChild(img);
+                    } catch (_) { /* ignore */ }
+                }
+            }
+        }
+
+        const liveGrids = sourceRoot.querySelectorAll('.dash-grid-host');
+        const cloneGrids = clone.querySelectorAll('.dash-grid-host');
+        for (let i = 0; i < liveGrids.length; i++) {
+            const liveHost = liveGrids[i];
+            const cloneHost = cloneGrids[i];
+            if (!cloneHost) {
+                continue;
+            }
+            const info = readGridExportInfo(liveHost);
+            const id = acc.grids.length;
+            const placeholder = document.createElement('div');
+            placeholder.setAttribute('data-vsp-grid', String(id));
+            if (info) {
+                acc.grids.push({
+                    id: id,
+                    headers: info.headers || [],
+                    rows: info.rows || []
+                });
+            } else {
+                acc.grids.push({ id: id, headers: [], rows: [] });
+            }
+            cloneHost.parentNode.replaceChild(placeholder, cloneHost);
+        }
+
+        return sourceRoot === rootEl || (sourceRoot && sourceRoot.id === 'perfile-holder')
+            ? clone.innerHTML
+            : clone.outerHTML;
+    }
+
+    async function captureAllFileSectionsInteractive(acc) {
+        const mode = (payload && payload.mode) || 'per-file';
+        const original = switcherEl ? switcherEl.value : null;
+        const parts = [];
+
+        if (mode === 'both') {
+            const holder = document.getElementById('perfile-holder');
+            if (holder) {
+                const collected = [];
+                let sib = holder.previousElementSibling;
+                while (sib) {
+                    collected.unshift(sib);
+                    sib = sib.previousElementSibling;
+                }
+                const chunks = [];
+                for (let i = 0; i < collected.length; i++) {
+                    chunks.push(serializeInteractive(collected[i], acc));
+                }
+                if (chunks.length) {
+                    parts.push('<div class="export-page">' + chunks.join('') + '</div>');
+                }
+            }
+        }
+
+        for (let i = 0; i < payload.files.length; i++) {
+            if (infoEl) {
+                infoEl.textContent =
+                    'Exporting ' + (i + 1) + '/' + payload.files.length + '…';
+            }
+            if (switcherEl) {
+                switcherEl.value = payload.files[i];
+            }
+            await renderSelectedFileSection();
+            await settleLayout();
+            const holder = document.getElementById('perfile-holder') || rootEl;
+            const sectionHtml = serializeInteractive(holder, acc);
+            parts.push('<div class="export-page">' + sectionHtml + '</div>');
+        }
+
+        if (switcherEl && original != null) {
+            switcherEl.value = original;
+            await renderSelectedFileSection();
+            await settleLayout();
+        }
+        return parts.join('\n');
+    }
+
+    async function captureAllFileSections() {
+        const mode = (payload && payload.mode) || 'per-file';
+        const original = switcherEl ? switcherEl.value : null;
+        const parts = [];
+
+        // When mode is "both", export the aggregate block once before per-file pages.
+        if (mode === 'both') {
+            const holder = document.getElementById('perfile-holder');
+            if (holder) {
+                const collected = [];
+                let sib = holder.previousElementSibling;
+                while (sib) {
+                    collected.unshift(sib);
+                    sib = sib.previousElementSibling;
+                }
+                const chunks = [];
+                for (let i = 0; i < collected.length; i++) {
+                    chunks.push(await flattenAndSerialize(collected[i]));
+                }
+                if (chunks.length) {
+                    parts.push('<div class="export-page">' + chunks.join('') + '</div>');
+                }
+            }
+        }
+
+        for (let i = 0; i < payload.files.length; i++) {
+            if (infoEl) {
+                infoEl.textContent =
+                    'Exporting ' + (i + 1) + '/' + payload.files.length + '…';
+            }
+            if (switcherEl) {
+                switcherEl.value = payload.files[i];
+            }
+            await renderSelectedFileSection();
+            await settleLayout();
+            const holder = document.getElementById('perfile-holder') || rootEl;
+            const sectionHtml = await flattenAndSerialize(holder);
+            parts.push('<div class="export-page">' + sectionHtml + '</div>');
+        }
+
+        if (switcherEl && original != null) {
+            switcherEl.value = original;
+            await renderSelectedFileSection();
+            await settleLayout();
+        }
+        return parts.join('\n');
+    }
+
+    async function handleExport(scope, format) {
+        if (!payload || !rootEl) {
+            throw new Error('Dashboard is not ready to export');
+        }
+        if (infoEl) {
+            infoEl.textContent = 'Exporting…';
+        }
+        await settleLayout();
+
+        const mode = payload.mode || 'per-file';
+        const exportFormat = format === 'interactive' ? 'interactive' : 'static';
+        const suggested =
+            String(payload.title || payload.name || 'dashboard')
+                .replace(/[^\w.\-]+/g, '_')
+                .replace(/^_+|_+$/g, '') || 'dashboard';
+        const stamp = new Date().toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
+        const fileList = ((payload && payload.files) || []).map(basenameOf).join(', ');
+        const metaLine =
+            'Exported ' +
+            stamp +
+            (fileList ? ' · Sources: ' + fileList : '');
+
+        if (exportFormat === 'interactive') {
+            const acc = { plots: [], grids: [] };
+            let bodyHtml;
+            if (
+                scope === 'all' &&
+                (mode === 'per-file' || mode === 'both') &&
+                payload.files.length > 1
+            ) {
+                bodyHtml = await captureAllFileSectionsInteractive(acc);
+            } else {
+                bodyHtml = serializeInteractive(rootEl, acc);
+            }
+            const exportMsg = {
+                command: 'exportDashboardInteractive',
+                bodyHtml: bodyHtml,
+                css: collectExportCss(),
+                payloadJson: JSON.stringify(acc).replace(/</g, '\\u003c'),
+                suggestedName: suggested + '.html',
+                title: (payload && (payload.title || payload.name)) || 'Dashboard',
+                metaLine: metaLine,
+                reportMetaHtml: buildReportMetaHtml(),
+                verdictHtml: buildVerdictHtml(),
+                manifest: {
+                    version: 2,
+                    mode: 'interactive',
+                    def: buildExportManifestDef(),
+                    files: payload.files,
+                    params: paramValues,
+                    htmlBody: payload.html
+                        ? (isTrusted() ? payload.html : sanitizeHtmlForUntrustedLocal(payload.html))
+                        : undefined,
+                    hookBody: payload.hook || undefined
+                }
+            };
+            if (exportOutputPath) {
+                exportMsg.outputPath = exportOutputPath;
+            }
+            exportOutputPath = null;
+            vscode.postMessage(exportMsg);
+            restoreInfoText();
+            return;
+        }
+
+        let bodyHtml;
+        if (
+            scope === 'all' &&
+            (mode === 'per-file' || mode === 'both') &&
+            payload.files.length > 1
+        ) {
+            bodyHtml = await captureAllFileSections();
+        } else {
+            bodyHtml = await flattenAndSerialize(rootEl);
+        }
+
+        const exportMsg = {
+            command: 'exportDashboardHtml',
+            html: assembleDocument(bodyHtml, 'static'),
+            suggestedName: suggested + '.html'
+        };
+        if (exportOutputPath) {
+            exportMsg.outputPath = exportOutputPath;
+        }
+        exportOutputPath = null;
+        vscode.postMessage(exportMsg);
+        restoreInfoText();
+    }
+
+    vscode.postMessage({ command: 'initComplete' });
+})();

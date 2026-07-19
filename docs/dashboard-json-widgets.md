@@ -1,0 +1,207 @@
+# Dashboard JSON widgets
+
+Use `widgets: […]` for fast grid layouts without writing HTML. The same [expression language](dashboard-expressions.md) powers `stat`, `check`, `events`, and plot `annotations`.
+
+Hub: [Dashboards](html-dashboards.md) · Cookbook: [dashboard-cookbook.md](dashboard-cookbook.md)
+
+
+Use `widgets: […]` when you want a fast grid layout without writing HTML. The same [expression language](dashboard-expressions.md) powers `stat`, `check`, `events`, and plot `annotations`.
+
+```json
+{
+  "__dashboards__": {
+    "Run Summary": {
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "per-file",
+      "layout": "grid",
+      "columns": 4,
+      "x": "Time",
+      "widgets": [
+        { "type": "markdown", "span": 4, "text": "# {{file.basename}} ({{data.rowCount}} rows)" },
+        { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
+        { "type": "stat", "label": "First 100° (t)", "value": "firstCross(col('Temp'), 100)?.x", "format": "1" },
+        { "type": "check", "label": "Peak ≤ 125°", "limits": { "column": "Temp", "max": 125 }, "format": "1" },
+        { "type": "plot", "span": 4, "x": "Time", "y": ["Temp", "Pressure"],
+          "annotations": "crossings(col('Temp'), 100)",
+          "limits": { "column": "Temp", "max": 125, "label": "max" } },
+        { "type": "events", "span": 4, "title": "State transitions", "value": "transitions(col('State'))" }
+      ]
+    }
+  }
+}
+```
+
+### Widget types
+
+| Type | Fields | Description |
+|---|---|---|
+| `markdown` | `text`, `span?`, `source?` | Headings/paragraphs; supports `{{file.*}}` / `{{data.*}}` tokens. |
+| `stat` | `label`, `value`, `format?`, `span?`, `source?` | Scalar expression; `format` is a decimal count. |
+| `check` | `label`, `value?`, `limits?`, `timing?`, `when?`, `severity?`, `detail?`, `format?`, `span?`, `source?` | Freeform `value` and/or declarative `limits` / `timing` / `when` → **PASS** / **WARN** / **FAIL** (precedence: when > timing > limits > value). |
+| `events` | `title`, `value`, `span?`, `source?` | Expression returning event points, rendered as a table. (`title` is required in JSON.) |
+| `plot` | `x?`, `y?`, `annotations?`, `sigmaBounds?`, `referenceLines?`, `limits?`, `subplots?`, `subplotGroups?`, `overlayAlignMode?`, `span?`, `source?`, plus plot fields (`opts`, `xColumnType`, …) | Chart; `annotations` overlay events; `subplots` is `vertical` \| `horizontal` \| `grid` \| `none`; `subplotGroups` is `string[][]`; `overlayAlignMode` is `interpolate` \| `index`; `sigmaBounds` is `{ column?, k?, scale?, mode? }` (`mode`: `control` \| `series`); `referenceLines` is `{ column?, stat?, value?, scale?, label?, color? }` or an array; `limits` is `{ column?, min?, max?, warnMin?, warnMax?, label?, scale? }` or an array (spec corridor + fail regions). Multi-file overlay in JSON is `mode: "aggregate"` on the dashboard (HTML may also set `overlay-sources` on one plot). |
+| `compare` | `columns`, `title?`, `limits?`, `span?` | **Aggregate/both only.** Per-file table of exprs with optional baseline deltas (JSON-only; see below). |
+| `grid` | `title?`, `gridOptions?`, `userOptions?`, `span?`, `source?` | Embedded AG Grid. `gridOptions` / `userOptions` merge on top of workspace `vsplotter.gridOptions.*` / `vsplotter.gridUserOptions.*` (auto-config file presets are skipped for embedded grids). |
+
+All widgets accept optional **`span`** (integer 1–4) for grid layout. `markdown` / `stat` / `check` / `events` / `plot` / `grid` also accept optional **`source`** (basename / path suffix / absolute path of a matched CSV). `compare` does not use `source` — it always walks every matched file. Use `layout` / `columns` on the dashboard def to control the overall grid.
+
+JSON declarative gate examples:
+
+```json
+{ "type": "check", "label": "Peak temp ≤ 125° (warn 120°)",
+  "limits": { "column": "Temp", "max": 125, "warnMax": 120 }, "format": "1" }
+
+{ "type": "plot", "x": "Time", "y": ["Temp"],
+  "title": "Temp with spec corridor",
+  "limits": { "column": "Temp", "max": 125, "warnMax": 120, "label": "max" } }
+
+{ "type": "check", "label": "Enter RUN within 50",
+  "timing": { "column": "State", "enter": "RUN", "within": 50 } }
+
+{ "type": "check", "label": "HOLD RUN ≥ 10",
+  "timing": { "column": "State", "hold": "RUN", "holdMin": 10 } }
+
+{ "type": "check", "label": "Path includes WARMUP→RUN",
+  "timing": { "column": "State", "sequence": ["WARMUP", "RUN"] } }
+
+{ "type": "check", "label": "Temp during RUN ≤ 125",
+  "when": {
+    "window": { "source": "process.csv", "column": "State", "equals": "RUN" },
+    "measure": { "source": "telemetry.csv", "column": "Temp", "agg": "max", "max": 125 }
+  },
+  "format": "1" }
+```
+
+`when` requires `mode: "composite"` (both CSVs in the matched set). HTML attribute forms are in [`<vsp-check>`](dashboard-html-templates.md#vsp-check--pass--warn--fail-gate).
+
+### `compare` — baseline delta table
+
+**JSON-only** (no `<vsp-compare>`). Renders in `mode: "aggregate"` or the aggregate half of `both`. In `per-file` / `sections` / `composite` the widget is ignored.
+
+| Field | Required | Description |
+|---|---|---|
+| `columns` | yes | Array of `{ label, expr, format? }` — `expr` is a scalar expression evaluated **per matched file** |
+| `title` | no | Table heading |
+| `limits` | no | `LimitSpec` or `LimitSpec[]` — colors cells; when a baseline is set, the gate applies to the **delta**, otherwise the value |
+| `span` | no | Grid span 1–4 |
+| `format` on each column | no | Decimal places for the value (and delta) |
+
+Requires dashboard `baseline` (basename or path fragment) for delta text. Without a baseline, the table still lists per-file values.
+
+```json
+{
+  "type": "compare",
+  "span": 4,
+  "title": "Risk metrics vs STEADY",
+  "columns": [
+    { "label": "σ (daily %)", "expr": "std(col('Daily Return (%)').slice(1))", "format": "2" },
+    { "label": "Worst day %", "expr": "min(col('Daily Return (%)').slice(1))", "format": "2" }
+  ],
+  "limits": { "min": -0.5, "max": 0.5 }
+}
+```
+
+Worked recipe: [Cookbook Recipe H](dashboard-cookbook.md#recipe-h--market-comparison-aggregate). Expression helpers: [Baseline, delta, and pct](dashboard-expressions.md#baseline-delta-and-pct).
+
+### HTML ↔ JSON mapping
+
+| HTML tag | JSON widget | Notes |
+|---|---|---|
+| `<vsp-stat>` | `{ "type": "stat", … }` | `expr` ↔ `value`; optional `source` |
+| `<vsp-check>` | `{ "type": "check", … }` | `expr` ↔ `value`; optional `source` |
+| `<vsp-check limits-column="Temp" limits-max="125">` | `"limits": { "column": "Temp", "max": 125 }` | declarative gate; optional `warnMax` / `limits-warn-max` |
+| `<vsp-check timing-column="State" timing-enter="RUN" timing-within="50">` | `"timing": { "column": "State", "enter": "RUN", "within": 50 }` | TimingSpec |
+| `<vsp-check when-window-source="…" …>` | `"when": { "window": {…}, "measure": {…} }` | WindowMeasureSpec |
+| `<vsp-events>` | `{ "type": "events", … }` | same |
+| `<vsp-plot y="A,B">` | `{ "type": "plot", "y": ["A","B"] }` | HTML uses comma-separated `y`; JSON uses an array |
+| `<vsp-plot subplots="grid">` | `"subplots": "grid"` | Also `subplot-groups="A\|B"` → `subplotGroups` |
+| `<vsp-plot overlay-sources="a.csv,b.csv">` | Plot in `mode: "aggregate"`, or HTML-only `overlay-sources` on a single plot | Files must already be in the dashboard’s matched set / `files` list (`overlayFiles` is for Saved Plots / `__overlays__`, not dashboard widgets) |
+| `<vsp-plot sigma="2" sigma-column="Temp">` | `"sigmaBounds": { "column": "Temp", "k": 2 }` | omit `mode` / `sigma-mode` → horizontal control band |
+| `<vsp-plot sigma="2" sigma-mode="series">` | `"sigmaBounds": { "k": 2, "mode": "series" }` | curve-following y±kσ tube |
+| `<vsp-plot refline="min,max" refline-column="Temp">` | `"referenceLines": [{ "stat": "min", "column": "Temp" }, { "stat": "max", "column": "Temp" }]` | horizontal dashed lines at column min/max |
+| `<vsp-plot refline="125" refline-label="spec">` | `"referenceLines": { "value": 125, "label": "spec" }` | explicit constant Y (prefer `limits` for pass/fail corridors) |
+| `<vsp-plot limits-column="Temp" limits-max="125" limits-label="max">` | `"limits": { "column": "Temp", "max": 125, "label": "max" }` | green/red Y corridor + fail intervals |
+| `<vsp-grid visible="A,B">` | `"userOptions": { "visibleColumns": ["A","B"] }` | optional `source` |
+| `<vsp-grid pagination="true" page-size="25">` | `"gridOptions": { "pagination": true, "paginationPageSize": 25 }` | convenience attrs |
+| `<vsp-grid grid-options='{"pagination":true}'>` | `"gridOptions": { … }` | full AG Grid options JSON; also `user-options='{…}'` |
+| `<vsp-markdown>` | `{ "type": "markdown", "text": "…" }` | Prefer real HTML around widgets for richer reports; optional `source` |
+| *(no HTML tag)* | `{ "type": "compare", "columns": […] }` | JSON-only; aggregate / `both` |
+
+### Aggregate-friendly JSON
+
+In `mode: "aggregate"`, plot widgets overlay all matched files; stats/checks/events become summary-table columns:
+
+```json
+{
+  "title": "Runs — aggregate",
+  "match": ".*runs/run_.*\\.csv$",
+  "mode": "aggregate",
+  "layout": "grid",
+  "columns": 2,
+  "x": "Time",
+  "widgets": [
+    { "type": "markdown", "span": 2,
+      "text": "# Runs — folder summary\nOverlaid temperature across all runs." },
+    { "type": "plot", "span": 2, "title": "Temp overlay",
+      "x": "Time", "y": ["Temp"], "overlayAlignMode": "interpolate" },
+    { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
+    { "type": "check", "label": "Peak ≤ 125°", "value": "max(col('Temp')) <= 125" },
+    { "type": "events", "title": "100° crossings", "value": "crossings(col('Temp'), 100)" }
+  ]
+}
+```
+
+See the bundled **Runs (per file)**, **Runs (aggregate)**, **Runs (both)**, **Runs (sections)**, and **Market Comparison (aggregate)** entries in [`vsplotter.dashboards.example.json`](../media/data/dashboards/vsplotter.dashboards.example.json).
+
+### Composite: one run, multiple CSVs (no join)
+
+When a single logical run is split across files (e.g. `telemetry.csv` has `Time,Temp,Pressure` and `process.csv` has `Time,State`), use `mode: "composite"` and bind each widget with `source`:
+
+```json
+{
+  "title": "Split run",
+  "match": ".*split/(telemetry|process)\\.csv$",
+  "mode": "composite",
+  "x": "Time",
+  "widgets": [
+    { "type": "stat", "source": "telemetry.csv", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
+    { "type": "stat", "source": "process.csv", "label": "State transitions", "value": "transitions(col('State')).length" },
+    {
+      "type": "plot",
+      "source": "telemetry.csv",
+      "span": 4,
+      "x": "Time",
+      "y": ["Temp", "Pressure"],
+      "annotations": "crossings(col('Temp'), 100)"
+    },
+    {
+      "type": "events",
+      "source": "process.csv",
+      "span": 4,
+      "title": "State transitions",
+      "value": "transitions(col('State'))"
+    }
+  ]
+}
+```
+
+Or use an HTML template with `source` on each tag — see [`split-report.html`](../media/data/dashboards/split-report.html) and the **Split run (HTML)** sample.
+
+```html
+<vsp-stat source="telemetry.csv" label="Peak Temp" expr="max(col('Temp'))" format="1"></vsp-stat>
+<vsp-events source="process.csv" title="State transitions" expr="transitions(col('State'))"></vsp-events>
+```
+
+Rows are **not** joined. Each widget summarizes its own file independently on the same pane. Prefer `mode: "sections"` when every file should get the **same** widget set stacked (peer runs). Prefer `composite` + `source` when files have **different** columns.
+
+### When to prefer JSON over HTML
+
+- You want **`aggregate` / `both`** summary tables without custom CSS.
+- You want a quick **`sections`** or **`composite`** layout without writing HTML.
+- Layout is a simple card grid (`span` + `columns`).
+- You are iterating quickly in one JSON file with no separate HTML asset.
+
+For deliverable-style reports, switch to [HTML templates](dashboard-html-templates.md).
+
+---
+

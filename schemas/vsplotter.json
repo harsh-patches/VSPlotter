@@ -1,10 +1,63 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "VSPlotter Auto-Configuration",
-  "description": "Configuration file for automatically applying plot and grid settings to files based on patterns. Use the reserved key \"__overlays__\" for an array of PlotSettings objects that include \"overlayFiles\" (multi-file overlays).",
+  "description": "Configuration file for automatically applying plot and grid settings to files based on patterns. Reserved keys: \"__overlays__\" (array of multi-file overlay PlotSettings with overlayFiles), \"__dashboards__\" (map of dashboard name → DashboardDef), \"__templates__\" (map of HTML template sources for scaffolding), and \"__formats__\" (map of custom file-format converter handlers).",
   "type": "object",
+  "properties": {
+    "__overlays__": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Multi-file overlay plot entries (Saved Plots → Overlays). Each item is a PlotSettings object with overlayFiles (2+ absolute paths).",
+      "items": {
+        "$ref": "#/definitions/PlotSettings"
+      }
+    },
+    "__dashboards__": {
+      "type": "object",
+      "description": "Map of dashboard display name → definition. Each entry must declare at least one of widgets, html, or hook (precedence: hook > html > widgets).",
+      "additionalProperties": {
+        "$ref": "#/definitions/DashboardDef"
+      }
+    },
+    "__templates__": {
+      "type": "object",
+      "description": "Map of template display name → HTML template source for VSPlotter: New Dashboard from Template (scaffolding). Distinct from __dashboards__ (which opens live dashboards).",
+      "additionalProperties": {
+        "$ref": "#/definitions/DashboardTemplateDef"
+      }
+    },
+    "__formats__": {
+      "type": "object",
+      "description": "Map of format-handler name → converter definition. Each handler maps file extensions to a subprocess command or an in-process JS module that writes CSV/JSON to a configured output path. See docs/custom-formats.md.",
+      "examples": [
+        {
+          "vspexample": {
+            "extensions": [".vspexample"],
+            "module": "${extensionPath}/media/data/format-demo/vspexample_to_table.js",
+            "output": "${workspaceFolder}/.vsplotter/converted/${fileBasenameNoExt}.csv",
+            "outputFormat": "csv"
+          },
+          "hdf5": {
+            "extensions": [".h5", ".hdf5"],
+            "command": "python",
+            "args": ["${extensionPath}/media/data/formats/hdf5_to_csv.py", "${file}", "${output}"],
+            "output": "${workspaceFolder}/.vsplotter/converted/${fileBasenameNoExt}.csv",
+            "params": {
+              "dataset": {
+                "prompt": "HDF5 dataset path",
+                "listArg": "--list"
+              }
+            }
+          }
+        }
+      ],
+      "additionalProperties": {
+        "$ref": "#/definitions/FormatHandler"
+      }
+    }
+  },
   "patternProperties": {
-    "^.*$": {
+    "^(?!__(?:overlays|dashboards|templates|formats)__$).*$": {
       "type": "array",
       "items": {
         "oneOf": [
@@ -820,6 +873,734 @@
         }
       },
       "additionalProperties": true
+    },
+    "WidgetSpan": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4,
+      "description": "Grid column span for layout: \"grid\" (clamped to 1–4 at render time)"
+    },
+    "WidgetSource": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Bind this widget to a matched CSV by basename (e.g. telemetry.csv), path suffix, or absolute path. Used in composite mode and optionally in other modes."
+    },
+    "SigmaBounds": {
+      "type": "object",
+      "description": "Shade a ±k·σ band around a column (defaults k=2, column=first Y). mode control = horizontal μ±kσ; series = tube y±kσ following the column.",
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "type": "string",
+          "description": "Column for the band (defaults to first Y series)"
+        },
+        "k": {
+          "type": "number",
+          "minimum": 0,
+          "default": 2,
+          "description": "Number of standard deviations (mean ± k·σ for control; half-width k·σ for series)"
+        },
+        "scale": {
+          "type": "string",
+          "description": "Optional uPlot scale key for the band (defaults to numeric for non-enum Y; overlays/subplots may use y)"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["control", "series"],
+          "default": "control",
+          "description": "control = horizontal process-control band (default); series = curve-following y±kσ tube"
+        }
+      }
+    },
+    "ReferenceLine": {
+      "type": "object",
+      "description": "Horizontal reference line at a column stat (min/max/mean/median) or an explicit constant. HTML: refline / refline-column / refline-label / refline-color.",
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "type": "string",
+          "description": "Column to reduce (defaults to first Y series); ignored when value is set"
+        },
+        "stat": {
+          "type": "string",
+          "enum": ["min", "max", "mean", "median"],
+          "description": "Reducer over column (defaults to max when neither value nor stat is set)"
+        },
+        "value": {
+          "type": "number",
+          "description": "Explicit Y constant; when finite, overrides stat/column"
+        },
+        "scale": {
+          "type": "string",
+          "description": "Optional uPlot scale key (defaults to numeric for non-enum Y; overlays/subplots may use y)"
+        },
+        "label": {
+          "type": "string",
+          "description": "Optional caption drawn near the line"
+        },
+        "color": {
+          "type": "string",
+          "description": "Optional CSS stroke color override"
+        }
+      }
+    },
+    "LimitSpec": {
+      "type": "object",
+      "description": "Declarative min/max acceptance / plot limit. Pass when series min ≥ min (if set) and series max ≤ max (if set). Optional warnMin/warnMax form a soft band inside the hard bounds (WARN when hard OK but soft breached). At least one of min/max required. Bounds may be numbers or {{params.name}} references. HTML: limits-column / limits-min / limits-max / limits-warn-min / limits-warn-max / limits-label.",
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Column to gate (required on checks; defaults to first Y on plots)"
+        },
+        "min": {
+          "oneOf": [
+            { "type": "number" },
+            {
+              "type": "string",
+              "pattern": "^\\s*\\{\\{\\s*params\\.[\\w-]+\\s*\\}\\}\\s*$",
+              "description": "Parameter reference, e.g. {{params.tempLimit}}"
+            }
+          ],
+          "description": "Lower bound (inclusive); number or {{params.name}}"
+        },
+        "max": {
+          "oneOf": [
+            { "type": "number" },
+            {
+              "type": "string",
+              "pattern": "^\\s*\\{\\{\\s*params\\.[\\w-]+\\s*\\}\\}\\s*$",
+              "description": "Parameter reference, e.g. {{params.tempLimit}}"
+            }
+          ],
+          "description": "Upper bound (inclusive); number or {{params.name}}"
+        },
+        "warnMin": {
+          "oneOf": [
+            { "type": "number" },
+            {
+              "type": "string",
+              "pattern": "^\\s*\\{\\{\\s*params\\.[\\w-]+\\s*\\}\\}\\s*$"
+            }
+          ],
+          "description": "Soft lower bound (inclusive); must be ≥ min when both are numbers"
+        },
+        "warnMax": {
+          "oneOf": [
+            { "type": "number" },
+            {
+              "type": "string",
+              "pattern": "^\\s*\\{\\{\\s*params\\.[\\w-]+\\s*\\}\\}\\s*$"
+            }
+          ],
+          "description": "Soft upper bound (inclusive); must be ≤ max when both are numbers"
+        },
+        "label": {
+          "type": "string",
+          "description": "Optional caption drawn near the limit line(s)"
+        },
+        "scale": {
+          "type": "string",
+          "description": "Optional uPlot scale key (defaults to numeric for non-enum Y; overlays/subplots may use y)"
+        }
+      }
+    },
+    "TimingSpec": {
+      "type": "object",
+      "description": "Declarative timing / state-path gate. Require at least one of: enter+within/warnWithin, hold bounds (with hold or enter value), non-empty sequence, or from+to+gapMax/warnGapMax. HTML: timing-* attributes.",
+      "additionalProperties": false,
+      "required": ["column"],
+      "properties": {
+        "column": { "type": "string", "minLength": 1 },
+        "enter": { "description": "Value that must appear (gated by within/warnWithin)" },
+        "within": { "type": "number", "description": "Max elapsed from series start x0 to first enter" },
+        "warnWithin": { "type": "number", "description": "Soft twin of within (WARN when warnWithin < elapsed ≤ within)" },
+        "hold": { "description": "Value for hold gates (defaults to enter)" },
+        "holdMin": { "type": "number" },
+        "holdMax": { "type": "number" },
+        "warnHoldMin": { "type": "number" },
+        "sequence": {
+          "type": "array",
+          "minItems": 1,
+          "items": {},
+          "description": "Contiguous subsequence of the state path"
+        },
+        "from": {},
+        "to": {},
+        "gapMax": { "type": "number" },
+        "warnGapMax": { "type": "number" },
+        "label": { "type": "string" }
+      }
+    },
+    "WindowMeasureSpec": {
+      "type": "object",
+      "description": "Cross-file window+measure gate: aggregate a measure column over x-intervals where a window column equals a value. HTML: when-* attributes.",
+      "additionalProperties": false,
+      "required": ["window", "measure"],
+      "properties": {
+        "window": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["source", "column", "equals"],
+          "properties": {
+            "source": { "type": "string", "minLength": 1 },
+            "column": { "type": "string", "minLength": 1 },
+            "equals": {},
+            "x": { "type": "string", "minLength": 1 }
+          }
+        },
+        "measure": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["source", "column", "agg"],
+          "properties": {
+            "source": { "type": "string", "minLength": 1 },
+            "column": { "type": "string", "minLength": 1 },
+            "x": { "type": "string", "minLength": 1 },
+            "agg": { "type": "string", "enum": ["min", "max", "mean"] },
+            "min": { "type": "number" },
+            "max": { "type": "number" },
+            "warnMin": { "type": "number" },
+            "warnMax": { "type": "number" }
+          }
+        }
+      }
+    },
+    "EventPoint": {
+      "type": "object",
+      "description": "Detected event point or interval (literal annotations array, or shape returned by expression helpers).",
+      "required": ["index", "x", "kind"],
+      "additionalProperties": true,
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "kind": { "type": "string" },
+        "from": {},
+        "to": {},
+        "endIndex": { "type": "integer", "minimum": 0 },
+        "xEnd": { "type": "number" },
+        "width": { "type": "number" },
+        "area": { "type": "number" }
+      }
+    },
+    "MarkdownWidget": {
+      "type": "object",
+      "description": "Markdown block; supports {{file.*}} / {{data.*}} tokens.",
+      "required": ["type", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "markdown" },
+        "text": {
+          "type": "string",
+          "description": "Markdown source (headings, paragraphs, `code`)"
+        },
+        "span": { "$ref": "#/definitions/WidgetSpan" },
+        "source": { "$ref": "#/definitions/WidgetSource" }
+      }
+    },
+    "StatWidget": {
+      "type": "object",
+      "description": "Scalar metric card from a sandboxed expression.",
+      "required": ["type", "label", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "stat" },
+        "label": { "type": "string", "description": "Card title" },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Expression returning a scalar (e.g. max(col('Temp')))"
+        },
+        "format": {
+          "type": "string",
+          "description": "Decimal places when the result is a number (\"0\", \"1\", \"2\", …)"
+        },
+        "span": { "$ref": "#/definitions/WidgetSpan" },
+        "source": { "$ref": "#/definitions/WidgetSource" }
+      }
+    },
+    "CheckWidget": {
+      "type": "object",
+      "description": "Acceptance gate: freeform value expr and/or declarative limits / timing / when (at least one required). Precedence: when > timing > limits > value. Graded status: pass | warn | fail.",
+      "required": ["type", "label"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "check" },
+        "label": { "type": "string", "description": "Gate name" },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Expression: truthy = PASS, falsy = FAIL (or WARN when severity=warn), or explicit 'pass'|'warn'|'fail' string."
+        },
+        "limits": {
+          "$ref": "#/definitions/LimitSpec",
+          "description": "Declarative column min/max gate (optional warnMin/warnMax)."
+        },
+        "timing": {
+          "$ref": "#/definitions/TimingSpec",
+          "description": "Declarative timing / state-path gate."
+        },
+        "when": {
+          "$ref": "#/definitions/WindowMeasureSpec",
+          "description": "Declarative cross-file window+measure gate."
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["error", "warn"],
+          "description": "Soft-fail for boolean value only: falsy → WARN instead of FAIL."
+        },
+        "detail": {
+          "type": "string",
+          "description": "Optional expression shown as supporting text (often the measured value); when omitted with limits/timing/when, measured metrics are shown"
+        },
+        "format": {
+          "type": "string",
+          "description": "Decimal places when detail resolves to a number"
+        },
+        "span": { "$ref": "#/definitions/WidgetSpan" },
+        "source": { "$ref": "#/definitions/WidgetSource" },
+        "link": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Widget title/id to scroll to on click (drill-down from a failing check)"
+        }
+      },
+      "anyOf": [
+        { "required": ["value"] },
+        { "required": ["limits"] },
+        { "required": ["timing"] },
+        { "required": ["when"] }
+      ]
+    },
+    "EventsWidget": {
+      "type": "object",
+      "description": "Event table from an expression returning EventPoint[].",
+      "required": ["type", "title", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "events" },
+        "title": { "type": "string", "description": "Table heading" },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Expression returning EventPoint[] (e.g. transitions(col('State')))"
+        },
+        "span": { "$ref": "#/definitions/WidgetSpan" },
+        "source": { "$ref": "#/definitions/WidgetSource" }
+      }
+    },
+    "PlotWidget": {
+      "type": "object",
+      "description": "Interactive chart. Mirrors PlotSettings fields plus annotations / sigmaBounds; type and span are dashboard-only.",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "plot" },
+        "span": { "$ref": "#/definitions/WidgetSpan" },
+        "title": { "type": "string", "description": "Chart title" },
+        "x": {
+          "type": "string",
+          "description": "X column (falls back to dashboard x, then row index)"
+        },
+        "y": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Y column names"
+        },
+        "opts": {
+          "$ref": "#/definitions/PlotSettings/properties/opts"
+        },
+        "subplots": {
+          "type": "string",
+          "enum": ["none", "vertical", "horizontal", "grid"],
+          "default": "none"
+        },
+        "subplotGroups": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        },
+        "plotComputedColumns": {
+          "$ref": "#/definitions/PlotSettings/properties/plotComputedColumns"
+        },
+        "plotComputedColumnPrefix": {
+          "type": "string",
+          "minLength": 1
+        },
+        "overlayAlignMode": {
+          "type": "string",
+          "enum": ["index", "interpolate"],
+          "description": "Aggregate / overlay plots: interpolate vs index alignment"
+        },
+        "xColumnType": {
+          "type": "string",
+          "enum": ["auto", "datetime", "text", "number"],
+          "default": "auto"
+        },
+        "datetimeTimezone": {
+          "type": "string",
+          "enum": ["utc", "local"],
+          "default": "utc"
+        },
+        "annotations": {
+          "description": "Expression returning EventPoint[], or a literal event array (vertical markers / shaded bands)",
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            {
+              "type": "array",
+              "items": { "$ref": "#/definitions/EventPoint" }
+            }
+          ]
+        },
+        "sigmaBounds": {
+          "description": "Shade ±k·σ around a column (HTML: sigma / sigma-column / sigma-mode attributes)",
+          "oneOf": [
+            { "$ref": "#/definitions/SigmaBounds" },
+            {
+              "type": "array",
+              "items": { "$ref": "#/definitions/SigmaBounds" },
+              "minItems": 1
+            }
+          ]
+        },
+        "referenceLines": {
+          "description": "Horizontal reference line(s) at a column stat or constant (HTML: refline / refline-column / refline-label / refline-color)",
+          "oneOf": [
+            { "$ref": "#/definitions/ReferenceLine" },
+            {
+              "type": "array",
+              "items": { "$ref": "#/definitions/ReferenceLine" },
+              "minItems": 1
+            }
+          ]
+        },
+        "limits": {
+          "description": "Declarative min/max spec corridor(s): dashed limit lines, green/red Y zones, fail-interval annotations (HTML: limits-column / limits-min / limits-max / limits-label)",
+          "oneOf": [
+            { "$ref": "#/definitions/LimitSpec" },
+            {
+              "type": "array",
+              "items": { "$ref": "#/definitions/LimitSpec" },
+              "minItems": 1
+            }
+          ]
+        },
+        "source": { "$ref": "#/definitions/WidgetSource" }
+      }
+    },
+    "GridWidget": {
+      "type": "object",
+      "description": "Embedded AG Grid; body mirrors GridSettings.",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "grid" },
+        "span": { "$ref": "#/definitions/WidgetSpan" },
+        "title": { "type": "string", "description": "Optional grid title" },
+        "gridOptions": {
+          "$ref": "#/definitions/GridSettings/properties/gridOptions"
+        },
+        "userOptions": {
+          "$ref": "#/definitions/GridUserOptions"
+        },
+        "source": { "$ref": "#/definitions/WidgetSource" }
+      }
+    },
+    "CompareWidget": {
+      "type": "object",
+      "description": "Aggregate-mode (or aggregate half of both) comparison table: one row per matched file, columns are declared expressions. When a baseline is set, cells show value and delta text; optional limits color the delta (when present) or the value. JSON-only — there is no HTML <vsp-compare> tag.",
+      "required": ["type", "columns"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "compare" },
+        "title": { "type": "string", "description": "Optional table title" },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["label", "expr"],
+            "additionalProperties": false,
+            "properties": {
+              "label": { "type": "string" },
+              "expr": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Scalar expression evaluated per file (same sandbox as stat widgets)"
+              },
+              "format": {
+                "type": "string",
+                "description": "Decimal places for the resolved value (and delta when a baseline is set)"
+              }
+            }
+          }
+        },
+        "limits": {
+          "description": "Optional warn/fail coloring on the numeric cell value (or its delta vs baseline). A single LimitSpec applies to every column; an array is indexed per column (falling back to [0]).",
+          "oneOf": [
+            { "$ref": "#/definitions/LimitSpec" },
+            {
+              "type": "array",
+              "items": { "$ref": "#/definitions/LimitSpec" },
+              "minItems": 1
+            }
+          ]
+        },
+        "span": { "$ref": "#/definitions/WidgetSpan" }
+      }
+    },
+    "DashboardParamDef": {
+      "type": "object",
+      "description": "Declarative toolbar parameter available as params.name in expressions.",
+      "required": ["name", "type"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+        "type": { "type": "string", "enum": ["number", "select", "column", "range"] },
+        "label": { "type": "string" },
+        "default": { "type": ["number", "string"] },
+        "min": { "type": "number" },
+        "max": { "type": "number" },
+        "step": { "type": "number" },
+        "options": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              { "type": ["string", "number"] },
+              {
+                "type": "object",
+                "required": ["value"],
+                "properties": {
+                  "value": { "type": ["string", "number"] },
+                  "label": { "type": "string" }
+                }
+              }
+            ]
+          }
+        },
+        "source": {
+          "type": "string",
+          "description": "For type=column: optional file basename/path whose headers populate the picker"
+        }
+      }
+    },
+    "DashboardReportMeta": {
+      "type": "object",
+      "description": "Report metadata shown in the live header and HTML export.",
+      "additionalProperties": false,
+      "properties": {
+        "runId": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "fields": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "logo": { "type": "string", "description": "Relative/absolute path or URL for a logo image" }
+      }
+    },
+    "DashboardWidget": {
+      "description": "One dashboard panel widget",
+      "oneOf": [
+        { "$ref": "#/definitions/MarkdownWidget" },
+        { "$ref": "#/definitions/StatWidget" },
+        { "$ref": "#/definitions/CheckWidget" },
+        { "$ref": "#/definitions/EventsWidget" },
+        { "$ref": "#/definitions/PlotWidget" },
+        { "$ref": "#/definitions/GridWidget" },
+        { "$ref": "#/definitions/CompareWidget" }
+      ]
+    },
+    "DashboardDef": {
+      "type": "object",
+      "description": "Dashboard definition (map key is the display name). Must declare at least one of widgets, html, or hook.",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Optional panel title; defaults to the map key"
+        },
+        "match": {
+          "type": "string",
+          "description": "Regex tested against workspace file paths (/ separators)"
+        },
+        "glob": {
+          "type": "string",
+          "description": "VS Code file-search glob (alternative to match)"
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Explicit absolute file paths (optional {{EXTENSION}} placeholder for the extension install dir). When present, bypasses match/glob."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["per-file", "aggregate", "both", "sections", "composite"],
+          "default": "per-file",
+          "description": "per-file: file switcher; aggregate: overlay plots + summary table; both: aggregate then per-file; sections: one stacked section per file on a single pane; composite: one pane with widgets bound to files via source"
+        },
+        "layout": {
+          "type": "string",
+          "enum": ["grid", "rows", "columns"],
+          "default": "grid",
+          "description": "Widget layout (mainly affects JSON widgets)"
+        },
+        "columns": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Column count for layout: \"grid\""
+        },
+        "x": {
+          "type": "string",
+          "description": "Default X series for event detectors (crossings, transitions, …); falls back to row index"
+        },
+        "report": { "$ref": "#/definitions/DashboardReportMeta" },
+        "baseline": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Baseline file for multi-run comparison (basename, path fragment, or absolute path matched against the dashboard file list)"
+        },
+        "params": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/DashboardParamDef" },
+          "description": "Declarative toolbar parameters available as params.name in expressions"
+        },
+        "widgets": {
+          "type": "array",
+          "minItems": 1,
+          "description": "JSON widget list (Layer 1). Ignored when html or hook is set (hook > html > widgets).",
+          "items": { "$ref": "#/definitions/DashboardWidget" }
+        },
+        "html": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path to an HTML fragment template (Layer 2), relative to workspace root unless absolute"
+        },
+        "hook": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path to a default-export JS module (Layer 3), relative to workspace root unless absolute"
+        }
+      },
+      "anyOf": [
+        { "required": ["widgets"] },
+        { "required": ["html"] },
+        { "required": ["hook"] }
+      ]
+    },
+    "DashboardTemplateDef": {
+      "type": "object",
+      "description": "HTML template source registered under __templates__ for New Dashboard from Template scaffolding.",
+      "additionalProperties": false,
+      "required": ["html"],
+      "properties": {
+        "html": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Workspace-relative path to an HTML template source file"
+        },
+        "description": {
+          "type": "string",
+          "description": "Shown in the template quick pick"
+        },
+        "title": {
+          "type": "string",
+          "description": "Display label override (defaults to the map key)"
+        }
+      }
+    },
+    "FormatHandler": {
+      "type": "object",
+      "description": "Converter that turns a non-CSV/JSON file into a tabular CSV or JSON file for VSPlotter. Provide either a subprocess (`command` + `args`) or an in-process JS plugin (`module`) — not both.",
+      "additionalProperties": false,
+      "required": ["extensions", "output"],
+      "oneOf": [
+        {
+          "required": ["command", "args"],
+          "not": { "required": ["module"] }
+        },
+        {
+          "required": ["module"],
+          "not": {
+            "anyOf": [
+              { "required": ["command"] },
+              { "required": ["args"] }
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "extensions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^\\.[A-Za-z0-9_+-]+$"
+          },
+          "description": "File extensions this handler claims (leading dot required). Matching is case-insensitive; values are normalized to lowercase at runtime."
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Executable to spawn (no shell). Bare \"python\" tries python3 then python. Bare \"node\" falls back to VS Code's Node runtime when node is not on PATH. Mutually exclusive with module."
+        },
+        "args": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Arguments after variable substitution (${file}, ${output}, ${workspaceFolder}, ${extensionPath}, …). Required with command; must not be set on module handlers."
+        },
+        "module": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path template to an in-process JS converter module (default-exported function; async or sync). Supports ${file}, ${fileDir}, ${fileBasename}, ${fileBasenameNoExt}, ${workspaceFolder}, ${extensionPath} — not ${output}. Mutually exclusive with command/args."
+        },
+        "output": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Output path template for the converted CSV/JSON. Relative paths resolve against the source file directory."
+        },
+        "outputFormat": {
+          "type": "string",
+          "enum": ["csv", "json"],
+          "default": "csv",
+          "description": "Which built-in parser reads the output file. Prefer csv for large data."
+        },
+        "deleteOutputAfterLoad": {
+          "type": "boolean",
+          "description": "When true, delete the output file after parsing (overrides vsplotter.formats.deleteOutputAfterLoad)."
+        },
+        "timeoutMs": {
+          "type": "number",
+          "minimum": 1,
+          "default": 30000,
+          "description": "Converter timeout in milliseconds. For JS modules this rejects the promise but cannot force-kill in-process work."
+        },
+        "params": {
+          "type": "object",
+          "description": "Named parameters (e.g. HDF5 dataset) passed as --key value for subprocess converters. Use listArg to enumerate choices. Interactive listArg prompting is not supported for JS module handlers yet.",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["prompt", "listArg"],
+            "properties": {
+              "prompt": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Quick-pick placeholder when prompting for this parameter."
+              },
+              "listArg": {
+                "type": "string",
+                "minLength": 1,
+                "description": "CLI flag that lists one option per stdout line (e.g. --list)."
+              }
+            }
+          }
+        }
+      }
     }
   },
   "examples": [
@@ -1002,7 +1783,120 @@
             }
           }
         }
-      ]
+      ],
+      "__templates__": {
+        "Team weekly report": {
+          "description": "Customized run report starter",
+          "html": ".vscode/dashboards/team-weekly.html"
+        }
+      },
+      "__dashboards__": {
+        "Runs (HTML report)": {
+          "title": "Runs — HTML template",
+          "html": ".vscode/dashboards/report.html"
+        },
+        "Runs (HTML report, explicit match)": {
+          "title": "Runs — HTML template",
+          "match": ".*runs/run_.*\\.csv$",
+          "mode": "per-file",
+          "x": "Time",
+          "html": ".vscode/dashboards/report.html"
+        },
+        "Run Summary": {
+          "match": ".*runs/run_.*\\.csv$",
+          "mode": "per-file",
+          "layout": "grid",
+          "columns": 4,
+          "x": "Time",
+          "widgets": [
+            {
+              "type": "markdown",
+              "span": 4,
+              "text": "# {{file.basename}} ({{data.rowCount}} rows)"
+            },
+            {
+              "type": "stat",
+              "label": "Peak Temp",
+              "value": "max(col('Temp'))",
+              "format": "1"
+            },
+            {
+              "type": "check",
+              "label": "Peak ≤ 125°",
+              "limits": { "column": "Temp", "max": 125 },
+              "format": "1"
+            },
+            {
+              "type": "plot",
+              "span": 4,
+              "x": "Time",
+              "y": ["Temp", "Pressure"],
+              "annotations": "crossings(col('Temp'), 100)",
+              "limits": { "column": "Temp", "max": 125, "label": "max" },
+              "sigmaBounds": { "column": "Temp", "k": 2 }
+            },
+            {
+              "type": "events",
+              "span": 4,
+              "title": "State transitions",
+              "value": "transitions(col('State'))"
+            },
+            {
+              "type": "grid",
+              "span": 4,
+              "title": "Data",
+              "userOptions": {
+                "visibleColumns": ["Time", "Temp", "Pressure", "State"]
+              }
+            }
+          ]
+        },
+        "Runs (JS hook)": {
+          "match": ".*runs/run_.*\\.csv$",
+          "mode": "per-file",
+          "x": "Time",
+          "hook": ".vscode/dashboards/summary.vsplotter.js"
+        },
+        "Runs (sections)": {
+          "title": "Runs — all files stacked",
+          "match": ".*runs/run_.*\\.csv$",
+          "mode": "sections",
+          "layout": "grid",
+          "columns": 4,
+          "x": "Time",
+          "widgets": [
+            { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
+            { "type": "plot", "span": 4, "x": "Time", "y": ["Temp"] }
+          ]
+        },
+        "Split run (composite)": {
+          "title": "Split run — one pane, multiple CSVs",
+          "match": ".*split/(telemetry|process)\\.csv$",
+          "mode": "composite",
+          "x": "Time",
+          "widgets": [
+            {
+              "type": "stat",
+              "source": "telemetry.csv",
+              "label": "Peak Temp",
+              "value": "max(col('Temp'))",
+              "format": "1"
+            },
+            {
+              "type": "events",
+              "source": "process.csv",
+              "title": "State transitions",
+              "value": "transitions(col('State'))"
+            }
+          ]
+        },
+        "Split run (HTML)": {
+          "match": ".*split/(telemetry|process)\\.csv$",
+          "mode": "composite",
+          "x": "Time",
+          "html": ".vscode/dashboards/split-report.html"
+        }
+      }
     }
   ]
 }

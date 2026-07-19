@@ -1,0 +1,86 @@
+{
+  "__formats__": {
+    "vspexample": {
+      "extensions": [
+        ".vspexample"
+      ],
+      "module": "${extensionPath}/media/data/format-demo/vspexample_to_table.js",
+      "output": "${workspaceFolder}/.vsplotter/converted/${fileBasenameNoExt}.csv",
+      "outputFormat": "csv"
+    },
+    "hdf5": {
+      "extensions": [
+        ".h5",
+        ".hdf5"
+      ],
+      "command": "python3",
+      "args": [
+        "${extensionPath}/media/data/formats/hdf5_to_csv.py",
+        "${file}",
+        "${output}"
+      ],
+      "output": "${workspaceFolder}/.vsplotter/converted/${fileBasenameNoExt}.csv",
+      "params": {
+        "dataset": {
+          "prompt": "HDF5 dataset path",
+          "listArg": "--list"
+        }
+      }
+    }
+  },
+  "__dashboards__": {
+    "Format Demo": {
+      "title": "Custom format demo",
+      "mode": "per-file",
+      "match": ".*format-demo/run\\.(vspexample|parquet)$",
+      "files": [
+        "{{EXTENSION}}/media/data/format-demo/run.parquet",
+        "{{EXTENSION}}/media/data/format-demo/run.vspexample"
+      ],
+      "x": "time",
+      "widgets": [
+        {
+          "type": "markdown",
+          "text": "## Custom format demo\nBuilt-in **Parquet** (hyparquet) or the reference **`.vspexample`** JS plugin → CSV → dashboard widgets."
+        },
+        {
+          "type": "stat",
+          "label": "Rows",
+          "value": "count(col('temp'))"
+        },
+        {
+          "type": "stat",
+          "label": "Max temp",
+          "value": "max(col('temp'))"
+        },
+        {
+          "type": "plot",
+          "y": [
+            "temp",
+            "pressure"
+          ],
+          "title": "Sensors from custom format"
+        }
+      ]
+    }
+  },
+  ".*format-demo/run\\.(vspexample|parquet)$": [
+    {
+      "x": "time",
+      "y": [
+        "temp",
+        "pressure"
+      ],
+      "title": "Sensors (custom format → CSV)"
+    }
+  ],
+  "": [
+    {
+      "x": "time",
+      "y": [
+        "temp"
+      ],
+      "title": "Temp only"
+    }
+  ]
+}

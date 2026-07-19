@@ -30,12 +30,37 @@ export type RegisteredGrid = {
     liveRefreshEnabled?: boolean;
 };
 
+export type RegisteredDashboard = {
+    panel: vscode.WebviewPanel;
+    /** Absolute source files this dashboard reads (union across widgets). */
+    files: string[];
+    /** Dashboard definition (mode/title used by export scope prompts). */
+    def?: {
+        name: string;
+        title?: string;
+        mode?: string;
+    };
+    /** Per-panel live refresh; undefined follows workspace `liveRefresh.enabled`. */
+    liveRefreshEnabled?: boolean;
+    /** Re-post the dashboard payload to the webview (used by live refresh). */
+    reload?: () => void | Promise<void>;
+    /** When set, the next export saves to this path (skipping the save dialog) after render. */
+    pendingExportOutputPath?: string;
+    /** Scope for a deferred programmatic export triggered on renderComplete. */
+    pendingExportScope?: 'current' | 'all';
+    /** Format for a deferred programmatic export triggered on renderComplete. */
+    pendingExportFormat?: 'interactive' | 'static';
+    /** Ask the webview for an interactive-export size estimate (command-palette path). */
+    requestExportEstimate?: () => Promise<number>;
+};
+
 /**
  * Tracks open chart and grid webview panels for live file refresh.
  */
 export class OpenPanelRegistry {
     private readonly _charts = new Set<RegisteredChart>();
     private readonly _grids = new Set<RegisteredGrid>();
+    private readonly _dashboards = new Set<RegisteredDashboard>();
 
     registerChart(entry: RegisteredChart): void {
         this._charts.add(entry);
@@ -51,12 +76,42 @@ export class OpenPanelRegistry {
         });
     }
 
+    registerDashboard(entry: RegisteredDashboard): void {
+        this._dashboards.add(entry);
+        entry.panel.onDidDispose(() => {
+            this._dashboards.delete(entry);
+        });
+    }
+
     getCharts(): RegisteredChart[] {
         return [...this._charts];
     }
 
     getGrids(): RegisteredGrid[] {
         return [...this._grids];
+    }
+
+    getDashboards(): RegisteredDashboard[] {
+        return [...this._dashboards];
+    }
+
+    getDashboardsForFile(filePath: string): RegisteredDashboard[] {
+        const key = normalizePanelFilePath(filePath);
+        return this.getDashboards().filter(d => d.files.some(p => normalizePanelFilePath(p) === key));
+    }
+
+    findDashboardByPanel(panel: vscode.WebviewPanel): RegisteredDashboard | undefined {
+        return this.getDashboards().find(d => d.panel === panel);
+    }
+
+    isDashboardLiveRefreshEnabled(entry: RegisteredDashboard, workspaceEnabled: boolean): boolean {
+        if (entry.liveRefreshEnabled === true) {
+            return true;
+        }
+        if (entry.liveRefreshEnabled === false) {
+            return false;
+        }
+        return workspaceEnabled && entry.files.length > 0;
     }
 
     getChartsForFile(filePath: string): RegisteredChart[] {

@@ -1,0 +1,16 @@
+{
+  "__dashboards__": {
+    "Runs (HTML report)": {
+      "title": "Runs — HTML template",
+      "mode": "per-file",
+      "x": "Time",
+      "html": "/workspaces/vsplotter/media/data/dashboards/report.html",
+      "files": [
+        "/workspaces/vsplotter/media/data/dashboards/runs/run_001.csv",
+        "/workspaces/vsplotter/media/data/dashboards/runs/run_002.csv",
+        "/workspaces/vsplotter/media/data/dashboards/runs/run_003.csv",
+        "/workspaces/vsplotter/media/data/dashboards/runs/run_004.csv"
+      ]
+    }
+  }
+}

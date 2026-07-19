@@ -10,6 +10,26 @@ import {
     resolveXColumnMode,
     sortAlignedDataByX,
 } from './datetime';
+import {
+    type DashboardDef,
+    type DashboardParseError,
+    type DashboardTemplateDef,
+    VS_DASHBOARDS_CONFIG_KEY,
+    VS_TEMPLATES_CONFIG_KEY,
+    parseDashboardsWithErrors,
+    parseTemplates,
+} from './dashboard';
+import {
+    FormatRegistry,
+    VS_FORMATS_CONFIG_KEY,
+    parseFormatHandlers,
+    getBuiltinFormatHandlers,
+    setFormatRegistry,
+    getFormatRegistry,
+    getFormatConversionHost,
+    ensureConvertedFile,
+    type FormatHandler,
+} from './formats';
 
 export {
     type DatetimeTimezone,
@@ -22,6 +42,117 @@ export {
     resolveXColumnMode,
     sortAlignedDataByX,
 } from './datetime';
+
+export {
+    FormatRegistry,
+    VS_FORMATS_CONFIG_KEY,
+    parseFormatHandlers,
+    getBuiltinFormatHandlers,
+    setFormatRegistry,
+    getFormatRegistry,
+    setFormatConversionHost,
+    getFormatConversionHost,
+    ensureConvertedFile,
+    cleanConvertedOutputs,
+    type FormatHandler,
+    type FormatConversionHost,
+    type FormatParseContext,
+} from './formats';
+
+/** Singleton format registry; rebuilt when configs/settings change. */
+const formatRegistrySingleton = new FormatRegistry();
+setFormatRegistry(formatRegistrySingleton);
+
+export type SyncFormatRegistryOptions = {
+    /** Extension install path for resolving built-in module handlers. */
+    extensionPath?: string;
+    /** When false, skip the built-in Parquet handler. Default true. */
+    builtinParquetEnabled?: boolean;
+};
+
+/**
+ * Rebuild the format registry from workspace `__formats__` configs, user settings,
+ * and extension built-ins (lowest priority).
+ * Preserves recorded conversion-output paths across rebuilds.
+ * Operates on the active registry from {@link getFormatRegistry} (or the module singleton).
+ */
+export function syncFormatRegistry(
+    workspaceConfigs: Array<Record<string, unknown>>,
+    settingsHandlersRaw: unknown,
+    options: SyncFormatRegistryOptions = {}
+): FormatHandler[] {
+    const registry = getFormatRegistry() ?? formatRegistrySingleton;
+    if (getFormatRegistry() !== registry) {
+        setFormatRegistry(registry);
+    }
+    const warnings: string[] = [];
+    const workspaceHandlers: FormatHandler[] = [];
+    for (const config of workspaceConfigs) {
+        const raw = config[VS_FORMATS_CONFIG_KEY];
+        if (raw) {
+            workspaceHandlers.push(...parseFormatHandlers(raw, true, warnings));
+        }
+    }
+    const settingsHandlers = parseFormatHandlers(settingsHandlersRaw, false, warnings);
+    const extensionPath = options.extensionPath
+        || (typeof require === 'function'
+            ? (() => {
+                try {
+                    // Prefer the live extension host path when available.
+                    const vscode = require('vscode');
+                    return vscode.extensions?.getExtension?.('RafaelArvelo.vsplotter')?.extensionPath as string | undefined;
+                } catch {
+                    return undefined;
+                }
+            })()
+            : undefined)
+        || path.join(__dirname, '..');
+    const builtinHandlers = getBuiltinFormatHandlers(extensionPath, {
+        parquetEnabled: options.builtinParquetEnabled !== false
+    });
+    for (const w of warnings) {
+        console.warn(w);
+    }
+    const recorded = registry.getRecordedOutputs();
+    const mergeWarnings = registry.replace(workspaceHandlers, settingsHandlers, builtinHandlers);
+    registry.seedRecordedOutputs(recorded);
+    for (const w of mergeWarnings) {
+        console.warn(w);
+    }
+    return registry.getHandlers();
+}
+
+/**
+ * Effective discoverable/parseable extensions = settings `fileExtensions` ∪ format-handler extensions.
+ * Accepts a `UserSettings` instance, a raw extensions array, or nothing (reads settings).
+ */
+export function getEffectiveFileExtensions(
+    userSettingsOrExtensions?: { fileExtensions: string[] } | string[]
+): string[] {
+    let base: string[];
+    if (Array.isArray(userSettingsOrExtensions)) {
+        base = userSettingsOrExtensions;
+    } else if (userSettingsOrExtensions && Array.isArray(userSettingsOrExtensions.fileExtensions)) {
+        base = userSettingsOrExtensions.fileExtensions;
+    } else {
+        base = new UserSettings().fileExtensions;
+    }
+    if (!base || base.length === 0) {
+        base = SUPPORTED_FILE_TYPES;
+    }
+    const handled = getFormatRegistry()?.allHandledExtensions() ?? [];
+    const set = new Set<string>([
+        ...base.map(e => e.toLowerCase()),
+        ...handled.map(e => e.toLowerCase())
+    ]);
+    return [...set].sort();
+}
+
+/** Update the `vsplotter.supportedExtensions` context key used by Explorer/editor menus. */
+export async function updateSupportedExtensionsContext(vscodeApi: any = require('vscode')): Promise<void> {
+    const exts = getEffectiveFileExtensions();
+    await vscodeApi.commands.executeCommand('setContext', 'vsplotter.supportedExtensions', exts);
+}
 
 // Helper function to check if X axis is the built-in row number column
 export const ROW_NUM_NAME = "<Row>";
@@ -1493,6 +1624,8 @@ export const TreeIdScope = {
     SavedPlots: 'saved-plots',
     Settings: 'settings',
     GridSettings: 'grid-settings',
+    Dashboards: 'dashboards',
+    Formats: 'formats',
 } as const;
 
 export type TreeIdScopeValue = typeof TreeIdScope[keyof typeof TreeIdScope];
@@ -1526,6 +1659,8 @@ export function buildPlotTreeItemId(
  */
 export class PlotTreeItem extends vscode.TreeItem {
     public children: PlotTreeItem[];
+    /** Dashboard definition when this node represents a dashboard under DashboardsRootItem. */
+    public dashboardDef?: DashboardDef;
 
     /**
      * Creates a new PlotTreeItem.
@@ -1762,6 +1897,146 @@ export class GridSettingsRootItem extends PlotTreeItem {
 }
 
 /**
+ * Special tree item for root of Dashboards loaded from `__dashboards__`.
+ */
+export class DashboardsRootItem extends PlotTreeItem {
+    constructor() {
+        super("Dashboards");
+        this.tooltip = "Dashboards defined under __dashboards__ in .vscode/vsplotter.json. Use + to create one from a template.";
+        this.iconPath = new vscode.ThemeIcon('dashboard');
+        this.contextValue = 'dashboardsRootItem';
+        this.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
+    }
+
+    /** Clears all dashboard leaf nodes (used when reloading config). */
+    clearStructure(): void {
+        this.children = [];
+    }
+}
+
+/**
+ * Special tree item for root of registered custom-format converters.
+ *
+ * Surfaces which `__formats__` / `vsplotter.formatHandlers` converters are
+ * actually registered, so users can confirm a config took effect instead of
+ * guessing from whether a converted file appeared in the explorer.
+ */
+export class FormatsRootItem extends PlotTreeItem {
+    constructor() {
+        super("Formats");
+        this.tooltip = "Custom file-format converters: built-ins (e.g. Parquet), __formats__ in .vscode/vsplotter.json, and vsplotter.formatHandlers.";
+        this.iconPath = new vscode.ThemeIcon('file-binary');
+        this.contextValue = 'formatsRootItem';
+        this.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
+    }
+
+    /** Rebuilds the leaf nodes from the currently registered handlers. */
+    rebuild(handlers: FormatHandler[]): void {
+        this.children = [];
+        const sorted = [...handlers].sort((a, b) => a.name.localeCompare(b.name));
+        for (const handler of sorted) {
+            this.children.push(createFormatHandlerTreeItem(handler));
+        }
+        if (this.children.length === 0) {
+            const empty = new PlotTreeItem('No custom formats registered', undefined, undefined, TreeIdScope.Formats);
+            empty.iconPath = new vscode.ThemeIcon('info');
+            empty.contextValue = 'formatsEmpty';
+            empty.collapsibleState = vscode.TreeItemCollapsibleState.None;
+            empty.id = `${TreeIdScope.Formats}::__empty__`;
+            empty.tooltip = new vscode.MarkdownString(
+                'Built-in Parquet is enabled by default (`vsplotter.builtinFormats.parquet`). ' +
+                'Declare more converters under `__formats__` in `.vscode/vsplotter.json` ' +
+                'or via the `vsplotter.formatHandlers` setting. See `docs/custom-formats.md`.'
+            );
+            this.children.push(empty);
+        }
+    }
+}
+
+/**
+ * Builds a tree leaf describing a single registered format handler.
+ */
+export function createFormatHandlerTreeItem(handler: FormatHandler): PlotTreeItem {
+    const item = new PlotTreeItem(handler.name, undefined, undefined, TreeIdScope.Formats);
+    item.description = handler.extensions.join(', ');
+    item.contextValue = 'formatHandler';
+    item.iconPath = new vscode.ThemeIcon('file-code');
+    item.collapsibleState = vscode.TreeItemCollapsibleState.None;
+    item.id = `${TreeIdScope.Formats}::${handler.name}::${handler.extensions.join(',')}`;
+
+    const source = handler.fromBuiltin
+        ? 'built-in'
+        : handler.fromWorkspace
+            ? 'workspace (__formats__)'
+            : 'settings (formatHandlers)';
+    const isJs = typeof handler.module === 'string' && handler.module.trim().length > 0;
+    const commandLine = isJs
+        ? `node(in-process) ${handler.module}`
+        : [handler.command, ...(handler.args || [])].join(' ');
+    const lines = [
+        `**${handler.name}**`,
+        '',
+        `- **Extensions:** ${handler.extensions.join(', ')}`,
+        `- **Source:** ${source}`,
+        isJs ? `- **Module:** \`${handler.module}\`` : `- **Command:** \`${commandLine}\``,
+        `- **Output:** \`${handler.output}\``,
+        `- **Output format:** ${handler.outputFormat}`,
+        `- **Timeout:** ${handler.timeoutMs} ms`,
+    ];
+    if (handler.deleteOutputAfterLoad) {
+        lines.push('- **Delete output after load:** yes');
+    }
+    if (handler.params && Object.keys(handler.params).length > 0) {
+        lines.push(`- **Params:** ${Object.keys(handler.params).join(', ')}`);
+    }
+    if (handler.fromBuiltin) {
+        lines.push('', '_Built-in converter shipped with VSPlotter. Override via `__formats__` or `formatHandlers`._');
+    } else if (handler.fromWorkspace) {
+        lines.push(
+            '',
+            isJs
+                ? '_Workspace JS converters run in-process and require a trusted workspace and first-run consent._'
+                : '_Workspace converters require a trusted workspace and first-run consent._'
+        );
+    }
+    item.tooltip = new vscode.MarkdownString(lines.join('\n'));
+    return item;
+}
+
+/**
+ * Builds a clickable tree leaf for a dashboard definition.
+ */
+export function createDashboardTreeItem(def: DashboardDef): PlotTreeItem {
+    const label = def.title || def.name;
+    const item = new PlotTreeItem(label, undefined, undefined, TreeIdScope.Dashboards);
+    item.dashboardDef = def;
+    item.contextValue = def.html ? 'dashboard' : 'dashboardJson';
+    item.iconPath = new vscode.ThemeIcon('dashboard');
+    item.collapsibleState = vscode.TreeItemCollapsibleState.None;
+    item.id = `${TreeIdScope.Dashboards}::${def.name}`;
+
+    const parts: string[] = [`mode: ${def.mode || 'per-file'}`];
+    if (def.html) {
+        parts.push('html');
+    }
+    if (def.hook) {
+        parts.push('hook');
+    }
+    if (def.match) {
+        parts.push(`match: ${def.match}`);
+    } else if (def.glob) {
+        parts.push(`glob: ${def.glob}`);
+    }
+    item.tooltip = `${def.name}\n${parts.join(' · ')}`;
+    item.command = {
+        command: 'vsplotter.openDashboard',
+        title: 'Open Dashboard',
+        arguments: [item]
+    };
+    return item;
+}
+
+/**
  * Special tree item for root of the Saved Plots (hierarchical structure)
  */
 export class SavedPlotsRootItem extends PlotTreeItem {
@@ -1863,12 +2138,14 @@ export class SavedPlotsRootItem extends PlotTreeItem {
     }
 
     /**
-     * Adds a saved plot to the hierarchical structure
+     * Adds a saved plot to the hierarchical structure.
+     * @returns true if the tree changed.
      */
-    addSavedPlot(filename: string, settings: PlotSettings): void {
+    addSavedPlot(filename: string, settings: PlotSettings): boolean {
         if (PlotSettings.isOverlay(settings)) {
-            return;
+            return false;
         }
+        let changed = false;
         // Get or create file node
         let fileNode = this._fileNodes.get(filename);
         if (!fileNode) {
@@ -1880,6 +2157,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
             fileNode.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
             this.addChild(fileNode);
             this._fileNodes.set(filename, fileNode);
+            changed = true;
         }
 
         // Check if plot already exists in this file
@@ -1891,7 +2169,9 @@ export class SavedPlotsRootItem extends PlotTreeItem {
             const plotItem = new PlotTreeItem(settings.title, filename, settings, TreeIdScope.SavedPlots);
             plotItem.contextValue = 'plot'; // Make it deletable
             fileNode.addChild(plotItem);
+            changed = true;
         }
+        return changed;
     }
 
     /**
@@ -1975,6 +2255,10 @@ export class FileExplorerRootItem extends PlotTreeItem {
     private _cancellationToken: vscode.CancellationTokenSource | undefined;
     private _fileWatchers: vscode.FileSystemWatcher[] = [];
     private _refreshTimeout: NodeJS.Timeout | undefined;
+    /** Bumps on each scan so stale async work from a cancelled scan cannot clobber a newer one. */
+    private _scanGeneration = 0;
+    /** Serializes overlapping initializeExplorer calls (activate + refresh). */
+    private _initializeChain: Promise<void> = Promise.resolve();
 
     constructor(onTreeUpdate?: () => void) {
         super("File Explorer");
@@ -2117,14 +2401,26 @@ export class FileExplorerRootItem extends PlotTreeItem {
      * Only populates directories that contain supported files
      */
     async initializeExplorer(vscode: any = require('vscode')): Promise<void> {
+        // Cancel any in-flight scan, then run this request after prior callers finish cleanup.
+        this.cancelScan();
+        const run = this._initializeChain.then(() => this._initializeExplorerImpl(vscode));
+        this._initializeChain = run.then(() => undefined, () => undefined);
+        await run;
+    }
+
+    private async _initializeExplorerImpl(vscode: any): Promise<void> {
         const workspaceFolders = vscode.workspace.workspaceFolders;
         if (!workspaceFolders || workspaceFolders.length === 0) {
             return;
         }
 
+        const scanGen = ++this._scanGeneration;
+        const isStale = () => scanGen !== this._scanGeneration;
+
         // Cancel any existing scan
         if (this._cancellationToken) {
             this._cancellationToken.cancel();
+            this._cancellationToken.dispose();
         }
 
         // Clear existing state to prevent stale entries
@@ -2136,7 +2432,11 @@ export class FileExplorerRootItem extends PlotTreeItem {
         this._cancellationToken = new vscode.CancellationTokenSource();
         setExplorerRefreshInProgress(vscode, true);
 
-        // Create status bar item for progress updates
+        // Dispose prior status item before creating a new one (avoids cross-scan clobber).
+        if (this._statusBarItem) {
+            this._statusBarItem.dispose();
+            this._statusBarItem = undefined;
+        }
         this._statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
         if (this._statusBarItem) {
             this._statusBarItem.show();
@@ -2146,7 +2446,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
         }
 
         const userSettings = new UserSettings(vscode);
-        const supportedExtensions = userSettings.fileExtensions;
+        const supportedExtensions = getEffectiveFileExtensions(userSettings);
         let totalFound = 0;
 
         try {
@@ -2156,7 +2456,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
             
             // Add workspace root folders to queue
             for (const folder of workspaceFolders) {
-                if (this._cancellationToken && this._cancellationToken.token.isCancellationRequested) {
+                if (isStale() || (this._cancellationToken && this._cancellationToken.token.isCancellationRequested)) {
                     return;
                 }
 
@@ -2175,7 +2475,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
 
             // Process folders in breadth-first order with parallel processing
             while (queue.length > 0) {
-                if (this._cancellationToken && this._cancellationToken.token.isCancellationRequested) {
+                if (isStale() || (this._cancellationToken && this._cancellationToken.token.isCancellationRequested)) {
                     return;
                 }
 
@@ -2193,11 +2493,14 @@ export class FileExplorerRootItem extends PlotTreeItem {
                 const batchPromises = batch.map(async ({ folder, parentItem }) => {
                     try {
                         const entries = await vscode.workspace.fs.readDirectory(folder.uri);
+                        if (isStale()) {
+                            return { subfolders: [], filesFound: 0 };
+                        }
                         const subfolders: { folder: vscode.WorkspaceFolder, parentItem: PlotTreeItem }[] = [];
                         let filesFound = 0;
                         
                         for (const [name, type] of entries) {
-                            if (this._cancellationToken && this._cancellationToken.token.isCancellationRequested) {
+                            if (isStale() || (this._cancellationToken && this._cancellationToken.token.isCancellationRequested)) {
                                 return { subfolders: [], filesFound: 0 };
                             }
 
@@ -2232,6 +2535,10 @@ export class FileExplorerRootItem extends PlotTreeItem {
                                 // Check if file has supported extension
                                 const ext = path.extname(name).toLowerCase();
                                 if (supportedExtensions.includes(ext)) {
+                                    // Skip derived conversion outputs (do not double-list)
+                                    if (getFormatRegistry()?.isRecordedOutput(fullPath)) {
+                                        continue;
+                                    }
                                     // Check path patterns
                                     if (this.matchesPathPatterns(fullPath, userSettings)) {
                                         const fileItem = new PlotTreeItem(name, fullPath, undefined, TreeIdScope.Explorer);
@@ -2254,6 +2561,9 @@ export class FileExplorerRootItem extends PlotTreeItem {
 
                 // Wait for batch to complete
                 const batchResults = await Promise.all(batchPromises);
+                if (isStale()) {
+                    return;
+                }
                 
                 // Process results
                 for (const { subfolders, filesFound } of batchResults) {
@@ -2278,21 +2588,24 @@ export class FileExplorerRootItem extends PlotTreeItem {
             }
 
         } finally {
-            setExplorerRefreshInProgress(vscode, false);
+            if (!isStale()) {
+                setExplorerRefreshInProgress(vscode, false);
 
-            // Show completion status briefly before hiding
-            if (this._statusBarItem) {
-                this._statusBarItem.text = `$(check) Scan complete - ${totalFound} files found`;
-                setTimeout(() => {
-                    if (this._statusBarItem) {
-                        this._statusBarItem.dispose();
-                        this._statusBarItem = undefined;
-                    }
-                }, 2000);
+                // Show completion status briefly before hiding
+                if (this._statusBarItem) {
+                    this._statusBarItem.text = `$(check) Scan complete - ${totalFound} files found`;
+                    const item = this._statusBarItem;
+                    setTimeout(() => {
+                        if (this._statusBarItem === item) {
+                            item.dispose();
+                            this._statusBarItem = undefined;
+                        }
+                    }, 2000);
+                }
+
+                // Set up file watchers for automatic refresh
+                this.setupFileWatchers(vscode, supportedExtensions);
             }
-
-            // Set up file watchers for automatic refresh
-            this.setupFileWatchers(vscode, supportedExtensions);
         }
     }
 
@@ -2311,12 +2624,14 @@ export class FileExplorerRootItem extends PlotTreeItem {
     }
 
     /**
-     * Adds a saved plot under its associated file
+     * Adds a saved plot under its associated file.
+     * @returns true if the tree changed.
      */
-    addSavedPlot(filePath: string, settings: PlotSettings): void {
+    addSavedPlot(filePath: string, settings: PlotSettings): boolean {
         if (PlotSettings.isOverlay(settings)) {
-            return;
+            return false;
         }
+        let changed = false;
         let fileItem = this.findFileItem(filePath);
         
         // Create file item if it doesn't exist
@@ -2329,6 +2644,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
             fileItem.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
             this.addChild(fileItem);
             this._fileItemMap.set(filePath, fileItem);
+            changed = true;
         }
         
         // Check if plot already exists
@@ -2339,7 +2655,9 @@ export class FileExplorerRootItem extends PlotTreeItem {
         if (!existingPlot) {
             const plotItem = new PlotTreeItem(settings.title, filePath, settings, TreeIdScope.Explorer);
             fileItem.addChild(plotItem);
+            changed = true;
         }
+        return changed;
     }
 
     /**
@@ -2362,9 +2680,11 @@ export class FileExplorerRootItem extends PlotTreeItem {
     }
 
     /**
-     * Adds a saved grid settings under its associated file
+     * Adds a saved grid settings under its associated file.
+     * @returns true if the tree changed.
      */
-    addSavedGrid(filePath: string, settings: GridSettings): void {
+    addSavedGrid(filePath: string, settings: GridSettings): boolean {
+        let changed = false;
         let fileItem = this.findFileItem(filePath);
         
         // Create file item if it doesn't exist
@@ -2377,6 +2697,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
             fileItem.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
             this.addChild(fileItem);
             this._fileItemMap.set(filePath, fileItem);
+            changed = true;
         }
         
         // Check if grid settings already exists
@@ -2387,6 +2708,27 @@ export class FileExplorerRootItem extends PlotTreeItem {
         if (!existingGrid) {
             const gridItem = new PlotTreeItem(settings.title || 'Grid Settings', filePath, settings, TreeIdScope.Explorer);
             fileItem.addChild(gridItem);
+            changed = true;
+        }
+        return changed;
+    }
+
+    /**
+     * Removes orphan file nodes created by {@link addSavedPlot}/{@link addSavedGrid} when the
+     * path was missing from the workspace scan. Scanned files (nested under folders) are kept.
+     */
+    private removeOrphanFileNodeIfEmpty(filePath: string, fileItem: PlotTreeItem): void {
+        if (fileItem.children.length > 0) {
+            return;
+        }
+        // Orphans are direct File Explorer children with contextValue "file".
+        // Nested scan results must stay in the tree and _fileItemMap so a later
+        // addSavedPlot does not create a duplicate explorer:: path id at the root.
+        const isOrphanRootFile =
+            fileItem.contextValue === 'file' && this.children.includes(fileItem);
+        if (isOrphanRootFile) {
+            this.children = this.children.filter(child => child !== fileItem);
+            this._fileItemMap.delete(filePath);
         }
     }
 
@@ -2399,12 +2741,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
             fileItem.children = fileItem.children.filter(child => 
                 child.settings?.json !== settings.json
             );
-            
-            // If no more plots for this file, remove the file item
-            if (fileItem.children.length === 0) {
-                this.children = this.children.filter(child => child !== fileItem);
-                this._fileItemMap.delete(filePath);
-            }
+            this.removeOrphanFileNodeIfEmpty(filePath, fileItem);
         }
     }
 
@@ -2417,12 +2754,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
             fileItem.children = fileItem.children.filter(child => 
                 child.settings?.json !== settings.json
             );
-            
-            // If no more settings for this file, remove the file item
-            if (fileItem.children.length === 0) {
-                this.children = this.children.filter(child => child !== fileItem);
-                this._fileItemMap.delete(filePath);
-            }
+            this.removeOrphanFileNodeIfEmpty(filePath, fileItem);
         }
     }
 
@@ -2441,10 +2773,11 @@ export class FileExplorerRootItem extends PlotTreeItem {
      */
     incrementalAddFile(filePath: string, vscode: any): boolean {
         const userSettings = new UserSettings(vscode);
-        const supportedExtensions = userSettings.fileExtensions;
+        const supportedExtensions = getEffectiveFileExtensions(userSettings);
         const ext = path.extname(filePath).toLowerCase();
         
         if (!supportedExtensions.includes(ext)) { return false; }
+        if (getFormatRegistry()?.isRecordedOutput(filePath)) { return false; }
         if (!this.matchesPathPatterns(filePath, userSettings)) { return false; }
         if (this._fileItemMap.has(filePath)) { return false; }
 
@@ -2673,17 +3006,69 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     public readonly gridSettingsRoot: GridSettingsRootItem;
     public readonly savedPlotsRoot: SavedPlotsRootItem;
     public readonly fileExplorerRoot: FileExplorerRootItem;
+    public readonly dashboardsRoot: DashboardsRootItem;
+    public readonly formatsRoot: FormatsRootItem;
+    private _formatsRegistrySub?: { dispose: () => void };
     private _autoPlotConfigs: AutoPlotConfig[] = [];
+    private _dashboards: DashboardDef[] = [];
+    private _dashboardErrors: DashboardParseError[] = [];
+    private _templates: DashboardTemplateDef[] = [];
     private _gridSettingsMap: Map<string, GridSettings> = new Map(); // Maps filename to grid settings
     private _configWatchers: vscode.FileSystemWatcher[] = [];
+    /** When > 0, `.vscode/vsplotter.json` watcher reloads are ignored (local writes + explicit reload). */
+    private _suppressConfigWatcherDepth = 0;
+    /** Serializes config reloads so concurrent watcher + explicit reloads do not race TreeItem ids. */
+    private _configReloadChain: Promise<void> = Promise.resolve();
+    /** When > 0, {@link fireTreeDataChanged} is a no-op (bulk reload applies many nodes then fires once). */
+    private _suspendTreeRefreshDepth = 0;
 
     constructor() {
         this.settingsRoot = new SettingsRootItem();
         this.gridSettingsRoot = new GridSettingsRootItem();
         this.savedPlotsRoot = new SavedPlotsRootItem();
         this.fileExplorerRoot = new FileExplorerRootItem(() => {
-            this._onDidChangeTreeData.fire();
+            this.fireTreeDataChanged();
         });
+        this.dashboardsRoot = new DashboardsRootItem();
+        this.formatsRoot = new FormatsRootItem();
+        this.buildFormatsRoot();
+        const formatRegistry = getFormatRegistry();
+        if (formatRegistry) {
+            this._formatsRegistrySub = formatRegistry.onDidChange(() => {
+                this.buildFormatsRoot();
+                this.fireTreeDataChanged();
+            });
+        }
+    }
+
+    /**
+     * Rebuilds the Formats tree root from the active format registry.
+     */
+    private buildFormatsRoot(): void {
+        const handlers = getFormatRegistry()?.getHandlers() ?? [];
+        this.formatsRoot.rebuild(handlers);
+    }
+
+    /**
+     * Fires {@link onDidChangeTreeData} unless refreshes are suspended for a bulk update.
+     */
+    private fireTreeDataChanged(): void {
+        if (this._suspendTreeRefreshDepth > 0) {
+            return;
+        }
+        this._onDidChangeTreeData.fire();
+    }
+
+    /**
+     * Runs `fn` without intermediate tree refreshes; callers that need a refresh should fire after.
+     */
+    withTreeRefreshSuspended<T>(fn: () => T): T {
+        this._suspendTreeRefreshDepth++;
+        try {
+            return fn();
+        } finally {
+            this._suspendTreeRefreshDepth = Math.max(0, this._suspendTreeRefreshDepth - 1);
+        }
     }
 
     /**
@@ -2691,10 +3076,14 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
      */
     private async loadAutoPlotConfigs(vscode: any): Promise<void> {
         this._autoPlotConfigs = [];
+        this._dashboards = [];
+        this._dashboardErrors = [];
+        this._templates = [];
         
         try {
             const workspaceFolders = vscode.workspace.workspaceFolders;
             if (!workspaceFolders) {
+                this.buildDashboardsRoot();
                 return;
             }
 
@@ -2709,6 +3098,19 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                     // Validate the configuration
                     if (this.validateAutoPlotConfig(config)) {
                         this._autoPlotConfigs.push(config);
+                        const dashboardsRaw = (config as any)[VS_DASHBOARDS_CONFIG_KEY];
+                        if (dashboardsRaw) {
+                            const { dashboards, errors } = parseDashboardsWithErrors(
+                                dashboardsRaw,
+                                configPath.fsPath
+                            );
+                            this._dashboards.push(...dashboards);
+                            this._dashboardErrors.push(...errors);
+                        }
+                        const templatesRaw = (config as any)[VS_TEMPLATES_CONFIG_KEY];
+                        if (templatesRaw) {
+                            this._templates.push(...parseTemplates(templatesRaw));
+                        }
                         console.log(`Loaded auto-plot config from ${configPath.fsPath}`);
                     } else {
                         console.warn(`Invalid auto-plot config in ${configPath.fsPath}`);
@@ -2722,6 +3124,40 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             }
         } catch (error) {
             console.warn('Error loading auto-plot configs:', error);
+        }
+
+        // Merge `__formats__` from workspace configs with settings formatHandlers
+        try {
+            const userSettings = new UserSettings(vscode);
+            let extensionPath: string | undefined;
+            try {
+                extensionPath = vscode.extensions?.getExtension?.('RafaelArvelo.vsplotter')?.extensionPath;
+            } catch {
+                extensionPath = undefined;
+            }
+            syncFormatRegistry(
+                this._autoPlotConfigs as Array<Record<string, unknown>>,
+                userSettings.formatHandlers,
+                {
+                    extensionPath,
+                    builtinParquetEnabled: userSettings.builtinFormatsParquet
+                }
+            );
+            void updateSupportedExtensionsContext(vscode);
+        } catch (error) {
+            console.warn('Error syncing format registry:', error);
+        }
+
+        this.buildDashboardsRoot();
+    }
+
+    /**
+     * Rebuilds the Dashboards tree root from `_dashboards`.
+     */
+    private buildDashboardsRoot(): void {
+        this.dashboardsRoot.clearStructure();
+        for (const def of this._dashboards) {
+            this.dashboardsRoot.addChild(createDashboardTreeItem(def));
         }
     }
 
@@ -2742,6 +3178,18 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         for (const [pattern, settingsArray] of Object.entries(config)) {
             if (typeof pattern !== 'string') {
                 return false;
+            }
+
+            // Dashboards / templates / formats are name->definition maps (not arrays); validated separately.
+            if (
+                pattern === VS_DASHBOARDS_CONFIG_KEY ||
+                pattern === VS_TEMPLATES_CONFIG_KEY ||
+                pattern === VS_FORMATS_CONFIG_KEY
+            ) {
+                if (Array.isArray(settingsArray) || typeof settingsArray !== 'object' || settingsArray === null) {
+                    return false;
+                }
+                continue;
             }
             
             if (!Array.isArray(settingsArray)) {
@@ -2775,6 +3223,61 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         return true;
     }
 
+    /** Dashboard definitions loaded from `.vscode/vsplotter.json` (`__dashboards__` key). */
+    getDashboards(): DashboardDef[] {
+        return [...this._dashboards];
+    }
+
+    /** Structured errors for `__dashboards__` entries skipped during the last config load. */
+    getDashboardErrors(): DashboardParseError[] {
+        return [...this._dashboardErrors];
+    }
+
+    /** Loaded auto-plot / reserved-key configs (for format-registry sync). */
+    getAutoPlotConfigs(): AutoPlotConfig[] {
+        return [...this._autoPlotConfigs];
+    }
+
+    /** Template sources loaded from `.vscode/vsplotter.json` (`__templates__` key). */
+    getTemplates(): DashboardTemplateDef[] {
+        return [...this._templates];
+    }
+
+    /**
+     * Suppresses config-file watcher reloads while `fn` runs (and briefly after), so a local
+     * write + explicit {@link reloadAutoPlotConfigs} does not race a second rebuild.
+     */
+    async withConfigWatcherSuppressed<T>(fn: () => Promise<T>): Promise<T> {
+        this._suppressConfigWatcherDepth++;
+        try {
+            return await fn();
+        } finally {
+            // Watcher events from our write can arrive after the write Promise resolves.
+            setTimeout(() => {
+                this._suppressConfigWatcherDepth = Math.max(0, this._suppressConfigWatcherDepth - 1);
+            }, 300);
+        }
+    }
+
+    /** Reloads `.vscode/vsplotter.json` (auto-plots, dashboards, templates) and refreshes the tree. */
+    async reloadAutoPlotConfigs(vscode: any = require('vscode')): Promise<void> {
+        const run = async () => {
+            await this.loadAutoPlotConfigs(vscode);
+            // Batch node updates into a single refresh — per-plot addItem fires used to race
+            // VS Code tree registration ("Element with id explorer::… is already registered").
+            this.withTreeRefreshSuspended(() => {
+                this.syncFileMetadata(vscode);
+                this.applyOverlayAutoConfigs();
+            });
+            this.fireTreeDataChanged();
+        };
+        // Serialize so an explicit reload and a config-watcher reload cannot rebuild
+        // TreeItem ids concurrently ("Element with id … is already registered").
+        const next = this._configReloadChain.then(run, run);
+        this._configReloadChain = next.then(() => undefined, () => undefined);
+        await next;
+    }
+
     /**
      * Applies auto-plot configurations to a file if it matches any patterns
      * Supports both PlotSettings and GridSettings
@@ -2783,7 +3286,12 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         for (const config of this._autoPlotConfigs) {
             for (const [pattern, settingsArray] of Object.entries(config)) {
                 try {
-                    if (pattern === VS_OVERLAYS_CONFIG_KEY) {
+                    if (
+                        pattern === VS_OVERLAYS_CONFIG_KEY ||
+                        pattern === VS_DASHBOARDS_CONFIG_KEY ||
+                        pattern === VS_TEMPLATES_CONFIG_KEY ||
+                        pattern === VS_FORMATS_CONFIG_KEY
+                    ) {
                         continue;
                     }
                     // Special case: empty pattern adds settings to settingsRoot only
@@ -2798,7 +3306,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                                 if (PlotSettings.isOverlay(ps)) {
                                     this.addOverlayToTree(ps);
                                 } else {
-                                    this.addItem('', ps);
+                                    this.addItem('', ps, { updateAutoConfig: false });
                                 }
                             }
                         }
@@ -2814,7 +3322,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                                     // Overlays are not tied to one path: use "" or __overlays__ instead of file-regex keys.
                                     continue;
                                 } else {
-                                    this.addItem(filePath, PlotSettings.fromJSON(objAny));
+                                    this.addItem(filePath, PlotSettings.fromJSON(objAny), { updateAutoConfig: false });
                                 }
                             }
                         }
@@ -2836,15 +3344,16 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         // Initialize file explorer (this will also set up file watchers if enabled)
         await this.fileExplorerRoot.initializeExplorer(vscode);
         
-        // Sync metadata (saved plots, grid settings, auto-configs) onto file nodes
-        this.syncFileMetadata(vscode);
+        // Sync metadata without a refresh storm; one fire at the end.
+        this.withTreeRefreshSuspended(() => {
+            this.syncFileMetadata(vscode);
+            this.applyOverlayAutoConfigs();
+        });
 
         // Set up config file watchers
         this.setupConfigWatchers(vscode);
 
-        this.applyOverlayAutoConfigs();
-        
-        this._onDidChangeTreeData.fire();
+        this.fireTreeDataChanged();
     }
 
     /**
@@ -2900,9 +3409,10 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                 const watcher = vscode.workspace.createFileSystemWatcher(pattern);
 
                 const reloadConfig = async () => {
-                    await this.loadAutoPlotConfigs(vscode);
-                    this.syncFileMetadata(vscode);
-                    this._onDidChangeTreeData.fire();
+                    if (this._suppressConfigWatcherDepth > 0) {
+                        return;
+                    }
+                    await this.reloadAutoPlotConfigs(vscode);
                 };
 
                 watcher.onDidChange(reloadConfig);
@@ -2971,7 +3481,50 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         if (element) {
             return element.children;
         }
-        return [this.fileExplorerRoot, this.savedPlotsRoot, this.settingsRoot, this.gridSettingsRoot];
+        return [
+            this.fileExplorerRoot,
+            this.savedPlotsRoot,
+            this.settingsRoot,
+            this.gridSettingsRoot,
+            this.dashboardsRoot,
+            this.formatsRoot
+        ];
+    }
+
+    /**
+     * Required for {@link vscode.TreeView.reveal}. Walks known roots to find the parent.
+     */
+    getParent(element: PlotTreeItem): vscode.ProviderResult<PlotTreeItem> {
+        const roots = [
+            this.fileExplorerRoot,
+            this.savedPlotsRoot,
+            this.settingsRoot,
+            this.gridSettingsRoot,
+            this.dashboardsRoot,
+            this.formatsRoot
+        ];
+        if (roots.includes(element)) {
+            return undefined;
+        }
+        const findParent = (node: PlotTreeItem): PlotTreeItem | undefined => {
+            for (const child of node.children) {
+                if (child === element) {
+                    return node;
+                }
+                const nested = findParent(child);
+                if (nested) {
+                    return nested;
+                }
+            }
+            return undefined;
+        };
+        for (const root of roots) {
+            const parent = findParent(root);
+            if (parent) {
+                return parent;
+            }
+        }
+        return undefined;
     }
 
     /**
@@ -2979,8 +3532,10 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
      * If a file node doesn't exist for the given filename, it creates one.
      * @param filename - The full path of the file associated with the plot. Empty string for global settings.
      * @param settings - The PlotSettings for the new plot.
+     * @param options.updateAutoConfig - When false, skip mirroring into `_autoPlotConfigs` (config reload apply).
      */
-    addItem(filename: string, settings : PlotSettings) {
+    addItem(filename: string, settings : PlotSettings, options?: { updateAutoConfig?: boolean }) {
+        const updateAutoConfig = options?.updateAutoConfig !== false;
 
         if (settings && PlotSettings.isOverlay(settings)) {
             this.addOverlayPlot(settings);
@@ -2992,7 +3547,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             if (!templateNode) {
                 templateNode = new PlotTreeItem(settings.title, undefined, settings, TreeIdScope.Settings);
                 this.settingsRoot.addOverlayTemplateItem(templateNode);
-                this._onDidChangeTreeData.fire();
+                this.fireTreeDataChanged();
             }
             return;
         }
@@ -3009,17 +3564,21 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
         // Add saved plot under its associated file in the file explorer (only if filename is not empty)
         if (settings && PlotSettings.isValid(settings) && filename !== '') {
-            this.fileExplorerRoot.addSavedPlot(filename, settings);
-            // Also add to the flat saved plots structure
-            this.savedPlotsRoot.addSavedPlot(filename, settings);
-            changed = true;
+            if (this.fileExplorerRoot.addSavedPlot(filename, settings)) {
+                changed = true;
+            }
+            if (this.savedPlotsRoot.addSavedPlot(filename, settings)) {
+                changed = true;
+            }
             
             // Add to auto-plot configs for easy saving to JSON files
-            this.addToAutoPlotConfigs(filename, settings);
+            if (updateAutoConfig) {
+                this.addToAutoPlotConfigs(filename, settings);
+            }
         }
 
         if (changed) {
-            this._onDidChangeTreeData.fire();
+            this.fireTreeDataChanged();
         }
     }
 
@@ -3042,7 +3601,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         this.addToOverlaysAutoPlotConfigs(settings);
         changed = true;
         if (changed) {
-            this._onDidChangeTreeData.fire();
+            this.fireTreeDataChanged();
         }
     }
 
@@ -3063,7 +3622,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         }
         this.savedPlotsRoot.addOverlayPlot(settings);
         if (changed) {
-            this._onDidChangeTreeData.fire();
+            this.fireTreeDataChanged();
         }
     }
 
@@ -3100,13 +3659,18 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
         // Add saved grid settings under its associated file in the file explorer (only if filename is not empty)
         if (settings && GridSettings.isValid(settings) && filename !== '') {
-            this.fileExplorerRoot.addSavedGrid(filename, settings);
-            this._gridSettingsMap.set(filename, settings);
-            changed = true;
+            if (this.fileExplorerRoot.addSavedGrid(filename, settings)) {
+                changed = true;
+            }
+            const prev = this._gridSettingsMap.get(filename);
+            if (!prev || prev.json !== settings.json) {
+                this._gridSettingsMap.set(filename, settings);
+                changed = true;
+            }
         }
 
         if (changed) {
-            this._onDidChangeTreeData.fire();
+            this.fireTreeDataChanged();
         }
     }
 
@@ -3118,26 +3682,45 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     }
 
     /**
-     * Collects grid presets from auto-config: global (`""`) entries first, then file-pattern matches.
+     * Collects file-pattern grid presets from auto-config that match `filePath`.
+     * Global (`""`) entries are intentionally excluded — they are Saved Grid Settings
+     * tree presets only (click to apply), matching how plot presets under `""` work.
      */
     collectAutoConfigGridSettings(filePath: string): GridSettings[] {
-        const results: GridSettings[] = [];
-        const appendGridSettings = (settingsArray: AutoConfigSettings[]) => {
+        return this.collectAutoConfigGridSettingsSplit(filePath).patterned;
+    }
+
+    /**
+     * Separates global (`""`) tree presets from file-pattern matches.
+     * Prefer {@link collectAutoConfigGridSettings} for auto-apply merges.
+     */
+    collectAutoConfigGridSettingsSplit(filePath: string): {
+        globals: GridSettings[];
+        patterned: GridSettings[];
+    } {
+        const globals: GridSettings[] = [];
+        const patterned: GridSettings[] = [];
+        const appendGridSettings = (target: GridSettings[], settingsArray: AutoConfigSettings[]) => {
             for (const object of settingsArray) {
                 const objAny = object as any;
                 if (GridSettings.isValid(objAny)) {
-                    results.push(new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title));
+                    target.push(new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title));
                 }
             }
         };
 
         for (const config of this._autoPlotConfigs) {
             for (const [pattern, settingsArray] of Object.entries(config)) {
-                if (pattern === VS_OVERLAYS_CONFIG_KEY) {
+                if (
+                    pattern === VS_OVERLAYS_CONFIG_KEY ||
+                    pattern === VS_DASHBOARDS_CONFIG_KEY ||
+                    pattern === VS_TEMPLATES_CONFIG_KEY ||
+                    pattern === VS_FORMATS_CONFIG_KEY
+                ) {
                     continue;
                 }
                 if (pattern === '') {
-                    appendGridSettings(settingsArray);
+                    appendGridSettings(globals, settingsArray);
                 }
             }
         }
@@ -3145,13 +3728,19 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         if (filePath) {
             for (const config of this._autoPlotConfigs) {
                 for (const [pattern, settingsArray] of Object.entries(config)) {
-                    if (pattern === '' || pattern === VS_OVERLAYS_CONFIG_KEY) {
+                    if (
+                        pattern === '' ||
+                        pattern === VS_OVERLAYS_CONFIG_KEY ||
+                        pattern === VS_DASHBOARDS_CONFIG_KEY ||
+                        pattern === VS_TEMPLATES_CONFIG_KEY ||
+                        pattern === VS_FORMATS_CONFIG_KEY
+                    ) {
                         continue;
                     }
                     try {
                         const regex = new RegExp(pattern);
                         if (regex.test(filePath)) {
-                            appendGridSettings(settingsArray);
+                            appendGridSettings(patterned, settingsArray);
                         }
                     } catch (error) {
                         console.warn(`Invalid regex pattern "${pattern}":`, error);
@@ -3160,26 +3749,36 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             }
         }
 
-        return results;
+        return { globals, patterned };
     }
 
     /**
-     * Resolves effective grid options for a file: workspace defaults → global auto-config → file-pattern auto-config → explicit preset.
+     * Resolves effective grid options for a file: workspace defaults → file-pattern
+     * auto-config → explicit preset.
+     *
+     * Global (`""`) grid entries are **not** auto-merged (tree-only, like plot presets
+     * under `""`). Click a Saved Grid Settings node to apply one explicitly.
+     *
+     * Pass `{ includeAutoConfig: false }` for embedded dashboard grids so demo / file-pattern
+     * presets (e.g. pagination) do not override `vsplotter.gridOptions.*` or widget `gridOptions`.
      */
     resolveEffectiveGridSettings(
         filePath: string,
         userSettings: UserSettings,
-        explicit?: GridSettings
+        explicit?: GridSettings,
+        options?: { includeAutoConfig?: boolean }
     ): ResolvedGridSettings {
         let gridOptions: GridOptions = { ...userSettings.gridOptions };
         let userOptions: GridUserOptions = { ...userSettings.gridUserOptions };
         let title: string | undefined;
 
-        for (const gridSettings of this.collectAutoConfigGridSettings(filePath)) {
-            if (gridSettings.gridOptions) {
-                gridOptions = { ...gridOptions, ...gridSettings.gridOptions };
+        if (options?.includeAutoConfig !== false) {
+            for (const gridSettings of this.collectAutoConfigGridSettings(filePath)) {
+                if (gridSettings.gridOptions) {
+                    gridOptions = { ...gridOptions, ...gridSettings.gridOptions };
+                }
+                userOptions = mergeGridUserOptions(userOptions, gridSettings.userOptions);
             }
-            userOptions = mergeGridUserOptions(userOptions, gridSettings.userOptions);
         }
 
         if (explicit) {
@@ -3227,6 +3826,72 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             };
             this._autoPlotConfigs.push(newConfig);
         }
+    }
+
+    private gridSettingsJsonKey(s: any): string {
+        if (s && typeof s.json === 'string') {
+            return s.json;
+        }
+        if (GridSettings.isValid(s)) {
+            return new GridSettings(s.gridOptions, s.userOptions, s.title).json;
+        }
+        return JSON.stringify(s);
+    }
+
+    /**
+     * Upserts a grid configuration into the auto-plot configs under the file's generated pattern.
+     * When `previous` is provided, that entry is replaced in place; otherwise a duplicate of
+     * `next` (by JSON) is avoided. Plot entries in the same pattern bucket are left untouched.
+     * Also syncs the tree / `_gridSettingsMap` via {@link addGridItem}.
+     */
+    upsertGridInAutoPlotConfigs(filename: string, next: GridSettings, previous?: GridSettings): void {
+        if (!filename || !next || !GridSettings.isValid(next)) {
+            return;
+        }
+
+        const filePattern = this.generateFilePattern(filename);
+        let existingConfig = this._autoPlotConfigs.find(config =>
+            Object.prototype.hasOwnProperty.call(config, filePattern)
+        );
+
+        if (!existingConfig) {
+            existingConfig = { [filePattern]: [] };
+            this._autoPlotConfigs.push(existingConfig);
+        }
+
+        const bucket = existingConfig[filePattern];
+        const nextJson = next.json;
+        const previousJson = previous ? previous.json : undefined;
+
+        const filtered = bucket.filter(s => {
+            if (!GridSettings.isValid(s)) {
+                return true; // keep plot / non-grid entries
+            }
+            const key = this.gridSettingsJsonKey(s);
+            if (previousJson !== undefined && key === previousJson) {
+                return false;
+            }
+            if (previousJson === undefined && key === nextJson) {
+                return false;
+            }
+            // When replacing, also drop an identical next that already exists (avoid dupes)
+            if (previousJson !== undefined && key === nextJson) {
+                return false;
+            }
+            return true;
+        });
+
+        filtered.push(next);
+        existingConfig[filePattern] = filtered;
+
+        if (previous && GridSettings.isValid(previous)) {
+            this.fileExplorerRoot.removeSavedGrid(filename, previous);
+            this.gridSettingsRoot.children = this.gridSettingsRoot.children.filter(
+                child => child.settings?.json !== previous.json
+            );
+        }
+
+        this.addGridItem(filename, next);
     }
 
     /**
@@ -3386,7 +4051,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             }
         }
 
-        this._onDidChangeTreeData.fire();
+        this.fireTreeDataChanged();
     }
 
 
@@ -3394,7 +4059,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
      * Triggers a tree data update
      */
     refresh(): void {
-        this._onDidChangeTreeData.fire();
+        this.fireTreeDataChanged();
     }
 
     /**
@@ -3402,6 +4067,8 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
      */
     dispose(): void {
         this.fileExplorerRoot.dispose();
+        this._formatsRegistrySub?.dispose();
+        this._formatsRegistrySub = undefined;
         for (const w of this._configWatchers) { w.dispose(); }
         this._configWatchers = [];
     }
@@ -3545,6 +4212,17 @@ export function detectDelimiter(content: string): string {
 
 // Create an instance of PlotTreeDataProvider
 export const plotTreeDataProvider = new PlotTreeDataProvider();
+
+/** TreeView created in activate(); used by tests to reveal/expand roots for screenshots. */
+let plotsTreeView: vscode.TreeView<PlotTreeItem> | undefined;
+
+export function setPlotsTreeView(view: vscode.TreeView<PlotTreeItem> | undefined): void {
+    plotsTreeView = view;
+}
+
+export function getPlotsTreeView(): vscode.TreeView<PlotTreeItem> | undefined {
+    return plotsTreeView;
+}
 
 // Define the type for DefaultColumnDef
 export interface DefaultColumnDef {
@@ -3845,6 +4523,8 @@ export class UserSettings {
     public readonly seriesColors: SeriesColor[];
     public readonly fileExtensions: string[];
     public readonly enumerateStrings: boolean;
+    /** When true, enum series live legend shows LABEL (index); when false, label only. */
+    public readonly enumLegendShowIndex: boolean;
     public readonly autoRefreshFileExplorer: boolean;
     public readonly fileExplorerIncludePattern: string;
     public readonly fileExplorerExcludePattern: string;
@@ -3871,6 +4551,16 @@ export class UserSettings {
     public readonly liveRefreshRefreshGrids: boolean;
     /** Skip live refresh when file size exceeds this (MB); 0 = no limit. */
     public readonly liveRefreshMaxFileSizeMb: number;
+    /** Max rows a dashboard reads per source table (0 = no limit). */
+    public readonly dashboardMaxTableRows: number;
+    /** Max points per series rendered in dashboard plots (0 = no limit). */
+    public readonly dashboardMaxPlotPoints: number;
+    /** Raw `vsplotter.formatHandlers` object from settings (same shape as `__formats__`). */
+    public readonly formatHandlers: Record<string, unknown>;
+    /** Global default for deleting converted outputs after parse. */
+    public readonly formatsDeleteOutputAfterLoad: boolean;
+    /** When true, register the built-in Parquet (hyparquet) format handler. */
+    public readonly builtinFormatsParquet: boolean;
 
     /**
      * Constructs a UserSettings instance, retrieving configuration values from the VS Code workspace settings.
@@ -3886,6 +4576,7 @@ export class UserSettings {
         this.seriesColors = this.getConfigurationValue(vscode, 'seriesColors', DEFAULT_COLORS);
         this.fileExtensions = this.getConfigurationValue(vscode, 'fileExtensions', SUPPORTED_FILE_TYPES);
         this.enumerateStrings = this.getConfigurationValue(vscode, 'enumerateStrings', true);
+        this.enumLegendShowIndex = this.getConfigurationValue(vscode, 'enumLegendShowIndex', true);
         this.autoRefreshFileExplorer = this.getConfigurationValue(vscode, 'autoRefreshFileExplorer', false);
         this.fileExplorerIncludePattern = this.getConfigurationValue(vscode, 'fileExplorerIncludePattern', '');
         this.fileExplorerExcludePattern = this.getConfigurationValue(vscode, 'fileExplorerExcludePattern', '');
@@ -3942,9 +4633,18 @@ export class UserSettings {
             oaRaw === OVERLAY_ALIGN_INDEX ? OVERLAY_ALIGN_INDEX : OVERLAY_ALIGN_INTERPOLATE;
         this.datetimeColumnsEnabled = this.getConfigurationValue(vscode, 'datetimeColumns.enabled', true);
         this.liveRefreshEnabled = this.getConfigurationValue(vscode, 'liveRefresh.enabled', true);
-        this.liveRefreshThrottleMs = this.getConfigurationValue(vscode, 'liveRefresh.throttleMs', 500);
+        this.liveRefreshThrottleMs = this.getConfigurationValue(vscode, 'liveRefresh.throttleMs', 100);
         this.liveRefreshRefreshGrids = this.getConfigurationValue(vscode, 'liveRefresh.refreshGrids', true);
         this.liveRefreshMaxFileSizeMb = this.getConfigurationValue(vscode, 'liveRefresh.maxFileSizeMb', 50);
+        this.dashboardMaxTableRows = this.getConfigurationValue(vscode, 'dashboard.maxTableRows', 100000);
+        this.dashboardMaxPlotPoints = this.getConfigurationValue(vscode, 'dashboard.maxPlotPoints', 50000);
+        const formatHandlersRaw = this.getConfigurationValue(vscode, 'formatHandlers', {});
+        this.formatHandlers =
+            formatHandlersRaw && typeof formatHandlersRaw === 'object' && !Array.isArray(formatHandlersRaw)
+                ? formatHandlersRaw as Record<string, unknown>
+                : {};
+        this.formatsDeleteOutputAfterLoad = this.getConfigurationValue(vscode, 'formats.deleteOutputAfterLoad', false);
+        this.builtinFormatsParquet = this.getConfigurationValue(vscode, 'builtinFormats.parquet', true);
     }
 
     /**
@@ -4460,6 +5160,11 @@ export interface ParseOptions {
     columnsToInclude?: string[];
     /** Delimiter character for CSV parsing (default: ','). Use 'auto' to auto-detect. */
     delimiter?: string;
+    /**
+     * When a format handler needs interactive params (e.g. HDF5 dataset), allow a quick pick.
+     * Set false for dashboard/background loads (errors with guidance instead). Default true.
+     */
+    allowPrompt?: boolean;
 }
 
 /**
@@ -4540,13 +5245,27 @@ export function parseCSV(filename: string, options?: ParseOptions): Promise<Plot
 
 
 /**
- * Parses only the header line of a CSV file.
- * @param filename - The path to the CSV file
+ * Parses only the header line of a CSV file (or a format-handler conversion output).
+ * Does not delete converted outputs even when deleteOutputAfterLoad is set.
+ * @param filename - The path to the source file
  * @returns A Promise that resolves to an array of header strings
  */
-export function parseCSVHeadersOnly(filename: string, delimiter?: string): Promise<string[]> {
+export async function parseCSVHeadersOnly(filename: string, delimiter?: string): Promise<string[]> {
+    let parsePath = filename;
+    const converted = await ensureConvertedFile(filename, { allowPrompt: true });
+    if (converted) {
+        parsePath = converted.outputPath;
+        if (converted.outputFormat === 'json') {
+            const data = await parseJSON(parsePath);
+            return data.headers;
+        }
+    }
+    return parseCSVHeadersOnlyFromPath(parsePath, delimiter);
+}
+
+function parseCSVHeadersOnlyFromPath(filename: string, delimiter?: string): Promise<string[]> {
     return new Promise((resolve, reject) => {
-        const stream = fs.createReadStream(filename, { 
+        const stream = fs.createReadStream(filename, {
             encoding: 'utf8',
             highWaterMark: 1024 // Small chunk size for header reading
         });
@@ -4554,22 +5273,23 @@ export function parseCSVHeadersOnly(filename: string, delimiter?: string): Promi
         let buffer = '';
         let headers: string[] = [];
         let foundHeaders = false;
+        let resolvedDelimiter = delimiter;
 
         stream.on('data', (chunk: string) => {
             if (foundHeaders) {
                 return;
             }
-            
+
             buffer += chunk;
-            
+
             // Look for the first newline to get the header row
             const newlineIndex = buffer.indexOf('\n');
             if (newlineIndex !== -1) {
                 const headerLine = buffer.substring(0, newlineIndex);
-                if (delimiter === undefined || delimiter === 'auto') {
-                    delimiter = detectDelimiter(headerLine);
+                if (resolvedDelimiter === undefined || resolvedDelimiter === 'auto') {
+                    resolvedDelimiter = detectDelimiter(headerLine);
                 }
-                headers = parseCSVHeaders(headerLine, delimiter);
+                headers = parseCSVHeaders(headerLine, resolvedDelimiter);
                 foundHeaders = true;
                 stream.destroy(); // Stop reading the file
                 resolve(headers);
@@ -4579,10 +5299,10 @@ export function parseCSVHeadersOnly(filename: string, delimiter?: string): Promi
         stream.on('end', () => {
             if (!foundHeaders) {
                 // If no newline found, treat the entire content as header
-                if (delimiter === undefined || delimiter === 'auto') {
-                    delimiter = detectDelimiter(buffer);
+                if (resolvedDelimiter === undefined || resolvedDelimiter === 'auto') {
+                    resolvedDelimiter = detectDelimiter(buffer);
                 }
-                headers = parseCSVHeaders(buffer, delimiter);
+                headers = parseCSVHeaders(buffer, resolvedDelimiter);
                 resolve(headers);
             }
         });
@@ -5078,24 +5798,50 @@ function processBufferIncremental(
 }
 
 /**
- * Parses a file based on its extension (JSON or CSV).
- * Defaults to CSV if the extension is not recognized.
+ * Parses a file based on its extension (JSON or CSV), or via a registered format
+ * handler that converts to CSV/JSON first. Defaults to CSV if the extension is
+ * not recognized and no handler is registered.
  * @param filename - The path to the file
  * @param options - Optional parsing options for CSV files
  * @returns A Promise that resolves to a PlotFileData object
  */
-export function parseFile(filename: string, options?: ParseOptions): Promise<PlotFileData> {
-    const ext = path.extname(filename).toLowerCase();
-    if (ext === '.json') {
-        return parseJSON(filename);
+export async function parseFile(filename: string, options?: ParseOptions): Promise<PlotFileData> {
+    let parsePath = filename;
+    let outputFormat: 'csv' | 'json' | undefined;
+    let deleteAfter: string | undefined;
+
+    const converted = await ensureConvertedFile(filename, { allowPrompt: options?.allowPrompt });
+    if (converted) {
+        parsePath = converted.outputPath;
+        outputFormat = converted.outputFormat;
+        if (converted.deleteAfterLoad) {
+            deleteAfter = converted.outputPath;
+        }
     }
-    // For CSV files, resolve delimiter from options or settings
-    const resolvedOptions = options ? { ...options } : {};
-    if (!resolvedOptions.delimiter) {
-        const userSettings = new UserSettings();
-        resolvedOptions.delimiter = userSettings.csvDelimiter;
+
+    try {
+        const ext = path.extname(parsePath).toLowerCase();
+        const asJson = outputFormat === 'json' || (!converted && ext === '.json');
+        if (asJson) {
+            return await parseJSON(parsePath);
+        }
+        const resolvedOptions = options ? { ...options } : {};
+        if (!resolvedOptions.delimiter) {
+            const userSettings = new UserSettings();
+            resolvedOptions.delimiter = userSettings.csvDelimiter;
+        }
+        return await parseCSV(parsePath, resolvedOptions);
+    } finally {
+        if (deleteAfter) {
+            try {
+                fs.unlinkSync(deleteAfter);
+            } catch {
+                /* ignore */
+            }
+            getFormatRegistry()?.unrecordOutputPath(deleteAfter);
+            getFormatConversionHost()?.deleteSidecar(deleteAfter);
+        }
     }
-    return parseCSV(filename, resolvedOptions);
 }
 
 /**
@@ -6497,10 +7243,13 @@ export async function getWorkspaceFilenames(vscode: any = require('vscode')): Pr
         return [];
     }
 
-    const fileExtensions = new UserSettings().fileExtensions;
+    const fileExtensions = getEffectiveFileExtensions();
     const globPattern = `**/*{${fileExtensions.join(',')}}`;
     const files = await vscode.workspace.findFiles(globPattern);
-    return files.map((file : vscode.Uri) => file.fsPath);
+    const registry = getFormatRegistry();
+    return files
+        .map((file: vscode.Uri) => file.fsPath)
+        .filter((p: string) => !registry?.isRecordedOutput(p));
 }
 
 /**
@@ -6548,7 +7297,7 @@ export async function showFileQuickPick(vscode: any = require('vscode')): Promis
  * }
  */
 export function getActiveFile(vscode: any = require('vscode')): vscode.Uri | undefined {
-    const fileExtensions = new UserSettings().fileExtensions;
+    const fileExtensions = getEffectiveFileExtensions();
     const activeEditor = vscode.window.activeTextEditor;
     if (!activeEditor) {
         vscode.window.showInformationMessage(`No active file. Please open a supported file (${fileExtensions.join(', ')})`);

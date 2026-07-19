@@ -1,0 +1,206 @@
+<script type="application/vnd.vsplotter+json" id="vsp-dashboard">
+{
+  "title": "Gate Card",
+  "mode": "per-file",
+  "x": "Time",
+  "files": [
+    "{{EXTENSION}}/media/data/dashboards/runs/run_001.csv"
+  ]
+}
+</script>
+
+<!--
+  Gate Card starter — check(s) paired with an annotated plot in one recipe card.
+
+  1. Copy an <article class="recipe"> block below (or the skeleton at the bottom).
+  2. Rename columns / limits to match your CSV; tighten the manifest `match` / `files`.
+  3. Card accent + .recipe-status follow live check state via CSS :has(.check-pass|warn|fail)
+     (worst status wins when a card has multiple checks). Optional .tone-sigma for plot-only cards.
+
+  Full walkthrough: Feature Showcase template · Guide: docs/dashboard-cookbook.md (Recipe B) / docs/dashboard-html-templates.md (Gate / recipe card)
+-->
+<style>
+  .gate-page {
+    --gc-accent: #5ec8c0;
+    --gc-pass: #4EC9B0;
+    --gc-fail: #f14c4c;
+    --gc-warn: #d7ba7d;
+    --gc-sigma: #6cb6ff;
+    --gc-muted: var(--vscode-descriptionForeground, #999);
+    --gc-border: var(--vscode-panel-border, #454545);
+    --gc-surface: var(--vscode-editorWidget-background, rgba(255,255,255,0.03));
+    --gc-font: var(--vscode-font-family, system-ui, sans-serif);
+    --gc-mono: var(--vscode-editor-font-family, 'Consolas', 'Monaco', monospace);
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 8px 4px 24px;
+    font-family: var(--gc-font);
+  }
+  .gate-hero { margin-bottom: 18px; }
+  .gate-hero .eyebrow {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
+    color: var(--gc-accent); margin-bottom: 4px;
+  }
+  .gate-hero h1 { margin: 0; font-size: 22px; letter-spacing: -0.02em; }
+  .gate-hero .sub {
+    color: var(--gc-muted); font-size: 12px; margin-top: 6px; line-height: 1.45;
+    font-family: var(--gc-mono);
+  }
+  .gate-hint {
+    margin: 0 0 18px; padding: 10px 12px;
+    border: 1px dashed var(--gc-border); border-radius: 8px;
+    color: var(--gc-muted); font-size: 12px; line-height: 1.45;
+  }
+  .gate-hint code { color: var(--vscode-textPreformat-foreground, #d7ba7d); }
+
+  /* --- Recipe card (copy this block into any HTML dashboard) --------------- */
+  .recipe {
+    display: grid;
+    grid-template-columns: minmax(200px, 0.9fr) minmax(0, 1.6fr);
+    gap: 14px; align-items: stretch;
+    margin: 0 0 16px;
+    padding: 14px;
+    border: 1px solid var(--gc-border);
+    border-radius: 12px;
+    background: var(--gc-surface);
+    border-left: 3px solid var(--gc-accent);
+  }
+  .recipe.tone-sigma { border-left-color: var(--gc-sigma); }
+  .recipe-meta { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .recipe-kicker {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase;
+    color: var(--gc-accent);
+  }
+  .recipe.tone-sigma .recipe-kicker { color: var(--gc-sigma); }
+  .recipe-note {
+    font-size: 11px; color: var(--gc-muted); line-height: 1.4; margin: 0;
+  }
+  .recipe-meta vsp-check { display: flex; }
+  .recipe-meta vsp-check .dash-widget { flex: 1; border-radius: 8px; }
+  .recipe-checks { display: flex; flex-direction: column; gap: 8px; }
+  .recipe-plot { min-width: 0; }
+  .recipe-plot vsp-plot .dash-widget { border-radius: 8px; height: 100%; }
+
+  /* Live status from hydrated .dash-widget.check-* (worst wins) */
+  .recipe-status {
+    display: none;
+    font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+    padding: 2px 8px; border-radius: 6px; width: fit-content;
+  }
+  .recipe:has(.check-pass) { border-left-color: var(--gc-pass); }
+  .recipe:has(.check-pass) .recipe-kicker { color: var(--gc-pass); }
+  .recipe:has(.check-pass) .recipe-status {
+    display: inline-flex;
+    color: var(--gc-pass);
+    background: rgba(78, 201, 176, 0.14);
+    border: 1px solid rgba(78, 201, 176, 0.45);
+  }
+  .recipe:has(.check-pass) .recipe-status::before { content: "PASS"; }
+  .recipe:has(.check-warn) { border-left-color: var(--gc-warn); }
+  .recipe:has(.check-warn) .recipe-kicker { color: var(--gc-warn); }
+  .recipe:has(.check-warn) .recipe-status {
+    display: inline-flex;
+    color: var(--gc-warn);
+    background: rgba(215, 186, 125, 0.12);
+    border: 1px solid rgba(215, 186, 125, 0.4);
+  }
+  .recipe:has(.check-warn) .recipe-status::before { content: "WARN"; }
+  .recipe:has(.check-fail) { border-left-color: var(--gc-fail); }
+  .recipe:has(.check-fail) .recipe-kicker { color: var(--gc-fail); }
+  .recipe:has(.check-fail) .recipe-status {
+    display: inline-flex;
+    color: var(--gc-fail);
+    background: rgba(241, 76, 76, 0.12);
+    border: 1px solid rgba(241, 76, 76, 0.4);
+  }
+  .recipe:has(.check-fail) .recipe-status::before { content: "FAIL"; }
+
+  @media (max-width: 720px) {
+    .recipe { grid-template-columns: 1fr; }
+  }
+</style>
+
+<div class="gate-page">
+  <header class="gate-hero">
+    <div class="eyebrow">VSPlotter · Gate Card</div>
+    <h1>Check ↔ plot recipe cards</h1>
+    <div class="sub">{{file.basename}} · {{data.rowCount}} rows · card accent follows live check status</div>
+  </header>
+
+  <p class="gate-hint">
+    Each <code>&lt;article class="recipe"&gt;</code> is a self-contained unit: left column for
+    kickers / notes / <code>&lt;vsp-check&gt;</code>, right column for the matching
+    <code>&lt;vsp-plot&gt;</code>. The left accent and status chip track
+    <code>.check-pass</code> / <code>.check-warn</code> / <code>.check-fail</code> via CSS
+    <code>:has()</code> after hydration.
+  </p>
+
+  <article class="recipe">
+    <div class="recipe-meta">
+      <div class="recipe-kicker">Max-only</div>
+      <span class="recipe-status" aria-live="polite"></span>
+      <p class="recipe-note">Peak gate paired with a plot corridor (<code>limits-label="max"</code>).</p>
+      <vsp-check label="Peak temp ≤ 125°"
+        limits-column="Temp" limits-max="125" format="1"></vsp-check>
+    </div>
+    <div class="recipe-plot">
+      <vsp-plot x="Time" y="Temp"
+        annotations="crossings(col('Temp'), 100)"
+        limits-column="Temp" limits-max="125" limits-label="max"
+        title="Temp with max=125 corridor"></vsp-plot>
+    </div>
+  </article>
+
+  <article class="recipe">
+    <div class="recipe-meta">
+      <div class="recipe-kicker">Warn band</div>
+      <span class="recipe-status" aria-live="polite"></span>
+      <p class="recipe-note">Hard max with soft <code>limits-warn-max</code> — amber when warn-only (this sample peaks ~124°).</p>
+      <div class="recipe-checks">
+        <vsp-check label="Peak temp ≤ 125° (warn at 120°)"
+          limits-column="Temp" limits-max="125" limits-warn-max="120" format="1"></vsp-check>
+      </div>
+    </div>
+    <div class="recipe-plot">
+      <vsp-plot x="Time" y="Temp"
+        limits-column="Temp" limits-max="125" limits-warn-max="120" limits-label="warn@120"
+        title="Temp hard max=125 + warnMax=120"></vsp-plot>
+    </div>
+  </article>
+
+  <article class="recipe">
+    <div class="recipe-meta">
+      <div class="recipe-kicker">Out of spec</div>
+      <span class="recipe-status" aria-live="polite"></span>
+      <p class="recipe-note">Deliberately tight bound (run peaks near 124°) so this sample fails and the plot shows fail-interval bands.</p>
+      <vsp-check label="Peak temp ≤ 120°"
+        limits-column="Temp" limits-max="120" format="1"></vsp-check>
+    </div>
+    <div class="recipe-plot">
+      <vsp-plot x="Time" y="Temp"
+        limits-column="Temp" limits-max="120" limits-label="tight max"
+        title="Temp with tight max=120"></vsp-plot>
+    </div>
+  </article>
+</div>
+
+<!--
+  --- Skeleton (copy into any HTML dashboard; paste the <style> recipe rules too) ---
+
+  <article class="recipe">
+    <div class="recipe-meta">
+      <div class="recipe-kicker">My gate</div>
+      <span class="recipe-status" aria-live="polite"></span>
+      <p class="recipe-note">Short description of the requirement.</p>
+      <vsp-check label="Value within band"
+        limits-column="Value" limits-min="0" limits-max="100"
+        limits-label="operating band" format="2"></vsp-check>
+    </div>
+    <div class="recipe-plot">
+      <vsp-plot x="Time" y="Value"
+        limits-column="Value" limits-min="0" limits-max="100"
+        limits-label="operating band"
+        title="Value operating band"></vsp-plot>
+    </div>
+  </article>
+-->

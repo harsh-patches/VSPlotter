@@ -1,0 +1,247 @@
+<script type="application/vnd.vsplotter+json" id="vsp-dashboard">
+{
+  "title": "Runs — HTML template",
+  "match": ".*runs/run_.*\\.csv$",
+  "mode": "per-file",
+  "x": "Time"
+}
+</script>
+<!--
+  VSPlotter dashboard HTML template (Layer 2).
+
+  Embedded manifest (above) supplies match/mode/x when JSON registration omits them.
+  This is an HTML *fragment* injected into the dashboard webview. Author free-form
+  markup/CSS and drop in <vsp-*> custom tags that hydrate into dashboard widgets:
+    <vsp-stat   label="…" expr="…" format="…">
+    <vsp-plot   x="…" y="A,B" annotations="…" title="…" sigma="…" sigma-column="…" sigma-mode="…"
+                refline="…" refline-column="…" refline-label="…" refline-color="…">
+    <vsp-events title="…" expr="…">
+    <vsp-check  label="…" expr="<boolean>" detail="…" format="…">
+    <vsp-grid   visible="A,B,C">
+    <vsp-markdown text="…">
+  Value-only {{file.*}} / {{data.*}} tokens are interpolated before hydration.
+
+  Everything that is NOT a <vsp-*> tag (headings, <nav>, <a href="#…">, ids, CSS)
+  passes through untouched, so a table of contents with jump links, a hero banner,
+  and CSS section numbering are all pure authoring — no extension features needed.
+
+  Full guide: docs/html-dashboards.md (hub) · docs/dashboard-cookbook.md
+-->
+<style>
+  /* The whole report is scoped under .report so counters + spacing stay local. */
+  .report { counter-reset: report-sec; }
+
+  /* --- Hero banner: title + headline verdict ------------------------------- */
+  .report-hero {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+    flex-wrap: wrap;
+    padding: 16px 18px;
+    margin-bottom: 16px;
+    border: 1px solid var(--vscode-panel-border, #454545);
+    border-radius: 10px;
+    background:
+      linear-gradient(135deg, rgba(79,193,255,0.18), rgba(79,193,255,0.02) 60%),
+      var(--vscode-editorWidget-background, rgba(255,255,255,0.03));
+    border-left: 4px solid #4FC1FF;
+  }
+  .report-hero .hero-eyebrow {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
+    color: #4FC1FF; margin-bottom: 4px;
+  }
+  .report-hero h1 { margin: 0; font-size: 22px; line-height: 1.1; }
+  .report-hero .hero-sub {
+    color: #999; font-size: 12px; margin-top: 6px;
+    font-family: 'Consolas', 'Monaco', monospace;
+  }
+  .report-hero .hero-verdict { flex: 0 1 320px; }
+  .report-hero .hero-verdict vsp-check .dash-widget { padding: 12px 16px; }
+  .report-hero .hero-verdict .check-label { font-size: 14px; }
+
+  /* --- KPI band: oversized headline metrics -------------------------------- */
+  .kpi-band { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+  .kpi-band vsp-stat { flex: 1 1 150px; }
+  .kpi-band vsp-stat .dash-widget {
+    background: var(--vscode-editorWidget-background, rgba(255,255,255,0.03));
+  }
+  .kpi-band vsp-stat .stat-value { font-size: 26px; }
+
+  /* --- Table of contents (sticky jump links) ------------------------------- */
+  .report-toc {
+    position: sticky; top: 0; z-index: 5;
+    display: flex; align-items: baseline; gap: 14px;
+    padding: 8px 12px; margin-bottom: 18px;
+    background: var(--vscode-editor-background, #1e1e1e);
+    border: 1px solid var(--vscode-panel-border, #454545);
+    border-radius: 8px;
+  }
+  .report-toc .toc-title {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase;
+    color: #999; white-space: nowrap;
+  }
+  .report-toc ol {
+    counter-reset: toc; list-style: none; margin: 0; padding: 0;
+    display: flex; flex-wrap: wrap; gap: 6px 18px;
+  }
+  .report-toc li { counter-increment: toc; }
+  .report-toc a {
+    color: var(--vscode-textLink-foreground, #4FC1FF); text-decoration: none; font-size: 12px;
+  }
+  .report-toc a::before { content: counter(toc) ". "; color: #777; }
+  .report-toc a:hover { text-decoration: underline; }
+
+  /* --- Report sections (auto-numbered via CSS counter) --------------------- */
+  .report-section { margin: 22px 0; scroll-margin-top: 56px; }
+  .report-section > h2 {
+    font-size: 15px;
+    margin: 0 0 4px 0;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--vscode-panel-border, #454545);
+  }
+  .report-section > h2::before {
+    counter-increment: report-sec;
+    content: counter(report-sec) ". ";
+    color: #4FC1FF; font-weight: 700;
+  }
+  .report-section .lead { color: #aaa; font-size: 12px; margin: 4px 0 12px 0; }
+  .report-block { margin-top: 12px; }
+  .back-top {
+    display: inline-block; margin-top: 10px; font-size: 11px;
+    color: #777; text-decoration: none;
+  }
+  .back-top:hover { color: #4FC1FF; text-decoration: underline; }
+
+  /* --- Metric / check rows -------------------------------------------------- */
+  .stat-row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .stat-row vsp-stat { flex: 1 1 160px; }
+  .check-row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .check-row vsp-check { flex: 1 1 240px; display: flex; }
+  .check-row vsp-check .dash-widget { flex: 1; }
+  .check-overall { margin-bottom: 12px; }
+  .check-overall vsp-check .dash-widget { padding: 14px 16px; }
+  .check-overall .check-label { font-size: 14px; }
+
+  /* --- Print / PDF export polish ------------------------------------------- */
+  @media print {
+    .report-toc, .back-top { display: none !important; }
+    .report-hero { break-inside: avoid; }
+  }
+</style>
+
+<div class="report" id="report-top">
+  <header class="report-hero">
+    <div class="hero-main">
+      <div class="hero-eyebrow">VSPlotter · Run Report</div>
+      <h1>{{file.basename}}</h1>
+      <div class="hero-sub">{{data.rowCount}} rows · {{file.dir}}</div>
+    </div>
+    <div class="hero-verdict">
+      <vsp-check
+        label="Overall acceptance"
+        expr="max(col('Temp')) <= 125 && crossings(col('Temp'), 100).length <= 5 && max(col('Pressure')) < 3.0 && col('State')[data.rowCount - 1] === 'COOLDOWN'"
+        detail="'All acceptance gates'"></vsp-check>
+    </div>
+  </header>
+
+  <div class="kpi-band">
+    <vsp-stat label="Peak Temp" expr="max(col('Temp'))" format="1"></vsp-stat>
+    <vsp-stat label="Max Pressure" expr="max(col('Pressure'))" format="2"></vsp-stat>
+    <vsp-stat label="100° crossings" expr="crossings(col('Temp'), 100).length"></vsp-stat>
+    <vsp-stat label="State transitions" expr="transitions(col('State')).length"></vsp-stat>
+  </div>
+
+  <nav class="report-toc" aria-label="Contents">
+    <span class="toc-title">Contents</span>
+    <ol>
+      <li><a href="#sec-summary">Executive summary</a></li>
+      <li><a href="#sec-checks">Acceptance checks</a></li>
+      <li><a href="#sec-profile">Temperature &amp; pressure</a></li>
+      <li><a href="#sec-control">Process control</a></li>
+      <li><a href="#sec-events">State event log</a></li>
+      <li><a href="#sec-raw">Raw data</a></li>
+    </ol>
+  </nav>
+
+  <section class="report-section" id="sec-summary">
+    <h2>Executive summary</h2>
+    <p class="lead">Headline metrics computed from <code>{{file.basename}}</code>. Counts use arbitrary
+    conditions (e.g. samples above a threshold) alongside crossing/transition detectors.</p>
+    <div class="stat-row">
+      <vsp-stat label="Peak Temp" expr="max(col('Temp'))" format="1"></vsp-stat>
+      <vsp-stat label="Min Temp" expr="min(col('Temp'))" format="1"></vsp-stat>
+      <vsp-stat label="100° crossings" expr="crossings(col('Temp'), 100).length"></vsp-stat>
+      <vsp-stat label="Samples above 110°" expr="countWhere(col('Temp'), v => v > 110)"></vsp-stat>
+      <vsp-stat label="Episodes above 100°" expr="regions(col('Temp'), v => v > 100).length"></vsp-stat>
+      <vsp-stat label="State transitions" expr="transitions(col('State')).length"></vsp-stat>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+
+  <section class="report-section" id="sec-checks">
+    <h2>Acceptance checks</h2>
+    <p class="lead">Pass/fail gates derived from arbitrary boolean expressions. Each check turns green on
+    <code>PASS</code> and red on <code>FAIL</code>; the <code>detail</code> attribute surfaces the measured value.</p>
+    <div class="check-overall">
+      <vsp-check
+        label="Overall acceptance (all gates pass)"
+        expr="max(col('Temp')) <= 125 && crossings(col('Temp'), 100).length <= 5 && max(col('Pressure')) < 3.0 && col('State')[data.rowCount - 1] === 'COOLDOWN'"
+        detail="'Evaluated against ' + data.rowCount + ' samples'"></vsp-check>
+    </div>
+    <div class="check-row">
+      <vsp-check label="Peak temp ≤ 125°"
+        limits-column="Temp" limits-max="125" format="1"></vsp-check>
+      <vsp-check label="Thermal cycling ≤ 5 crossings of 100°"
+        expr="crossings(col('Temp'), 100).length <= 5"
+        detail="crossings(col('Temp'), 100).length + ' crossings'"></vsp-check>
+      <vsp-check label="Pressure ≤ 3.0"
+        limits-column="Pressure" limits-max="3" format="2"></vsp-check>
+      <vsp-check label="Reaches RUN state"
+        expr="countWhere(col('State'), v => v === 'RUN') > 0"
+        detail="countWhere(col('State'), v => v === 'RUN') + ' samples in RUN'"></vsp-check>
+      <vsp-check label="Ends in COOLDOWN"
+        expr="col('State')[data.rowCount - 1] === 'COOLDOWN'"
+        detail="'final state: ' + col('State')[data.rowCount - 1]"></vsp-check>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+
+  <section class="report-section" id="sec-profile">
+    <h2>Temperature &amp; pressure profile</h2>
+    <p class="lead">Vertical markers flag every crossing of the 100° threshold; the green/red corridor is the Peak temp ≤ 125° spec (same bounds as the acceptance check).</p>
+    <div class="report-block">
+      <vsp-plot x="Time" y="Temp,Pressure" annotations="crossings(col('Temp'), 100)"
+        limits-column="Temp" limits-max="125" limits-label="max"
+        title="Temperature &amp; Pressure"></vsp-plot>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+
+  <section class="report-section" id="sec-control">
+    <h2>Process control (±2σ)</h2>
+    <p class="lead">Temperature with its mean and ±2 standard-deviation control band shaded.</p>
+    <div class="report-block">
+      <vsp-plot x="Time" y="Temp" sigma="2" sigma-column="Temp" title="Temp with ±2σ band"></vsp-plot>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+
+  <section class="report-section" id="sec-events">
+    <h2>State event log</h2>
+    <p class="lead">Every transition of the categorical <code>State</code> signal.</p>
+    <div class="report-block">
+      <vsp-events title="State transitions" expr="transitions(col('State'))"></vsp-events>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+
+  <section class="report-section" id="sec-raw">
+    <h2>Raw data</h2>
+    <p class="lead">The underlying rows behind this report.</p>
+    <div class="report-block">
+      <vsp-grid visible="Time,Temp,Pressure,State" pagination="true" page-size="20"></vsp-grid>
+    </div>
+    <a class="back-top" href="#report-top">↑ Back to top</a>
+  </section>
+</div>

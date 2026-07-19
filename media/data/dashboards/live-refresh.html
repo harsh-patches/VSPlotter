@@ -1,0 +1,95 @@
+<script type="application/vnd.vsplotter+json" id="vsp-dashboard">
+{
+  "title": "Live Refresh Dashboard",
+  "mode": "per-file",
+  "x": "timestamp"
+}
+</script>
+
+<style>
+  .live-demo {
+    max-width: 980px;
+    margin: 0 auto;
+    padding: 8px 4px 24px;
+  }
+  .live-demo h1 { margin-bottom: 4px; }
+  .live-demo .lead {
+    color: var(--vscode-descriptionForeground);
+    margin: 0 0 16px;
+  }
+  .live-demo .steps {
+    border: 1px solid var(--vscode-panel-border);
+    border-left: 3px solid #4ec9b0;
+    border-radius: 8px;
+    padding: 10px 14px;
+    margin-bottom: 16px;
+    background: var(--vscode-editorWidget-background);
+  }
+  .live-demo .steps ol { margin: 6px 0; padding-left: 22px; }
+  .live-demo .steps li { margin: 5px 0; }
+  .live-demo .steps code {
+    color: var(--vscode-textPreformat-foreground);
+    font-family: var(--vscode-editor-font-family);
+  }
+  .live-demo .stats {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(140px, 1fr));
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  @media (max-width: 720px) {
+    .live-demo .stats { grid-template-columns: repeat(2, minmax(140px, 1fr)); }
+  }
+</style>
+
+<main class="live-demo">
+  <h1>Live Refresh Dashboard</h1>
+  <p class="lead">A writable workspace sample for verifying dashboard auto-refresh.</p>
+
+  <section class="steps">
+    <strong>Try it manually</strong>
+    <ol>
+      <li>Keep the dashboard toolbar on <strong>Live: On</strong>.</li>
+      <li>Switch to the open <code>vsplotter-live-refresh-demo.csv</code> editor tab.</li>
+      <li>Change the last <code>temperature</code> value or append
+        <code>2026-01-01T00:00:12,0.000000,0.200000,24.5000,80.00,0,0.000000</code>, then save.</li>
+      <li>Return here: row count, latest values, plots, and grid should update automatically.</li>
+    </ol>
+    Turn <strong>Live: Off</strong>, save another edit, and confirm nothing changes until you press
+    <strong>Refresh</strong>.
+  </section>
+
+  <section class="steps">
+    <strong>Or stream rows continuously</strong> (development checkout only) — run from the workspace root:
+    <ol>
+      <li>Reset the file with fresh history first (the seed uses fixed demo timestamps):
+        <code>python3 scripts/live-refresh-demo.py init --output vsplotter-live-refresh-demo.csv</code></li>
+      <li><code>python3 scripts/live-refresh-demo.py stream --smooth --output vsplotter-live-refresh-demo.csv</code></li>
+      <li>The <code>sine</code> wave gives a clean visual reference. The default
+        <code>vsplotter.liveRefresh.throttleMs</code> (<code>100</code>) matches this ~10&nbsp;Hz stream;
+        lower it (minimum <code>50</code>) for faster streams.</li>
+    </ol>
+  </section>
+
+  <div class="stats">
+    <vsp-stat label="Rows" expr="data.rowCount"></vsp-stat>
+    <vsp-stat label="Latest temperature"
+      expr="col('temperature')[data.rowCount - 1]" format="1"></vsp-stat>
+    <vsp-stat label="Peak temperature" expr="max(col('temperature'))" format="1"></vsp-stat>
+    <vsp-stat label="Alerts" expr="countWhere(col('alert'), v => v === 1)"></vsp-stat>
+  </div>
+
+  <vsp-plot title="Signal (sine reference + noisy signal)"
+    x="timestamp"
+    y="sine,signal"></vsp-plot>
+
+  <vsp-plot title="Temperature / throughput"
+    x="timestamp"
+    y="temperature,throughput"
+    subplots="vertical"></vsp-plot>
+
+  <vsp-grid title="Current CSV contents"
+    visible="timestamp,sine,signal,temperature,throughput,alert"
+    pagination="true"
+    page-size="20"></vsp-grid>
+</main>

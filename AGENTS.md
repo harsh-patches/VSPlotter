@@ -21,9 +21,18 @@ This is a VS Code extension (VSPlotter) — a single-package TypeScript project,
 - DBus errors in test output (e.g. `Failed to connect to the bus`) are harmless noise from the headless environment and do not affect test results.
 - The `pretest` script runs both `compile` and `lint` automatically before tests.
 
+### Visual regression handoff
+
+After implementing a feature and running regression tests that produce PNG screenshots:
+
+- Include clickable, workspace-relative links to every generated PNG in the final response.
+- Identify the screenshots most relevant to the feature.
+- Explicitly ask the user to review the linked screenshots and confirm the visual regression looks correct.
+- Do not treat automated assertions as a substitute for the user's visual review.
+
 ### Documentation
 
-When adding user-facing features, update `README.md` with documentation (commands, settings, keyboard shortcuts, etc.).
+When adding user-facing features, update `README.md` with documentation (commands, settings, keyboard shortcuts, etc.). For dashboards, update the hub [`docs/html-dashboards.md`](docs/html-dashboards.md) and the relevant chapter under `docs/dashboard-*.md` (see [`docs/README.md`](docs/README.md)). For custom formats, update [`docs/custom-formats.md`](docs/custom-formats.md).
 
 ### Commit messages
 
@@ -31,19 +40,34 @@ Use **short imperative subjects** that describe the change precisely, and **vary
 
 ### Versioning
 
-Always record what changed in `CHANGELOG.md`. **Bump the extension version only when `CHANGELOG.md` had no local edits before you document this work** (nothing unstaged or staged for that file—check `git status`). That keeps one semver bump per release batch instead of inflating the version on every small follow-up.
+Always record what changed in `CHANGELOG.md`. Before bumping the extension version, **check whether the current `package.json` version has already been released** — do not assume a clean `CHANGELOG.md` means you should open a new semver section.
 
-1. **`CHANGELOG.md` already modified** in the working directory or staging area: **merge** your new bullets into the **existing top** `## [version]` section (same heading as the in-progress release). Do **not** add a second heading for the same version, and **do not** bump `package.json` / `package-lock.json`.
+**Release check (required before any bump):**
 
-2. **`CHANGELOG.md` was clean** (no unstaged or staged changes to it before your edits): add a new `## [x.y.z]` section (semver bump from the current `package.json` as appropriate), list the changes there, and bump **`package.json`** and **`package-lock.json`** in **both** places (root and `packages[""]`).
+```bash
+git tag -l 'v*' --sort=-v:refname | head -20
+# also compare to package.json version, e.g. 1.10.0 → look for v1.10.0
+```
 
-3. Never leave duplicate `## [x.y.z]` blocks for one version; consolidate under a single heading.
+1. **Current `package.json` version is not tagged yet** (e.g. `1.10.0` in package.json but no `v1.10.0` tag): treat that version as the **in-progress release**. **Merge** new bullets into the existing top `## [that-version]` section. **Do not** bump `package.json` / `package-lock.json`, and **do not** add a newer `## [x.y.z]` heading.
+
+2. **`CHANGELOG.md` already modified** in the working directory or staging area (even if a tag exists for an older release): **merge** into the **existing top** `## [version]` section. Do **not** add a second heading for the same version, and **do not** bump version files.
+
+3. **Only when both are true** — (a) `CHANGELOG.md` was clean before your edits, **and** (b) the current `package.json` version **already has** a matching git tag (`vX.Y.Z`) — add a new `## [x.y.z]` section (semver bump), list the changes there, and bump **`package.json`** and **`package-lock.json`** in **both** places (root and `packages[""]`).
+
+4. Never leave duplicate `## [x.y.z]` blocks for one version; consolidate under a single heading.
+
+### Release preparation
+
+See [`docs/releasing.md`](docs/releasing.md) for the agent preparation checklist and the human publication checklist. Agents may prepare and verify a release; they must not tag, push, publish, or create an external release unless a human explicitly requests it.
 
 ### Project structure
 
 - `src/extension.ts` — extension entry point
 - `src/vsplotter.ts` — core library (CSV parsing, plot/grid data models, tree view providers)
+- `src/dashboard.ts` — dashboard model / validation
 - `src/test/` — Mocha test suites
-- `media/` — webview HTML, CSS, bundled JS libraries (uPlot, AG Grid); 
-- `media/data/` - holds shipped sample CSVs and sample auto-plot JSON configuration files
+- `media/` — webview HTML, CSS, bundled JS libraries (uPlot, AG Grid)
+- `media/data/` — shipped sample CSVs, auto-plot JSON, and dashboard samples (`dashboards/runs/`, `dashboards/split/`, HTML/JS templates)
+- `docs/` — documentation index ([`README.md`](docs/README.md)); dashboard hub + chapters; custom formats; releasing
 - `out/` — compiled JS output (git-ignored)
