@@ -67,7 +67,7 @@ In the test window, confirm VSPlotter appears in **Extensions: Show Installed Ex
    ```
    (`pretest` already compiles/lints before the test script.)
 5. Build and validate the candidate using [Build and install a test candidate](#build-and-install-a-test-candidate). Use the pinned tool rather than an accidental transitive install.
-   Inspect the VSIX file list/size. Expect runtime `out/`, `media/`, schemas, README, CHANGELOG, license, icon, and package manifest; exclude dependencies, tests, fixtures, development docs/scripts, local screenshots/exports, prior VSIX files, and source maps as configured.
+   Inspect the VSIX file list/size. Expect runtime `out/`, `media/`, schemas, README, CHANGELOG, license, icon, package manifest, and `scripts/pack-dashboard.sh`; exclude dependencies, tests, fixtures, development docs/other scripts, local screenshots/exports, prior VSIX files, and source maps as configured.
 6. Install the exact candidate in the isolated test environment described above and complete the smoke test.
 7. Hand off to a human with: proposed version/tag, commit SHA, test results, VSIX path + checksum, package-contents notes, visual-regression screenshot links (if any), and known limitations.
 

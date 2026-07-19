@@ -4,6 +4,11 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.10.1] - 2026-07-19
+
+### Added
+- **Dashboard standalone (browser)**: Open HTML-template dashboards without VS Code via [`media/dashboard-standalone.html`](media/dashboard-standalone.html) (local `FileReader` for templates + CSVs) or pack a deployable folder with [`scripts/pack-dashboard.sh`](scripts/pack-dashboard.sh) (pure Bash; included in the VSIX) — CSVs from the template manifest / `source=` attrs are resolved from disk and embedded automatically. Thin data-provider seam in `dashboard.js` keeps the IDE path unchanged; local plot/table/grid RPC kinds live in [`media/dashboard-data-local.js`](media/dashboard-data-local.js). See [`docs/html-dashboards.md`](docs/html-dashboards.md#standalone-no-vs-code); reuse vs duplication notes in [`AGENTS.md`](AGENTS.md).
+
 ## [1.10.0] - 2026-07-18
 
 ### Added

@@ -212,6 +212,16 @@ Dashboards compose plots and grids into one panel over **one or many** files. Op
 
 Define entries under **`__dashboards__`** in `.vscode/vsplotter.json` (JSON widgets, `html` template, and/or `hook`). Modes: `per-file`, `aggregate`, `both`, `sections`, `composite`. Toolbar **Export** / **VSPlotter: Export Dashboard** / **`vsplotter.exportDashboardTo`** save size-aware interactive or static HTML; **Refresh** and **Live** follow `vsplotter.liveRefresh.*`. Settings **`vsplotter.dashboard.maxTableRows`** / **`maxPlotPoints`** cap table and plot size. In Restricted Mode, expressions/hooks are disabled and HTML scripts/handlers are stripped.
 
+**Standalone (no VS Code):** HTML-template dashboards can also run in a normal browser — open [`media/dashboard-standalone.html`](media/dashboard-standalone.html) and load a template + CSV via the file picker / drag-drop (same `<vsp-*>` tags as the IDE), or pack an offline folder with the Bash packer (ships in the VSIX; CSVs from the template manifest are loaded from disk automatically):
+
+```bash
+./scripts/pack-dashboard.sh gate-card
+./scripts/pack-dashboard.sh path/to/my-dashboard.html --out dist/report
+# open out/gate-card/index.html  (or dist/report/index.html)
+```
+
+See [`docs/html-dashboards.md`](docs/html-dashboards.md#standalone-no-vs-code).
+
 Minimal JSON example:
 
 ```json

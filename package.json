@@ -2,7 +2,7 @@
   "name": "vsplotter",
   "displayName": "VS Plotter",
   "description": "Lightweight, high-performance plots, grids, and multi-file dashboards for CSV/JSON and convertible formats in Visual Studio Code",
-  "version": "1.10.0",
+  "version": "1.10.1",
   "publisher": "RafaelArvelo",
   "engines": {
     "vscode": "^1.60.0"

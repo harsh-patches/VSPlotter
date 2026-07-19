@@ -7,6 +7,8 @@ Hub: [Dashboards](html-dashboards.md) · Cookbook: [dashboard-cookbook.md](dashb
 
 Point a dashboard at an HTML **fragment** for full layout control. Author normal markup/CSS and drop in `<vsp-*>` tags that hydrate into the same widgets as JSON.
 
+The same fragments run in the IDE webview and in **browser standalone** ([`media/dashboard-standalone.html`](../media/dashboard-standalone.html) / [`pack-dashboard`](html-dashboards.md#standalone-no-vs-code)) — load the template and CSVs locally via `FileReader`, or pack them for deploy.
+
 ```json
 { "html": ".vscode/dashboards/report.html", "mode": "per-file", "x": "Time" }
 ```

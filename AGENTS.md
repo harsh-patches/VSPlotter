@@ -13,6 +13,7 @@ This is a VS Code extension (VSPlotter) — a single-package TypeScript project,
 | Lint | `npm run lint` |
 | Test | `xvfb-run -a npm run test` |
 | Watch mode | `npm run watch` |
+| Pack standalone dashboard | `./scripts/pack-dashboard.sh <template-id\|path.html> [--out dir]` (Bash only — Linux / Git Bash; ships in the VSIX) |
 
 ### Testing caveats
 
@@ -69,5 +70,41 @@ See [`docs/releasing.md`](docs/releasing.md) for the agent preparation checklist
 - `src/test/` — Mocha test suites
 - `media/` — webview HTML, CSS, bundled JS libraries (uPlot, AG Grid)
 - `media/data/` — shipped sample CSVs, auto-plot JSON, and dashboard samples (`dashboards/runs/`, `dashboards/split/`, HTML/JS templates)
+- `media/dashboard-standalone.html` / `dashboard-standalone.js` / `dashboard-data-local.js` — browser-only dashboard entry (see below)
+- `scripts/pack-dashboard.sh` — Bash packer (cp/sed/awk; no Node); writes an offline `index.html` folder; included in the VSIX
 - `docs/` — documentation index ([`README.md`](docs/README.md)); dashboard hub + chapters; custom formats; releasing
 - `out/` — compiled JS output (git-ignored)
+
+### Dashboard standalone — reuse vs duplication
+
+HTML dashboards have two runtimes that must stay behavior-compatible for `<vsp-*>` templates:
+
+| Path | Entry | Data |
+|---|---|---|
+| **IDE** | `media/dashboard.html` + `media/dashboard.js` | Extension host RPC (`dashRequest` → `table` / `plot` / `grid` / `overlayPlot`) |
+| **Standalone** | `media/dashboard-standalone.html` + `dashboard-standalone.js` | `window.__vsplotterDashProvider` from `dashboard-data-local.js` (FileReader or packer-embedded tables) |
+
+**Reused (do not fork):**
+
+- `media/dashboard.js` hydrate / render / params / checks / plots / grids (shared; IDE vs standalone differs only via provider + `hostPost`)
+- `media/dashboard-analysis.js`, `media/plot-decor.js`, `media/export-uplot.js`, uPlot, AG Grid
+- HTML template fragments under `media/data/dashboards/templates/` (same authoring for both paths)
+
+**Intentionally local / duplicated (maintain with care):**
+
+| Piece | Why it exists | When you change the IDE path… |
+|---|---|---|
+| `dashboard.js` provider seam (`__vsplotterDashProvider`, `hostPost`, guarded `acquireVsCodeApi`) | Minimal dual-mode without rewriting Live/Export/hooks | Keep the IDE `dashRequest` branch byte-stable; only extend the provider hook |
+| `media/dashboard-data-local.js` | Browser stand-in for host `buildDashboardPlot` / `parseFile` / grid resolve | If RPC **result shapes** change (`table` / `plot` / `grid` / `overlayPlot`), update the local provider to match |
+| CSV parse in `dashboard-data-local.js` **and** awk in `scripts/pack-dashboard.sh` | Packer is pure Bash (no Node) for VSIX / Git Bash CI | Keep column/row JSON shape aligned (`{ headers, rows }`); fix both if parse bugs appear |
+| Simple plot builder in `dashboard-data-local.js` | Host uses full `createPlotInfo` (enums, datetime, computed cols, overlay interpolate) | New plot features used by HTML templates need a local counterpart or an explicit “IDE-only” docs note |
+| `media/dashboard-standalone.html` chrome | File picker / drop zones; hides Open in Grid, Export, Live, Refresh | Don’t reintroduce IDE toolbar actions that call missing host commands |
+| `scripts/pack-dashboard.sh` | Resolves template + CSVs from disk, embeds payload into `index.html` (Bash: cp/sed/awk) | Manifest fields (`files`, `source=`) and `{{EXTENSION}}` resolution must stay consistent with template docs; keep portable (Linux + Git Bash); do **not** add Node/Python |
+
+**Maintenance rules for agents:**
+
+1. Prefer extending **shared** `dashboard.js` hydrate behavior over copying widget logic into `dashboard-data-local.js`.
+2. Never bolt standalone onto `media/plot-standalone.js` (separate product surface).
+3. After changing host dashboard RPC payloads in `src/extension.ts`, update `dashboard-data-local.js` in the same change when standalone should keep parity.
+4. Smoke-pack after template or packer changes: `./scripts/pack-dashboard.sh gate-card` and `./scripts/pack-dashboard.sh split-run` (auto-embeds CSVs from the manifest).
+5. User docs: [`docs/html-dashboards.md`](docs/html-dashboards.md#standalone-no-vs-code).

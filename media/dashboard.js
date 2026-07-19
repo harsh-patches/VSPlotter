@@ -10,7 +10,14 @@
     'use strict';
 
     const A = window.VSPlotterAnalysis;
-    const vscode = acquireVsCodeApi();
+    /** VS Code webview API when present; null in browser standalone mode. */
+    const vscode = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : null;
+
+    function hostPost(msg) {
+        if (vscode) {
+            vscode.postMessage(msg);
+        }
+    }
 
     let payload = null;
     let reqSeq = 0;
@@ -231,11 +238,11 @@
         const files = (payload && payload.files) || [];
         const mode = (payload && payload.mode) || 'per-file';
         if ((mode === 'aggregate' || mode === 'sections' || mode === 'composite') && files.length > 1) {
-            vscode.postMessage({ command: 'openInGrid', files: files });
+            hostPost({ command: 'openInGrid', files: files });
         } else if (currentFile) {
-            vscode.postMessage({ command: 'openInGrid', file: currentFile });
+            hostPost({ command: 'openInGrid', file: currentFile });
         } else if (files.length) {
-            vscode.postMessage({ command: 'openInGrid', file: files[0] });
+            hostPost({ command: 'openInGrid', file: files[0] });
         }
     }
 
@@ -245,7 +252,7 @@
 
     if (exportBtn) {
         exportBtn.addEventListener('click', () => {
-            vscode.postMessage({
+            hostPost({
                 command: 'requestExportOptions',
                 estimatedInteractiveBytes: estimateInteractiveExportBytes()
             });
@@ -269,7 +276,7 @@
 
     if (refreshBtn) {
         refreshBtn.addEventListener('click', () => {
-            vscode.postMessage({ command: 'reloadDashboard', params: paramValues });
+            hostPost({ command: 'reloadDashboard', params: paramValues });
         });
     }
 
@@ -277,13 +284,21 @@
         liveBtn.addEventListener('click', () => {
             liveEnabled = !liveEnabled;
             syncLiveButton();
-            vscode.postMessage({ command: 'setDashboardLiveRefresh', enabled: liveEnabled });
+            hostPost({ command: 'setDashboardLiveRefresh', enabled: liveEnabled });
         });
     }
 
-    // ---- RPC ----------------------------------------------------------------
+    // ---- RPC / local provider -----------------------------------------------
     function request(kind, args) {
+        const provider = typeof window !== 'undefined' ? window.__vsplotterDashProvider : null;
+        if (provider && typeof provider.request === 'function') {
+            return Promise.resolve(provider.request(kind, args));
+        }
         return new Promise((resolve, reject) => {
+            if (!vscode) {
+                reject(new Error('No dashboard data provider (standalone mode requires __vsplotterDashProvider)'));
+                return;
+            }
             const requestId = 'r' + ++reqSeq;
             pending[requestId] = { resolve, reject };
             vscode.postMessage(Object.assign({ command: 'dashRequest', requestId, kind }, args));
@@ -327,7 +342,7 @@
             return;
         }
         if (m.command === 'provideExportEstimate') {
-            vscode.postMessage({
+            hostPost({
                 command: 'exportEstimate',
                 estimatedInteractiveBytes: estimateInteractiveExportBytes()
             });
@@ -2933,20 +2948,23 @@
             }
             bar.appendChild(label);
         }
-        const saveBtn = el('button', 'toolbar-btn');
-        saveBtn.type = 'button';
-        saveBtn.title = 'Persist current parameter values to the dashboard config';
-        saveBtn.appendChild(el('span', 'codicon codicon-save'));
-        saveBtn.appendChild(document.createTextNode('Save params'));
-        saveBtn.addEventListener('click', () => {
-            vscode.postMessage({
-                command: 'saveDashboardParams',
-                name: payload.name,
-                params: paramValues,
-                values: paramValues
+        // Persist only in the IDE (writes .vscode/vsplotter.json).
+        if (vscode) {
+            const saveBtn = el('button', 'toolbar-btn');
+            saveBtn.type = 'button';
+            saveBtn.title = 'Persist current parameter values to the dashboard config';
+            saveBtn.appendChild(el('span', 'codicon codicon-save'));
+            saveBtn.appendChild(document.createTextNode('Save params'));
+            saveBtn.addEventListener('click', () => {
+                hostPost({
+                    command: 'saveDashboardParams',
+                    name: payload.name,
+                    params: paramValues,
+                    values: paramValues
+                });
             });
-        });
-        bar.appendChild(saveBtn);
+            bar.appendChild(saveBtn);
+        }
     }
 
     /** Re-render the dashboard from the current paramValues without dropping cached tables. */
@@ -2991,7 +3009,7 @@
     function finishRender() {
         updateVerdictBanner();
         try {
-            vscode.postMessage({ command: 'renderComplete' });
+            hostPost({ command: 'renderComplete' });
         } catch (_) { /* ignore */ }
     }
 
@@ -3867,7 +3885,7 @@
                 exportMsg.outputPath = exportOutputPath;
             }
             exportOutputPath = null;
-            vscode.postMessage(exportMsg);
+            hostPost(exportMsg);
             restoreInfoText();
             return;
         }
@@ -3892,9 +3910,11 @@
             exportMsg.outputPath = exportOutputPath;
         }
         exportOutputPath = null;
-        vscode.postMessage(exportMsg);
+        hostPost(exportMsg);
         restoreInfoText();
     }
 
-    vscode.postMessage({ command: 'initComplete' });
+    if (vscode) {
+        vscode.postMessage({ command: 'initComplete' });
+    }
 })();

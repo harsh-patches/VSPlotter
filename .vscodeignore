@@ -12,6 +12,7 @@ node_modules/**
 !node_modules/hyparquet/**
 docs/**
 scripts/**
+!scripts/pack-dashboard.sh
 .gitignore
 .gitlab-ci.yml
 .yarnrc

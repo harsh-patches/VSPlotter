@@ -110,7 +110,9 @@ CSS is inlined, and report metadata + pass/fail verdict appear in the header. Fo
 
 Exports embed a live manifest (`application/vnd.vsplotter.dashboard+json`, **version 2**) with `mode: "interactive" | "static"`. HTML dashboards embed the template path plus a sanitized `htmlBody`; JS-hook dashboards embed the hook path plus `hookBody` (source). **Open as Dashboard → Re-open live** uses the embedded bodies when the original paths are unavailable. Hooks still do not run in Restricted Mode. Source CSVs still need to be resolvable (or pickable) for a useful live re-open.
 
-For tasks/CI (requires VS Code), run `vsplotter.exportDashboardTo` with args `{ "name": "Gate Card", "output": "${workspaceFolder}/out/gate.html", "scope": "all", "format": "static" }`. Omit `format` to use the size-aware default; pass `"interactive"` or `"static"` to force a mode.
+For tasks/CI that still use the IDE export path (requires VS Code + a display), run `vsplotter.exportDashboardTo` with args `{ "name": "Gate Card", "output": "${workspaceFolder}/out/gate.html", "scope": "all", "format": "static" }`. Omit `format` to use the size-aware default; pass `"interactive"` or `"static"` to force a mode.
+
+Prefer **browser standalone** when consumers should not open VS Code: `./scripts/pack-dashboard.sh path/to/dashboard.html --out public/report` (see [Standalone (no VS Code)](html-dashboards.md#standalone-no-vs-code)).
 
 Limitations: JS-hook dashboards export whatever DOM is currently rendered (non-uPlot canvases fall back to a PNG snapshot inside interactive exports). Foreign/hand-edited HTML without a valid manifest stays rejected as a live dashboard.
 

@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VSPlotter Dashboard (standalone)</title>
+    <link rel="stylesheet" href="./lib/uPlot.min.css">
+    <link rel="stylesheet" href="./darktheme.css">
+    <style>
+        :root {
+            --vscode-font-family: system-ui, Segoe UI, sans-serif;
+            --vscode-editor-font-family: Consolas, Monaco, monospace;
+            --vscode-foreground: #cccccc;
+            --vscode-descriptionForeground: #999999;
+            --vscode-editor-background: #1e1e1e;
+            --vscode-panel-border: #454545;
+            --vscode-input-background: #3c3c3c;
+            --vscode-input-foreground: #cccccc;
+            --vscode-input-border: #454545;
+            --vscode-toolbar-hoverBackground: rgba(255,255,255,0.06);
+            --vscode-editorWidget-background: #252526;
+            --vscode-button-background: #0e639c;
+            --vscode-button-foreground: #ffffff;
+        }
+        html, body { height: 100%; margin: 0; }
+        body {
+            display: flex;
+            flex-direction: column;
+            font-family: var(--vscode-font-family);
+            color: var(--vscode-foreground);
+            background: var(--vscode-editor-background);
+        }
+        #standalone-chrome {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            align-items: center;
+            padding: 8px 12px;
+            border-bottom: 1px solid var(--vscode-panel-border);
+            background: var(--vscode-editor-background);
+            flex: 0 0 auto;
+        }
+        #standalone-chrome .title { font-weight: 600; font-size: 14px; margin-right: 8px; }
+        #standalone-chrome label { font-size: 12px; color: var(--vscode-descriptionForeground); }
+        #standalone-chrome input[type="file"] { font-size: 12px; max-width: 220px; }
+        #standalone-chrome .hint { font-size: 11px; color: #888; flex: 1 1 200px; }
+        #standalone-chrome .drop-zone {
+            border: 1px dashed var(--vscode-panel-border);
+            border-radius: 4px;
+            padding: 6px 10px;
+            font-size: 12px;
+            color: #aaa;
+            min-width: 140px;
+            text-align: center;
+        }
+        #standalone-chrome .drop-zone.dragover {
+            border-color: #4FC1FF;
+            color: #4FC1FF;
+            background: rgba(79,193,255,0.08);
+        }
+        #standalone-status {
+            font-size: 11px;
+            color: #888;
+            padding: 4px 12px;
+            border-bottom: 1px solid var(--vscode-panel-border);
+            font-family: var(--vscode-editor-font-family);
+        }
+        #dashboard-toolbar {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 8px 12px;
+            border-bottom: 1px solid var(--vscode-panel-border);
+            flex: 0 0 auto;
+            flex-wrap: wrap;
+        }
+        #dashboard-toolbar .title { font-weight: 600; font-size: 14px; }
+        #dashboard-toolbar select {
+            background: var(--vscode-input-background);
+            color: var(--vscode-input-foreground);
+            border: 1px solid var(--vscode-input-border);
+            border-radius: 3px;
+            padding: 3px 6px;
+            font-size: 12px;
+        }
+        #dashboard-toolbar .spacer { flex: 1; }
+        #dashboard-toolbar .info { font-size: 12px; color: #999; }
+        #dashboard-fileinfo {
+            flex: 0 0 auto;
+            padding: 4px 12px;
+            font-size: 11px;
+            color: #888;
+            border-bottom: 1px solid var(--vscode-panel-border);
+            font-family: var(--vscode-editor-font-family);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        #dashboard-fileinfo .file-path-label { color: #4FC1FF; }
+        #dashboard-root { padding: 12px; flex: 1 1 auto; overflow: auto; min-height: 0; }
+        /* Hide IDE-only controls if present */
+        #open-grid-btn, #export-btn, #refresh-btn, #live-btn { display: none !important; }
+    </style>
+</head>
+<body>
+    <div id="standalone-chrome">
+        <span class="title">VSPlotter standalone</span>
+        <label>Template <input type="file" id="template-input" accept=".html,text/html"></label>
+        <label>CSV <input type="file" id="csv-input" accept=".csv,text/csv" multiple></label>
+        <div id="csv-drop" class="drop-zone">Drop CSV here</div>
+        <span class="hint">Open an HTML template fragment and one or more CSVs (or use a packed payload). Same &lt;vsp-*&gt; tags as the IDE.</span>
+    </div>
+    <div id="standalone-status">Load a template and CSV to begin.</div>
+
+    <div id="dashboard-toolbar">
+        <span class="title" id="dash-title">Dashboard</span>
+        <span id="file-switcher-wrap" style="display:none;">
+            <label for="file-switcher" style="font-size:12px;color:#999;">File:</label>
+            <select id="file-switcher"></select>
+        </span>
+        <span class="spacer"></span>
+        <span class="info" id="dash-info"></span>
+    </div>
+    <div id="dashboard-fileinfo">
+        <span class="file-path-label">File:</span> <span id="file-path-text">—</span>
+    </div>
+    <div id="dashboard-root"></div>
+
+    <script type="application/vnd.vsplotter.standalone+json" id="vsp-standalone-payload">null</script>
+
+    <script src="./lib/ag-grid-community.min.js"></script>
+    <script src="./lib/uPlot.iife.min.js"></script>
+    <script src="./export-uplot.js"></script>
+    <script src="./plot-decor.js"></script>
+    <script src="./dashboard-analysis.js"></script>
+    <script src="./dashboard-data-local.js"></script>
+    <script src="./dashboard.js"></script>
+    <script src="./dashboard-standalone.js"></script>
+</body>
+</html>

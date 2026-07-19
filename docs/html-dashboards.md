@@ -25,7 +25,8 @@ This hub covers orientation and a minimal first dashboard. Detailed chapters:
 6. [JSON widgets](dashboard-json-widgets.md)
 7. [JS hooks](dashboard-js-hooks.md)
 8. [Expression language](dashboard-expressions.md)
-9. [Tips & troubleshooting](#tips--troubleshooting)
+9. [Standalone (no VS Code)](#standalone-no-vs-code) — browser FileReader + `pack-dashboard`
+10. [Tips & troubleshooting](#tips--troubleshooting)
 
 ---
 
@@ -150,6 +151,34 @@ Next: [Open as Dashboard / embedded manifests / templates / export](dashboard-co
 **Auto-plot vs dashboards:** pattern → plot/grid presets and `__overlays__` live in the same `.vscode/vsplotter.json` but are a separate feature from `__dashboards__`. Saving auto-plot config is array-oriented and not the primary way to manage dashboard maps.
 
 ---
+
+---
+
+## Standalone (no VS Code)
+
+HTML-template dashboards can run **outside the IDE**, analogous to opening plots via `plot-standalone`:
+
+1. **Interactive local** — open [`media/dashboard-standalone.html`](../media/dashboard-standalone.html) in a browser, pick (or drop) an HTML template fragment and one or more CSVs. The page uses `FileReader` and the same `<vsp-*>` hydrate path as the IDE webview.
+2. **Packed deploy** — pass any template id or `.html` path; the packer resolves CSVs from the manifest `files[]` and `source="…"` attributes on disk (`{{EXTENSION}}` → repo root), embeds them, and writes a folder you can publish:
+
+```bash
+./scripts/pack-dashboard.sh gate-card
+./scripts/pack-dashboard.sh media/data/dashboards/templates/split-run.html --out public/split
+./scripts/pack-dashboard.sh path/to/my-dashboard.html \
+  --report-run-id "$CI_COMMIT_SHORT_SHA" \
+  --out public/report
+```
+
+`pack-dashboard.sh` is pure Bash (Linux / Git Bash; ships in the VSIX). Open `<out>/index.html` (embedded data works with `file://`). Default output is `out/<template-stem>/`. Use `--files` to add/override CSVs; `--no-embed-data` ships shell + template only so consumers pick CSVs in the browser.
+
+| | IDE dashboard | Standalone |
+|---|---|---|
+| Author / edit templates | VS Code | Same HTML fragments |
+| Load CSV | Workspace / RPC | Browser `FileReader` or packer embed |
+| Hooks / Live / Open in Grid / IDE Export | yes | no |
+| Custom format converters | host | supply CSV (preconvert in CI) |
+
+IDE snapshot export (`exportDashboardTo`) remains a separate path — see [configuration → Export](dashboard-configuration.md#export--print-to-pdf).
 
 ---
 
