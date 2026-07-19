@@ -25,6 +25,8 @@ OUT=""
 TITLE=""
 REPORT_RUN_ID=""
 EMBED_DATA=1
+DO_CHECK=0
+ALLOW_WARN=0
 EXTRA_FILES=()
 
 usage() {
@@ -37,10 +39,15 @@ Options:
   --title <str>         Override manifest title
   --report-run-id <str> Set report.runId
   --no-embed-data       Skip CSV embed (FileReader-only page)
+  --check               After pack, evaluate declarative limits checks; exit 1 if verdict ≠ PASS
+  --allow-warn          With --check, treat WARN as success (only FAIL fails the exit code)
   --help
 
 Default --out: out/<template-stem>/  (under the current working directory)
 Needs Bash + cp/mkdir/sed/awk/find/grep. No Node, Python, npm, or VS Code.
+
+Headless --check supports <vsp-check> tags that use limits-* (same as IDE limits gates).
+Checks that only use expr / timing / when are reported as SKIP and do not affect the verdict.
 EOF
   exit "${1:-0}"
 }
@@ -53,6 +60,8 @@ while [[ $# -gt 0 ]]; do
     --title) TITLE="${2:-}"; shift 2 ;;
     --report-run-id) REPORT_RUN_ID="${2:-}"; shift 2 ;;
     --no-embed-data) EMBED_DATA=0; shift ;;
+    --check) DO_CHECK=1; shift ;;
+    --allow-warn) ALLOW_WARN=1; shift ;;
     --files)
       shift
       while [[ $# -gt 0 && "$1" != --* ]]; do
@@ -386,6 +395,7 @@ if [[ "$EMBED_DATA" -eq 1 ]]; then
 
   PARTS=()
   SEEN="|"
+  : > "$TMP/csv_map"
   for ref in "${REFS[@]+"${REFS[@]}"}"; do
     abs="$(resolve_data_file "$ref" "$TEMPLATE_DIR" || true)"
     if [[ -z "${abs:-}" ]]; then
@@ -402,6 +412,7 @@ if [[ "$EMBED_DATA" -eq 1 ]]; then
     echo "Embedded $key ($rows rows) ← ${abs#$ROOT/}"
     PARTS+=("\"$(json_escape "$key")\":$tj")
     FILE_KEYS+=("$key")
+    printf '%s\t%s\n' "$key" "$abs" >> "$TMP/csv_map"
   done
 
   {
@@ -509,4 +520,213 @@ echo "Packed dashboard → $OUT"
 echo "Open: $OUT/index.html"
 if [[ "$EMBED_DATA" -ne 1 || ${#FILE_KEYS[@]} -eq 0 ]]; then
   echo "Note: no CSV embedded — use the page file picker / drop zone to load data."
+fi
+
+# --- headless check (declarative limits-*) ------------------------------------
+
+attr_of() {
+  local blob="$1" name="$2"
+  printf '%s' "$blob" | sed -nE 's/.*'"$name"'[[:space:]]*=[[:space:]]*"([^"]*)".*/\1/p' | head -n 1
+}
+
+lookup_csv() {
+  local key="$1" k p
+  if [[ -f "$TMP/csv_map" ]]; then
+    while IFS=$'\t' read -r k p; do
+      if [[ "$k" == "$key" ]]; then
+        printf '%s\n' "$p"
+        return 0
+      fi
+    done < "$TMP/csv_map"
+  fi
+  resolve_data_file "$key" "$TEMPLATE_DIR"
+}
+
+# Prints: status<TAB>label<TAB>detail
+eval_limits_check() {
+  local blob="$1"
+  local label col src csv min max wmin wmax
+  label="$(attr_of "$blob" label)"
+  col="$(attr_of "$blob" limits-column)"
+  [[ -n "$col" ]] || { printf 'skip\t%s\tno limits-column\n' "${label:-check}"; return 0; }
+  min="$(attr_of "$blob" limits-min)"
+  max="$(attr_of "$blob" limits-max)"
+  wmin="$(attr_of "$blob" limits-warn-min)"
+  wmax="$(attr_of "$blob" limits-warn-max)"
+  if [[ -z "$min" && -z "$max" ]]; then
+    printf 'skip\t%s\tno limits-min/max\n' "${label:-check}"
+    return 0
+  fi
+  src="$(attr_of "$blob" source)"
+  if [[ -z "$src" ]]; then
+    if [[ ${#FILE_KEYS[@]} -gt 0 ]]; then
+      src="${FILE_KEYS[0]}"
+    else
+      printf 'skip\t%s\tno CSV source\n' "${label:-check}"
+      return 0
+    fi
+  fi
+  csv="$(lookup_csv "$(basename "$src")" || true)"
+  if [[ -z "${csv:-}" || ! -f "$csv" ]]; then
+    printf 'fail\t%s\tCSV not found: %s\n' "${label:-check}" "$src"
+    return 0
+  fi
+  awk -v col="$col" -v minv="$min" -v maxv="$max" -v wmin="$wmin" -v wmax="$wmax" -v label="$label" '
+    function isnum(s) { return (s ~ /^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$/) }
+    BEGIN { FS=","; colidx=0; smin=""; smax=""; n=0; dead=0 }
+    NR==1 {
+      for (i=1; i<=NF; i++) {
+        h=$i; gsub(/^"/,"",h); gsub(/"$/,"",h)
+        if (h==col) colidx=i
+      }
+      if (!colidx) { printf "fail\t%s\tcolumn not found: %s\n", label, col; dead=1; exit }
+      next
+    }
+    dead { next }
+    {
+      v=$colidx; gsub(/^"/,"",v); gsub(/"$/,"",v); gsub(/\r/,"",v)
+      if (v=="" || !isnum(v)) next
+      x=v+0; n++
+      if (smin=="" || x<smin) smin=x
+      if (smax=="" || x>smax) smax=x
+    }
+    END {
+      if (dead) exit
+      if (n==0) { printf "fail\t%s\tno numeric samples\n", label; exit }
+      status="pass"
+      if (minv!="" && smin+0 < minv+0) status="fail"
+      if (maxv!="" && smax+0 > maxv+0) status="fail"
+      if (status=="pass") {
+        if (wmin!="" && smin+0 < wmin+0) status="warn"
+        if (wmax!="" && smax+0 > wmax+0) status="warn"
+      }
+      printf "%s\t%s\tmin=%s, max=%s\n", status, label, smin, smax
+    }
+  ' "$csv"
+}
+
+run_headless_check() {
+  local html="$1"
+  local tags_file="$TMP/checks.txt"
+  local stripped="$TMP/body.nocomment.html"
+  # Drop HTML comments so commented skeletons are not evaluated.
+  awk '
+    BEGIN { skip=0 }
+    {
+      line=$0
+      while (length(line)) {
+        if (!skip) {
+          if (match(line, /<!--/)) {
+            printf "%s", substr(line, 1, RSTART-1)
+            line = substr(line, RSTART+3)
+            skip=1
+            continue
+          }
+          print line
+          break
+        } else {
+          if (match(line, /-->/)) {
+            line = substr(line, RSTART+3)
+            skip=0
+            continue
+          }
+          break
+        }
+      }
+    }
+  ' "$html" > "$stripped"
+
+  awk '
+    BEGIN { grab=0; buf="" }
+    {
+      line=$0
+      if (!grab && line ~ /<vsp-check([[:space:]/>]|$)/) {
+        grab=1
+        buf=line
+        if (line ~ /\/>/ || line ~ />/) {
+          print buf
+          grab=0; buf=""
+        }
+        next
+      }
+      if (grab) {
+        buf=buf " " line
+        if (line ~ /\/>/ || line ~ />/) {
+          print buf
+          grab=0; buf=""
+        }
+      }
+    }
+  ' "$stripped" > "$tags_file"
+
+  local pass=0 warn=0 fail=0 skip=0 worst=pass
+  local status label detail line rest
+
+  if [[ ! -s "$tags_file" ]]; then
+    echo "Check: no <vsp-check> tags found."
+    return 0
+  fi
+
+  echo "── Headless check ──"
+  while IFS= read -r tag; do
+    [[ -n "$tag" ]] || continue
+    if printf '%s' "$tag" | grep -q 'limits-column'; then
+      line="$(eval_limits_check "$tag")"
+    else
+      label="$(attr_of "$tag" label)"
+      line="$(printf 'skip\t%s\texpr/timing/when not evaluated headlessly\n' "${label:-check}")"
+    fi
+    status="${line%%$'\t'*}"
+    rest="${line#*$'\t'}"
+    label="${rest%%$'\t'*}"
+    detail="${rest#*$'\t'}"
+    case "$status" in
+      pass) pass=$((pass+1)); printf '  PASS  %s (%s)\n' "$label" "$detail" ;;
+      warn)
+        warn=$((warn+1))
+        printf '  WARN  %s (%s)\n' "$label" "$detail"
+        [[ "$worst" == pass ]] && worst=warn
+        ;;
+      fail)
+        fail=$((fail+1))
+        printf '  FAIL  %s (%s)\n' "$label" "$detail"
+        worst=fail
+        ;;
+      *)
+        skip=$((skip+1))
+        printf '  SKIP  %s (%s)\n' "$label" "$detail"
+        ;;
+    esac
+  done < "$tags_file"
+
+  local verdict
+  case "$worst" in
+    pass) verdict=PASS ;;
+    warn) verdict=WARN ;;
+    *) verdict=FAIL ;;
+  esac
+  echo "Verdict: $verdict  ($pass pass · $warn warn · $fail fail · $skip skip)"
+
+  if [[ "$worst" == fail ]]; then
+    return 1
+  fi
+  if [[ "$worst" == warn && "$ALLOW_WARN" -ne 1 ]]; then
+    echo "(WARN fails the check; pass --allow-warn to accept warnings)"
+    return 1
+  fi
+  return 0
+}
+
+if [[ "$DO_CHECK" -eq 1 ]]; then
+  if [[ "$EMBED_DATA" -ne 1 ]]; then
+    echo "Error: --check requires embedded CSV data (omit --no-embed-data)." >&2
+    exit 2
+  fi
+  if [[ ! -f "$TMP/csv_map" || ! -s "$TMP/csv_map" ]]; then
+    echo "Error: --check needs resolvable CSVs (none embedded)." >&2
+    exit 2
+  fi
+  if ! run_headless_check "$TMP/body.html"; then
+    exit 1
+  fi
 fi
