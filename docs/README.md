@@ -31,6 +31,12 @@ Navigation index for authoring guides and contributor docs. Product overview and
 - Format demo: [`media/data/format-demo/`](../media/data/format-demo/)
 - Market peers CSVs: [`media/data/finance/market/`](../media/data/finance/market/)
 
+## CLI
+
+- [cli.md](cli.md) — `vsplotter` plot / grid / dash / `--check` user guide
+- [cli-plan.md](cli-plan.md) — direction and deferred items
+- Examples: [`examples/cli/`](../examples/cli/)
+
 ## Contributor / release
 
 - [AGENTS.md](../AGENTS.md) — Cursor Cloud commands and conventions

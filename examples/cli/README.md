@@ -1,0 +1,22 @@
+# CLI examples
+
+Run these from the **repository root** after `npm run compile`.
+
+```bash
+./examples/cli/plot-sample.sh
+./examples/cli/grid-sample.sh
+./examples/cli/dash-gate-card.sh
+./examples/cli/dash-check.sh
+```
+
+Or invoke the CLI directly — see [`docs/cli.md`](../../docs/cli.md).
+
+| File | Purpose |
+|---|---|
+| `plot-sample.sh` | Sample CSV → offline plot |
+| `grid-sample.sh` | Sample CSV → offline grid |
+| `dash-gate-card.sh` | Bundled Gate Card template → offline dashboard |
+| `dash-check.sh` | Headless check (expects FAIL on intentional tight gate) |
+| `plot-settings.json` | Example Saved Plot Settings for `--settings` |
+| `grid-settings.json` | Example grid options for `--settings` |
+| `config-overrides.json` | Example `--config` overrides |

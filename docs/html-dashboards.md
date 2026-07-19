@@ -156,6 +156,7 @@ Next: [Open as Dashboard / embedded manifests / templates / export](dashboard-co
 ## Related
 
 - Documentation index: [`docs/README.md`](README.md)
+- [CLI — offline dashboards & `--check`](cli.md) — `vsplotter dash` without VS Code
 - [README — Dashboards](../README.md#dashboards) — overview and commands
 - [Custom file formats](custom-formats.md) — Parquet / HDF5 / converters used by dashboard `parseFile` / `api.load`
 - JSON schema: [`schemas/vsplotter.json`](../schemas/vsplotter.json) (`__dashboards__`, widgets, `__overlays__`)

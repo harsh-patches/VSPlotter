@@ -13,6 +13,8 @@ This is a VS Code extension (VSPlotter) — a single-package TypeScript project,
 | Lint | `npm run lint` |
 | Test | `xvfb-run -a npm run test` |
 | Watch mode | `npm run watch` |
+| CLI help | `node out/cli.js --help` (after `compile`) |
+| CLI smoke | `./examples/cli/plot-sample.sh` or `npm run test:cli` |
 
 ### Testing caveats
 
@@ -66,8 +68,17 @@ See [`docs/releasing.md`](docs/releasing.md) for the agent preparation checklist
 - `src/extension.ts` — extension entry point
 - `src/vsplotter.ts` — core library (CSV parsing, plot/grid data models, tree view providers)
 - `src/dashboard.ts` — dashboard model / validation
+- `src/cli.ts` / `src/cli/` — Node CLI (`vsplotter` bin → `out/cli.js`); vscode stub + plot/grid/dash emitters
 - `src/test/` — Mocha test suites
-- `media/` — webview HTML, CSS, bundled JS libraries (uPlot, AG Grid)
+- `media/` — webview HTML, CSS, bundled JS libraries (uPlot, AG Grid); `cli-webview-boot.js` / `cli-dashboard-provider.js` for offline CLI HTML
 - `media/data/` — shipped sample CSVs, auto-plot JSON, and dashboard samples (`dashboards/runs/`, `dashboards/split/`, HTML/JS templates)
-- `docs/` — documentation index ([`README.md`](docs/README.md)); dashboard hub + chapters; custom formats; releasing
+- `examples/cli/` — CLI shell scripts and sample JSON
+- `docs/` — documentation index ([`README.md`](docs/README.md)); [`cli.md`](docs/cli.md); dashboard hub + chapters; custom formats; releasing
 - `out/` — compiled JS output (git-ignored)
+
+### CLI notes
+
+- Install the vscode stub **before** importing `vsplotter.ts` (see `src/cli.ts` dynamic imports).
+- Do **not** add Bash `pack-dashboard.sh`; offline dashboards are emitted by `vsplotter dash`.
+- Dashboard.js keeps a thin `hostPost` / `__vsplotterDashProvider` seam for CLI; IDE path unchanged when the provider is unset.
+- User guide: [`docs/cli.md`](docs/cli.md).

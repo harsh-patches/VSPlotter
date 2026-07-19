@@ -25,6 +25,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - ✅ **Summary Statistics**: View min/max/mean/median/std dev per column in grids
 - ✅ **Custom Delimiters**: Auto-detect or manually select CSV delimiters (comma, tab, semicolon, pipe)
 - ✅ Seamless integration with VS Code's interface
+- ✅ **CLI** (`vsplotter`): Create offline HTML plots, grids, and dashboards from files/args without opening VS Code; headless `dash --check` for CI — see [CLI](#cli) and [`docs/cli.md`](docs/cli.md)
 
 ## Quick Start
 
@@ -89,6 +90,25 @@ For data grid visualizations, [AG Grid](https://www.ag-grid.com/) is used for a 
 ## Requirements
 
 - Visual Studio Code v1.60.0 or higher
+- **CLI only:** Node.js 18+ (VS Code not required)
+
+## CLI
+
+Generate offline HTML plots, grids, and dashboards from the terminal (same TypeScript parsers/builders as the extension):
+
+```bash
+npm install && npm run compile
+
+# Plot / grid / dashboard → open out/.../index.html in a browser
+node out/cli.js plot media/data/sampledata.csv --x X --y "Sin(x)" "Cos(x)" --out out/sample-plot
+node out/cli.js grid media/data/sampledata.csv --out out/sample-grid
+node out/cli.js dash gate-card --out out/gate-card
+
+# Headless check (exit code for CI)
+node out/cli.js dash gate-card --check
+```
+
+After `npm link` (or installing the package), the `vsplotter` command is available. Copy-paste scripts and JSON samples: [`examples/cli/`](examples/cli/). Full reference: [`docs/cli.md`](docs/cli.md).
 
 ## Usage Examples
 

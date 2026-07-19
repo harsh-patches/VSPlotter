@@ -1,0 +1,8 @@
+{
+  "x": "X",
+  "y": ["Sin(x)", "Cos(x)"],
+  "opts": {
+    "title": "From plot-settings.json"
+  },
+  "subplots": "vertical"
+}

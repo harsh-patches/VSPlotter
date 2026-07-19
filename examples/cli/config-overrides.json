@@ -1,0 +1,7 @@
+{
+  "enumerateStrings": true,
+  "datetimeColumns.enabled": true,
+  "seriesWidth": 2,
+  "computeColumnStatistics": true,
+  "dashboard.maxPlotPoints": 50000
+}

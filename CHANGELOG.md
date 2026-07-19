@@ -4,6 +4,11 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.10.1] - 2026-07-19
+
+### Added
+- **`vsplotter` CLI**: Node command (`out/cli.js` / package `bin`) to emit offline HTML **plots**, **grids**, and **dashboards** from files and arguments, reusing `createPlotInfo` / `parseFile` / dashboard gate evaluators. Commands: `plot`, `grid`, `dash` (with `--check` / `--allow-warn` / `--strict` / `--json`). Docs: [`docs/cli.md`](docs/cli.md); samples: [`examples/cli/`](examples/cli/). Thin `dashboard.js` host seam + `media/cli-webview-boot.js` / `cli-dashboard-provider.js` for offline dashboard RPC (IDE path unchanged).
+
 ## [1.10.0] - 2026-07-18
 
 ### Added

@@ -2,16 +2,20 @@
   "name": "vsplotter",
   "displayName": "VS Plotter",
   "description": "Lightweight, high-performance plots, grids, and multi-file dashboards for CSV/JSON and convertible formats in Visual Studio Code",
-  "version": "1.10.0",
+  "version": "1.10.1",
   "publisher": "RafaelArvelo",
   "engines": {
-    "vscode": "^1.60.0"
+    "vscode": "^1.60.0",
+    "node": ">=18"
   },
   "categories": [
     "Other"
   ],
   "activationEvents": [],
   "main": "./out/extension.js",
+  "bin": {
+    "vsplotter": "./out/cli.js"
+  },
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
@@ -1085,7 +1089,9 @@
     "pretest": "npm run compile && npm run lint",
     "lint": "eslint src --ext ts",
     "test-compile": "tsc -p ./",
-    "test": "vscode-test"
+    "test": "vscode-test",
+    "cli": "node out/cli.js",
+    "test:cli": "npm run compile && node out/cli.js dash gate-card --check; test $? -eq 1"
   },
   "devDependencies": {
     "@types/mocha": "^10.0.7",
