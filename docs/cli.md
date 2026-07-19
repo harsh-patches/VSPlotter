@@ -33,7 +33,7 @@ node /path/to/vsplotter/out/cli.js plot data.csv --x Time --y Temp --out out/p
 | `dash` | Folder with `index.html` + dashboard runtime + embedded CSV tables |
 | `dash --check` | Exit code + PASS/WARN/FAIL for declarative `<vsp-check>` gates (no HTML required) |
 
-Open `index.html` in a browser (`file://` or any static file server). CLI **plots** hide IDE-only toolbar actions (Settings / Refresh / Live); **Copy** and **Save as PNG** use browser APIs. CLI **dashboards** hide the IDE toolbar. CLI **grids** support in-browser Plot (same path as `plot-standalone` — may open a popup window).
+Open `index.html` in a browser (`file://` or any static file server). CLI **plots** hide IDE-only toolbar actions (Settings / Refresh / Live); **Copy** and **Save as PNG** use browser APIs. CLI **dashboards** hide the IDE toolbar. CLI **grids** support in-browser Plot with enum/string axis labels (same path as `plot-standalone` — may open a popup window).
 
 ## Commands
 
@@ -96,6 +96,9 @@ Examples:
 # Offline dashboard from bundled Gate Card template
 vsplotter dash gate-card --out out/gate-card
 
+# Feature Showcase (composite gallery; intentional FAIL on tight Pressure gate)
+vsplotter dash feature-showcase --out out/feature-showcase
+
 # Split-run template with explicit CSVs
 vsplotter dash split-run \
   --files media/data/dashboards/split/telemetry.csv media/data/dashboards/split/process.csv \
@@ -107,6 +110,17 @@ echo $?   # 1
 
 vsplotter dash gate-card --check --json
 vsplotter dash gate-card --check --allow-warn   # still fails on FAIL; WARN alone would exit 0
+
+# Minimal PASS / WARN / FAIL templates (examples/cli) — good CI smoke:
+#   PASS           → exit 0
+#   WARN           → exit 1  (default)
+#   WARN+--allow-warn → exit 0
+#   FAIL           → exit 1  (even with --allow-warn)
+vsplotter dash examples/cli/ci-gate-pass.html --check --json; echo $?
+vsplotter dash examples/cli/ci-gate-warn.html --check --json; echo $?
+vsplotter dash examples/cli/ci-gate-warn.html --check --allow-warn --json; echo $?
+vsplotter dash examples/cli/ci-gate-fail.html --check --json; echo $?
+./examples/cli/dash-check.sh
 ```
 
 ## Configuration overrides
@@ -140,7 +154,7 @@ argv → out/cli.js
 | `media/chart.html`, `grid.html`, `dashboard.js` | Forking uPlot option builders in the CLI |
 | Thin `cli-webview-boot.js` / `cli-dashboard-provider.js` | `pack-dashboard.sh` (not used; killed in favor of this CLI) |
 
-Dashboard offline plots use a **local browser provider** for RPC (`table` / `plot` / `grid`). Tables are embedded from Node `parseFile`. Local plot series building is simpler than full `createPlotInfo` (enums / datetime / computed columns are best-effort in the browser). For IDE-parity single charts, prefer `vsplotter plot`.
+Dashboard offline **widget** plots use a **local browser provider** for RPC (`table` / `plot` / `grid`). Tables are embedded from Node `parseFile`. That local plot builder is still simpler than full `createPlotInfo` (datetime / computed columns are best-effort). CLI **grid → Plot** and true standalone grids **do** enumerate string columns (axis labels). For IDE-parity single charts, prefer `vsplotter plot`.
 
 ## Exit codes
 

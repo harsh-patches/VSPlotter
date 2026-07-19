@@ -14,7 +14,7 @@ This is a VS Code extension (VSPlotter) — a single-package TypeScript project,
 | Test | `xvfb-run -a npm run test` |
 | Watch mode | `npm run watch` |
 | CLI help | `node out/cli.js --help` (after `compile`) |
-| CLI smoke | `./examples/cli/plot-sample.sh` or `npm run test:cli` |
+| CLI smoke | `./examples/cli/plot-sample.sh`, `./examples/cli/dash-check.sh`, or `npm run test:cli` |
 
 ### Testing caveats
 

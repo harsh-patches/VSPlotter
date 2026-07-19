@@ -188,7 +188,8 @@ Examples:
   vsplotter dash path/to/my.html --files a.csv b.csv --out out/report --check --allow-warn
 
 Open the generated folder's index.html in a browser (file:// or a static server).
-PNG export is not included yet — use the browser or IDE for screenshots.
+CLI plots: Save as PNG downloads in the browser; Settings/Refresh/Live are hidden.
+CLI dashboards: IDE toolbar is hidden. Grid Plot supports enum axis labels.
 
-Docs: docs/cli.md
+Docs: docs/cli.md (repo) · examples/cli/
 `;

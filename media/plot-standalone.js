@@ -3681,8 +3681,9 @@ function plotSelectedColumns() {
 }
 
 // Create a default options object from the given settings
-function toPlotOptions(settings) {
+function toPlotOptions(settings, enumLabels) {
     const opts = settings.opts || {};
+    const labelsMap = enumLabels || {};
     
     // Get labels from series if provided, otherwise use field names
     const xLabel = opts.series?.[0]?.label || settings.x;
@@ -3690,37 +3691,112 @@ function toPlotOptions(settings) {
     
     const defaultTitle = (settings.x === ROW_NUM_NAME) ? yLabels.join(', ') : `${yLabels.join(', ')} vs ${xLabel}`;
     const title = opts.title || defaultTitle;
+
+    const enumeratedY = settings.y.filter(name => Array.isArray(labelsMap[name]) && labelsMap[name].length > 0);
+    const numericY = settings.y.filter(name => !enumeratedY.includes(name));
+    const xIsEnum = Array.isArray(labelsMap[settings.x]) && labelsMap[settings.x].length > 0;
+
+    // No enums: keep the classic single-Y-scale layout used by standalone for years.
+    if (enumeratedY.length === 0 && !xIsEnum) {
+        return {
+            title: title,
+            id: 'chart',
+            width: opts.width || 800,
+            height: opts.height || 400,
+            scales: opts.scales || {
+                x: { time: false },
+                y: { auto: true }
+            },
+            series: opts.series || [{ label: settings.x }].concat(settings.y.map((name, index) => {
+                const colorIndex = index % DEFAULT_COLORS.length;
+                return {
+                    label: yLabels[index] || name,
+                    stroke: DEFAULT_COLORS[colorIndex][0],
+                    fill: DEFAULT_COLORS[colorIndex][1]
+                };
+            })),
+            axes: opts.axes || [
+                {
+                    stroke: '#fff',
+                    grid: { stroke: '#333' },
+                    ticks: { stroke: '#fff', font: '12px Arial' }
+                },
+                {
+                    stroke: '#fff',
+                    grid: { stroke: '#333' },
+                    ticks: { stroke: '#fff', font: '12px Arial' },
+                    label: yLabels.join(', ')
+                }
+            ],
+            legend: opts.legend || {
+                show: true,
+                position: 'top',
+                labels: {
+                    color: '#fff'
+                }
+            }
+        };
+    }
+
+    const scales = {
+        x: { time: false },
+        numeric: { auto: true }
+    };
+    if (xIsEnum) {
+        scales.x.range = [0, Math.max(1, labelsMap[settings.x].length - 1)];
+    }
+    enumeratedY.forEach(name => {
+        scales[name] = { range: [0, Math.max(1, labelsMap[name].length - 1)] };
+    });
+
+    const series = [{ label: xLabel }].concat(settings.y.map((name, index) => {
+        const colorIndex = index % DEFAULT_COLORS.length;
+        const fromOpts = opts.series && opts.series[index + 1];
+        return {
+            label: (fromOpts && fromOpts.label) || yLabels[index] || name,
+            stroke: (fromOpts && fromOpts.stroke) || DEFAULT_COLORS[colorIndex][0],
+            fill: (fromOpts && fromOpts.fill) || DEFAULT_COLORS[colorIndex][1],
+            scale: enumeratedY.includes(name) ? name : 'numeric'
+        };
+    }));
+
+    const axes = [
+        {
+            scale: 'x',
+            label: xLabel,
+            stroke: '#fff',
+            grid: { stroke: '#333' },
+            ticks: { stroke: '#fff', font: '12px Arial' }
+        }
+    ];
+    if (numericY.length > 0) {
+        axes.push({
+            scale: 'numeric',
+            label: numericY.map((n) => yLabels[settings.y.indexOf(n)] || n).join(', '),
+            stroke: '#fff',
+            grid: { stroke: '#333' },
+            ticks: { stroke: '#fff', font: '12px Arial' }
+        });
+    }
+    enumeratedY.forEach(name => {
+        axes.push({
+            scale: name,
+            label: yLabels[settings.y.indexOf(name)] || name,
+            stroke: '#fff',
+            grid: { stroke: '#333' },
+            ticks: { stroke: '#fff', font: '12px Arial' },
+            side: 1
+        });
+    });
     
     return {
         title: title,
         id: 'chart',
         width: opts.width || 800,
         height: opts.height || 400,
-        scales: opts.scales || {
-            x: { time: false },
-            y: { auto: true }
-        },
-        series: opts.series || [{ label: settings.x }].concat(settings.y.map((name, index) => {
-            const colorIndex = index % DEFAULT_COLORS.length;
-            return {
-                label: name,
-                stroke: DEFAULT_COLORS[colorIndex][0],
-                fill: DEFAULT_COLORS[colorIndex][1]
-            };
-        })),
-        axes: opts.axes || [
-            {
-                stroke: '#fff',
-                grid: { stroke: '#333' },
-                ticks: { stroke: '#fff', font: '12px Arial' }
-            },
-            {
-                stroke: '#fff',
-                grid: { stroke: '#333' },
-                ticks: { stroke: '#fff', font: '12px Arial' },
-                label: yLabels.join(', ')
-            }
-        ],
+        scales: scales,
+        series: series,
+        axes: axes,
         legend: opts.legend || {
             show: true,
             position: 'top',
@@ -3731,25 +3807,186 @@ function toPlotOptions(settings) {
     };
 }
 
-// Convert a single value to a point for plotting
+/**
+ * Mirror IDE processFileData enum path for one column: numeric → numbers,
+ * non-numeric → sorted unique labels + index series (row-aligned; nulls stay null).
+ */
+function enumerateColumnValues(values) {
+    const nonEmpty = values.find(v => v !== null && v !== undefined && v !== '');
+    if (nonEmpty === undefined) {
+        return { data: values.map(() => null), labels: null };
+    }
+    const looksNumeric =
+        typeof nonEmpty === 'number' ||
+        (typeof nonEmpty === 'string' && nonEmpty.trim() !== '' && !isNaN(Number(nonEmpty)));
+
+    if (looksNumeric) {
+        return {
+            data: values.map(v => {
+                if (v === null || v === undefined || v === '') {
+                    return null;
+                }
+                const n = typeof v === 'number' ? v : Number(v);
+                return Number.isFinite(n) ? n : null;
+            }),
+            labels: null
+        };
+    }
+
+    const unique = [...new Set(values)].sort();
+    const labels = unique.filter(label => typeof label === 'string').map(label => String(label));
+    return {
+        data: values.map(v => {
+            if (v === null || v === undefined) {
+                return null;
+            }
+            const idx = unique.indexOf(v);
+            return idx >= 0 ? idx : null;
+        }),
+        labels: labels.length > 0 ? labels : unique.map(l => (l == null ? '' : String(l)))
+    };
+}
+
+function buildEnumAxisConfigs(enumLabels) {
+    if (!enumLabels) {
+        return [];
+    }
+    return Object.keys(enumLabels).map(axisName => {
+        const labels = enumLabels[axisName] || [];
+        return {
+            axisName: axisName,
+            labels: labels,
+            size: Math.max(40, ...labels.map(v => String(v).length * 10)),
+            range: [0, Math.max(1, labels.length - 1)]
+        };
+    });
+}
+
+/** Attach uPlot axis/scale/legend value formatters (functions — not JSON-serializable). */
+function applyEnumAxisConfigs(opts, enumAxisConfigs) {
+    if (!opts || !enumAxisConfigs || enumAxisConfigs.length === 0) {
+        return opts;
+    }
+    opts.scales = opts.scales || {};
+    opts.axes = opts.axes || [];
+    opts.series = opts.series || [];
+
+    enumAxisConfigs.forEach(config => {
+        const convertFunc = function (_u, vals) {
+            return vals.map(v => {
+                if (v == null || !Number.isFinite(Number(v))) {
+                    return '';
+                }
+                return config.labels[Math.round(Number(v))] || '';
+            });
+        };
+        const legendFmt = function (_u, _s, idx) {
+            if (idx == null || !Number.isFinite(Number(idx))) {
+                return '';
+            }
+            const label = config.labels[Math.round(Number(idx))];
+            return label != null ? String(label) : '';
+        };
+
+        const axisIndex = opts.axes.findIndex(axis => axis && axis.scale === config.axisName);
+        if (axisIndex !== -1) {
+            opts.axes[axisIndex].size = config.size;
+            opts.axes[axisIndex].values = convertFunc;
+        }
+
+        if (!opts.scales[config.axisName]) {
+            opts.scales[config.axisName] = { range: config.range };
+        } else {
+            opts.scales[config.axisName].range = config.range;
+        }
+        opts.scales[config.axisName].values = convertFunc;
+
+        for (let i = 1; i < opts.series.length; i++) {
+            const s = opts.series[i];
+            if (s && s.scale === config.axisName) {
+                s.value = legendFmt;
+            }
+        }
+    });
+
+    return opts;
+}
+
+function applyXEnumAxis(opts, xName, enumLabels) {
+    if (!opts || !enumLabels || !enumLabels[xName]) {
+        return;
+    }
+    const labels = enumLabels[xName];
+    const convertFunc = function (_u, vals) {
+        return vals.map(v => {
+            if (v == null || !Number.isFinite(Number(v))) {
+                return '';
+            }
+            return labels[Math.round(Number(v))] || '';
+        });
+    };
+    if (opts.axes && opts.axes[0]) {
+        opts.axes[0].values = convertFunc;
+        opts.axes[0].size = Math.max(40, ...labels.map(v => String(v).length * 8));
+    }
+    if (opts.scales && opts.scales.x) {
+        opts.scales.x.values = convertFunc;
+        opts.scales.x.range = [0, Math.max(1, labels.length - 1)];
+    }
+}
+
+/**
+ * Build uPlot-aligned data + opts + enumAxisConfigs (IDE-like enumeration for standalone/CLI).
+ */
+function buildStandalonePlotModel(fileData, settings) {
+    const rows = fileData.rowData || [];
+    const enumLabels = {};
+    const data = [];
+
+    if (settings.x === ROW_NUM_NAME) {
+        data.push(rows.map((_, i) => i));
+    } else {
+        const xVals = rows.map(row => row[settings.x]);
+        const built = enumerateColumnValues(xVals);
+        data.push(built.data);
+        if (built.labels) {
+            enumLabels[settings.x] = built.labels;
+        }
+    }
+
+    (settings.y || []).forEach(name => {
+        const built = enumerateColumnValues(rows.map(row => row[name]));
+        data.push(built.data);
+        if (built.labels) {
+            enumLabels[name] = built.labels;
+        }
+    });
+
+    const opts = toPlotOptions(settings, enumLabels);
+    const enumAxisConfigs = buildEnumAxisConfigs(
+        Object.fromEntries(Object.entries(enumLabels).filter(([k]) => k !== settings.x))
+    );
+    applyEnumAxisConfigs(opts, enumAxisConfigs);
+    applyXEnumAxis(opts, settings.x, enumLabels);
+
+    return {
+        data: data,
+        opts: opts,
+        enumLabels: Object.keys(enumLabels).length ? enumLabels : undefined,
+        enumAxisConfigs: enumAxisConfigs,
+        title: opts.title
+    };
+}
+
+// Convert a single value to a point for plotting (numeric-only; prefer buildStandalonePlotModel)
 function convertToPoint(strOrNumber) {
     const value = Number(strOrNumber);
     return isNaN(value) ? null : value;
 }
 
-// Convert local file data into series data
+// Convert local file data into series data (numeric-only legacy helper)
 function createPlotData(fileData, settings) {
-    const data = [];
-    
-    // Extract X values
-    data.push(fileData.rowData.map(row => convertToPoint(row[settings.x])));
-
-    // Extract Y values
-    settings.y.forEach(name => {
-        data.push(fileData.rowData.map(row => convertToPoint(row[name])));
-    });
-
-    return data;
+    return buildStandalonePlotModel(fileData, settings).data;
 }
 
 function readFileContent(filename, callback) {
@@ -3955,23 +4192,28 @@ function readTableSettings(filename) {
 
 // Helper function to create a uPlot object
 function createPlot(fileData, settings) {
-    const opts = toPlotOptions(settings);
-    const data = createPlotData(fileData, settings);
-    const chart = new uPlot(opts, data, document.getElementById(opts.id));
+    const model = buildStandalonePlotModel(fileData, settings);
+    const host = document.getElementById(model.opts.id);
+    let chart = null;
+    if (host) {
+        chart = new uPlot(model.opts, model.data, host);
+    }
 
     // Log if data is valid
-    validateData(data);
+    validateData(model.data);
 
     // Delete the previous chart if it exists and store the new chart in a static variable
-    if (typeof createPlot.currentChart !== 'undefined') {
+    if (typeof createPlot.currentChart !== 'undefined' && createPlot.currentChart.chart) {
         createPlot.currentChart.chart.destroy();
     }
     createPlot.currentChart = {
         chart: chart,
-        data: data,
+        data: model.data,
         fileData: fileData,
-        opts: opts,
-        title: opts.title
+        opts: model.opts,
+        title: model.title,
+        enumLabels: model.enumLabels,
+        enumAxisConfigs: model.enumAxisConfigs
     };
 
     return chart;
@@ -4044,46 +4286,110 @@ function openPlotInNewTab(xAxisColumn, columns, xLabel, yLabels, dataToPlot = nu
                 fill: DEFAULT_COLORS[colorIndex][1]
             };
         }));
-        
-        // Also set axes labels
-        settings.opts.axes = [
-            {
-                label: xDisplayLabel,
-                stroke: '#fff',
-                grid: { stroke: '#333' },
-                ticks: { stroke: '#fff', font: '12px Arial' }
-            },
-            {
-                label: yDisplayLabels.join(', '),
-                stroke: '#fff',
-                grid: { stroke: '#333' },
-                ticks: { stroke: '#fff', font: '12px Arial' }
-            }
-        ];
     }
     
-    createPlot(fileData, settings);
+    const model = buildStandalonePlotModel(fileData, settings);
+    createPlot.currentChart = {
+        chart: null,
+        data: model.data,
+        fileData: fileData,
+        opts: model.opts,
+        title: model.title,
+        enumLabels: model.enumLabels,
+        enumAxisConfigs: model.enumAxisConfigs
+    };
 
-    const title = createPlot.currentChart.title;
-    const data = JSON.stringify(createPlot.currentChart.data);
-    const opts = JSON.stringify(createPlot.currentChart.opts);
+    const title = model.title;
+    // Functions cannot survive JSON — serialize plain opts + enumAxisConfigs and re-apply in the popup.
+    const serializableOpts = JSON.parse(JSON.stringify(model.opts, (_k, v) => (typeof v === 'function' ? undefined : v)));
+    const dataJson = JSON.stringify(model.data);
+    const optsJson = JSON.stringify(serializableOpts);
+    const enumConfigsJson = JSON.stringify(model.enumAxisConfigs || []);
+    const xEnumLabelsJson = JSON.stringify(
+        model.enumLabels && model.enumLabels[settings.x] ? model.enumLabels[settings.x] : null
+    );
+    const assetBase = new URL('./', window.location.href).href;
+
     const newWindow = window.open();
     if (newWindow) {
         newWindow.document.write(`
             <!DOCTYPE html>
             <html>
-            <head><title>${title}</title></head>
-            <link rel="stylesheet" href="./lib/uPlot.min.css">
-            <link rel="stylesheet" href="./darktheme.css">
-            <script src="./lib/uPlot.iife.min.js"></script>
-            <script src="./plot-standalone.js"></script>
-            <body><div id="chart"></div></body>
+            <head>
+                <meta charset="UTF-8">
+                <title>${String(title).replace(/</g, '&lt;')}</title>
+                <link rel="stylesheet" href="${assetBase}lib/uPlot.min.css">
+                <link rel="stylesheet" href="${assetBase}darktheme.css">
+                <style>html,body{margin:0;height:100%;background:#1e1e1e;color:#ccc;}#chart{width:100%;height:100%;}</style>
+                <script src="${assetBase}lib/uPlot.iife.min.js"><\/script>
+            </head>
+            <body><div id="chart"></div>
             <script>
-            const chart = new uPlot(${opts}, ${data}, document.getElementById('chart'));
-            </script>
+            (function () {
+                var opts = ${optsJson};
+                var data = ${dataJson};
+                var enumAxisConfigs = ${enumConfigsJson};
+                var xEnumLabels = ${xEnumLabelsJson};
+                function applyEnums(o, configs) {
+                    if (!configs) return;
+                    o.scales = o.scales || {};
+                    o.axes = o.axes || [];
+                    o.series = o.series || [];
+                    configs.forEach(function (config) {
+                        var convertFunc = function (_u, vals) {
+                            return vals.map(function (v) {
+                                if (v == null || !isFinite(Number(v))) return '';
+                                return config.labels[Math.round(Number(v))] || '';
+                            });
+                        };
+                        var legendFmt = function (_u, _s, idx) {
+                            if (idx == null || !isFinite(Number(idx))) return '';
+                            var label = config.labels[Math.round(Number(idx))];
+                            return label != null ? String(label) : '';
+                        };
+                        var axisIndex = o.axes.findIndex(function (axis) { return axis && axis.scale === config.axisName; });
+                        if (axisIndex !== -1) {
+                            o.axes[axisIndex].size = config.size;
+                            o.axes[axisIndex].values = convertFunc;
+                        }
+                        if (!o.scales[config.axisName]) {
+                            o.scales[config.axisName] = { range: config.range };
+                        } else {
+                            o.scales[config.axisName].range = config.range;
+                        }
+                        o.scales[config.axisName].values = convertFunc;
+                        for (var i = 1; i < o.series.length; i++) {
+                            if (o.series[i] && o.series[i].scale === config.axisName) {
+                                o.series[i].value = legendFmt;
+                            }
+                        }
+                    });
+                }
+                applyEnums(opts, enumAxisConfigs);
+                if (xEnumLabels && xEnumLabels.length && opts.axes && opts.axes[0]) {
+                    var xConvert = function (_u, vals) {
+                        return vals.map(function (v) {
+                            if (v == null || !isFinite(Number(v))) return '';
+                            return xEnumLabels[Math.round(Number(v))] || '';
+                        });
+                    };
+                    opts.axes[0].values = xConvert;
+                    opts.scales = opts.scales || {};
+                    opts.scales.x = opts.scales.x || {};
+                    opts.scales.x.values = xConvert;
+                    opts.scales.x.range = [0, Math.max(1, xEnumLabels.length - 1)];
+                }
+                opts.width = Math.max(640, (window.innerWidth || 800) - 16);
+                opts.height = Math.max(360, (window.innerHeight || 480) - 16);
+                new uPlot(opts, data, document.getElementById('chart'));
+            })();
+            <\/script>
+            </body>
             </html>
         `);
         newWindow.document.close();
+    } else {
+        console.warn('Popup blocked — allow popups to view the plot, or plot from the VS Code extension.');
     }
 }
 

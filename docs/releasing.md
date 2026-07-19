@@ -66,6 +66,11 @@ In the test window, confirm VSPlotter appears in **Extensions: Show Installed Ex
    xvfb-run -a npm run test
    ```
    (`pretest` already compiles/lints before the test script.)
+   Also smoke the CLI when this release includes CLI changes:
+   ```bash
+   ./examples/cli/dash-check.sh
+   node out/cli.js --help
+   ```
 5. Build and validate the candidate using [Build and install a test candidate](#build-and-install-a-test-candidate). Use the pinned tool rather than an accidental transitive install.
    Inspect the VSIX file list/size. Expect runtime `out/`, `media/`, schemas, README, CHANGELOG, license, icon, and package manifest; exclude dependencies, tests, fixtures, development docs/scripts, local screenshots/exports, prior VSIX files, and source maps as configured.
 6. Install the exact candidate in the isolated test environment described above and complete the smoke test.

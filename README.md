@@ -103,12 +103,14 @@ npm install && npm run compile
 node out/cli.js plot media/data/sampledata.csv --x X --y "Sin(x)" "Cos(x)" --out out/sample-plot
 node out/cli.js grid media/data/sampledata.csv --out out/sample-grid
 node out/cli.js dash gate-card --out out/gate-card
+node out/cli.js dash feature-showcase --out out/feature-showcase
 
-# Headless check (exit code for CI)
-node out/cli.js dash gate-card --check
+# Headless checks for CI (PASS / WARN / FAIL exit codes; --allow-warn for WARN→0)
+./examples/cli/dash-check.sh
+node out/cli.js dash examples/cli/ci-gate-warn.html --check --allow-warn --json
 ```
 
-After `npm link` (or installing the package), the `vsplotter` command is available. Copy-paste scripts and JSON samples: [`examples/cli/`](examples/cli/). Full reference: [`docs/cli.md`](docs/cli.md).
+After `npm link` (or installing the package / VSIX), the `vsplotter` command is available (`out/cli.js` next to the extension). Copy-paste scripts and JSON samples: [`examples/cli/`](examples/cli/). Full reference: [`docs/cli.md`](docs/cli.md).
 
 ## Usage Examples
 

@@ -6,6 +6,7 @@ Run these from the **repository root** after `npm run compile`.
 ./examples/cli/plot-sample.sh
 ./examples/cli/grid-sample.sh
 ./examples/cli/dash-gate-card.sh
+./examples/cli/dash-feature-showcase.sh
 ./examples/cli/dash-check.sh
 ```
 
@@ -16,7 +17,11 @@ Or invoke the CLI directly — see [`docs/cli.md`](../../docs/cli.md).
 | `plot-sample.sh` | Sample CSV → offline plot |
 | `grid-sample.sh` | Sample CSV → offline grid |
 | `dash-gate-card.sh` | Bundled Gate Card template → offline dashboard |
-| `dash-check.sh` | Headless check (expects FAIL on intentional tight gate) |
+| `dash-feature-showcase.sh` | Bundled Feature Showcase template → offline dashboard |
+| `dash-check.sh` | Headless `--check`: **PASS** / **WARN** / **FAIL** exit codes (+ `--allow-warn`) |
+| `ci-gate-pass.html` | Minimal dashboard (Peak temp ≤ 125° → PASS) |
+| `ci-gate-warn.html` | Minimal dashboard (warn@120 / max 125 → WARN; use `--allow-warn` for exit 0) |
+| `ci-gate-fail.html` | Minimal dashboard (Peak temp ≤ 120° → FAIL) |
 | `plot-settings.json` | Example Saved Plot Settings for `--settings` |
 | `grid-settings.json` | Example grid options for `--settings` |
 | `config-overrides.json` | Example `--config` overrides |

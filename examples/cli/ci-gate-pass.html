@@ -1,0 +1,18 @@
+<script type="application/vnd.vsplotter+json" id="vsp-dashboard">
+{
+  "title": "CI Gate PASS",
+  "mode": "per-file",
+  "x": "Time",
+  "files": [
+    "{{EXTENSION}}/media/data/dashboards/runs/run_001.csv"
+  ]
+}
+</script>
+<!--
+  Minimal CLI --check example: Peak Temp on run_001.csv is ~124, so max=125 → PASS.
+  Run: node out/cli.js dash examples/cli/ci-gate-pass.html --check --json
+  Expect exit 0 and "verdict": "PASS".
+-->
+<p>CI smoke — peak temperature must stay ≤ 125°.</p>
+<vsp-check label="Peak temp ≤ 125°"
+  limits-column="Temp" limits-max="125" format="1"></vsp-check>
