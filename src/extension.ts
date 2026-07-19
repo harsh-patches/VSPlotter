@@ -29,8 +29,10 @@ import {
     type FormatConversionHost,
     type FormatHandler,
     type ConversionSidecarRecord,
+    type FormatProgressReporter,
     buildListArgs,
     listParamOptions,
+    isJsFormatHandler,
 } from './formats';
 import { OpenPanelRegistry, type ChartPanelState, type RegisteredChart, type RegisteredGrid, type RegisteredDashboard, normalizePanelFilePath } from './panelRegistry';
 import { LiveRefreshService } from './liveRefresh';
@@ -585,8 +587,11 @@ export async function activate(context: vscode.ExtensionContext) {
             if (consent.has(commandLine)) {
                 return true;
             }
+            const kind = isJsFormatHandler(handler)
+                ? 'in-process JS converter'
+                : 'converter';
             const choice = await vscode.window.showWarningMessage(
-                `Run converter for ${handler.extensions.join(', ')} files?\n${commandLine}`,
+                `Run ${kind} for ${handler.extensions.join(', ')} files?\n${commandLine}`,
                 { modal: true },
                 'Allow',
                 'Always Allow',
@@ -598,6 +603,23 @@ export async function activate(context: vscode.ExtensionContext) {
                 return true;
             }
             return choice === 'Allow';
+        },
+        withProgress: async (title: string, task: (report: FormatProgressReporter) => Promise<void>) => {
+            await vscode.window.withProgress(
+                {
+                    location: vscode.ProgressLocation.Notification,
+                    title,
+                    cancellable: false
+                },
+                async (progress) => {
+                    await task((update) => {
+                        progress.report({
+                            message: update.message,
+                            increment: update.increment
+                        });
+                    });
+                }
+            );
         },
         resolveParams: async (handler: FormatHandler, sourceFile: string, allowPrompt: boolean) => {
             if (!handler.params || Object.keys(handler.params).length === 0) {
@@ -622,6 +644,13 @@ export async function activate(context: vscode.ExtensionContext) {
                 if (result[paramName]) {
                     continue;
                 }
+                if (isJsFormatHandler(handler)) {
+                    throw new Error(
+                        `Format handler "${handler.name}" requires parameter "${paramName}", but ` +
+                        `interactive listArg enumeration is only supported for subprocess converters. ` +
+                        `Pin the value first or use a command-based handler.`
+                    );
+                }
                 if (!allowPrompt) {
                     throw new Error(
                         `Format handler "${handler.name}" requires parameter "${paramName}" ` +
@@ -637,7 +666,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     def.listArg
                 );
                 const options = await listParamOptions(
-                    handler.command,
+                    handler.command || '',
                     listArgs,
                     handler.timeoutMs,
                     msg => formatsOutputChannel.appendLine(msg)
@@ -1856,33 +1885,68 @@ export async function activate(context: vscode.ExtensionContext) {
         return f.startsWith(prefix);
     }
 
-    /**
-     * Resolve source files for a dashboard: explicit `files` (with `{{EXTENSION}}`) →
-     * match/glob → empty (caller shows picker).
-     */
-    async function resolveDashboardFiles(
-        def: DashboardDef,
-        folderFilter?: string
-    ): Promise<string[]> {
-        if (def.files && def.files.length > 0) {
-            const expanded = substituteExtensionPaths(def.files, context.extensionPath);
-            const existing = expanded.filter(f => {
+    /** Bundled Format Demo sources under media/data/format-demo (parquet + vspexample). */
+    function resolveFormatDemoBundledFiles(): string[] {
+        const demoDir = path.join(context.extensionPath, 'media', 'data', 'format-demo');
+        return ['run.parquet', 'run.vspexample']
+            .map(name => path.join(demoDir, name))
+            .filter(f => {
                 try {
                     return fs.existsSync(f) && fs.statSync(f).isFile();
                 } catch {
                     return false;
                 }
             });
-            if (existing.length > 0) {
-                if (folderFilter) {
-                    return existing
-                        .filter(f => pathIsUnderOrEqual(f, folderFilter))
-                        .sort();
+    }
+
+    /**
+     * Resolve source files for a dashboard: explicit `files` (with `{{EXTENSION}}`) →
+     * match/glob → Format Demo bundled fallback → empty (caller shows picker).
+     */
+    async function resolveDashboardFiles(
+        def: DashboardDef,
+        folderFilter?: string
+    ): Promise<string[]> {
+        const seen = new Set<string>();
+        const out: string[] = [];
+        const pushUnique = (files: string[]) => {
+            for (const f of files) {
+                const key = path.normalize(path.resolve(f));
+                if (seen.has(key)) {
+                    continue;
                 }
-                return existing.sort();
+                seen.add(key);
+                out.push(f);
             }
+        };
+
+        if (def.files && def.files.length > 0) {
+            const expanded = substituteExtensionPaths(def.files, context.extensionPath);
+            pushUnique(expanded.filter(f => {
+                try {
+                    return fs.existsSync(f) && fs.statSync(f).isFile();
+                } catch {
+                    return false;
+                }
+            }));
         }
-        return selectDashboardFiles(def, folderFilter);
+
+        const isFormatDemo =
+            typeof def.match === 'string' && /format-demo/i.test(def.match);
+        // Match/glob when no explicit files resolved, or always for Format Demo so
+        // workspace copies of run.parquet / run.vspexample are included too.
+        if (out.length === 0 || isFormatDemo) {
+            pushUnique(await selectDashboardFiles(def, folderFilter));
+        }
+
+        if (out.length === 0 && isFormatDemo) {
+            pushUnique(resolveFormatDemoBundledFiles());
+        }
+
+        if (folderFilter && out.length > 0) {
+            return out.filter(f => pathIsUnderOrEqual(f, folderFilter)).sort();
+        }
+        return out.sort();
     }
 
     /** Merge a JSON dashboard def with an HTML template's embedded manifest (when present). */
@@ -4317,12 +4381,17 @@ export async function activate(context: vscode.ExtensionContext) {
             if (
                 e.affectsConfiguration('vsplotter.formatHandlers') ||
                 e.affectsConfiguration('vsplotter.formats') ||
+                e.affectsConfiguration('vsplotter.builtinFormats') ||
                 e.affectsConfiguration('vsplotter.fileExtensions')
             ) {
                 const settings = new UserSettings();
                 syncFormatRegistry(
                     plotTreeDataProvider.getAutoPlotConfigs() as Array<Record<string, unknown>>,
-                    settings.formatHandlers
+                    settings.formatHandlers,
+                    {
+                        extensionPath: context.extensionPath,
+                        builtinParquetEnabled: settings.builtinFormatsParquet
+                    }
                 );
                 void updateSupportedExtensionsContext();
                 liveRefreshService.rebuildWatchers();
@@ -4541,9 +4610,14 @@ export async function activate(context: vscode.ExtensionContext) {
                             provider.applyAutoPlotConfigsToAllFiles(require('vscode'));
                             provider.applyOverlayAutoConfigs();
                         });
+                        const fmtSettings = new UserSettings();
                         syncFormatRegistry(
                             provider._autoPlotConfigs,
-                            new UserSettings().formatHandlers
+                            fmtSettings.formatHandlers,
+                            {
+                                extensionPath: context.extensionPath,
+                                builtinParquetEnabled: fmtSettings.builtinFormatsParquet
+                            }
                         );
                         void updateSupportedExtensionsContext(vscode);
                         plotTreeDataProvider.refresh();

@@ -1980,26 +1980,36 @@ suite('VSPlotter Test Suite', () => {
 
 		const formats = merged['__formats__'] as Record<string, any>;
 		assert.ok(formats, 'merged config must keep __formats__');
-		assert.ok(formats['fake'], '__formats__.fake must survive the merge');
-		assert.ok(formats['parquet'], '__formats__.parquet must survive the merge');
-		assert.deepStrictEqual(formats['fake'].extensions, ['.fake']);
+		assert.ok(formats['vspexample'], '__formats__.vspexample must survive the merge');
+		assert.ok(formats['hdf5'], '__formats__.hdf5 must survive the merge');
+		assert.ok(!formats['parquet'], 'example config should not redeclare built-in parquet');
+		assert.deepStrictEqual(formats['vspexample'].extensions, ['.vspexample']);
+		assert.ok(typeof formats['vspexample'].module === 'string', 'vspexample must be a JS module handler');
 
 		const dashboards = merged['__dashboards__'] as Record<string, any>;
 		assert.ok(dashboards && dashboards['Format Demo'], '__dashboards__ must survive the merge');
 
 		// Pattern sections from both configs are preserved side by side.
 		assert.ok(Array.isArray(merged['.*existing\\.csv$']), 'pre-existing pattern must remain');
-		assert.ok(Array.isArray(merged['.*format-demo/run\\.fake$']), 'loaded pattern must be added');
+		assert.ok(
+			Array.isArray(merged['.*format-demo/run\\.(vspexample|parquet)$']),
+			'loaded dual-format pattern must be added'
+		);
 
 		// And syncing the registry from the merged config registers the handlers,
-		// which is what the Formats tree renders.
+		// which is what the Formats tree renders (plus built-in parquet).
 		const prevRegistry = vsplotter.getFormatRegistry();
 		const testRegistry = new (require('../formats').FormatRegistry)();
 		vsplotter.setFormatRegistry(testRegistry);
 		try {
-			const handlers = vsplotter.syncFormatRegistry([merged], undefined);
+			const handlers = vsplotter.syncFormatRegistry([merged], undefined, {
+				extensionPath: path.join(__dirname, '..', '..'),
+				builtinParquetEnabled: true
+			});
 			const names = handlers.map((h: any) => h.name).sort();
-			assert.deepStrictEqual(names, ['fake', 'parquet']);
+			assert.deepStrictEqual(names, ['hdf5', 'parquet', 'vspexample']);
+			const pq = handlers.find((h: any) => h.name === 'parquet');
+			assert.ok(pq?.fromBuiltin, 'parquet handler should be the built-in');
 		} finally {
 			testRegistry.replace([], []);
 			vsplotter.setFormatRegistry(prevRegistry);

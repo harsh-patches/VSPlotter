@@ -27,9 +27,10 @@ import {
 const EXT_ROOT = path.join(__dirname, '..', '..');
 const SHOTS = path.join(EXT_ROOT, 'media', 'gifs', 'format-demo-shots');
 const DEMO_DIR = path.join(EXT_ROOT, 'media', 'data', 'format-demo');
-const FAKE_FILE = path.join(DEMO_DIR, 'run.fake');
+const PARQUET_FILE = path.join(DEMO_DIR, 'run.parquet');
+const VSPEX_FILE = path.join(DEMO_DIR, 'run.vspexample');
 const EXAMPLE_JSON = path.join(DEMO_DIR, 'vsplotter.formats.example.json');
-const CONVERTER = path.join(DEMO_DIR, 'fake_to_csv.js');
+const CONVERTER = path.join(DEMO_DIR, 'vspexample_to_table.js');
 const EXPORTS = path.join(EXT_ROOT, '.vsplotter', 'gui-test-exports');
 
 function sleep(ms: number): Promise<void> {
@@ -74,14 +75,17 @@ function shot(name: string): void {
     }
 }
 
-function installFakeHandler(): void {
+function installDemoHandlers(): void {
     syncFormatRegistry([], {
-        fake: {
-            extensions: ['.fake'],
-            command: 'node',
-            args: [CONVERTER, '${file}', '${output}'],
-            output: '${workspaceFolder}/.vsplotter/converted/${fileBasenameNoExt}.csv'
+        vspexample: {
+            extensions: ['.vspexample'],
+            module: CONVERTER,
+            output: '${workspaceFolder}/.vsplotter/converted/${fileBasenameNoExt}.csv',
+            outputFormat: 'csv'
         }
+    }, {
+        extensionPath: EXT_ROOT,
+        builtinParquetEnabled: true
     });
 }
 
@@ -108,7 +112,7 @@ async function exportRenderedDashboard(): Promise<void> {
     const html = fs.readFileSync(output, 'utf8');
     assert.ok(html.length > 5000, 'Format Demo export was unexpectedly small');
     assert.ok(!html.includes('Dashboard error:'), 'Format Demo rendered an error');
-    for (const text of ['Custom format demo', 'Rows', 'Sensors from .fake']) {
+    for (const text of ['Custom format demo', 'Rows', 'Sensors from custom format']) {
         assert.ok(html.includes(text), `Format Demo export missing "${text}"`);
     }
 }
@@ -121,7 +125,8 @@ suite('Format demo screenshots', function () {
     let originalFormatHost: FormatConversionHost | undefined;
 
     suiteSetup(async () => {
-        assert.ok(fs.existsSync(FAKE_FILE), 'demo run.fake missing');
+        assert.ok(fs.existsSync(PARQUET_FILE), 'demo run.parquet missing');
+        assert.ok(fs.existsSync(VSPEX_FILE), 'demo run.vspexample missing');
         assert.ok(fs.existsSync(CONVERTER), 'demo converter missing');
         fs.mkdirSync(SHOTS, { recursive: true });
         for (const f of fs.readdirSync(SHOTS)) {
@@ -164,16 +169,16 @@ suite('Format demo screenshots', function () {
         };
         setFormatConversionHost(host);
 
-        installFakeHandler();
+        installDemoHandlers();
         await updateSupportedExtensionsContext(vscode);
         await vscode.workspace.getConfiguration('vsplotter').update(
             'fileExtensions',
-            ['.csv', '.json', '.fake', '.parquet'],
+            ['.csv', '.json', '.vspexample', '.parquet'],
             vscode.ConfigurationTarget.Global
         );
         // fileExtensions update fires onDidChangeConfiguration → syncFormatRegistry from
         // real settings (empty formatHandlers), which wipes the injected handler.
-        installFakeHandler();
+        installDemoHandlers();
 
         const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
         assert.ok(root, 'workspace folder required for screenshot demo');
@@ -185,13 +190,14 @@ suite('Format demo screenshots', function () {
         fs.copyFileSync(EXAMPLE_JSON, workspaceConfigPath);
         await plotTreeDataProvider.reloadAutoPlotConfigs(vscode);
         await sleep(800);
-        installFakeHandler();
+        installDemoHandlers();
         // Defensive: any prior config reload may have replaced the registry.
-        if (!getFormatRegistry()?.resolveHandler(FAKE_FILE)) {
-            installFakeHandler();
+        if (!getFormatRegistry()?.resolveHandler(PARQUET_FILE)) {
+            installDemoHandlers();
         }
         assert.ok(getFormatConversionHost(), 'conversion host must be available');
-        assert.ok(getFormatRegistry()?.resolveHandler(FAKE_FILE), 'fake handler must be registered');
+        assert.ok(getFormatRegistry()?.resolveHandler(PARQUET_FILE), 'parquet handler must be registered');
+        assert.ok(getFormatRegistry()?.resolveHandler(VSPEX_FILE), 'vspexample handler must be registered');
     });
 
     suiteTeardown(async () => {
@@ -232,8 +238,8 @@ suite('Format demo screenshots', function () {
         await sleep(1200);
         shot('01-formats-config-json');
 
-        // 2) Convert .fake → CSV
-        const data = await parseFile(FAKE_FILE, { allowPrompt: false });
+        // 2) Convert .parquet → CSV (built-in hyparquet)
+        const data = await parseFile(PARQUET_FILE, { allowPrompt: false });
         assert.ok(data.headers.includes('temp'));
         assert.ok(data.rowData.length >= 10);
 
@@ -250,18 +256,23 @@ suite('Format demo screenshots', function () {
         await sleep(1000);
         shot('02-converted-csv');
 
+        // 2b) Cheap assertion: .vspexample reference plugin still converts
+        const vspexData = await parseFile(VSPEX_FILE, { allowPrompt: false });
+        assert.ok(vspexData.headers.includes('temp'));
+        assert.ok(vspexData.rowData.length >= 10);
+
         // 3) Plot via createPlotInfo + createChart with known settings (no quick-pick hang)
         const settings = PlotSettings.fromJSON({
             x: 'time',
             y: ['temp', 'pressure'],
-            opts: { title: 'Fake sensors (.fake → CSV)' } as any
+            opts: { title: 'Sensors (.parquet → CSV)' } as any
         });
         // Pass settings explicitly so createChart skips interactive column picks.
         await withTimeout(
             Promise.resolve(
                 vscode.commands.executeCommand(
                     'vsplotter.createChart',
-                    vscode.Uri.file(FAKE_FILE),
+                    vscode.Uri.file(PARQUET_FILE),
                     settings
                 )
             ),
@@ -269,16 +280,16 @@ suite('Format demo screenshots', function () {
             'createChart'
         );
         await sleep(4500);
-        shot('03-plot-from-fake');
+        shot('03-plot-from-parquet');
 
-        // 4) Grid from .fake
+        // 4) Grid from .parquet
         await withTimeout(
-            Promise.resolve(vscode.commands.executeCommand('vsplotter.createAGGrid', vscode.Uri.file(FAKE_FILE))),
+            Promise.resolve(vscode.commands.executeCommand('vsplotter.createAGGrid', vscode.Uri.file(PARQUET_FILE))),
             20000,
             'createAGGrid'
         );
         await sleep(3500);
-        shot('04-grid-from-fake');
+        shot('04-grid-from-parquet');
 
         // 5) Plots tree — free sidebar space, refresh, reveal roots
         await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar').then(
@@ -334,7 +345,7 @@ suite('Format demo screenshots', function () {
         // 7) Formats output channel
         const channel = vscode.window.createOutputChannel('VSPlotter Formats');
         channel.appendLine('[demo] Custom format screenshots');
-        channel.appendLine(`[demo] Source: ${FAKE_FILE}`);
+        channel.appendLine(`[demo] Source: ${PARQUET_FILE}`);
         channel.appendLine(`[demo] Converted: ${converted}`);
         channel.appendLine(`[demo] Rows: ${data.rowData.length}`);
         channel.appendLine(`[demo] Headers: ${data.headers.join(', ')}`);

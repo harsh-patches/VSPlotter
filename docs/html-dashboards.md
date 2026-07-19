@@ -606,13 +606,13 @@ Joining / merging rows across CSVs is **not required** and is not provided by th
 
 | Sample | Layer |
 |---|---|
-| Live Refresh Dashboard | HTML + writable workspace CSV |
 | Signal Summary | JSON (single file; includes Sin+Cos\|EnumTest grid) |
 | Runs (per file / aggregate / both / sections) | JSON |
 | Runs (HTML report) | HTML → [`report.html`](../media/data/dashboards/report.html) |
 | Runs (JS hook) | JS → [`summary.vsplotter.js`](../media/data/dashboards/summary.vsplotter.js) |
 | Split run (composite) | JSON with per-widget `source` over `split/*.csv` |
 | Split run (HTML) | HTML → [`split-report.html`](../media/data/dashboards/split-report.html) |
+| Live Refresh Dashboard | HTML + writable workspace CSV |
 | Feature Showcase | HTML → [`templates/feature-showcase.html`](../media/data/dashboards/templates/feature-showcase.html) (embedded `{{EXTENSION}}` `files`) |
 
 The picker also lists every bundled HTML template from [`templates/index.json`](../media/data/dashboards/templates/index.json) except the Blank starter — Gate Card, Parameterized Rolling Checks, Run Report, Split Run (composite), Finance Dashboard, and Feature Showcase — each opened against its embedded `{{EXTENSION}}` sample `files`.

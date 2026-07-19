@@ -28,14 +28,14 @@
     },
     "__formats__": {
       "type": "object",
-      "description": "Map of format-handler name → converter definition. Each handler maps file extensions to a command that writes CSV/JSON to a configured output path. See docs/custom-formats.md.",
+      "description": "Map of format-handler name → converter definition. Each handler maps file extensions to a subprocess command or an in-process JS module that writes CSV/JSON to a configured output path. See docs/custom-formats.md.",
       "examples": [
         {
-          "parquet": {
-            "extensions": [".parquet"],
-            "command": "python",
-            "args": ["${extensionPath}/media/data/formats/parquet_to_csv.py", "${file}", "${output}"],
-            "output": "${workspaceFolder}/.vsplotter/converted/${fileBasenameNoExt}.csv"
+          "vspexample": {
+            "extensions": [".vspexample"],
+            "module": "${extensionPath}/media/data/format-demo/vspexample_to_table.js",
+            "output": "${workspaceFolder}/.vsplotter/converted/${fileBasenameNoExt}.csv",
+            "outputFormat": "csv"
           },
           "hdf5": {
             "extensions": [".h5", ".hdf5"],
@@ -1504,9 +1504,19 @@
     },
     "FormatHandler": {
       "type": "object",
-      "description": "Converter that turns a non-CSV/JSON file into a tabular CSV or JSON file for VSPlotter.",
+      "description": "Converter that turns a non-CSV/JSON file into a tabular CSV or JSON file for VSPlotter. Provide either a subprocess (`command` + `args`) or an in-process JS plugin (`module`) — not both.",
       "additionalProperties": false,
-      "required": ["extensions", "command", "args", "output"],
+      "required": ["extensions", "output"],
+      "oneOf": [
+        {
+          "required": ["command", "args"],
+          "not": { "required": ["module"] }
+        },
+        {
+          "required": ["module"],
+          "not": { "required": ["command"] }
+        }
+      ],
       "properties": {
         "extensions": {
           "type": "array",
@@ -1520,12 +1530,17 @@
         "command": {
           "type": "string",
           "minLength": 1,
-          "description": "Executable to spawn (no shell). Bare \"python\" tries python3 then python."
+          "description": "Executable to spawn (no shell). Bare \"python\" tries python3 then python. Bare \"node\" falls back to VS Code's Node runtime when node is not on PATH. Mutually exclusive with module."
         },
         "args": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "Arguments after variable substitution (${file}, ${output}, ${workspaceFolder}, ${extensionPath}, …)."
+          "description": "Arguments after variable substitution (${file}, ${output}, ${workspaceFolder}, ${extensionPath}, …). Required with command."
+        },
+        "module": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path template to an in-process JS converter module (default-exported async function). Supports the same ${…} variables as args/output. Mutually exclusive with command/args."
         },
         "output": {
           "type": "string",
@@ -1546,11 +1561,11 @@
           "type": "number",
           "minimum": 1,
           "default": 30000,
-          "description": "Converter timeout in milliseconds."
+          "description": "Converter timeout in milliseconds. For JS modules this rejects the promise but cannot force-kill in-process work."
         },
         "params": {
           "type": "object",
-          "description": "Named parameters (e.g. HDF5 dataset) passed as --key value. Use listArg to enumerate choices.",
+          "description": "Named parameters (e.g. HDF5 dataset) passed as --key value for subprocess converters. Use listArg to enumerate choices. Interactive listArg prompting is not supported for JS module handlers yet.",
           "additionalProperties": {
             "type": "object",
             "additionalProperties": false,

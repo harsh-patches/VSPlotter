@@ -9,6 +9,7 @@ out/test/**
 out/* copy.js
 out/*.backup.js
 node_modules/**
+!node_modules/hyparquet/**
 docs/**
 scripts/**
 .gitignore

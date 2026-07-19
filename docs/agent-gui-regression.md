@@ -193,8 +193,8 @@ Fixture quick reference:
 | HTML samples | `media/data/dashboards/{report,split-report}.html` | HTML dashboards |
 | JS hook | `media/data/dashboards/summary.vsplotter.js` | hook dashboard |
 | Sample defs | `media/data/dashboards/vsplotter.dashboards.example.json` | `showSampleDashboard` |
-| Custom format | `media/data/format-demo/{run.fake,fake_to_csv.js,vsplotter.formats.example.json}` | `.fake` → CSV |
-| Parquet/HDF5 | `media/data/{sample.parquet,sample.h5}` + `media/data/formats/*.py` | need `pyarrow`/`h5py` |
+| Custom format | `media/data/format-demo/{run.parquet,run.vspexample,vspexample_to_table.js,vsplotter.formats.example.json}` | built-in Parquet + `.vspexample` reference |
+| Parquet/HDF5 | `format-demo/run.parquet` (built-in) + `media/data/sample.h5` + `formats/hdf5_to_csv.py` | Parquet always; HDF5 needs `h5py` |
 
 ### 2.1 Parsing / file types
 
@@ -204,7 +204,7 @@ Fixture quick reference:
 | P2 delimiter auto | any TSV/`;`/`\|` file | set `vsplotter.csvDelimiter='auto'`; `parseFile` | columns split correctly | — | single-column rows |
 | P3 forced delimiter | TSV | set `csvDelimiter='\t'`; `parseFile` | forced split used | — | wrong column count |
 | P4 JSON table | any `.json` array-of-objects | `parseFile` | object keys → headers | — | throw |
-| P5 custom format | `format-demo/run.fake` | register handler; `parseFile('run.fake')` | `headers` = `time,temp,pressure`; `.vsplotter/converted/run.csv` exists | `02-converted-csv` | no converted file / throw |
+| P5 custom format | `format-demo/run.parquet` | built-in; `parseFile('run.parquet')` | `headers` = `time,temp,pressure`; `.vsplotter/converted/run.csv` exists | `02-converted-csv` | no converted file / throw |
 | P6 enumerate strings | `sampledata.csv` (`EnumTest`) | `parseFile`; plot EnumTest | discrete numeric mapping, not NaN | — | NaN series |
 | P7 datetime X | `finance/GOOG.csv` (`Date`) | plot with `x:'Date'` (`datetimeColumns.enabled` default) | time-scaled X axis | `finance-plot` | numeric/enum X |
 
@@ -231,7 +231,7 @@ Fixture quick reference:
 |---|---|---|---|---|---|
 | G1 sample grid | — | `executeCommand('vsplotter.showSampleGrid')` | AG Grid webview with columns | `sample-grid` | no panel |
 | G2 grid from file | `sampledata.csv` | `executeCommand('vsplotter.createAGGrid', uri)` | grid renders rows/cols | `grid-from-file` | timeout / blank |
-| G3 grid from custom format | `format-demo/run.fake` | `createAGGrid(uri)` (handler registered) | grid over converted data | `grid-from-fake` | no rows |
+| G3 grid from custom format | `format-demo/run.parquet` | `createAGGrid(uri)` (built-in) | grid over converted data | `grid-from-parquet` | no rows |
 | G4 grid→plot | open grid | `executeCommand('vsplotter.plotFromGrid')` | posts `triggerPlotSelectedColumns` to active grid | — | warning "No active grid" |
 | G5 summary stats | `sampledata.csv` | `computeColumnStatistics=true`; open grid | stats present | — | missing stats |
 
@@ -300,7 +300,7 @@ writing config, call `plotTreeDataProvider.reloadAutoPlotConfigs(vscode)` and `a
 | D9 JS hook | `summary.vsplotter.js` | register hook def + open | `ui.*` cards render via `api.load` | `dash-hook` | empty pane |
 | D10 widgets: stat/check/events/plot/grid | any Runs def | open | each widget renders; checks show PASS/WARN/FAIL | `dash-widgets` | `err: …` in widget |
 | D11 declarative limits | plot+check `limits-*` | open | green/red corridor + PASS/FAIL badge | `dash-limits` | no corridor |
-| D12 api.load custom format | dashboard whose `match` hits `run.fake` (see `format-demo/vsplotter.formats.example.json`) | register handler + open | widgets over converted `.fake` data | `dash-format` | load error |
+| D12 api.load custom format | Format Demo (`run.parquet` / `run.vspexample`) | open dashboard | widgets over converted custom-format data | `dash-format` | load error |
 | D13 export | open dashboard | `executeCommand('vsplotter.exportDashboard')`; accept format pick (interactive/static), then for multi-file race+accept current/all | self-contained `.html` written | — | no file / hang |
 | D14 new from template | — | `newDashboardFromTemplate` opens a quick pick (bundled + workspace) | scaffolds HTML into `.vscode/dashboards/` + registers | `dash-template` | quick-pick hang |
 | D15 errors | bad `col('Typo')` / missing html path | open | widget shows `err:` but rest renders; missing template → clear message | `dash-error` | whole webview blank/crash |
@@ -314,15 +314,15 @@ finance) or checks report `err:`.
 | ID | Scenario | Commands | Expected | Shot | Failure signal |
 |---|---|---|---|---|---|
 | F1 config visible | `format-demo/vsplotter.formats.example.json` | open as text doc | `__formats__` shown | `formats-config` | — |
-| F2 convert | `run.fake` | `parseFile('run.fake',{allowPrompt:false})` | `.vsplotter/converted/run.csv` created; `headers=time,temp,pressure` | `converted-csv` | no output file |
-| F3 plot | `run.fake` | `createChart(uri, settings x:'time' y:['temp','pressure'])` | chart over converted data | `plot-from-fake` | timeout |
-| F4 grid | `run.fake` | `createAGGrid(uri)` | grid over converted data | `grid-from-fake` | no rows |
-| F5 dashboard | `run.fake` + Format Demo def | `openDashboard` | widgets over converted data | `dashboard-fake` | load error |
+| F2 convert | `run.parquet` | `parseFile('run.parquet',{allowPrompt:false})` | `.vsplotter/converted/run.csv` created; `headers=time,temp,pressure` | `converted-csv` | no output file |
+| F3 plot | `run.parquet` | `createChart(uri, settings x:'time' y:['temp','pressure'])` | chart over converted data | `plot-from-parquet` | timeout |
+| F4 grid | `run.parquet` | `createAGGrid(uri)` | grid over converted data | `grid-from-parquet` | no rows |
+| F5 dashboard | Format Demo (`run.parquet` / `run.vspexample`) | `openDashboard` | widgets over converted data | `dashboard-format-demo` | load error |
 | F6 freshness | after F2 | re-`parseFile`; check converter not re-run when output newer than source (sidecar match) | no reconvert (log quiet) | — | needless reconvert |
 | F7 delete-after-load (optional) | set `formats.deleteOutputAfterLoad=true` (or per-handler) | `parseFile` | output deleted post-parse; next open reconverts | — | file lingers |
 | F8 clean outputs | after conversions | `executeCommand('vsplotter.cleanConvertedOutputs')` | recorded `${output}` files deleted; info message with count | — | files remain |
 | F9 output channel | after conversions | `channel = createOutputChannel('VSPlotter Formats'); channel.show(true)` | conversion diagnostics visible | `formats-output` | — |
-| F10 parquet/hdf5 (env-gated) | `sample.parquet` / `sample.h5` | register python handler; `parseFile` | converted CSV if `pyarrow`/`h5py` present; else skip with clear log | — | crash instead of skip |
+| F10 hdf5 (env-gated) | `sample.h5` | register python handler; `parseFile` | converted CSV if `h5py` present; else skip with clear log | — | crash instead of skip |
 
 > F10 depends on Python libs that may be absent. Guard: probe `python3 -c "import pyarrow"`
 > and **skip (not fail)** when unavailable — note it in the report.

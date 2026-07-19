@@ -4,10 +4,17 @@
  *
  * Keep vscode-free where possible; host-facing concerns (trust, consent, prompts,
  * memento) are injected via {@link FormatConversionHost}.
+ *
+ * Two handler kinds are supported:
+ * - subprocess: `command` + `args` (Python/CLI/`node`)
+ * - in-process JS plugin: `module` (default-exported convert(ctx) function)
  */
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as vm from 'vm';
+import { createRequire } from 'module';
+import { pathToFileURL } from 'url';
 
 /** Reserved top-level key in `.vscode/vsplotter.json` for format handlers. */
 export const VS_FORMATS_CONFIG_KEY = '__formats__';
@@ -19,12 +26,30 @@ export type FormatParamDef = {
     listArg: string;
 };
 
+export type FormatLog = (message: string) => void;
+
+export type FormatProgressUpdate = {
+    /** Status text shown in the progress UI. */
+    message?: string;
+    /** Percentage-point delta (not absolute). Non-finite values are ignored. */
+    increment?: number;
+};
+
+export type FormatProgressReporter = (update: FormatProgressUpdate) => void;
+
 export type FormatHandler = {
     /** Map key from `__formats__` / settings (for logging). */
     name: string;
     extensions: string[];
-    command: string;
-    args: string[];
+    /** Subprocess executable (mutually exclusive with {@link module}). */
+    command?: string;
+    /** Subprocess args after variable substitution (required with {@link command}). */
+    args?: string[];
+    /**
+     * Path template to an in-process JS converter module (mutually exclusive with
+     * {@link command}). Supports the same `${…}` variables as `args`/`output`.
+     */
+    module?: string;
     /** Output path template (may contain `${…}` variables). */
     output: string;
     outputFormat: FormatOutputFormat;
@@ -33,6 +58,32 @@ export type FormatHandler = {
     params?: Record<string, FormatParamDef>;
     /** True when loaded from workspace `.vscode/vsplotter.json` (needs consent). */
     fromWorkspace: boolean;
+    /** True when registered as an extension built-in (e.g. default Parquet). */
+    fromBuiltin?: boolean;
+};
+
+/** Context passed to in-process JS converter plugins. */
+export type JsConverterContext = {
+    sourcePath: string;
+    outputPath: string;
+    params: Record<string, string>;
+    workspaceFolder: string;
+    extensionPath: string;
+    outputFormat: FormatOutputFormat;
+    log: FormatLog;
+    reportProgress: FormatProgressReporter;
+    /**
+     * Dynamically import an ESM module from the host (outside the plugin VM).
+     * Prefer this over bare `import()` / `require()` for ESM-only packages such as hyparquet.
+     * Accepts an absolute path, `file:` URL, or path relative to the plugin file.
+     */
+    importModule: (specifier: string) => Promise<unknown>;
+};
+
+/** Preferred return shape from a JS converter plugin. */
+export type JsConverterTable = {
+    headers: string[];
+    rows: Array<Record<string, unknown> | unknown[]>;
 };
 
 export type FormatVarContext = {
@@ -78,6 +129,7 @@ function isValidParamDef(v: unknown): v is FormatParamDef {
 /**
  * Validate one handler object (name supplied separately).
  * Invalid handlers are rejected by {@link parseFormatHandlers}.
+ * Requires exactly one of (`command` + `args`) or `module`.
  */
 export function isValidFormatHandler(obj: unknown): boolean {
     if (!isPlainObject(obj)) {
@@ -86,10 +138,14 @@ export function isValidFormatHandler(obj: unknown): boolean {
     if (!Array.isArray(obj.extensions) || obj.extensions.length === 0 || !obj.extensions.every(isExtensionString)) {
         return false;
     }
-    if (typeof obj.command !== 'string' || obj.command.trim().length === 0) {
-        return false;
-    }
-    if (!Array.isArray(obj.args) || !obj.args.every(a => typeof a === 'string')) {
+    const hasCommand = typeof obj.command === 'string' && obj.command.trim().length > 0;
+    const hasArgs = Array.isArray(obj.args) && obj.args.every(a => typeof a === 'string');
+    const hasModule = typeof obj.module === 'string' && obj.module.trim().length > 0;
+    if (hasModule) {
+        if (hasCommand || obj.args !== undefined) {
+            return false;
+        }
+    } else if (!(hasCommand && hasArgs)) {
         return false;
     }
     if (typeof obj.output !== 'string' || obj.output.trim().length === 0) {
@@ -115,6 +171,11 @@ export function isValidFormatHandler(obj: unknown): boolean {
         }
     }
     return true;
+}
+
+/** True when the handler is an in-process JS plugin (`module`). */
+export function isJsFormatHandler(handler: FormatHandler): boolean {
+    return typeof handler.module === 'string' && handler.module.trim().length > 0;
 }
 
 export type ParseFormatHandlersResult = {
@@ -145,20 +206,47 @@ export function parseFormatHandlers(
         }
         const d = def as Record<string, unknown>;
         const extensions = (d.extensions as string[]).map(e => e.toLowerCase());
+        const modulePath = typeof d.module === 'string' ? d.module.trim() : undefined;
         out.push({
             name,
             extensions,
-            command: (d.command as string).trim(),
-            args: [...(d.args as string[])],
+            command: typeof d.command === 'string' ? d.command.trim() : undefined,
+            args: Array.isArray(d.args) ? [...(d.args as string[])] : undefined,
+            module: modulePath,
             output: d.output as string,
             outputFormat: d.outputFormat === 'json' ? 'json' : 'csv',
             deleteOutputAfterLoad: typeof d.deleteOutputAfterLoad === 'boolean' ? d.deleteOutputAfterLoad : undefined,
             timeoutMs: typeof d.timeoutMs === 'number' ? d.timeoutMs : 30000,
             params: d.params as Record<string, FormatParamDef> | undefined,
-            fromWorkspace
+            fromWorkspace,
+            fromBuiltin: false
         });
     }
     return out;
+}
+
+/**
+ * Built-in format handlers shipped with the extension (lowest priority).
+ * Currently: Parquet via in-process hyparquet plugin.
+ */
+export function getBuiltinFormatHandlers(
+    extensionPath: string,
+    options: { parquetEnabled?: boolean } = {}
+): FormatHandler[] {
+    const parquetEnabled = options.parquetEnabled !== false;
+    if (!parquetEnabled || !extensionPath) {
+        return [];
+    }
+    return [{
+        name: 'parquet',
+        extensions: ['.parquet'],
+        module: path.join(extensionPath, 'media', 'data', 'formats', 'parquet_to_table.js'),
+        output: '${workspaceFolder}/.vsplotter/converted/${fileBasenameNoExt}.csv',
+        outputFormat: 'csv',
+        timeoutMs: 60000,
+        fromWorkspace: false,
+        fromBuiltin: true
+    }];
 }
 
 /** Replace `${var}` placeholders. Unknown placeholders are left unchanged. */
@@ -261,7 +349,7 @@ export function buildConverterArgs(
     params: Record<string, string>
 ): string[] {
     const ctx = buildFormatVarContext(sourceFile, workspaceFolder, extensionPath, params, outputPath);
-    const args = handler.args.map(a => substituteFormatVariables(a, ctx));
+    const args = (handler.args || []).map(a => substituteFormatVariables(a, ctx));
     for (const [key, value] of Object.entries(params)) {
         args.push(`--${key}`, value);
     }
@@ -277,11 +365,54 @@ export function buildListArgs(
     listArg: string
 ): string[] {
     const ctx = buildFormatVarContext(sourceFile, workspaceFolder, extensionPath, {});
-    const args = handler.args
+    const args = (handler.args || [])
         .filter(a => !a.includes('${output}'))
         .map(a => substituteFormatVariables(a, ctx));
     args.push(listArg);
     return args;
+}
+
+/**
+ * Human-readable description of how a handler runs (for tree tooltips / consent).
+ * For JS plugins, `resolvedModule` should be the absolute substituted module path.
+ */
+export function describeHandlerCommand(handler: FormatHandler, resolvedModule?: string): string {
+    if (isJsFormatHandler(handler)) {
+        return `node(in-process) ${resolvedModule || handler.module}`;
+    }
+    return buildCommandLine(handler.command || '', handler.args || []);
+}
+
+/** Resolve a handler's `module` template to an absolute path. */
+export function resolveModulePath(
+    handler: FormatHandler,
+    sourceFile: string,
+    workspaceFolder: string,
+    extensionPath: string,
+    params: Record<string, string> = {}
+): string {
+    if (!handler.module) {
+        throw new Error(`Format handler "${handler.name}" has no module path`);
+    }
+    const ctx = buildFormatVarContext(sourceFile, workspaceFolder, extensionPath, params);
+    const substituted = substituteFormatVariables(handler.module, ctx);
+    if (path.isAbsolute(substituted)) {
+        return path.normalize(substituted);
+    }
+    return path.normalize(path.resolve(workspaceFolder, substituted));
+}
+
+/**
+ * Sidecar freshness key for a JS plugin: includes module path + mtime/size so
+ * editing the converter script invalidates the cache.
+ */
+export function buildJsCommandLine(moduleAbsPath: string): string {
+    try {
+        const st = fs.statSync(moduleAbsPath);
+        return `js:${path.resolve(moduleAbsPath)}@${st.mtimeMs}:${st.size}`;
+    } catch {
+        return `js:${path.resolve(moduleAbsPath)}@missing`;
+    }
 }
 
 export type SidecarStore = {
@@ -334,21 +465,297 @@ export function isOutputFresh(
     }
 }
 
-export type FormatLog = (message: string) => void;
-
 function stderrTail(buf: string, maxLines: number = 50): string {
     const lines = buf.split(/\r?\n/).filter(l => l.length > 0);
     return lines.slice(-maxLines).join('\n');
 }
 
+/** One spawn attempt for a converter command (executable + optional env override). */
+export type ConverterCommandCandidate = {
+    command: string;
+    env?: NodeJS.ProcessEnv;
+};
+
 /**
- * Resolve the executable for `command`. Bare `python` tries `python3` then `python`.
+ * Resolve the executable candidates for `command`, tried in order on ENOENT.
+ * Bare `python` tries `python3` then `python`. Bare `node` falls back to the
+ * host's own executable: GUI-launched VS Code often lacks `node` on PATH
+ * (nvm/fnm-managed installs), but `process.execPath` always exists —
+ * `ELECTRON_RUN_AS_NODE=1` makes the Electron binary behave as plain Node and
+ * is a no-op when the host already is Node.
  */
-export function resolveConverterCommand(command: string): string[] {
+export function resolveConverterCommand(command: string): ConverterCommandCandidate[] {
     if (command === 'python') {
-        return ['python3', 'python'];
+        return [{ command: 'python3' }, { command: 'python' }];
     }
-    return [command];
+    if (command === 'node') {
+        return [
+            { command: 'node' },
+            { command: process.execPath, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } }
+        ];
+    }
+    return [{ command }];
+}
+
+const noopProgress: FormatProgressReporter = () => {};
+
+/**
+ * Wrap a progress reporter so malformed updates are ignored and UI floods are throttled.
+ */
+export function createThrottledProgressReporter(
+    report: FormatProgressReporter = noopProgress,
+    minIntervalMs: number = 50
+): FormatProgressReporter {
+    let lastAt = 0;
+    let pending: FormatProgressUpdate | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const flush = () => {
+        timer = undefined;
+        if (!pending) {
+            return;
+        }
+        const update = pending;
+        pending = undefined;
+        lastAt = Date.now();
+        try {
+            report(update);
+        } catch {
+            /* ignore reporter errors */
+        }
+    };
+
+    return (update: FormatProgressUpdate) => {
+        const next: FormatProgressUpdate = {};
+        if (typeof update.message === 'string') {
+            next.message = update.message;
+        }
+        if (typeof update.increment === 'number' && Number.isFinite(update.increment) && update.increment > 0) {
+            next.increment = Math.min(update.increment, 100);
+        }
+        if (next.message === undefined && next.increment === undefined) {
+            return;
+        }
+        const now = Date.now();
+        if (now - lastAt >= minIntervalMs && !timer) {
+            lastAt = now;
+            try {
+                report(next);
+            } catch {
+                /* ignore */
+            }
+            return;
+        }
+        if (pending && typeof pending.increment === 'number' && typeof next.increment === 'number') {
+            pending = {
+                message: next.message ?? pending.message,
+                increment: pending.increment + next.increment
+            };
+        } else {
+            pending = {
+                message: next.message ?? pending?.message,
+                increment: next.increment ?? pending?.increment
+            };
+        }
+        if (!timer) {
+            timer = setTimeout(flush, Math.max(0, minIntervalMs - (now - lastAt)));
+        }
+    };
+}
+
+function csvEscapeCell(value: unknown): string {
+    if (value === null || value === undefined) {
+        return '';
+    }
+    const s = String(value);
+    if (/[",\n\r]/.test(s)) {
+        return `"${s.replace(/"/g, '""')}"`;
+    }
+    return s;
+}
+
+/** Serialize a `{headers, rows}` table to CSV text. */
+export function serializeTableToCsv(table: JsConverterTable): string {
+    const headers = table.headers;
+    const lines = [headers.map(csvEscapeCell).join(',')];
+    for (const row of table.rows) {
+        if (Array.isArray(row)) {
+            lines.push(headers.map((_, i) => csvEscapeCell(row[i])).join(','));
+        } else if (row && typeof row === 'object') {
+            const obj = row as Record<string, unknown>;
+            lines.push(headers.map(h => csvEscapeCell(obj[h])).join(','));
+        }
+    }
+    return lines.join('\n') + '\n';
+}
+
+/** Serialize a `{headers, rows}` table to a JSON array-of-objects string. */
+export function serializeTableToJson(table: JsConverterTable): string {
+    const headers = table.headers;
+    const objects = table.rows.map(row => {
+        if (Array.isArray(row)) {
+            const obj: Record<string, unknown> = {};
+            for (let i = 0; i < headers.length; i++) {
+                obj[headers[i]] = row[i];
+            }
+            return obj;
+        }
+        if (row && typeof row === 'object') {
+            const obj = row as Record<string, unknown>;
+            const out: Record<string, unknown> = {};
+            for (const h of headers) {
+                out[h] = obj[h];
+            }
+            return out;
+        }
+        return {};
+    });
+    return JSON.stringify(objects, null, 2) + '\n';
+}
+
+function isJsConverterTable(v: unknown): v is JsConverterTable {
+    return isPlainObject(v)
+        && Array.isArray(v.headers)
+        && v.headers.length > 0
+        && v.headers.every(h => typeof h === 'string')
+        && Array.isArray(v.rows);
+}
+
+function verifyOutputFile(outputPath: string): void {
+    try {
+        const st = fs.statSync(outputPath);
+        if (!st.isFile() || st.size <= 0) {
+            throw new Error(`Converter exited but output is missing or empty: ${outputPath}`);
+        }
+    } catch (err: any) {
+        if (err?.message?.includes('output is missing')) {
+            throw err;
+        }
+        throw new Error(`Converter exited but output was not created: ${outputPath}`);
+    }
+}
+
+function writeAtomic(outputPath: string, content: string): void {
+    fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+    const tmp = outputPath + `.tmp-${process.pid}-${Date.now()}`;
+    fs.writeFileSync(tmp, content, 'utf8');
+    fs.renameSync(tmp, outputPath);
+}
+
+/**
+ * Load and run an in-process JS converter module.
+ * Re-reads source each call (no require-cache staleness). Timeout rejects but
+ * cannot force-stop in-process work.
+ */
+export async function runJsConverter(
+    modulePath: string,
+    ctx: Omit<JsConverterContext, 'reportProgress' | 'log' | 'importModule'> & {
+        log?: FormatLog;
+        reportProgress?: FormatProgressReporter;
+    },
+    timeoutMs: number
+): Promise<void> {
+    const log: FormatLog = ctx.log || (() => {});
+    const reportProgress = createThrottledProgressReporter(ctx.reportProgress || noopProgress);
+    const absModule = path.resolve(modulePath);
+    if (!fs.existsSync(absModule)) {
+        throw new Error(`JS converter module not found: ${absModule}`);
+    }
+
+    log(`Running JS converter: ${absModule}`);
+    const started = Date.now();
+    let source = fs.readFileSync(absModule, 'utf8');
+    // Accept ESM-style default export used in docs/examples.
+    source = source.replace(/export\s+default\s+/, 'module.exports = ');
+
+    const moduleDir = path.dirname(absModule);
+    const moduleObj = { exports: {} as any };
+    const requireFromModule = createRequire(absModule);
+    const consoleShim = {
+        log: (...args: unknown[]) => log(args.map(String).join(' ')),
+        info: (...args: unknown[]) => log(args.map(String).join(' ')),
+        warn: (...args: unknown[]) => log(args.map(String).join(' ')),
+        error: (...args: unknown[]) => log(args.map(String).join(' '))
+    };
+
+    let convertFn: (c: JsConverterContext) => unknown;
+    try {
+        const compiled = vm.compileFunction(
+            source,
+            ['exports', 'require', 'module', '__filename', '__dirname', 'console'],
+            { filename: absModule }
+        );
+        compiled(moduleObj.exports, requireFromModule, moduleObj, absModule, moduleDir, consoleShim);
+        const exported = moduleObj.exports?.default ?? moduleObj.exports;
+        if (typeof exported !== 'function') {
+            throw new Error('JS converter module must export a default function');
+        }
+        convertFn = exported as (c: JsConverterContext) => unknown;
+    } catch (err: any) {
+        throw new Error(`Failed to load JS converter ${absModule}: ${err?.message || String(err)}`);
+    }
+
+    const importModule = async (specifier: string): Promise<unknown> => {
+        let href: string;
+        if (specifier.startsWith('file:')) {
+            href = specifier;
+        } else if (path.isAbsolute(specifier)) {
+            href = pathToFileURL(specifier).href;
+        } else {
+            href = pathToFileURL(path.resolve(moduleDir, specifier)).href;
+        }
+        return import(href);
+    };
+
+    const jsCtx: JsConverterContext = {
+        sourcePath: ctx.sourcePath,
+        outputPath: ctx.outputPath,
+        params: ctx.params,
+        workspaceFolder: ctx.workspaceFolder,
+        extensionPath: ctx.extensionPath,
+        outputFormat: ctx.outputFormat,
+        log,
+        reportProgress,
+        importModule
+    };
+
+    const run = (async () => {
+        const result = await Promise.resolve(convertFn(jsCtx));
+        if (typeof result === 'string') {
+            writeAtomic(ctx.outputPath, result.length > 0 && !result.endsWith('\n') ? result + '\n' : result);
+        } else if (isJsConverterTable(result)) {
+            const text = ctx.outputFormat === 'json'
+                ? serializeTableToJson(result)
+                : serializeTableToCsv(result);
+            writeAtomic(ctx.outputPath, text);
+        } else if (result !== undefined && result !== null) {
+            throw new Error(
+                'JS converter must return a string, { headers, rows }, or undefined (if it wrote the output file)'
+            );
+        }
+        verifyOutputFile(ctx.outputPath);
+        log(`Converted OK in ${Date.now() - started}ms → ${ctx.outputPath}`);
+    })();
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        await Promise.race([
+            run,
+            new Promise<never>((_, reject) => {
+                timer = setTimeout(
+                    () => reject(new Error(
+                        `JS converter timed out after ${timeoutMs}ms ` +
+                        '(in-process work cannot be force-killed; the plugin may still be running)'
+                    )),
+                    timeoutMs
+                );
+            })
+        ]);
+    } finally {
+        if (timer) {
+            clearTimeout(timer);
+        }
+    }
 }
 
 /**
@@ -365,16 +772,17 @@ export function runConverter(
         const candidates = resolveConverterCommand(command);
         let attempt = 0;
 
-        const trySpawn = (cmd: string) => {
-            log(`Running: ${buildCommandLine(cmd, args)}`);
+        const trySpawn = (candidate: ConverterCommandCandidate) => {
+            log(`Running: ${buildCommandLine(candidate.command, args)}`);
             const started = Date.now();
             let stderr = '';
             let settled = false;
             let child: ChildProcessWithoutNullStreams;
             try {
-                child = spawn(cmd, args, {
+                child = spawn(candidate.command, args, {
                     shell: false,
-                    windowsHide: true
+                    windowsHide: true,
+                    env: candidate.env
                 });
             } catch (err: any) {
                 if (err?.code === 'ENOENT' && attempt + 1 < candidates.length) {
@@ -418,6 +826,9 @@ export function runConverter(
                     return;
                 }
                 if (err.code === 'ENOENT' && attempt + 1 < candidates.length) {
+                    // Settle this attempt so the failed child's trailing 'close'
+                    // event cannot reject the promise while the fallback runs.
+                    settled = true;
                     clearTimeout(timer);
                     attempt++;
                     trySpawn(candidates[attempt]);
@@ -480,14 +891,14 @@ export function listParamOptions(
         const candidates = resolveConverterCommand(command);
         let attempt = 0;
 
-        const trySpawn = (cmd: string) => {
-            log(`Listing: ${buildCommandLine(cmd, args)}`);
+        const trySpawn = (candidate: ConverterCommandCandidate) => {
+            log(`Listing: ${buildCommandLine(candidate.command, args)}`);
             let stdout = '';
             let stderr = '';
             let settled = false;
             let child: ChildProcessWithoutNullStreams;
             try {
-                child = spawn(cmd, args, { shell: false, windowsHide: true });
+                child = spawn(candidate.command, args, { shell: false, windowsHide: true, env: candidate.env });
             } catch (err: any) {
                 if (err?.code === 'ENOENT' && attempt + 1 < candidates.length) {
                     attempt++;
@@ -519,6 +930,9 @@ export function listParamOptions(
                     return;
                 }
                 if (err.code === 'ENOENT' && attempt + 1 < candidates.length) {
+                    // Settle this attempt so the failed child's trailing 'close'
+                    // event cannot reject the promise while the fallback runs.
+                    settled = true;
                     clearTimeout(timer);
                     attempt++;
                     trySpawn(candidates[attempt]);
@@ -578,34 +992,61 @@ export class FormatRegistry {
     }
 
     /**
-     * Replace contents. `workspaceHandlers` win over `settingsHandlers` on extension conflicts.
+     * Replace contents. Priority on extension conflicts:
+     * workspace > settings > built-ins.
      */
-    replace(workspaceHandlers: FormatHandler[], settingsHandlers: FormatHandler[]): string[] {
+    replace(
+        workspaceHandlers: FormatHandler[],
+        settingsHandlers: FormatHandler[],
+        builtinHandlers: FormatHandler[] = []
+    ): string[] {
         const warnings: string[] = [];
         const byExt = new Map<string, FormatHandler>();
 
-        const add = (h: FormatHandler, priority: 'workspace' | 'settings') => {
+        const add = (h: FormatHandler, priority: 'workspace' | 'settings' | 'builtin') => {
             for (const ext of h.extensions) {
                 const key = ext.toLowerCase();
                 const existing = byExt.get(key);
                 if (existing) {
-                    if (priority === 'settings') {
+                    if (priority === 'settings' && existing.fromBuiltin) {
+                        warnings.push(
+                            `Format extension ${key}: settings handler "${h.name}" overrides built-in "${existing.name}"`
+                        );
+                    } else if (priority === 'workspace') {
+                        if (existing.fromWorkspace) {
+                            warnings.push(
+                                `Format extension ${key}: "${h.name}" overrides earlier workspace handler "${existing.name}"`
+                            );
+                        } else if (existing.fromBuiltin) {
+                            warnings.push(
+                                `Format extension ${key}: workspace handler "${h.name}" overrides built-in "${existing.name}"`
+                            );
+                        } else {
+                            warnings.push(
+                                `Format extension ${key}: workspace handler "${h.name}" overrides settings handler "${existing.name}"`
+                            );
+                        }
+                    } else if (priority === 'settings' && !existing.fromBuiltin) {
                         warnings.push(
                             `Format extension ${key}: ignoring settings handler "${h.name}" (already claimed by "${existing.name}")`
                         );
                         continue;
-                    }
-                    // workspace overwriting settings (or earlier workspace)
-                    if (existing.fromWorkspace) {
+                    } else if (priority === 'builtin') {
+                        // Should not happen when built-ins are applied first.
                         warnings.push(
-                            `Format extension ${key}: "${h.name}" overrides earlier workspace handler "${existing.name}"`
+                            `Format extension ${key}: ignoring built-in handler "${h.name}" (already claimed by "${existing.name}")`
                         );
+                        continue;
                     }
                 }
                 byExt.set(key, h);
             }
         };
 
+        // Lowest priority first so higher-priority sources overwrite.
+        for (const h of builtinHandlers) {
+            add(h, 'builtin');
+        }
         for (const h of settingsHandlers) {
             add(h, 'settings');
         }
@@ -696,6 +1137,14 @@ export interface FormatConversionHost {
     deleteOutputAfterLoadDefault(): boolean;
     /** Notify user of conversion failure (optional). */
     notifyError?(message: string): void;
+    /**
+     * Optional progress UI wrapper (e.g. vscode.window.withProgress).
+     * When absent, JS plugins receive a no-op reporter.
+     */
+    withProgress?(
+        title: string,
+        task: (report: FormatProgressReporter) => Promise<void>
+    ): Promise<void>;
 }
 
 let _formatRegistry: FormatRegistry | undefined;
@@ -780,29 +1229,69 @@ export async function ensureConvertedFile(
         );
     }
 
-    const args = buildConverterArgs(handler, sourceFile, outputPath, workspaceFolder, extensionPath, params);
-    const commandLine = buildCommandLine(handler.command, args);
+    const jsModule = isJsFormatHandler(handler)
+        ? resolveModulePath(handler, sourceFile, workspaceFolder, extensionPath, params)
+        : undefined;
+    const args = jsModule
+        ? []
+        : buildConverterArgs(handler, sourceFile, outputPath, workspaceFolder, extensionPath, params);
+    // Freshness key includes module mtime/size for JS plugins; consent uses a stable
+    // description so Always Allow survives plugin edits.
+    const freshnessKey = jsModule
+        ? buildJsCommandLine(jsModule)
+        : buildCommandLine(handler.command || '', args);
+    const consentKey = jsModule
+        ? describeHandlerCommand(handler, jsModule)
+        : freshnessKey;
     const record = host.getSidecar(outputPath);
 
-    if (!isOutputFresh(sourceFile, outputPath, commandLine, params, record)) {
-        if (!(await host.ensureConsent(handler, commandLine))) {
+    if (!isOutputFresh(sourceFile, outputPath, freshnessKey, params, record)) {
+        if (!(await host.ensureConsent(handler, consentKey))) {
             throw new Error(`Converter for ${path.basename(sourceFile)} was denied`);
         }
         fs.mkdirSync(path.dirname(outputPath), { recursive: true });
         try {
-            // Write via temp + rename helper is the converter's job; host just awaits exit.
-            await runConverter(handler.command, args, outputPath, handler.timeoutMs, host.log);
+            if (jsModule) {
+                const title = `Converting ${path.basename(sourceFile)}…`;
+                const run = async (report: FormatProgressReporter) => {
+                    await runJsConverter(
+                        jsModule,
+                        {
+                            sourcePath: path.resolve(sourceFile),
+                            outputPath,
+                            params,
+                            workspaceFolder,
+                            extensionPath,
+                            outputFormat: handler.outputFormat,
+                            log: host.log,
+                            reportProgress: report
+                        },
+                        handler.timeoutMs
+                    );
+                };
+                if (host.withProgress) {
+                    await host.withProgress(title, run);
+                } else {
+                    await run(noopProgress);
+                }
+            } else {
+                // Write via temp + rename helper is the converter's job; host just awaits exit.
+                await runConverter(handler.command || '', args, outputPath, handler.timeoutMs, host.log);
+            }
         } catch (err: any) {
             const msg = err?.message || String(err);
             host.notifyError?.(msg);
             throw err;
         }
         const sourceStat = fs.statSync(sourceFile);
+        // Recompute JS freshness key after a successful run so mtime/size match the
+        // module that actually executed (handles race with concurrent edits).
+        const storedKey = jsModule ? buildJsCommandLine(jsModule) : freshnessKey;
         host.setSidecar(outputPath, {
             sourcePath: path.resolve(sourceFile),
             sourceMtimeMs: sourceStat.mtimeMs,
             sourceSize: sourceStat.size,
-            commandLine,
+            commandLine: storedKey,
             params: { ...params }
         });
         registry.recordOutputPath(outputPath);

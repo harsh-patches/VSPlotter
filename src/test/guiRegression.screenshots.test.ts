@@ -43,8 +43,9 @@ const FEATURE_SHOWCASE_HTML = path.join(DATA, 'dashboards', 'templates', 'featur
 const SAMPLE_DASHBOARDS = path.join(DATA, 'dashboards', 'vsplotter.dashboards.example.json');
 const SPLIT_DIR = path.join(DATA, 'dashboards', 'split');
 const DEMO_DIR = path.join(DATA, 'format-demo');
-const FAKE_FILE = path.join(DEMO_DIR, 'run.fake');
-const CONVERTER = path.join(DEMO_DIR, 'fake_to_csv.js');
+const PARQUET_FILE = path.join(DEMO_DIR, 'run.parquet');
+const VSPEX_FILE = path.join(DEMO_DIR, 'run.vspexample');
+const CONVERTER = path.join(DEMO_DIR, 'vspexample_to_table.js');
 const EXPORTS = path.join(EXT_ROOT, '.vsplotter', 'gui-test-exports');
 
 function sleep(ms: number): Promise<void> {
@@ -87,6 +88,64 @@ function shot(name: string): void {
     } catch (err) {
         console.warn(`SHOT ${name} failed:`, err);
     }
+}
+
+/** Mean brightness of the main editor crop (skips left sidebar / chrome). */
+function editorCropMean(pngPath: string): number {
+    const out = execFileSync(
+        'convert',
+        [pngPath, '-crop', '1100x700+380+70', '+repage', '-format', '%[fx:mean]', 'info:'],
+        { encoding: 'utf8', timeout: 15000 }
+    );
+    return Number(out.trim());
+}
+
+async function dismissNotifications(): Promise<void> {
+    await vscode.commands.executeCommand('notifications.clearAll').then(
+        () => undefined, () => undefined
+    );
+    await vscode.commands.executeCommand('workbench.action.closeMessages').then(
+        () => undefined, () => undefined
+    );
+}
+
+/**
+ * Capture until the editor area looks painted under the dark theme.
+ * Blank/unpainted plot webviews after heavy dashboard packs tend to be a solid
+ * light-gray panel (mean ~0.45–0.50); rendered plots/grids sit ~0.12–0.20.
+ */
+async function shotUntilPainted(
+    name: string,
+    options: { maxMean?: number; attempts?: number; settleMs?: number } = {}
+): Promise<void> {
+    const maxMean = options.maxMean ?? 0.32;
+    const attempts = options.attempts ?? 6;
+    const settleMs = options.settleMs ?? 2000;
+
+    if (!process.env.DISPLAY) {
+        shot(name);
+        return;
+    }
+
+    let lastMean = Number.NaN;
+    for (let i = 0; i < attempts; i++) {
+        await sleep(settleMs);
+        await dismissNotifications();
+        shot(name);
+        const png = path.join(SHOTS, `${name}.png`);
+        if (!fs.existsSync(png)) {
+            continue;
+        }
+        lastMean = editorCropMean(png);
+        console.log(`SHOT ${name} paint check attempt ${i + 1}/${attempts}: mean=${lastMean}`);
+        if (Number.isFinite(lastMean) && lastMean < maxMean) {
+            return;
+        }
+    }
+    assert.fail(
+        `screenshot ${name} stayed blank/unpainted ` +
+        `(editor crop mean=${lastMean}, want < ${maxMean})`
+    );
 }
 
 async function exportRenderedDashboard(
@@ -143,14 +202,17 @@ function parseInteractiveExportPayload(html: string): {
     return JSON.parse(m![1]);
 }
 
-function installFakeHandler(): void {
+function installDemoHandlers(): void {
     syncFormatRegistry([], {
-        fake: {
-            extensions: ['.fake'],
-            command: 'node',
-            args: [CONVERTER, '${file}', '${output}'],
-            output: '${workspaceFolder}/.vsplotter/converted/${fileBasenameNoExt}.csv'
+        vspexample: {
+            extensions: ['.vspexample'],
+            module: CONVERTER,
+            output: '${workspaceFolder}/.vsplotter/converted/${fileBasenameNoExt}.csv',
+            outputFormat: 'csv'
         }
+    }, {
+        extensionPath: EXT_ROOT,
+        builtinParquetEnabled: true
     });
 }
 
@@ -237,7 +299,8 @@ suite('GUI regression screenshots', function () {
 
     suiteSetup(async () => {
         assert.ok(fs.existsSync(SAMPLE_CSV), 'sampledata.csv missing');
-        assert.ok(fs.existsSync(FAKE_FILE), 'demo run.fake missing');
+        assert.ok(fs.existsSync(PARQUET_FILE), 'demo run.parquet missing');
+        assert.ok(fs.existsSync(VSPEX_FILE), 'demo run.vspexample missing');
         fs.mkdirSync(SHOTS, { recursive: true });
         for (const f of fs.readdirSync(SHOTS)) {
             if (f.endsWith('.png')) {
@@ -282,11 +345,11 @@ suite('GUI regression screenshots', function () {
         };
         setFormatConversionHost(host);
 
-        installFakeHandler();
+        installDemoHandlers();
         await updateSupportedExtensionsContext(vscode);
         await vscode.workspace.getConfiguration('vsplotter').update(
             'fileExtensions',
-            ['.csv', '.json', '.fake', '.parquet'],
+            ['.csv', '.json', '.vspexample', '.parquet'],
             vscode.ConfigurationTarget.Global
         );
 
@@ -304,18 +367,14 @@ suite('GUI regression screenshots', function () {
         const sampleRaw = JSON.parse(fs.readFileSync(SAMPLE_DASHBOARDS, 'utf8'));
         const signalSummary = sampleRaw.__dashboards__['Signal Summary'];
         const cfg = {
-            // Keep the .fake handler in the workspace config so config reloads (e.g.
+            // Keep the .vspexample handler in the workspace config so config reloads (e.g.
             // during the explorer refresh test) re-register it via the normal pipeline.
             __formats__: {
-                fake: {
-                    extensions: ['.fake'],
-                    command: 'node',
-                    args: [
-                        '${workspaceFolder}/media/data/format-demo/fake_to_csv.js',
-                        '${file}',
-                        '${output}'
-                    ],
-                    output: '${workspaceFolder}/.vsplotter/converted/${fileBasenameNoExt}.csv'
+                vspexample: {
+                    extensions: ['.vspexample'],
+                    module: '${workspaceFolder}/media/data/format-demo/vspexample_to_table.js',
+                    output: '${workspaceFolder}/.vsplotter/converted/${fileBasenameNoExt}.csv',
+                    outputFormat: 'csv'
                 }
             },
             __dashboards__: {
@@ -356,7 +415,7 @@ suite('GUI regression screenshots', function () {
         fs.writeFileSync(workspaceConfigPath, JSON.stringify(cfg, null, 2));
         await plotTreeDataProvider.reloadAutoPlotConfigs(vscode);
         await sleep(800);
-        installFakeHandler();
+        installDemoHandlers();
     });
 
     // Dispose webview panels between scenarios. Retained plot/grid/dashboard webviews
@@ -601,18 +660,29 @@ suite('GUI regression screenshots', function () {
             'showcase must not use a hard-coded Temp ≤ 120 as the intentional fail'
         );
         shot('08c-dashboard-feature-showcase');
+        // Leave a clean renderer for the format pack (plot webviews otherwise stay blank).
+        await closePanels();
+        await dismissNotifications();
     });
 
     // Pack: format  (matches --grep 'GUI regression.*(plot|grid)' via wording, and formats)
-    test('format — convert .fake then plot and grid from it', async () => {
-        // Re-install defensively in case a prior config reload replaced the registry.
-        if (!getFormatRegistry()?.resolveHandler(FAKE_FILE)) {
-            installFakeHandler();
-        }
-        assert.ok(getFormatRegistry()?.resolveHandler(FAKE_FILE), 'fake handler must be registered');
-        const data = await parseFile(FAKE_FILE, { allowPrompt: false });
+    test('format — convert .parquet then plot and grid from it', async () => {
+        // After the dashboard pack the renderer is stressed and export toasts linger —
+        // clear editors/notifications before opening a fresh plot webview.
+        await closePanels();
+        await dismissNotifications();
+        await sleep(1500);
+        installDemoHandlers();
+
+        assert.ok(getFormatRegistry()?.resolveHandler(PARQUET_FILE), 'parquet handler must be registered');
+        const data = await parseFile(PARQUET_FILE, { allowPrompt: false });
         assert.ok(data.headers.includes('temp'), 'expected converted temp column');
         assert.ok(data.rowData.length >= 10, 'expected converted rows');
+
+        // Cheap reference-plugin assertion (vspexample still converts).
+        assert.ok(getFormatRegistry()?.resolveHandler(VSPEX_FILE), 'vspexample handler must be registered');
+        const vspexData = await parseFile(VSPEX_FILE, { allowPrompt: false });
+        assert.ok(vspexData.headers.includes('temp'));
 
         const converted = path.join(
             vscode.workspace.workspaceFolders![0].uri.fsPath,
@@ -623,27 +693,37 @@ suite('GUI regression screenshots', function () {
         const settings = PlotSettings.fromJSON({
             x: 'time',
             y: ['temp', 'pressure'],
-            opts: { title: 'Fake sensors (.fake → CSV)' } as any
+            opts: { title: 'Sensors (.parquet → CSV)' } as any
         });
-        await withTimeout(
-            Promise.resolve(vscode.commands.executeCommand(
-                'vsplotter.createChart', vscode.Uri.file(FAKE_FILE), settings
-            )),
-            25000,
-            'createChart(fake)'
-        );
-        await sleep(4000);
-        shot('09-plot-from-fake');
+        // createChart resolves to undefined on success — race a done flag so we can
+        // detect a true hang separately from the normal void return.
+        let chartDone = false;
+        const chartP = Promise.resolve(
+            vscode.commands.executeCommand(
+                'vsplotter.createChart', vscode.Uri.file(PARQUET_FILE), settings
+            )
+        ).finally(() => { chartDone = true; });
+        await withTimeout(chartP, 25000, 'createChart(parquet)');
+        assert.ok(chartDone, 'createChart(parquet) timed out before completing');
+        await shotUntilPainted('09-plot-from-parquet', {
+            maxMean: 0.32,
+            attempts: 6,
+            settleMs: 2500
+        });
 
-        await withTimeout(
-            Promise.resolve(vscode.commands.executeCommand(
-                'vsplotter.createAGGrid', vscode.Uri.file(FAKE_FILE)
-            )),
-            20000,
-            'createAGGrid(fake)'
-        );
-        await sleep(3000);
-        shot('10-grid-from-fake');
+        let gridDone = false;
+        const gridP = Promise.resolve(
+            vscode.commands.executeCommand(
+                'vsplotter.createAGGrid', vscode.Uri.file(PARQUET_FILE)
+            )
+        ).finally(() => { gridDone = true; });
+        await withTimeout(gridP, 20000, 'createAGGrid(parquet)');
+        assert.ok(gridDone, 'createAGGrid(parquet) timed out before completing');
+        await shotUntilPainted('10-grid-from-parquet', {
+            maxMean: 0.32,
+            attempts: 4,
+            settleMs: 2000
+        });
     });
 
     test('summary — screenshots written', async () => {

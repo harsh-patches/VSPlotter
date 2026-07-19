@@ -61,7 +61,7 @@ User may override with: `smoke` | `full` | `dashboard-only` | `plot-grid-only` |
    - `media/gifs/gui-regression-shots/*.png` (and/or `media/gifs/format-demo-shots/*.png`)
    - each PNG non-trivial (> ~5 KB; not black)
    - for formats: `.vsplotter/converted/*.csv` when expected
-4. Spot-check a few screenshots with the Read tool (dashboard HTML report, plot, grid, fake-format plot) — note if UI looks broken even when mocha passed.
+4. Spot-check a few screenshots with the Read tool (dashboard HTML report, plot, grid, parquet-format plot) — note if UI looks broken even when mocha passed.
 5. Map results to matrix IDs from the doc (§2) where possible (PL*, G*, D*, F*, E*, …).
 6. Write the report below to **`docs/reports/gui-regression-<YYYYMMDD-HHMM>.md`** (create `docs/reports/` if missing). Also paste a short summary in chat.
 
@@ -87,7 +87,7 @@ One-sentence summary.
 |---|---|---|
 | PL1 sample plot | PASS | `…/01-plot-sample.png` |
 | D7 composite | FAIL | log L…; screenshot … |
-| F10 parquet | SKIP | pyarrow missing |
+| F10 parquet | PASS | built-in hyparquet |
 
 ## Failures (fix-ready)
 For each FAIL, one block using the template from docs/agent-gui-regression.md §5.2:

@@ -1,10 +1,5 @@
 {
   "__dashboards__": {
-    "Live Refresh Dashboard": {
-      "title": "Live Refresh Dashboard",
-      "html": "live-refresh.html"
-    },
-
     "Signal Summary": {
       "title": "Signal Summary (single file)",
       "mode": "per-file",
@@ -278,6 +273,11 @@
     "Split run (HTML)": {
       "title": "Split run — HTML composite",
       "html": "split-report.html"
+    },
+
+    "Live Refresh Dashboard": {
+      "title": "Live Refresh Dashboard",
+      "html": "live-refresh.html"
     },
 
     "Feature Showcase": {

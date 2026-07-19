@@ -23,6 +23,7 @@ import {
     FormatRegistry,
     VS_FORMATS_CONFIG_KEY,
     parseFormatHandlers,
+    getBuiltinFormatHandlers,
     setFormatRegistry,
     getFormatRegistry,
     getFormatConversionHost,
@@ -46,6 +47,7 @@ export {
     FormatRegistry,
     VS_FORMATS_CONFIG_KEY,
     parseFormatHandlers,
+    getBuiltinFormatHandlers,
     setFormatRegistry,
     getFormatRegistry,
     setFormatConversionHost,
@@ -61,14 +63,23 @@ export {
 const formatRegistrySingleton = new FormatRegistry();
 setFormatRegistry(formatRegistrySingleton);
 
+export type SyncFormatRegistryOptions = {
+    /** Extension install path for resolving built-in module handlers. */
+    extensionPath?: string;
+    /** When false, skip the built-in Parquet handler. Default true. */
+    builtinParquetEnabled?: boolean;
+};
+
 /**
- * Rebuild the format registry from workspace `__formats__` configs and user settings.
+ * Rebuild the format registry from workspace `__formats__` configs, user settings,
+ * and extension built-ins (lowest priority).
  * Preserves recorded conversion-output paths across rebuilds.
  * Operates on the active registry from {@link getFormatRegistry} (or the module singleton).
  */
 export function syncFormatRegistry(
     workspaceConfigs: Array<Record<string, unknown>>,
-    settingsHandlersRaw: unknown
+    settingsHandlersRaw: unknown,
+    options: SyncFormatRegistryOptions = {}
 ): FormatHandler[] {
     const registry = getFormatRegistry() ?? formatRegistrySingleton;
     if (getFormatRegistry() !== registry) {
@@ -83,11 +94,27 @@ export function syncFormatRegistry(
         }
     }
     const settingsHandlers = parseFormatHandlers(settingsHandlersRaw, false, warnings);
+    const extensionPath = options.extensionPath
+        || (typeof require === 'function'
+            ? (() => {
+                try {
+                    // Prefer the live extension host path when available.
+                    const vscode = require('vscode');
+                    return vscode.extensions?.getExtension?.('RafaelArvelo.vsplotter')?.extensionPath as string | undefined;
+                } catch {
+                    return undefined;
+                }
+            })()
+            : undefined)
+        || path.join(__dirname, '..');
+    const builtinHandlers = getBuiltinFormatHandlers(extensionPath, {
+        parquetEnabled: options.builtinParquetEnabled !== false
+    });
     for (const w of warnings) {
         console.warn(w);
     }
     const recorded = registry.getRecordedOutputs();
-    const mergeWarnings = registry.replace(workspaceHandlers, settingsHandlers);
+    const mergeWarnings = registry.replace(workspaceHandlers, settingsHandlers, builtinHandlers);
     registry.seedRecordedOutputs(recorded);
     for (const w of mergeWarnings) {
         console.warn(w);
@@ -1897,7 +1924,7 @@ export class DashboardsRootItem extends PlotTreeItem {
 export class FormatsRootItem extends PlotTreeItem {
     constructor() {
         super("Formats");
-        this.tooltip = "Custom file-format converters registered from __formats__ (.vscode/vsplotter.json) or the vsplotter.formatHandlers setting.";
+        this.tooltip = "Custom file-format converters: built-ins (e.g. Parquet), __formats__ in .vscode/vsplotter.json, and vsplotter.formatHandlers.";
         this.iconPath = new vscode.ThemeIcon('file-binary');
         this.contextValue = 'formatsRootItem';
         this.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
@@ -1917,7 +1944,8 @@ export class FormatsRootItem extends PlotTreeItem {
             empty.collapsibleState = vscode.TreeItemCollapsibleState.None;
             empty.id = `${TreeIdScope.Formats}::__empty__`;
             empty.tooltip = new vscode.MarkdownString(
-                'Declare converters under `__formats__` in `.vscode/vsplotter.json` ' +
+                'Built-in Parquet is enabled by default (`vsplotter.builtinFormats.parquet`). ' +
+                'Declare more converters under `__formats__` in `.vscode/vsplotter.json` ' +
                 'or via the `vsplotter.formatHandlers` setting. See `docs/custom-formats.md`.'
             );
             this.children.push(empty);
@@ -1936,14 +1964,21 @@ export function createFormatHandlerTreeItem(handler: FormatHandler): PlotTreeIte
     item.collapsibleState = vscode.TreeItemCollapsibleState.None;
     item.id = `${TreeIdScope.Formats}::${handler.name}::${handler.extensions.join(',')}`;
 
-    const source = handler.fromWorkspace ? 'workspace (__formats__)' : 'settings (formatHandlers)';
-    const commandLine = [handler.command, ...handler.args].join(' ');
+    const source = handler.fromBuiltin
+        ? 'built-in'
+        : handler.fromWorkspace
+            ? 'workspace (__formats__)'
+            : 'settings (formatHandlers)';
+    const isJs = typeof handler.module === 'string' && handler.module.trim().length > 0;
+    const commandLine = isJs
+        ? `node(in-process) ${handler.module}`
+        : [handler.command, ...(handler.args || [])].join(' ');
     const lines = [
         `**${handler.name}**`,
         '',
         `- **Extensions:** ${handler.extensions.join(', ')}`,
         `- **Source:** ${source}`,
-        `- **Command:** \`${commandLine}\``,
+        isJs ? `- **Module:** \`${handler.module}\`` : `- **Command:** \`${commandLine}\``,
         `- **Output:** \`${handler.output}\``,
         `- **Output format:** ${handler.outputFormat}`,
         `- **Timeout:** ${handler.timeoutMs} ms`,
@@ -1954,8 +1989,15 @@ export function createFormatHandlerTreeItem(handler: FormatHandler): PlotTreeIte
     if (handler.params && Object.keys(handler.params).length > 0) {
         lines.push(`- **Params:** ${Object.keys(handler.params).join(', ')}`);
     }
-    if (handler.fromWorkspace) {
-        lines.push('', '_Workspace converters require a trusted workspace and first-run consent._');
+    if (handler.fromBuiltin) {
+        lines.push('', '_Built-in converter shipped with VSPlotter. Override via `__formats__` or `formatHandlers`._');
+    } else if (handler.fromWorkspace) {
+        lines.push(
+            '',
+            isJs
+                ? '_Workspace JS converters run in-process and require a trusted workspace and first-run consent._'
+                : '_Workspace converters require a trusted workspace and first-run consent._'
+        );
     }
     item.tooltip = new vscode.MarkdownString(lines.join('\n'));
     return item;
@@ -3087,9 +3129,19 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         // Merge `__formats__` from workspace configs with settings formatHandlers
         try {
             const userSettings = new UserSettings(vscode);
+            let extensionPath: string | undefined;
+            try {
+                extensionPath = vscode.extensions?.getExtension?.('RafaelArvelo.vsplotter')?.extensionPath;
+            } catch {
+                extensionPath = undefined;
+            }
             syncFormatRegistry(
                 this._autoPlotConfigs as Array<Record<string, unknown>>,
-                userSettings.formatHandlers
+                userSettings.formatHandlers,
+                {
+                    extensionPath,
+                    builtinParquetEnabled: userSettings.builtinFormatsParquet
+                }
             );
             void updateSupportedExtensionsContext(vscode);
         } catch (error) {
@@ -4507,6 +4559,8 @@ export class UserSettings {
     public readonly formatHandlers: Record<string, unknown>;
     /** Global default for deleting converted outputs after parse. */
     public readonly formatsDeleteOutputAfterLoad: boolean;
+    /** When true, register the built-in Parquet (hyparquet) format handler. */
+    public readonly builtinFormatsParquet: boolean;
 
     /**
      * Constructs a UserSettings instance, retrieving configuration values from the VS Code workspace settings.
@@ -4590,6 +4644,7 @@ export class UserSettings {
                 ? formatHandlersRaw as Record<string, unknown>
                 : {};
         this.formatsDeleteOutputAfterLoad = this.getConfigurationValue(vscode, 'formats.deleteOutputAfterLoad', false);
+        this.builtinFormatsParquet = this.getConfigurationValue(vscode, 'builtinFormats.parquet', true);
     }
 
     /**

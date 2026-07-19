@@ -44,6 +44,14 @@
     let dashSyncSeq = 0;
     /** Bumped on every top-level / file-section render to drop stale async work. */
     let renderGeneration = 0;
+    /**
+     * Where render helpers append content. Normally the live `#dashboard-root`;
+     * during a full re-render it points at a detached staging tree so the old
+     * content stays visible (no strobe/blink) until the new content is swapped in.
+     */
+    let renderTarget = rootEl;
+    /** Live `#perfile-holder` element (kept as a reference: staged nodes move into the live DOM). */
+    let perfileHolder = null;
     /** Serialize full renders: streams can post payloads faster than a render completes. */
     let renderInFlight = false;
     /** Pending re-render request; `false` keepCache wins so live refresh stays fresh. */
@@ -150,6 +158,57 @@
                 p.reject(new Error('cancelled'));
             } catch (_) { /* ignore */ }
         }
+    }
+
+    /**
+     * Mount plots/grids that were rendered into a detached (double-buffered) tree.
+     * Their deferred rAF/timeout mounts no-op while disconnected; run them now that
+     * the staged content has been swapped into the live DOM.
+     */
+    function flushDeferredMounts() {
+        for (const e of plotCharts) {
+            if (!e.chart && typeof e.build === 'function' && e.host.isConnected) {
+                try {
+                    e.build();
+                } catch (_) { /* chart build reports its own errors */ }
+            }
+        }
+        for (const g of gridInstances) {
+            if (!g.api && g.host.isConnected) {
+                if (g.timer != null) {
+                    clearTimeout(g.timer);
+                    g.timer = null;
+                }
+                initGridNow(g);
+            }
+        }
+    }
+
+    /** Create the AG Grid instance; the host must already be attached so it can size itself. */
+    function initGridNow(tracked) {
+        if (tracked.api) {
+            return;
+        }
+        try {
+            // eslint-disable-next-line no-undef
+            tracked.api = agGrid.createGrid(tracked.host, tracked.options);
+        } catch (e) {
+            tracked.host.appendChild(el('div', 'dash-error', 'grid error: ' + e.message));
+        }
+    }
+
+    /** Defer AG Grid creation until the host is attached so the grid can size itself. */
+    function scheduleGridInit(tracked) {
+        if (tracked.api || tracked.timer != null) {
+            return;
+        }
+        tracked.timer = setTimeout(() => {
+            tracked.timer = null;
+            if (!tracked.host.isConnected) {
+                return;
+            }
+            initGridNow(tracked);
+        }, 0);
     }
 
     function setFileInfoText(text) {
@@ -398,6 +457,7 @@
     }
 
     function showFatal(err) {
+        clearPlotChartsIn(rootEl);
         rootEl.innerHTML = '';
         const box = el('div', 'dash-error', 'Dashboard error: ' + (err && err.message ? err.message : String(err)));
         rootEl.appendChild(box);
@@ -1603,6 +1663,8 @@
             }
         };
         // Build after layout so we measure the real (post-grid) width, then track resizes.
+        // Staged (detached) hosts no-op here; flushDeferredMounts runs build post-swap.
+        entry.build = build;
         requestAnimationFrame(build);
         if (typeof ResizeObserver !== 'undefined') {
             observer = new ResizeObserver(() => build());
@@ -1841,21 +1903,9 @@
                 fromHost.defaultColDef || {}
             )
         });
-        const tracked = { host: host, api: null, timer: null };
+        const tracked = { host: host, api: null, timer: null, options: options };
         gridInstances.push(tracked);
-        // Defer until attached to the DOM so AG Grid can size itself.
-        tracked.timer = setTimeout(() => {
-            tracked.timer = null;
-            if (!host.isConnected) {
-                return;
-            }
-            try {
-                // eslint-disable-next-line no-undef
-                tracked.api = agGrid.createGrid(host, options);
-            } catch (e) {
-                host.appendChild(el('div', 'dash-error', 'grid error: ' + e.message));
-            }
-        }, 0);
+        scheduleGridInit(tracked);
         return w;
     }
 
@@ -2610,10 +2660,28 @@
         return heading;
     }
 
-    async function renderSelectedFileSection() {
-        const generation = ++renderGeneration;
-        cancelPendingRequests();
-        const holder = document.getElementById('perfile-holder');
+    /**
+     * Render the per-file section. Standalone (file switcher, exports) it owns its
+     * generation and finalizes the render. When `nested` is passed by a full
+     * dashboard render it reuses that render's generation and staged holder, and
+     * leaves finalization to the caller.
+     */
+    async function renderSelectedFileSection(nested) {
+        let generation;
+        let holder;
+        if (nested) {
+            generation = nested.generation;
+            holder = nested.holder;
+        } else {
+            generation = ++renderGeneration;
+            cancelPendingRequests();
+            holder = (perfileHolder && perfileHolder.isConnected)
+                ? perfileHolder
+                : document.getElementById('perfile-holder');
+        }
+        if (!holder) {
+            return;
+        }
         clearPlotChartsIn(holder);
         const file = switcherEl.value || payload.files[0];
         setCurrentFile(file);
@@ -2649,7 +2717,9 @@
             return;
         }
         holder.appendChild(section);
-        finishRender();
+        if (!nested) {
+            finishRender();
+        }
     }
 
     async function renderSectionsMode() {
@@ -2659,7 +2729,7 @@
             const section = el('div', 'dash-section');
             section.appendChild(sectionHeading(payload.files.length + ' files'));
             await runHook(section, payload.files[0]);
-            rootEl.appendChild(section);
+            renderTarget.appendChild(section);
             return;
         }
         for (const f of payload.files) {
@@ -2671,7 +2741,7 @@
             } else {
                 section.appendChild(await renderWidgetsForFile(table));
             }
-            rootEl.appendChild(section);
+            renderTarget.appendChild(section);
         }
     }
 
@@ -2694,7 +2764,7 @@
         } else {
             section.appendChild(await renderWidgetsForFile(table));
         }
-        rootEl.appendChild(section);
+        renderTarget.appendChild(section);
     }
 
     // ---- report header / params bar / verdict banner ------------------------
@@ -2934,11 +3004,50 @@
                 delete tableCache[k];
             }
         }
-        clearPlotCharts();
         checkRollup = [];
         titleEl.textContent = payload.title || payload.name || 'Dashboard';
         infoEl.textContent = payload.files.length + ' file' + (payload.files.length === 1 ? '' : 's');
+
+        // Double-buffer: build into a detached tree while the previous content stays
+        // visible, then swap in one operation. Prevents the blank/strobe effect when
+        // live refresh re-renders several times per second.
+        const staging = el('div');
+        renderTarget = staging;
+        try {
+            await renderDashboardBody(generation, staging);
+        } catch (e) {
+            clearPlotChartsIn(staging);
+            throw e;
+        } finally {
+            renderTarget = rootEl;
+        }
+        if (generation !== renderGeneration) {
+            // Superseded mid-render — drop the staged tree and its unmounted widgets.
+            clearPlotChartsIn(staging);
+            return;
+        }
+        const prevScrollTop = rootEl.scrollTop;
+        const prevScrollLeft = rootEl.scrollLeft;
+        clearPlotChartsIn(rootEl);
         rootEl.innerHTML = '';
+        while (staging.firstChild) {
+            rootEl.appendChild(staging.firstChild);
+        }
+        flushDeferredMounts();
+        if (prevScrollTop || prevScrollLeft) {
+            rootEl.scrollTop = prevScrollTop;
+            rootEl.scrollLeft = prevScrollLeft;
+            // Charts/grids may still be sizing; re-apply once layout settles.
+            requestAnimationFrame(() => {
+                if (Math.abs(rootEl.scrollTop - prevScrollTop) > 1) {
+                    rootEl.scrollTop = prevScrollTop;
+                }
+            });
+        }
+        finishRender();
+    }
+
+    async function renderDashboardBody(generation, staging) {
         switcherWrap.style.display = 'none';
 
         const mode = payload.mode || 'per-file';
@@ -2962,17 +3071,15 @@
             return;
         }
 
-        renderReportHeader(rootEl);
+        renderReportHeader(staging);
         renderParamsBar();
 
         if (mode === 'sections') {
             await renderSectionsMode();
-            finishRender();
             return;
         }
         if (mode === 'composite') {
             await renderCompositeMode();
-            finishRender();
             return;
         }
 
@@ -2983,14 +3090,14 @@
 
         if (mode === 'aggregate' || mode === 'both') {
             const agg = await renderAggregateSection();
-            rootEl.appendChild(agg);
+            staging.appendChild(agg);
         }
 
         const usesFileView = mode === 'per-file' || mode === 'both';
         if (usesFileView && mode !== 'aggregate') {
             if (payload.files.length > 1) {
-                // Preserve the current selection across param-triggered rerenders.
-                const prevFile = keepCache && switcherEl ? switcherEl.value : null;
+                // Preserve the current selection across live-refresh and param rerenders.
+                const prevFile = switcherEl ? switcherEl.value : null;
                 switcherWrap.style.display = '';
                 switcherEl.innerHTML = '';
                 for (const f of payload.files) {
@@ -3005,10 +3112,10 @@
             }
             const holder = el('div');
             holder.id = 'perfile-holder';
-            rootEl.appendChild(holder);
-            await renderSelectedFileSection();
+            perfileHolder = holder;
+            staging.appendChild(holder);
+            await renderSelectedFileSection({ generation: generation, holder: holder });
         }
-        finishRender();
     }
 
     // ---- export (self-contained HTML / print-to-PDF) -------------------------

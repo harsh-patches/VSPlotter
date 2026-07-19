@@ -7,7 +7,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - ✅ **VSPlotter sidebar**: Dedicated **VSPlotter** activity-bar container for the Plots tree (File Explorer, Saved Plots, Settings, Dashboards) — no longer nested under Explorer
 - ✅ **Live plot refresh**: Chart/grid toolbar **Refresh** / **Live**; **`vsplotter.liveRefresh.enabled`** for automatic updates when data files change on disk
 - ✅ **Datetime X columns**: ISO dates (`2004-09-01`) and timestamps plot on real time axes (uPlot `time` scale); **`vsplotter.datetimeColumns.enabled`** toggles auto-detection; per-plot **`xColumnType`** / **`datetimeTimezone`** in chart Settings and JSON
-- ✅ **File types**: CSV, TSV, JSON out of the box (custom delimiters); Parquet, HDF5, and other formats via **Custom file formats** (`__formats__` / `vsplotter.formatHandlers`)
+- ✅ **File types**: CSV, TSV, JSON out of the box (custom delimiters); **Parquet built-in** (hyparquet); HDF5 and other formats via **Custom file formats** (`__formats__` / `vsplotter.formatHandlers`)
 - ✅ Create plots and AG Grid tables from supported files within VS Code
 - ✅ Lightweight and high-performance plotting using [uPlot](https://github.com/leeoniya/uPlot)
 - ✅ Interactive selection of x-axis and y-axis columns (including multiple Y columns)
@@ -21,7 +21,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - ✅ **Plot computed columns** (synthetic ids): Default prefix is `__vp:` (VS Code setting **`vsplotter.plotComputedColumnPrefix`**, non-empty; per-plot JSON may set **`plotComputedColumnPrefix`**). The chart legend, default axis labels, auto title, and tab title show the id **without** that prefix (full ids stay in JSON, settings UI, and quick picks). In the chart **Settings** dialog, **Add** / **Edit** opens a dedicated modal (shared with the grid’s **Insert Custom Column…** flow) for expression vs source, optional **dependsOn**, and post-transform presets. Expressions are compile-checked (extension host); **`dependsOn`** is filled from detected references in **`params.data["col"]`**, **`getValue("…")`**, and **`params.getValue("…")`** (bracket form — dot access like **`params.data.A`** is not auto-detected). The modal offers **Ctrl+Space** (Windows/Linux), **Cmd+Space** (macOS), and **`@`** filtering for column/snippet insertions. **Edit Plot Settings → Computed columns & transforms** uses the same Expression vs Source split with validation and an editable comma-separated **dependsOn** step prefilled from those references. Each entry is either a row **`expr`** (same idea as grid formulas: `params.data`, `params.getValue`, `params.prev` = previous **file** row raw fields) or a **`source`** column/id copy, plus optional built-in **`transform`**: `delta` / alias **`diff`** (same behavior), unary **`log`**, **`log10`**, **`log1p`**, **`sqrt`**, **`abs`**, **`exp`**, **`sin`**, **`cos`**, **`tan`** (radians), **`min`** / **`max`** / **`mean`** (average) / **`std`** (population standard deviation over finite values, same as NumPy `std` default) — each fills every row with that scalar (all `null` if no finite values). Use **`dependsOn`** for raw headers and other synthetic ids so evaluation order is defined; cycles are rejected. Later columns see **post-transform** values when using **`params.getValue`** on earlier synthetics (e.g. **`mean`** / **`std`** then an **`expr`** for μ±kσ bands). **Delta/diff** on Y: first point is `0` (synthetic anchor for stable uPlot Y scaling), then differences. **X** **delta/diff** drops the first chart row so the first plotted X is the first real step and stays numeric for uPlot. Plot transforms use **file row order**; the grid’s **Formula preset** (column editor) and context-menu transform actions use the same ids, with delta/diff on **AG Grid display order** (sort/filter) and min/max/mean/std as constants over **filtered** visible rows.
 - ✅ **Overlay Plots**: Compare data from multiple files on one chart
 - ✅ **Dashboards**: Summarize one or many files in a customizable panel (`per-file` / `aggregate` / `both` / `sections` / `composite`); JSON widgets, HTML `<vsp-*>` templates, or JS hooks; PASS/WARN/FAIL checks; **Export** to print-ready HTML — see the [Dashboards authoring guide](https://gitlab.com/rafyarvelo/vsplotter/-/blob/main/docs/html-dashboards.md)
-- ✅ **Custom file formats**: Workspace converters under `__formats__` (or `vsplotter.formatHandlers`) turn Parquet, HDF5, and other formats into CSV/JSON for the same plot/grid/dashboard pipeline — see [Custom file formats](https://gitlab.com/rafyarvelo/vsplotter/-/blob/main/docs/custom-formats.md)
+- ✅ **Custom file formats**: Built-in Parquet plus workspace converters under `__formats__` (or `vsplotter.formatHandlers`) for HDF5 and other formats — see [Custom file formats](https://gitlab.com/rafyarvelo/vsplotter/-/blob/main/docs/custom-formats.md)
 - ✅ **Summary Statistics**: View min/max/mean/median/std dev per column in grids
 - ✅ **Custom Delimiters**: Auto-detect or manually select CSV delimiters (comma, tab, semicolon, pipe)
 - ✅ Seamless integration with VS Code's interface
@@ -234,9 +234,17 @@ Full authoring guide (modes, tags, checks, params, export, trust): [`docs/html-d
 
 ## Custom file formats
 
-Converters under **`__formats__`** (or **`vsplotter.formatHandlers`**) write CSV/JSON to `${output}`; VSPlotter runs them when stale and feeds the plot/grid/dashboard pipeline. Workspace converters need a trusted workspace and first-run **Allow** consent. See [`docs/custom-formats.md`](docs/custom-formats.md) for the contract, Parquet/HDF5 examples, and cleanup commands.
+Converters under **`__formats__`** (or **`vsplotter.formatHandlers`**) write CSV/JSON to `${output}`; VSPlotter runs them when stale and feeds the plot/grid/dashboard pipeline. Handlers are either a subprocess (`command` + `args`, e.g. Python HDF5) or an in-process JS plugin (`module`). **Parquet is built-in** (in-process [`hyparquet`](https://www.npmjs.com/package/hyparquet), setting `vsplotter.builtinFormats.parquet`, default on). The Format Demo sample opens bundled `run.parquet` and/or `run.vspexample`. Workspace converters need a trusted workspace and first-run **Allow** consent. See [`docs/custom-formats.md`](docs/custom-formats.md).
 
-The **Formats** node in the VSPlotter Plots sidebar lists every registered converter (claimed extensions, source, command, and output), so you can confirm a `__formats__` / `formatHandlers` entry actually registered instead of guessing from whether a converted file appeared.
+The **Formats** node in the VSPlotter Plots sidebar lists every registered converter (claimed extensions, source — built-in / workspace / settings — command or module, and output).
+
+### Runtime dependencies
+
+| Package | Why |
+|---|---|
+| [`hyparquet`](https://www.npmjs.com/package/hyparquet) | Built-in `.parquet` converter (bundled with the extension; no Python required) |
+
+Optional host tools for example converters: Python + `h5py` / `numpy` for the HDF5 sample handler.
 
 ## Chart Export
 
@@ -322,7 +330,7 @@ Reload open plots when data files change on disk (e.g. growing log CSVs):
 2. **Automatic**: **`vsplotter.liveRefresh.enabled`** is on by default; open plots and grids refresh when their data files change on disk
 3. **Per panel**: chart and grid toolbar **Live** toggles auto-refresh for that panel (overrides when global is off)
 
-Related settings: **`vsplotter.liveRefresh.throttleMs`** (minimum ms between reloads while a file is changing; default 100 keeps ~10 Hz streams smooth — raise it for very large files, or go as low as 50 for faster streams), **`vsplotter.liveRefresh.refreshGrids`** (allow grids to participate in live refresh; default on), **`vsplotter.liveRefresh.maxFileSizeMb`** (skip huge files, default 50). Grid-linked charts replot when the source grid reloads; use each panel's **Live** toggle to opt in or out. Demo: `python3 scripts/live-refresh-demo.py init` then `stream --smooth` (plot the **sine** column).
+Related settings: **`vsplotter.liveRefresh.throttleMs`** (minimum ms between reloads while a file is changing; default 100 keeps ~10 Hz streams smooth — raise it for very large files, or go as low as 50 for faster streams), **`vsplotter.liveRefresh.refreshGrids`** (allow grids to participate in live refresh; default on), **`vsplotter.liveRefresh.maxFileSizeMb`** (skip huge files, default 50). Open live panels are also polled by mtime/size at that interval, so continuous appends still refresh when the OS file watcher is silent (common in Docker/remote hosts). Grid-linked charts replot when the source grid reloads; use each panel's **Live** toggle to opt in or out. Demo: **Show Sample Dashboard → Live Refresh Dashboard**, or `python3 scripts/live-refresh-demo.py init` then `stream --smooth --output vsplotter-live-refresh-demo.csv` (plot the **sine** column).
 
 ---
 
