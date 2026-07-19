@@ -6,8 +6,15 @@ src/**
 data/**
 test/**
 out/test/**
+out/types/**
 out/* copy.js
 out/*.backup.js
+# CLI emit / check / test HTML bundles (compiled CLI stays in out/cli/)
+out/cli-test-tmp/**
+out/examples/**
+out/check-plot/**
+out/check-grid/**
+out/check-gate-card/**
 node_modules/**
 !node_modules/hyparquet/**
 docs/**

@@ -33,7 +33,7 @@ node /path/to/vsplotter/out/cli.js plot data.csv --x Time --y Temp --out out/p
 | `dash` | Folder with `index.html` + dashboard runtime + embedded CSV tables |
 | `dash --check` | Exit code + PASS/WARN/FAIL for declarative `<vsp-check>` gates (no HTML required) |
 
-Open `index.html` in a browser (`file://` or any static file server). **PNG export is not part of the CLI yet** — use the browser or the VS Code extension for screenshots.
+Open `index.html` in a browser (`file://` or any static file server). CLI **plots** hide IDE-only toolbar actions (Settings / Refresh / Live); **Copy** and **Save as PNG** use browser APIs. CLI **dashboards** hide the IDE toolbar. CLI **grids** support in-browser Plot (same path as `plot-standalone` — may open a popup window).
 
 ## Commands
 

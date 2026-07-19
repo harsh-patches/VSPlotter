@@ -3286,6 +3286,11 @@ function isVsCodeEnvironment() {
     return typeof acquireVsCodeApi === 'function';
 }
 
+/** True for `vsplotter plot|grid|dash` offline HTML (stub acquireVsCodeApi, no extension host). */
+function isCliOfflineMode() {
+    return typeof window !== 'undefined' && !!window.__VSPLOTTER_CLI_KIND__;
+}
+
 let liveRefreshWorkspaceEnabled = false;
 let liveRefreshPanelEnabled = undefined;
 
@@ -3602,7 +3607,9 @@ function plotColumns(xAxisColumn, selectedColumns) {
     console.log("Plotting columns - X-Axis:", xAxisColumn, "→", xAxisField, "(", xAxisLabel, ")", 
                 "Y-Axes:", Array.from(selectedColumns), "→", yAxisFields, "(", yAxisLabels, ")");
 
-    if (isVsCodeEnvironment()) {
+    // IDE: open a chart webview via the extension host.
+    // CLI offline HTML stubs acquireVsCodeApi for init only — plot in-browser like true standalone.
+    if (isVsCodeEnvironment() && !isCliOfflineMode()) {
         // Get row data from grid if any filters are active OR if any columns are computed
         let dataToPlot = null;
         
@@ -3645,15 +3652,16 @@ function plotColumns(xAxisColumn, selectedColumns) {
         });
     }
     else {
-        // For standalone, also extract from grid if computed columns are present
+        // Standalone / CLI: extract from grid if computed columns (or filters) are present
         const allColumnIds = [xAxisColumn, ...selectedColumns];
         const hasComputedColumns = allColumnIds.some(id => {
             const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === id);
             return colDef && colDef._valueGetterString;
         });
+        const hasActiveFilters = !!(gridInstance && Object.keys(gridInstance.getFilterModel() || {}).length);
         
         let dataToPlot = null;
-        if (hasComputedColumns && gridInstance) {
+        if ((hasComputedColumns || hasActiveFilters) && gridInstance) {
             const built = buildFilteredPlotFileDataForFields(xAxisColumn, Array.from(selectedColumns));
             dataToPlot = built.filteredData || null;
         }

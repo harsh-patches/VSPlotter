@@ -117,7 +117,13 @@
             if (!t) {
                 return Promise.reject(new Error('No embedded table for ' + msg.file));
             }
-            return Promise.resolve(toPlotFileData(t));
+            // Match extension host readDashboardTable shape ({ headers, rows }), not PlotFileData.
+            return Promise.resolve({
+                headers: t.headers,
+                rows: t.rows,
+                totalRows: t.rowCount != null ? t.rowCount : t.rows.length,
+                truncated: false
+            });
         }
         if (kind === 'plot') {
             return Promise.resolve(buildPlot(msg.file, msg.widget));

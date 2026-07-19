@@ -76,6 +76,7 @@ suite('VSPlotter CLI', () => {
         const html = fs.readFileSync(indexPath, 'utf8');
         assert.ok(html.includes('__VSPLOTTER_CLI_PAYLOAD__'));
         assert.ok(html.includes('cli-webview-boot.js'));
+        assert.ok(/<body[^>]*class="vsplotter-cli"/.test(html), 'CLI plot HTML marks body.vsplotter-cli');
         assert.ok(fs.existsSync(path.join(outDir, 'plot-info.json')));
     });
 

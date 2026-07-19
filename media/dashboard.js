@@ -511,11 +511,16 @@
         if (generation != null && generation !== renderGeneration) {
             throw new Error('cancelled');
         }
+        // Host returns { headers, rows }; tolerate rowData aliases from older/offline shims.
+        const rows = Array.isArray(t.rows) ? t.rows : (Array.isArray(t.rowData) ? t.rowData : null);
+        if (!t || !Array.isArray(t.headers) || !rows) {
+            throw new Error('Invalid table payload for ' + file + ' (expected headers + rows)');
+        }
         const cols = {};
         for (const h of t.headers) {
-            cols[h] = t.rows.map(r => r[h]);
+            cols[h] = rows.map(r => r[h]);
         }
-        const cached = { file, headers: t.headers, rows: t.rows, cols };
+        const cached = { file, headers: t.headers, rows, cols };
         // Only cache if this render is still current (live refresh may have cleared the cache)
         if (generation == null || generation === renderGeneration) {
             tableCache[file] = cached;

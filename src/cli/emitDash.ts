@@ -132,6 +132,8 @@ export async function emitDashboard(opts: EmitDashOptions): Promise<string> {
 
     let shell = fs.readFileSync(path.join(media, 'dashboard.html'), 'utf8');
     shell = shell.replace(/\{\{MEDIA_URI\}\}/g, '.');
+    // Mark offline CLI shell so dashboard.html can hide the IDE toolbar.
+    shell = shell.replace(/<body(\s[^>]*)?>/i, '<body class="vsplotter-cli"$1>');
     // Relax CSP for file:// / local static servers
     shell = shell.replace(
         /<meta http-equiv="Content-Security-Policy"[^>]*>/i,

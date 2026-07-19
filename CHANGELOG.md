@@ -9,6 +9,14 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ### Added
 - **`vsplotter` CLI**: Node command (`out/cli.js` / package `bin`) to emit offline HTML **plots**, **grids**, and **dashboards** from files and arguments, reusing `createPlotInfo` / `parseFile` / dashboard gate evaluators. Commands: `plot`, `grid`, `dash` (with `--check` / `--allow-warn` / `--strict` / `--json`). Docs: [`docs/cli.md`](docs/cli.md); samples: [`examples/cli/`](examples/cli/). Thin `dashboard.js` host seam + `media/cli-webview-boot.js` / `cli-dashboard-provider.js` for offline dashboard RPC (IDE path unchanged).
 
+### Changed
+- **CLI plot HTML**: Hide IDE-only toolbar controls (Settings / Refresh / Live). **Save as PNG** downloads in the browser; **Copy** still uses the clipboard API when available.
+
+### Fixed
+- **CLI grid Plot**: Offline grids no longer post `plotFromGrid` to the stubbed host; they use the existing standalone `openPlotInNewTab` path (same as `plot-standalone`).
+- **Subplot datetime X**: Grouped subplot panels honor datetime X scales (`xIsDatetime` passed into `toPlotOptions`).
+- **Extension packaging**: Exclude CLI emit/check/test HTML under `out/` (`cli-test-tmp/`, `examples/`, `check-*`) so local CLI runs do not bloat the VSIX; compiled CLI (`out/cli.js`, `out/cli/`) still ships.
+
 ## [1.10.0] - 2026-07-18
 
 ### Added

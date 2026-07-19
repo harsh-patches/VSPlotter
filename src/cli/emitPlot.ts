@@ -77,6 +77,8 @@ export async function emitPlot(opts: EmitPlotOptions): Promise<string> {
 
     let html = fs.readFileSync(path.join(media, 'chart.html'), 'utf8');
     html = html.replace(/\{\{MEDIA_URI\}\}/g, '.');
+    // Mark offline CLI shell so chart.html can hide host-only toolbar actions.
+    html = html.replace(/<body(\s[^>]*)?>/i, '<body class="vsplotter-cli"$1>');
     if (opts.title) {
         html = html.replace(/<title>[^<]*<\/title>/, `<title>${escapeHtml(opts.title)}</title>`);
     }
