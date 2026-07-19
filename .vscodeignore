@@ -9,12 +9,9 @@ out/test/**
 out/types/**
 out/* copy.js
 out/*.backup.js
-# CLI emit / check / test HTML bundles (compiled CLI stays in out/cli/)
-out/cli-test-tmp/**
-out/examples/**
-out/check-plot/**
-out/check-grid/**
-out/check-gate-card/**
+# Any out/<subdir>/ is local CLI emit/check/test HTML (keep only out/cli/ runtime)
+out/*/**
+!out/cli/**
 node_modules/**
 !node_modules/hyparquet/**
 docs/**

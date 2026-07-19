@@ -20,7 +20,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **CLI / standalone grid Plot enums**: `plot-standalone` now enumerates non-numeric columns (sorted unique labels → indices) and wires axis/legend tick labels — same idea as IDE `processFileData`. Fixes blank enum series when plotting from a CLI grid or standalone grid.
 - **CLI grid Plot**: Offline grids no longer post `plotFromGrid` to the stubbed host; they use the existing standalone `openPlotInNewTab` path (same as `plot-standalone`).
 - **Subplot datetime X**: Grouped subplot panels honor datetime X scales (`xIsDatetime` passed into `toPlotOptions`).
-- **Extension packaging**: Exclude CLI emit/check/test HTML under `out/` (`cli-test-tmp/`, `examples/`, `check-*`) so local CLI runs do not bloat the VSIX; compiled CLI (`out/cli.js`, `out/cli/`) still ships.
+- **Extension packaging**: Exclude all CLI emit/check/test HTML under `out/<subdir>/` (keep only compiled `out/cli/` + top-level `out/*.js`) so local CLI runs cannot bloat the VSIX.
 
 ## [1.10.0] - 2026-07-18
 
