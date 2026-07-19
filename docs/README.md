@@ -34,6 +34,7 @@ Navigation index for authoring guides and contributor docs. Product overview and
 ## Contributor / release
 
 - [AGENTS.md](../AGENTS.md) — Cursor Cloud commands and conventions
+- [CLI plan](cli-plan.md) — draft plan for a lightweight `vsplotter` CLI (no `pack-dashboard`)
 - [Releasing](releasing.md)
 - [Agent GUI regression](agent-gui-regression.md)
 - [GUI regression prompt](prompts/gui-regression-run.md)
