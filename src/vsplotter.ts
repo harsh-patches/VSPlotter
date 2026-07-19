@@ -2064,7 +2064,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
             const group = new PlotTreeItem('Overlays', undefined, undefined, TreeIdScope.SavedPlots);
             group.tooltip = 'Multi-file overlay plots';
             group.iconPath = new vscode.ThemeIcon('layers');
-            group.contextValue = 'savedOverlaysGroup';
+            group.contextValue = 'savedPlotsOverlaysGroup';
             group.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
             this._overlaysGroup = group;
             this.children.unshift(group);

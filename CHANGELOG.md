@@ -18,6 +18,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **Edit Dashboard Settings**: Context-menu action on a Plots-tree dashboard leaf opens the HTML template for HTML dashboards, or the `__dashboards__` entry in `.vscode/vsplotter.json` for JSON dashboards.
 - **Open in VSCode Editor**: Context-menu action on File Explorer nodes in the VSPlotter Plots tree opens the file in a regular editor tab.
 - **Live Refresh Dashboard sample**: **Show Sample Dashboard** can create a writable workspace CSV and open a dashboard that visibly updates its stats, plots, and grid when that file is saved. The CSV shares its schema with `scripts/live-refresh-demo.py`, so the same dashboard also works with `stream --smooth --output vsplotter-live-refresh-demo.csv` for continuous streaming.
+- **Overlays "+" action**: The **Overlays** groups under **Saved Plots** and **Saved Plot Settings** have an inline **+** button that runs **VSPlotter: Overlay Plot from Multiple Files**, so new overlays can be created directly from the tree.
 
 ### Changed
 - **Documentation**: Dashboard authoring split into focused chapters under [`docs/`](docs/) with a stable [`html-dashboards.md`](docs/html-dashboards.md) hub; custom-formats guide reorganized; navigation index at [`docs/README.md`](docs/README.md). JSON schema `CompareWidget` now accepts column `format` and array `limits` (matching runtime); format-handler schema forbids `module` + `args`.

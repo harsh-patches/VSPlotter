@@ -174,7 +174,7 @@
       {
         "command": "vsplotter.overlayPlot",
         "title": "VSPlotter: Overlay Plot from Multiple Files",
-        "icon": "$(layers)"
+        "icon": "$(plus)"
       },
       {
         "command": "vsplotter.openOverlayPlot",
@@ -378,6 +378,11 @@
           "command": "vsplotter.copyFilePath",
           "when": "view == vsplotterPlots && (viewItem == file || viewItem == savedPlotFile)",
           "group": "context"
+        },
+        {
+          "command": "vsplotter.overlayPlot",
+          "when": "view == vsplotterPlots && (viewItem == savedPlotsOverlaysGroup || viewItem == savedOverlaysGroup)",
+          "group": "inline"
         },
         {
           "command": "vsplotter.editPlotSettings",
