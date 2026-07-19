@@ -691,6 +691,42 @@ suite('dashboard: embedded manifest', () => {
         );
     });
 
+    test('bundled live-refresh dashboard and writable seed stay in sync', () => {
+        const dashboardDir = path.join(
+            __dirname, '..', '..', 'media', 'data', 'dashboards'
+        );
+        const template = fs.readFileSync(path.join(dashboardDir, 'live-refresh.html'), 'utf8');
+        const { config, body } = parseEmbeddedDashboardManifest(template);
+        assert.ok(config, 'live-refresh manifest must parse and validate');
+        assert.strictEqual(config!.title, 'Live Refresh Dashboard');
+        assert.strictEqual(config!.mode, 'per-file');
+        assert.strictEqual(config!.x, 'timestamp');
+        assert.ok(body.includes("col('temperature')"));
+        assert.ok(body.includes('vsplotter-live-refresh-demo.csv'));
+        assert.ok(
+            body.includes('scripts/live-refresh-demo.py'),
+            'body must document the streaming-script workflow'
+        );
+
+        // Seed schema must match scripts/live-refresh-demo.py HEADER so the
+        // same dashboard works for manual edits and the streaming script.
+        const seed = fs.readFileSync(path.join(dashboardDir, 'live-refresh-seed.csv'), 'utf8');
+        const expectedHeader = 'timestamp,sine,signal,temperature,throughput,alert,phase';
+        assert.strictEqual(seed.split(/\r?\n/, 1)[0], expectedHeader);
+        const script = fs.readFileSync(
+            path.join(__dirname, '..', '..', 'scripts', 'live-refresh-demo.py'), 'utf8'
+        );
+        assert.ok(script.includes(`"${expectedHeader}\\n"`), 'script HEADER must match seed header');
+
+        const samples = JSON.parse(
+            fs.readFileSync(path.join(dashboardDir, 'vsplotter.dashboards.example.json'), 'utf8')
+        );
+        assert.strictEqual(
+            samples.__dashboards__['Live Refresh Dashboard'].html,
+            'live-refresh.html'
+        );
+    });
+
     test('bundled parameterized-rolling manifest is valid and focused', () => {
         const p = path.join(
             __dirname, '..', '..',

@@ -53,7 +53,8 @@
   <h1>Parameterized rolling checks</h1>
   <p class="intro">
     Change the rolling window or temperature limit in the toolbar. The statistics and
-    checks below re-evaluate immediately.
+    checks below re-evaluate immediately, and the plot shades the intervals where the
+    rolling({{params.window}}) mean exceeds {{params.maxTemp}}°.
   </p>
 
   <div class="cards">
@@ -78,6 +79,8 @@
       detail="'smoothed peak = ' + max(rolling(col('Temp'), params.window, 'mean')).toFixed(1) + '°'"></vsp-check>
   </div>
 
+  <!-- annotations: shaded bands wherever the slider-driven rolling mean exceeds maxTemp;
+       re-evaluated (with the corridor) whenever either toolbar parameter changes. -->
   <vsp-plot
     id="temperature"
     x="Time"
@@ -85,5 +88,6 @@
     title="Temperature with parameterized limit"
     limits-column="Temp"
     limits-max="{{params.maxTemp}}"
-    limits-label="maxTemp"></vsp-plot>
+    limits-label="maxTemp"
+    annotations="regions(rolling(col('Temp'), params.window, 'mean'), v => v > params.maxTemp)"></vsp-plot>
 </main>

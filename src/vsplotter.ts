@@ -4579,7 +4579,7 @@ export class UserSettings {
             oaRaw === OVERLAY_ALIGN_INDEX ? OVERLAY_ALIGN_INDEX : OVERLAY_ALIGN_INTERPOLATE;
         this.datetimeColumnsEnabled = this.getConfigurationValue(vscode, 'datetimeColumns.enabled', true);
         this.liveRefreshEnabled = this.getConfigurationValue(vscode, 'liveRefresh.enabled', true);
-        this.liveRefreshThrottleMs = this.getConfigurationValue(vscode, 'liveRefresh.throttleMs', 500);
+        this.liveRefreshThrottleMs = this.getConfigurationValue(vscode, 'liveRefresh.throttleMs', 100);
         this.liveRefreshRefreshGrids = this.getConfigurationValue(vscode, 'liveRefresh.refreshGrids', true);
         this.liveRefreshMaxFileSizeMb = this.getConfigurationValue(vscode, 'liveRefresh.maxFileSizeMb', 50);
         this.dashboardMaxTableRows = this.getConfigurationValue(vscode, 'dashboard.maxTableRows', 100000);

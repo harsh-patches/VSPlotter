@@ -588,10 +588,10 @@
         },
         "vsplotter.liveRefresh.throttleMs": {
           "type": "number",
-          "default": 500,
-          "minimum": 100,
+          "default": 100,
+          "minimum": 50,
           "maximum": 10000,
-          "description": "Minimum interval (ms) between live plot/grid reloads while a file is changing."
+          "description": "Minimum interval (ms) between live plot/grid reloads while a file is changing. The default 100 keeps ~10 Hz streams smooth; raise it for very large files or slow disks."
         },
         "vsplotter.liveRefresh.refreshGrids": {
           "type": "boolean",

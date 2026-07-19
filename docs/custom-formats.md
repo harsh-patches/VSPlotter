@@ -31,7 +31,9 @@ You do **not** need to publish a VS Code extension. Converters are ordinary scri
 
 ## Confirming registration
 
-The **Formats** node in the VSPlotter Plots sidebar lists every registered handler — its name, claimed extensions, source (workspace `__formats__` vs the `formatHandlers` setting), command, and output template. If a handler you declared is missing there, it was not registered (e.g. invalid shape, or the config was only *loaded as an auto-plot config* rather than written to `.vscode/vsplotter.json`). Converter run logs still go to the **VSPlotter Formats** output channel.
+The **Formats** node in the VSPlotter Plots sidebar lists every registered handler — its name, claimed extensions, source (workspace `__formats__` vs the `formatHandlers` setting), command, and output template. If a handler you declared is missing there, it was not registered (e.g. invalid shape). Converter run logs still go to the **VSPlotter Formats** output channel.
+
+You can also register formats by running **VSPlotter: Load Auto-Plot Configuration** on any config file containing a `__formats__` section (e.g. `media/data/format-demo/vsplotter.formats.example.json`); the file is merged into workspace `.vscode/vsplotter.json` and its converters are registered immediately.
 
 ## Handler contract
 

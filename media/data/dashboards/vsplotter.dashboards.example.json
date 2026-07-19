@@ -1,5 +1,10 @@
 {
   "__dashboards__": {
+    "Live Refresh Dashboard": {
+      "title": "Live Refresh Dashboard",
+      "html": "live-refresh.html"
+    },
+
     "Signal Summary": {
       "title": "Signal Summary (single file)",
       "mode": "per-file",

@@ -4,7 +4,7 @@ A complete guide to authoring **VSPlotter dashboards** — customizable panels t
 
 This guide prioritizes **HTML templates** (the richest layout control). It also covers **JSON widgets** and **JS hooks**, which share the same config key, file matching, modes, expression sandbox, and live refresh.
 
-> **Try it first:** run **VSPlotter: Show Sample Dashboard** and pick **Feature Showcase** (full `<vsp-*>` gallery), **Runs (HTML report)** (per-file report), or **Split run (HTML)** (one pane from `telemetry.csv` + `process.csv` via `source`). Bundled files live under [`media/data/dashboards/`](../media/data/dashboards/). The same picker also has JSON, sections, and JS hook examples, plus every bundled HTML template (Gate Card, Parameterized Rolling Checks, Run Report, Split Run, Finance Dashboard) except the Blank starter.
+> **Try it first:** run **VSPlotter: Show Sample Dashboard** and pick **Feature Showcase** (full `<vsp-*>` gallery), **Runs (HTML report)** (per-file report), **Split run (HTML)** (one pane from `telemetry.csv` + `process.csv` via `source`), or **Live Refresh Dashboard** (a writable workspace CSV you can edit while the panel is open). Bundled files live under [`media/data/dashboards/`](../media/data/dashboards/). The same picker also has JSON, sections, and JS hook examples, plus every bundled HTML template (Gate Card, Parameterized Rolling Checks, Run Report, Split Run, Finance Dashboard) except the Blank starter.
 
 ### Contents
 
@@ -477,7 +477,7 @@ Use the **copy** icon on a dashboard leaf to **Duplicate Dashboard** — clones 
 |---|---|
 | **Blank** | Workspace `match` for any CSV/TSV — minimal shell + commented `<vsp-*>` examples (no bundled samples) |
 | **Gate Card** | Bundled `runs/run_001.csv` via `{{EXTENSION}}` — copy-paste check↔plot recipe cards (limits / warn / fail demos) |
-| **Parameterized Rolling Checks** | Bundled `runs/run_001.csv` via `{{EXTENSION}}` — compact toolbar-parameter example with raw and rolling-window checks |
+| **Parameterized Rolling Checks** | Bundled `runs/run_001.csv` via `{{EXTENSION}}` — compact toolbar-parameter example with raw and rolling-window checks, plus a plot `annotations` expression shading the intervals where the rolling mean exceeds the limit (bands move with both sliders) |
 | **Run Report** | Bundled `runs/run_001…004.csv` via `{{EXTENSION}}` (`Time`, `Temp`, `Pressure`, `State`) |
 | **Split Run** | Bundled `telemetry.csv` + `process.csv` via `{{EXTENSION}}` (composite `source`) |
 | **Finance Dashboard** | Bundled [`media/data/finance/GOOG.csv`](../media/data/finance/GOOG.csv) via `{{EXTENSION}}` |
@@ -598,6 +598,7 @@ Joining / merging rows across CSVs is **not required** and is not provided by th
 - **Export** saves interactive or static self-contained HTML (see [Export / print to PDF](#export--print-to-pdf)); also available as **VSPlotter: Export Dashboard** / **`vsplotter.exportDashboardTo`**.
 - **Refresh** reloads from disk; **Live** toggles per-panel auto-reload (overrides `vsplotter.liveRefresh.enabled`).
 - With `vsplotter.liveRefresh.enabled`, open dashboards reload when any source file changes (honors `maxFileSizeMb`).
+- To test the complete watcher path, run **VSPlotter: Show Sample Dashboard → Live Refresh Dashboard**. The command copies `vsplotter-live-refresh-demo.csv` into the selected workspace and opens the CSV plus dashboard. Change or append a row and save; the stats, plots, and grid should update within `liveRefresh.throttleMs` (100 ms by default). Turn **Live: Off** and repeat to verify the panel override, then use **Refresh** to load the pending edit. The CSV uses the same schema as `scripts/live-refresh-demo.py` (development checkout), so `python3 scripts/live-refresh-demo.py stream --smooth --output vsplotter-live-refresh-demo.csv` streams rows into the open dashboard continuously.
 
 ### Sample dashboards
 
@@ -605,6 +606,7 @@ Joining / merging rows across CSVs is **not required** and is not provided by th
 
 | Sample | Layer |
 |---|---|
+| Live Refresh Dashboard | HTML + writable workspace CSV |
 | Signal Summary | JSON (single file; includes Sin+Cos\|EnumTest grid) |
 | Runs (per file / aggregate / both / sections) | JSON |
 | Runs (HTML report) | HTML → [`report.html`](../media/data/dashboards/report.html) |

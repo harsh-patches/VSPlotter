@@ -54,7 +54,7 @@ Try **VSPlotter: Show Sample Dashboard** or **VSPlotter: Show Sample Plot** for 
 - `VSPlotter: Export Dashboard`: Export the active (open) dashboard as self-contained HTML — **interactive** by default when size is reasonable (zoomable charts, filterable tables, Print button), or **static** (PNG charts) for large exports / print fidelity; also `vsplotter.exportDashboardTo` for tasks/CI
 - `VSPlotter: Open in VSCode Editor`: Open a File Explorer tree node's file in a regular VS Code editor tab (right-click a file in the **VSPlotter Plots** sidebar)
 - `VSPlotter: Save Auto-Plot Configuration` - Export current configurations to a JSON file
-- `VSPlotter: Load Auto-Plot Configuration` - Import configurations from a JSON file
+- `VSPlotter: Load Auto-Plot Configuration` - Import configurations from a JSON file; the file is merged into workspace `.vscode/vsplotter.json` (including `__formats__`, `__dashboards__`, and `__templates__` sections) and applied immediately
 - `VSPlotter: Open Settings` - Quick access to VSPlotter configuration
 
 ## Keyboard Shortcuts
@@ -208,7 +208,7 @@ You can also configure groups interactively via `Edit Plot Settings` → `Subplo
 
 ## Dashboards
 
-Dashboards compose plots and grids into one panel over **one or many** files. Open from the **VSPlotter** activity-bar **Dashboards** tree, **VSPlotter: Open Dashboard** (`Ctrl+Alt+B`), folder right-click, **Open as Dashboard** on an HTML file, or **VSPlotter: Show Sample Dashboard**. Scaffold with **New Dashboard from Template** (tree **+**). Right-click a dashboard leaf for **Edit Dashboard Settings** (HTML template or JSON entry), **Duplicate**, or **Delete**.
+Dashboards compose plots and grids into one panel over **one or many** files. Open from the **VSPlotter** activity-bar **Dashboards** tree, **VSPlotter: Open Dashboard** (`Ctrl+Alt+B`), folder right-click, **Open as Dashboard** on an HTML file, or **VSPlotter: Show Sample Dashboard**. To verify auto-reload, choose **Live Refresh Dashboard**: VSPlotter copies a writable `vsplotter-live-refresh-demo.csv` into your workspace, opens it beside the dashboard, and refreshes the dashboard whenever you edit and save that CSV. Scaffold with **New Dashboard from Template** (tree **+**). Right-click a dashboard leaf for **Edit Dashboard Settings** (HTML template or JSON entry), **Duplicate**, or **Delete**.
 
 Define entries under **`__dashboards__`** in `.vscode/vsplotter.json` (JSON widgets, `html` template, and/or `hook`). Modes: `per-file`, `aggregate`, `both`, `sections`, `composite`. Toolbar **Export** / **VSPlotter: Export Dashboard** / **`vsplotter.exportDashboardTo`** save size-aware interactive or static HTML; **Refresh** and **Live** follow `vsplotter.liveRefresh.*`. Settings **`vsplotter.dashboard.maxTableRows`** / **`maxPlotPoints`** cap table and plot size. In Restricted Mode, expressions/hooks are disabled and HTML scripts/handlers are stripped.
 
@@ -322,7 +322,7 @@ Reload open plots when data files change on disk (e.g. growing log CSVs):
 2. **Automatic**: **`vsplotter.liveRefresh.enabled`** is on by default; open plots and grids refresh when their data files change on disk
 3. **Per panel**: chart and grid toolbar **Live** toggles auto-refresh for that panel (overrides when global is off)
 
-Related settings: **`vsplotter.liveRefresh.throttleMs`** (minimum ms between reloads while a file is changing; default 500 — match your stream rate, e.g. 100 for ~10 Hz), **`vsplotter.liveRefresh.refreshGrids`** (allow grids to participate in live refresh; default on), **`vsplotter.liveRefresh.maxFileSizeMb`** (skip huge files, default 50). Grid-linked charts replot when the source grid reloads; use each panel's **Live** toggle to opt in or out. Demo: `python3 scripts/live-refresh-demo.py init` then `stream --smooth` (plot the **sine** column).
+Related settings: **`vsplotter.liveRefresh.throttleMs`** (minimum ms between reloads while a file is changing; default 100 keeps ~10 Hz streams smooth — raise it for very large files, or go as low as 50 for faster streams), **`vsplotter.liveRefresh.refreshGrids`** (allow grids to participate in live refresh; default on), **`vsplotter.liveRefresh.maxFileSizeMb`** (skip huge files, default 50). Grid-linked charts replot when the source grid reloads; use each panel's **Live** toggle to opt in or out. Demo: `python3 scripts/live-refresh-demo.py init` then `stream --smooth` (plot the **sine** column).
 
 ---
 

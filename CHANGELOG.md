@@ -4,7 +4,7 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
-## [1.10.0]
+## [1.10.0] - 2026-07-18
 
 ### Added
 - **Dashboards**: Multi-file reports in one panel (`per-file` / `aggregate` / `both` / `sections` / `composite`). Author with JSON widgets, HTML `<vsp-*>` templates (embedded manifest), or sandboxed JS hooks; scaffold from bundled/workspace templates. Checks (`limits` / `timing` / `when`), analysis helpers, `params` toolbar + Save params, `baseline` / `compare`, `report` metadata (including logo), Problems diagnostics, workspace-trust gating, and performance settings (`dashboard.maxTableRows` / `maxPlotPoints`). **Export** is size-aware (~8 MB): interactive HTML (uPlot remount, light tables, Print) by default when small enough; otherwise static PNG/table snapshot (print/CI). `vsplotter.exportDashboardTo` accepts optional `format`. See [`docs/html-dashboards.md`](docs/html-dashboards.md).
@@ -14,8 +14,10 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **Enum legend index**: Setting **`vsplotter.enumLegendShowIndex`** (default `true`) shows `LABEL (index)` in the live legend for enumerated series; axis ticks always show the label only.
 - **Edit Dashboard Settings**: Context-menu action on a Plots-tree dashboard leaf opens the HTML template for HTML dashboards, or the `__dashboards__` entry in `.vscode/vsplotter.json` for JSON dashboards.
 - **Open in VSCode Editor**: Context-menu action on File Explorer nodes in the VSPlotter Plots tree opens the file in a regular editor tab.
+- **Live Refresh Dashboard sample**: **Show Sample Dashboard** can create a writable workspace CSV and open a dashboard that visibly updates its stats, plots, and grid when that file is saved. The CSV shares its schema with `scripts/live-refresh-demo.py`, so the same dashboard also works with `stream --smooth --output vsplotter-live-refresh-demo.csv` for continuous streaming.
 
 ### Changed
+- **Live refresh throttle**: **`vsplotter.liveRefresh.throttleMs`** defaults to **100** (was 500) so ~10 Hz streams look smooth out of the box, and the allowed minimum drops from 100 to **50** for faster streams.
 - **VSPlotter activity bar**: The Plots tree lives in its own **VSPlotter** activity-bar container instead of nested under Explorer.
 - **Global (`""`) grid presets**: Apply only when clicked in Saved Grid Settings — they are no longer silently merged into every open grid.
 - **Extension packaging**: Release VSIX files exclude development dependencies, tests and fixtures, generated test output, local exports, scripts, and previously built packages. The release guide now includes copy-paste test-build, archive validation, isolated installation, and smoke-test instructions.
@@ -25,6 +27,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **JSON Explorer/editor context menus**: Default `vsplotter.fileExtensions` is `[".csv", ".json"]` so `.json` files appear in VSPlotter menus without a manual settings change.
 - **Feature Showcase** narrative: the intentional default FAIL is a tight **Pressure** gate (max 2.4). The hero **Primary run gates** card includes that bound so it also shows FAIL (labeled expected), matching the page verdict; temperature stays on the accepted 125° story and the parameterized `tempLimit` section is interactive sensitivity.
 - **Interactive dashboard HTML export**: remounted uPlot charts now keep series stroke colors, numeric X scales, and limit-corridor overlays (serialized at mount time). Fixes blank/invisible plot lines in exports such as Parameterized Rolling Checks.
+- **Load Auto-Plot Configuration — reserved sections**: Loading a config file that declares `__formats__`, `__dashboards__`, or `__templates__` previously applied only plot/overlay patterns in memory, so the Formats tree stayed on "No custom formats registered". The command now merges the loaded file into workspace `.vscode/vsplotter.json` and reloads through the normal config pipeline, registering converters, dashboards, and templates.
 
 ## [1.9.0] - 2026-07-02
 

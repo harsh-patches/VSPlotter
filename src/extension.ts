@@ -85,6 +85,9 @@ const SAMPLE_CHART_UOPTS = {
     cursor: { show: true, lock: false }
 } as uPlot.Options;
 
+const LIVE_REFRESH_SAMPLE_NAME = 'Live Refresh Dashboard';
+const LIVE_REFRESH_SAMPLE_FILE = 'vsplotter-live-refresh-demo.csv';
+
 /** Metadata for the chart webview plot-settings editor (column headers, identity for save). */
 export type ChartEditorMeta = {
     previousSettingsJson: string;
@@ -2846,7 +2849,9 @@ export async function activate(context: vscode.ExtensionContext) {
                 items.push({ label: 'Sample dashboards', kind: vscode.QuickPickItemKind.Separator });
                 items.push(...defs.map(d => ({
                     label: d.name,
-                    description: `${d.mode || 'per-file'}${d.html ? ' · html' : ''}${d.hook ? ' · hook' : ''}`,
+                    description: d.name === LIVE_REFRESH_SAMPLE_NAME
+                        ? 'live demo · creates a writable workspace CSV'
+                        : `${d.mode || 'per-file'}${d.html ? ' · html' : ''}${d.hook ? ' · hook' : ''}`,
                     def: d
                 })));
             }
@@ -2862,15 +2867,61 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
             const resolved = resolveHtmlDashboardDef(def, baseDir);
-            let files = await resolveDashboardFiles(resolved.def);
-            if (files.length === 0) {
-                files = resolveDashboardSampleFiles(resolved.def, dataDir);
+            let files: string[];
+            if (def.name === LIVE_REFRESH_SAMPLE_NAME) {
+                const folders = vscode.workspace.workspaceFolders;
+                if (!folders || folders.length === 0) {
+                    vscode.window.showErrorMessage(
+                        'Open a workspace folder before creating the live-refresh sample.'
+                    );
+                    return;
+                }
+                const folder = folders.length === 1
+                    ? folders[0]
+                    : await vscode.window.showWorkspaceFolderPick({
+                        placeHolder: 'Choose where to create the live-refresh sample CSV'
+                    });
+                if (!folder) {
+                    return;
+                }
+                const target = vscode.Uri.joinPath(folder.uri, LIVE_REFRESH_SAMPLE_FILE);
+                try {
+                    await vscode.workspace.fs.stat(target);
+                } catch {
+                    const seed = vscode.Uri.file(path.join(baseDir, 'live-refresh-seed.csv'));
+                    try {
+                        await vscode.workspace.fs.copy(seed, target, { overwrite: false });
+                    } catch (err) {
+                        vscode.window.showErrorMessage(
+                            'Could not create the live-refresh sample CSV: ' +
+                            (err instanceof Error ? err.message : String(err))
+                        );
+                        return;
+                    }
+                }
+                files = [target.fsPath];
+                try {
+                    const document = await vscode.workspace.openTextDocument(target);
+                    await vscode.window.showTextDocument(document, { preview: false });
+                } catch (err) {
+                    console.warn('Could not open live-refresh sample CSV in the editor:', err);
+                }
+            } else {
+                files = await resolveDashboardFiles(resolved.def);
+                if (files.length === 0) {
+                    files = resolveDashboardSampleFiles(resolved.def, dataDir);
+                }
             }
             if (files.length === 0) {
                 vscode.window.showWarningMessage('No sample files matched this dashboard.');
                 return;
             }
             openDashboardPanel(resolved.def, files, baseDir, { htmlBody: resolved.htmlBody });
+            if (def.name === LIVE_REFRESH_SAMPLE_NAME) {
+                vscode.window.showInformationMessage(
+                    `Edit and save ${LIVE_REFRESH_SAMPLE_FILE}; the open dashboard should update automatically.`
+                );
+            }
         })
     );
 

@@ -44,6 +44,33 @@
     let dashSyncSeq = 0;
     /** Bumped on every top-level / file-section render to drop stale async work. */
     let renderGeneration = 0;
+    /** Serialize full renders: streams can post payloads faster than a render completes. */
+    let renderInFlight = false;
+    /** Pending re-render request; `false` keepCache wins so live refresh stays fresh. */
+    let queuedRender = null;
+
+    /**
+     * Render now, or coalesce into one follow-up pass if a render is already running.
+     * Without this, rapid live-refresh payloads cancel every render mid-flight and the
+     * dashboard only settles when the stream stops.
+     */
+    function scheduleRenderDashboard(keepCache) {
+        if (renderInFlight) {
+            queuedRender = { keepCache: queuedRender ? (queuedRender.keepCache && !!keepCache) : !!keepCache };
+            return;
+        }
+        renderInFlight = true;
+        renderDashboard(keepCache)
+            .catch(err => showFatal(err))
+            .then(() => {
+                renderInFlight = false;
+                if (queuedRender) {
+                    const next = queuedRender;
+                    queuedRender = null;
+                    scheduleRenderDashboard(next.keepCache);
+                }
+            });
+    }
 
     function destroyPlotEntry(entry) {
         if (!entry) {
@@ -237,7 +264,7 @@
             liveEnabled = !(payload && payload.liveRefreshEnabled === false);
             syncLiveButton();
             checkRollup = [];
-            renderDashboard().catch(err => showFatal(err));
+            scheduleRenderDashboard(false);
             return;
         }
         if (m.command === 'provideExportEstimate') {
@@ -2854,7 +2881,7 @@
 
     /** Re-render the dashboard from the current paramValues without dropping cached tables. */
     function rerenderKeepingCache() {
-        renderDashboard(true).catch(showFatal);
+        scheduleRenderDashboard(true);
     }
 
     /** Compute + insert the pass/warn/fail verdict banner from the accumulated check states. */
