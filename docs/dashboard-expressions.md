@@ -77,6 +77,7 @@ See [Cookbook Recipe H](dashboard-cookbook.md#recipe-h--market-comparison-aggreg
 | `uniformStep(series, step, opts?)` / `stepViolations(...)` | boolean / points | Constant forward step (`opts.modulus` for uint wrap) |
 | `isMonotonic(series, opts?)` / `monotonicViolations(...)` | boolean / points | Monotonicity (`direction`, optional `modulus`) |
 | `implies(n, ante, cons)` / `violationCount` / `violations` | boolean / number / points | Per-sample “if A then B” |
+| `withColor(events, color)` | points | Shallow-copy events with a canvas CSS `color` for plot annotations |
 
 ```html
 <!-- Snippets -->
@@ -85,6 +86,9 @@ See [Cookbook Recipe H](dashboard-cookbook.md#recipe-h--market-comparison-aggreg
 <vsp-stat label="In RUN" expr="countWhere(col('State'), v => v === 'RUN')"></vsp-stat>
 <vsp-stat label="Hot episodes" expr="regions(col('Temp'), v => v > 100).length"></vsp-stat>
 <vsp-stat label="Enter RUN (t)" expr="timeWhen(col('State'), v => v === 'RUN')" format="1"></vsp-stat>
+<vsp-plot x="Time" y="Temp"
+  annotations="withColor(violations(data.rowCount, i => col('State')[i] === 'RUN', i => col('Temp')[i] <= 120), 'rgba(241,76,76,0.85)')"
+  title="RUN ⇒ Temp ≤ 120 (red markers)"></vsp-plot>
 ```
 
 ### Cross-file `src(basename)`
@@ -134,8 +138,8 @@ In **`mode: "composite"`**, all matched files are prefetched so expressions can 
 |---|---|
 | Amplitude band / peak | Declarative `limits` (+ `limits-warn-*`) |
 | Boot / dwell / sequence / leave→enter | Declarative `timing-*` or temporal helpers |
-| Counter +N / monotonic (optional uint wrap) | `uniformStep` / `isMonotonic` (+ violation annotations) |
-| If state/condition A then property B (per sample) | `implies` / `violationCount` |
+| Counter +N / monotonic (optional uint wrap) | `uniformStep` / `isMonotonic` (+ violation annotations; tint with `withColor`) |
+| If state/condition A then property B (per sample) | `implies` / `violationCount` / `violations` (+ `withColor` on plot annotations) |
 | Aggregate metric while in a state (esp. cross-file) | Declarative `when-*` |
 | Multi-file boolean compound | `src('…')` in expr |
 | Soft vs hard fail | `warn*` thresholds / `severity="warn"` / expr `'warn'` |

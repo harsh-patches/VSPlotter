@@ -36,7 +36,7 @@ Use these when targeting extension samples, or mirror the same column names in y
 
 | Dataset | Path | Columns | Typical `x` |
 |---|---|---|---|
-| Runs | `media/data/dashboards/runs/run_00N.csv` | `Time`, `Temp`, `Pressure`, `State` (`IDLE`→`WARMUP`→`RUN`→`COOLDOWN`) | `Time` |
+| Runs | `media/data/dashboards/runs/` — `run_001.csv`, `run_002.csv`, `run_003/data.csv`, `run_004/data.csv` (shared `data.csv` basename for path disambiguation) | `Time`, `Temp`, `Pressure`, `State` (`IDLE`→`WARMUP`→`RUN`→`COOLDOWN`) | `Time` |
 | Split telemetry | `media/data/dashboards/split/telemetry.csv` | `Time`, `Temp`, `Pressure` | `Time` |
 | Split process | `media/data/dashboards/split/process.csv` | `Time`, `State` | `Time` |
 | Signal lab | `media/data/sampledata.csv` | `X`, `Sin(x)`, `Cos(x)`, `EnumTest`, … | `X` |
@@ -200,7 +200,7 @@ Cross-file boolean compounds also work via `src('telemetry.csv')` in `expr` when
 }
 ```
 
-In `aggregate`, plots overlay all matched files; `stat` / `check` / `events` become columns of a **one-row-per-file** summary table. For peer-ticker risk gates and a `compare` table vs a baseline, see [Recipe H](#recipe-h--market-comparison-aggregate) or **Show Sample Dashboard → Market Comparison (aggregate)**.
+In `aggregate`, plots overlay all matched files; `stat` / `check` / `events` become columns of a **one-row-per-file** summary table. File labels use the shortest unique path suffix (full path in the tooltip) when peer runs share a basename. For peer-ticker risk gates and a `compare` table vs a baseline, see [Recipe H](#recipe-h--market-comparison-aggregate) or **Show Sample Dashboard → Market Comparison (aggregate)**.
 
 ### Recipe E — JSON sections (all files on one pane)
 
@@ -414,7 +414,7 @@ Open **VSPlotter: Show Sample Dashboard → Feature Showcase**, scaffold **Featu
 | Declarative limits | `limits-*` / warn band / intentional **Pressure** fail (tight max=2.4) / limits+sigma recipe cards — Temp stays on the accepted 125° story |
 | Parameters | Toolbar `tempLimit` / `pctile` / `smoothWin` as interactive sensitivity on the accepted Temp gate (`{{params.*}}` + `params.*`); check `link` drill-down |
 | Timing | `timing-enter` / hold / sequence / `timeUntil` gap; `matchesSequence` + State plot |
-| Series / implies | `uniformStep`, `isMonotonic`, `implies` / `violationCount` |
+| Series / implies | `uniformStep`, `isMonotonic`, `implies` / `violationCount` / `withColor` |
 | Chart layouts | Multi-Y, `subplots="grid"`, `overlay-sources` across `run_001…004` |
 | Sigma / refline | Control band vs `sigma-mode="series"`; `refline` |
 | Composite | `source=` tags, `src()`, `when-*` cross-file window+measure |

@@ -75,7 +75,7 @@ Use the **copy** icon on a dashboard leaf to **Duplicate Dashboard** — clones 
 | **Blank** | Workspace `match` for any CSV/TSV — minimal shell + commented `<vsp-*>` examples (no bundled samples) |
 | **Gate Card** | Bundled `runs/run_001.csv` via `{{EXTENSION}}` — copy-paste check↔plot recipe cards (limits / warn / fail demos) |
 | **Parameterized Rolling Checks** | Bundled `runs/run_001.csv` via `{{EXTENSION}}` — compact toolbar-parameter example with raw and rolling-window checks, plus a plot `annotations` expression shading the intervals where the rolling mean exceeds the limit (bands move with both sliders) |
-| **Run Report** | Bundled `runs/run_001…004.csv` via `{{EXTENSION}}` (`Time`, `Temp`, `Pressure`, `State`) |
+| **Run Report** | Bundled `runs/run_001.csv`, `run_002.csv`, `run_003/data.csv`, `run_004/data.csv` via `{{EXTENSION}}` (`Time`, `Temp`, `Pressure`, `State`) |
 | **Split Run** | Bundled `telemetry.csv` + `process.csv` via `{{EXTENSION}}` (composite `source`) |
 | **Finance Dashboard** | Bundled [`media/data/finance/GOOG.csv`](../media/data/finance/GOOG.csv) via `{{EXTENSION}}` |
 | **Feature Showcase** | Bundled runs / split / `sampledata.csv` via `{{EXTENSION}}` — statistics helpers (`percentile` / `rolling` / `corr` / `linfit`), toolbar params (Temp sensitivity), intentional Pressure fail demo, baseline `delta`/`pct`, report header + verdict, limits/warn, timing, multi-Y / subplots / EnumTest grid, series gates, implies, `src()` / `when` |
@@ -206,10 +206,10 @@ If neither `files` nor `match`/`glob` finds files, VSPlotter opens a multi-selec
 
 | Mode | Behavior |
 |---|---|
-| **`per-file`** (default) | One section at a time with a **File** switcher in the toolbar. HTML templates shine here. |
-| **`aggregate`** | `plot` widgets overlay all files; `stat` / `events` / `check` collapse into a one-row-per-file **summary table**. Strongest with JSON widgets. Peer runs with a **shared schema**. |
+| **`per-file`** (default) | One section at a time with a **File** switcher in the toolbar. Switcher labels use the shortest unique path suffix; hover the select for the full path. HTML templates shine here. |
+| **`aggregate`** | `plot` widgets overlay all files; `stat` / `events` / `check` collapse into a one-row-per-file **summary table**. File labels use the shortest unique path suffix (full path in the tooltip) so peer runs like `run1/data.csv` and `run2/data.csv` stay distinguishable. Strongest with JSON widgets. Peer runs with a **shared schema**. |
 | **`both`** | Aggregate section on top, plus the per-file switcher below. |
-| **`sections`** | Every matched file renders as its own stacked section (same widgets/HTML) on a **single pane** — no switcher. Peer runs you want to scan together. |
+| **`sections`** | Every matched file renders as its own stacked section (same widgets/HTML) on a **single pane** — no switcher. Each section heading shows the full file path. Peer runs you want to scan together. |
 | **`composite`** | One pane; each widget/tag binds to a CSV via optional **`source`**. A **single logical run** split across files with different columns — **no join required**. |
 
 Joining / merging rows across CSVs is **not required** and is not provided by these modes. Summarize each file with its own widgets (or stack sections); optionally bind widgets to different files with `source`.

@@ -187,7 +187,7 @@ Fixture quick reference:
 | Signal lab | `media/data/sampledata.csv` | `X`, `Sin(x)`, `Cos(x)`, `EnumTest`, … |
 | Comprehensive auto-plot | `media/data/vsplotter.sampledata.comprehensive.json` | load via Load Config |
 | Overlay dense/sparse | `media/data/overlay_align_{dense,sparse}.csv` | overlay align modes |
-| Runs | `media/data/dashboards/runs/run_00{1..4}.csv` | `Time,Temp,Pressure,State` |
+| Runs | `media/data/dashboards/runs/` (`run_001.csv`, `run_002.csv`, `run_003/data.csv`, `run_004/data.csv`) | `Time,Temp,Pressure,State` |
 | Split | `media/data/dashboards/split/{telemetry,process}.csv` | composite `source` |
 | Finance | `media/data/finance/GOOG.csv` | `Date,Adj Close,Volume` (datetime X) |
 | HTML samples | `media/data/dashboards/{report,split-report}.html` | HTML dashboards |
@@ -230,10 +230,11 @@ Fixture quick reference:
 | ID | Fixture | Commands | Expected | Shot | Failure signal |
 |---|---|---|---|---|---|
 | G1 sample grid | — | `executeCommand('vsplotter.showSampleGrid')` | AG Grid webview with columns | `sample-grid` | no panel |
-| G2 grid from file | `sampledata.csv` | `executeCommand('vsplotter.createAGGrid', uri)` | grid renders rows/cols | `grid-from-file` | timeout / blank |
+| G2 grid from file | `sampledata.csv` | `executeCommand('vsplotter.createAGGrid', uri)` | grid renders rows/cols; with pattern preset present and `gridAutoApplyFilePatternPresets=false`, all columns still show | `grid-from-file` / `11-grid-pattern-no-autoapply` | timeout / blank / unexpected narrow columns |
 | G3 grid from custom format | `format-demo/run.parquet` | `createAGGrid(uri)` (built-in) | grid over converted data | `grid-from-parquet` | no rows |
 | G4 grid→plot | open grid | `executeCommand('vsplotter.plotFromGrid')` | posts `triggerPlotSelectedColumns` to active grid | — | warning "No active grid" |
 | G5 summary stats | `sampledata.csv` | `computeColumnStatistics=true`; open grid | stats present | — | missing stats |
+| G6 file-pattern auto-apply | `sampledata.csv` + pattern preset (`visibleColumns`) | toggle `vsplotter.gridAutoApplyFilePatternPresets`; `createAGGrid(uri)`; also explicit `GridSettings` arg | off → full columns; on → narrow columns; explicit click applies while off | `11-grid-pattern-no-autoapply`, `12-grid-pattern-autoapply`, `13-grid-pattern-explicit-click` | auto-apply ignores setting / click ignored |
 
 > `plotFromGrid` requires an active grid panel and column selection in the webview (not
 > scriptable headlessly). Assert the command dispatches without the "No active grid" warning;
@@ -292,13 +293,14 @@ writing config, call `plotTreeDataProvider.reloadAutoPlotConfigs(vscode)` and `a
 | D1 sample dashboard | `showSampleDashboard` | run; race+accept quick pick (default = first entry) | dashboard webview renders KPIs/plot | `dash-sample` | quick-pick hang / blank |
 | D2 open registered | `__dashboards__` written | `openDashboard`; if entry binds `files`/`match`, no picker | webview renders | `dash-open` | timeout |
 | D3 per-file | Runs def, `mode:per-file` | open; File switcher present | one file section + switcher | `dash-per-file` | no switcher |
-| D4 aggregate | Runs def, `mode:aggregate` | open | overlay plot + one-row-per-file summary | `dash-aggregate` | no summary table |
-| D5 both | `mode:both` | open | aggregate block + per-file below | `dash-both` | missing block |
-| D6 sections | `mode:sections` | open | every file stacked, no switcher | `dash-sections` | switcher present |
+| D4 aggregate | Runs def, `mode:aggregate` | open | overlay plot + one-row-per-file summary; File labels use shortest unique path suffix | `08e-dashboard-runs-aggregate` | no summary table |
+| D5 both | `mode:both` | open | aggregate block + per-file below | `08f-dashboard-runs-both` | missing block |
+| D6 sections | `mode:sections` | open | every file stacked with full-path section headings, no switcher | `08g-dashboard-runs-sections` | switcher present / basename-only heading |
 | D7 composite | Split def, `mode:composite` | open | one pane; `source`-bound widgets (telemetry+process) | `dash-composite` | unresolved `source` err |
 | D8 HTML template | `report.html` | register + open (or `openHtmlAsDashboard` on the file) | `<vsp-*>` hydrated, `{{tokens}}` filled | `dash-html` | raw tags / `{{…}}` left |
 | D9 JS hook | `summary.vsplotter.js` | register hook def + open | `ui.*` cards render via `api.load` | `dash-hook` | empty pane |
 | D10 widgets: stat/check/events/plot/grid | any Runs def | open | each widget renders; checks show PASS/WARN/FAIL | `dash-widgets` | `err: …` in widget |
+| D11 plot subplot layouts | sampledata JSON widgets with `subplots` horizontal/grid/vertical + `subplotGroups` | open / export | panels arranged side-by-side / grid / stacked (not always vertical); export HTML has `dash-subplots-*` wrappers | `08d-dashboard-subplot-layouts` | all plots stacked full-width |
 | D11 declarative limits | plot+check `limits-*` | open | green/red corridor + PASS/FAIL badge | `dash-limits` | no corridor |
 | D12 api.load custom format | Format Demo (`run.parquet` / `run.vspexample`) | open dashboard | widgets over converted custom-format data | `dash-format` | load error |
 | D13 export | open dashboard | `executeCommand('vsplotter.exportDashboard')`; accept format pick (interactive/static), then for multi-file race+accept current/all | self-contained `.html` written | — | no file / hang |

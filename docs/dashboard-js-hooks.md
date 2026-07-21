@@ -54,7 +54,7 @@ const n = api.events.crossings(t.col('Time'), t.col('Temp'), 100).length;
 const n2 = api.exprEvents.crossings(t.col('Temp'), 100).length; // same when dashboard x is Time
 ```
 
-`api.events` exposes the full detector set with `(x, y, …)` arity: `crossings`, `firstCross`, `lastCross`, `transitions`, `pulses`, `peaks`, `plateaus`, `outliers`, `dwell`, `countWhere`, `regions`, temporal helpers (`firstWhere`, `timeWhen`, `maxDwell`, `timeUntil`, `statePath`, `matchesSequence`), series-shape (`uniformStep`, `stepViolations`, `isMonotonic`, `monotonicViolations`), and implication (`implies`, `violationCount`, `violations`). The same functions also live on `api.analysis`.
+`api.events` exposes the full detector set with `(x, y, …)` arity: `crossings`, `firstCross`, `lastCross`, `transitions`, `pulses`, `peaks`, `plateaus`, `outliers`, `dwell`, `countWhere`, `regions`, temporal helpers (`firstWhere`, `timeWhen`, `maxDwell`, `timeUntil`, `statePath`, `matchesSequence`), series-shape (`uniformStep`, `stepViolations`, `isMonotonic`, `monotonicViolations`), implication (`implies`, `violationCount`, `violations`), and `withColor` (tint event points for plot annotations). The same functions also live on `api.analysis`.
 
 ```js
 api.events.countWhere(t.col('Temp'), v => v > 110);

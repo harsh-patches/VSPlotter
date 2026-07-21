@@ -27,6 +27,7 @@ import {
     getPlotsTreeView,
     UserSettings,
     PlotSettings,
+    GridSettings,
 } from '../vsplotter';
 import {
     type FormatConversionHost,
@@ -47,6 +48,26 @@ const PARQUET_FILE = path.join(DEMO_DIR, 'run.parquet');
 const VSPEX_FILE = path.join(DEMO_DIR, 'run.vspexample');
 const CONVERTER = path.join(DEMO_DIR, 'vspexample_to_table.js');
 const EXPORTS = path.join(EXT_ROOT, '.vsplotter', 'gui-test-exports');
+
+/** Absolute paths of every CSV under media/data/dashboards/runs/ (nested run_003/data.csv etc.). */
+function listRunCsvFiles(): string[] {
+    if (!fs.existsSync(RUNS_DIR)) {
+        return [];
+    }
+    const out: string[] = [];
+    const walk = (dir: string) => {
+        for (const name of fs.readdirSync(dir)) {
+            const full = path.join(dir, name);
+            if (fs.statSync(full).isDirectory()) {
+                walk(full);
+            } else if (name.endsWith('.csv')) {
+                out.push(full);
+            }
+        }
+    };
+    walk(RUNS_DIR);
+    return out.sort();
+}
 
 function sleep(ms: number): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, ms));
@@ -361,9 +382,7 @@ suite('GUI regression screenshots', function () {
         originalWorkspaceConfig = fs.existsSync(workspaceConfigPath)
             ? fs.readFileSync(workspaceConfigPath, 'utf8')
             : undefined;
-        const runFiles = fs.existsSync(RUNS_DIR)
-            ? fs.readdirSync(RUNS_DIR).filter(f => f.endsWith('.csv')).map(f => path.join(RUNS_DIR, f))
-            : [];
+        const runFiles = listRunCsvFiles();
         const sampleRaw = JSON.parse(fs.readFileSync(SAMPLE_DASHBOARDS, 'utf8'));
         const signalSummary = sampleRaw.__dashboards__['Signal Summary'];
         const cfg = {
@@ -377,6 +396,16 @@ suite('GUI regression screenshots', function () {
                     outputFormat: 'csv'
                 }
             },
+            // File-pattern grid preset for sampledata — used by the auto-apply off/on shots.
+            // Default vsplotter.gridAutoApplyFilePatternPresets=false means Create Grid ignores this.
+            '.*sampledata\\.csv$': [{
+                title: 'Sampledata narrow grid',
+                userOptions: {
+                    enableColumnQuickFilter: true,
+                    enableAutofitOnLoad: false,
+                    visibleColumns: ['X', 'Sin(x)', 'Cos(x)']
+                }
+            }],
             __dashboards__: {
                 'Runs (HTML report)': {
                     title: 'Runs — HTML template',
@@ -408,6 +437,51 @@ suite('GUI regression screenshots', function () {
                         path.join(SPLIT_DIR, 'process.csv'),
                         SAMPLE_CSV
                     ]
+                },
+                'Subplot Layouts': {
+                    title: 'Subplot Layouts',
+                    mode: 'per-file',
+                    x: 'X',
+                    files: [SAMPLE_CSV],
+                    widgets: [
+                        {
+                            type: 'plot',
+                            span: 4,
+                            title: 'Horizontal Sin | Cos',
+                            x: 'X',
+                            y: ['Sin(x)', 'Cos(x)'],
+                            subplots: 'horizontal'
+                        },
+                        {
+                            type: 'plot',
+                            span: 4,
+                            title: 'Grid Sin+Cos | EnumTest',
+                            x: 'X',
+                            y: ['Sin(x)', 'Cos(x)', 'EnumTest'],
+                            subplots: 'grid',
+                            subplotGroups: [['Sin(x)', 'Cos(x)'], ['EnumTest']]
+                        },
+                        {
+                            type: 'plot',
+                            span: 4,
+                            title: 'Vertical Sin | Cos',
+                            x: 'X',
+                            y: ['Sin(x)', 'Cos(x)'],
+                            subplots: 'vertical'
+                        }
+                    ]
+                },
+                'Runs (aggregate)': {
+                    ...sampleRaw.__dashboards__['Runs (aggregate)'],
+                    files: runFiles
+                },
+                'Runs (both)': {
+                    ...sampleRaw.__dashboards__['Runs (both)'],
+                    files: runFiles
+                },
+                'Runs (sections)': {
+                    ...sampleRaw.__dashboards__['Runs (sections)'],
+                    files: runFiles
                 }
             }
         };
@@ -452,6 +526,11 @@ suite('GUI regression screenshots', function () {
         );
         await vscode.workspace.getConfiguration('vsplotter').update(
             'fileExplorerIncludePattern',
+            undefined,
+            vscode.ConfigurationTarget.Global
+        );
+        await vscode.workspace.getConfiguration('vsplotter').update(
+            'gridAutoApplyFilePatternPresets',
             undefined,
             vscode.ConfigurationTarget.Global
         );
@@ -507,6 +586,23 @@ suite('GUI regression screenshots', function () {
         await sleep(3000);
         shot('03-grid-sample');
 
+        // Pattern preset is loaded, but auto-apply defaults off — expect full column set.
+        const offSettings = new UserSettings();
+        assert.strictEqual(
+            offSettings.gridAutoApplyFilePatternPresets,
+            false,
+            'gridAutoApplyFilePatternPresets should default to false'
+        );
+        const offResolved = plotTreeDataProvider.resolveEffectiveGridSettings(
+            SAMPLE_CSV,
+            offSettings
+        );
+        assert.strictEqual(
+            offResolved.userOptions.visibleColumns,
+            undefined,
+            'file-pattern visibleColumns must not merge when auto-apply is off'
+        );
+
         await withTimeout(
             Promise.resolve(vscode.commands.executeCommand(
                 'vsplotter.createAGGrid', vscode.Uri.file(SAMPLE_CSV)
@@ -516,6 +612,93 @@ suite('GUI regression screenshots', function () {
         );
         await sleep(3000);
         shot('04-grid-from-file');
+    });
+
+    // Pack: grid — file-pattern auto-apply setting
+    test('grid — file-pattern preset auto-apply off vs on', async () => {
+        // Off (default): Create Grid shows all columns despite matching pattern preset.
+        await vscode.workspace.getConfiguration('vsplotter').update(
+            'gridAutoApplyFilePatternPresets',
+            false,
+            vscode.ConfigurationTarget.Global
+        );
+        let offResolved = plotTreeDataProvider.resolveEffectiveGridSettings(
+            SAMPLE_CSV,
+            new UserSettings()
+        );
+        assert.strictEqual(offResolved.userOptions.visibleColumns, undefined);
+
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createAGGrid', vscode.Uri.file(SAMPLE_CSV)
+            )),
+            20000,
+            'createAGGrid(no auto-apply)'
+        );
+        await sleep(3000);
+        shot('11-grid-pattern-no-autoapply');
+
+        await closePanels();
+
+        // On: same Create Grid path merges the sampledata narrow-grid preset.
+        await vscode.workspace.getConfiguration('vsplotter').update(
+            'gridAutoApplyFilePatternPresets',
+            true,
+            vscode.ConfigurationTarget.Global
+        );
+        const onResolved = plotTreeDataProvider.resolveEffectiveGridSettings(
+            SAMPLE_CSV,
+            new UserSettings()
+        );
+        assert.deepStrictEqual(
+            onResolved.userOptions.visibleColumns,
+            ['X', 'Sin(x)', 'Cos(x)'],
+            'file-pattern visibleColumns should merge when auto-apply is on'
+        );
+
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createAGGrid', vscode.Uri.file(SAMPLE_CSV)
+            )),
+            20000,
+            'createAGGrid(auto-apply)'
+        );
+        await sleep(3000);
+        shot('12-grid-pattern-autoapply');
+
+        await closePanels();
+
+        // Explicit preset click still applies even when auto-apply is turned back off.
+        await vscode.workspace.getConfiguration('vsplotter').update(
+            'gridAutoApplyFilePatternPresets',
+            false,
+            vscode.ConfigurationTarget.Global
+        );
+        const explicit = new GridSettings(
+            undefined,
+            {
+                enableColumnQuickFilter: true,
+                enableAutofitOnLoad: false,
+                visibleColumns: ['X', 'Sin(x)', 'Cos(x)']
+            },
+            'Sampledata narrow grid'
+        );
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createAGGrid', vscode.Uri.file(SAMPLE_CSV), explicit
+            )),
+            20000,
+            'createAGGrid(explicit preset)'
+        );
+        await sleep(3000);
+        shot('13-grid-pattern-explicit-click');
+
+        // Leave setting at default for later tests.
+        await vscode.workspace.getConfiguration('vsplotter').update(
+            'gridAutoApplyFilePatternPresets',
+            false,
+            vscode.ConfigurationTarget.Global
+        );
     });
 
     // Pack: tree/explorer
@@ -663,6 +846,80 @@ suite('GUI regression screenshots', function () {
         // Leave a clean renderer for the format pack (plot webviews otherwise stay blank).
         await closePanels();
         await dismissNotifications();
+
+        // Dashboard subplot layouts must match chart.html (not always-vertical stacks).
+        const subplotHtml = await exportRenderedDashboard(
+            'Subplot Layouts',
+            'subplot-layouts.html',
+            [
+                'Horizontal Sin | Cos',
+                'Grid Sin+Cos | EnumTest',
+                'Vertical Sin | Cos',
+                'dash-subplots-horizontal',
+                'dash-subplots-grid',
+                'dash-subplots-vertical'
+            ]
+        );
+        assert.ok(
+            subplotHtml.includes('dash-subplots-horizontal'),
+            'horizontal layout must emit dash-subplots-horizontal wrapper'
+        );
+        assert.ok(
+            subplotHtml.includes('dash-subplots-grid'),
+            'grid layout must emit dash-subplots-grid wrapper'
+        );
+        assert.ok(
+            subplotHtml.includes('dash-subplots-vertical'),
+            'vertical layout must emit dash-subplots-vertical wrapper'
+        );
+        shot('08d-dashboard-subplot-layouts');
+        await closePanels();
+        await dismissNotifications();
+
+        // Aggregate / both / sections — path labels in the File column and section headings.
+        const aggHtml = await exportRenderedDashboard(
+            'Runs (aggregate)',
+            'runs-aggregate.html',
+            ['Per-file summary', 'Temp overlay', 'Peak Temp', 'run_003/data.csv', 'run_004/data.csv']
+        );
+        assert.ok(
+            aggHtml.includes('Per-file summary'),
+            'aggregate mode must collapse stats into Per-file summary'
+        );
+        assert.ok(
+            aggHtml.includes('run_003/data.csv') && aggHtml.includes('run_004/data.csv'),
+            'aggregate File column must disambiguate shared data.csv basenames'
+        );
+        shot('08e-dashboard-runs-aggregate');
+        await closePanels();
+
+        await exportRenderedDashboard(
+            'Runs (both)',
+            'runs-both.html',
+            ['Runs — combined view', 'Per-file summary', 'Temp / Pressure vs Time']
+        );
+        shot('08f-dashboard-runs-both');
+        await closePanels();
+
+        const sectionsHtml = await exportRenderedDashboard(
+            'Runs (sections)',
+            'runs-sections.html',
+            ['Peak Temp']
+        );
+        const sectionRunFiles = listRunCsvFiles();
+        assert.ok(
+            sectionRunFiles.length >= 2,
+            'sections shot needs multiple run CSVs'
+        );
+        for (const f of sectionRunFiles) {
+            assert.ok(
+                sectionsHtml.includes(f),
+                `sections heading must include full path ${f}`
+            );
+        }
+        shot('08g-dashboard-runs-sections');
+        await closePanels();
+        await dismissNotifications();
     });
 
     // Pack: format  (matches --grep 'GUI regression.*(plot|grid)' via wording, and formats)
@@ -731,7 +988,7 @@ suite('GUI regression screenshots', function () {
         console.log('GUI regression screenshots:', pngs);
         // When DISPLAY is unset (plain `npm run test`) shots are skipped by design.
         if (process.env.DISPLAY) {
-            assert.ok(pngs.length >= 6, `expected ≥6 screenshots in ${SHOTS}, found ${pngs.join(',')}`);
+            assert.ok(pngs.length >= 10, `expected ≥10 screenshots in ${SHOTS}, found ${pngs.join(',')}`);
         }
     });
 });

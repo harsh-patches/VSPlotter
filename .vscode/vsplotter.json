@@ -8,8 +8,8 @@
       "files": [
         "/workspaces/vsplotter/media/data/dashboards/runs/run_001.csv",
         "/workspaces/vsplotter/media/data/dashboards/runs/run_002.csv",
-        "/workspaces/vsplotter/media/data/dashboards/runs/run_003.csv",
-        "/workspaces/vsplotter/media/data/dashboards/runs/run_004.csv"
+        "/workspaces/vsplotter/media/data/dashboards/runs/run_003/data.csv",
+        "/workspaces/vsplotter/media/data/dashboards/runs/run_004/data.csv"
       ]
     }
   }

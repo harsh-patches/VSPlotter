@@ -1982,8 +1982,8 @@ export function defaultBundledTemplateFiles(slug: string): string[] | undefined 
         return [
             `${ext}/media/data/dashboards/runs/run_001.csv`,
             `${ext}/media/data/dashboards/runs/run_002.csv`,
-            `${ext}/media/data/dashboards/runs/run_003.csv`,
-            `${ext}/media/data/dashboards/runs/run_004.csv`,
+            `${ext}/media/data/dashboards/runs/run_003/data.csv`,
+            `${ext}/media/data/dashboards/runs/run_004/data.csv`,
             `${ext}/media/data/dashboards/split/telemetry.csv`,
             `${ext}/media/data/dashboards/split/process.csv`,
             `${ext}/media/data/sampledata.csv`
@@ -1999,9 +1999,12 @@ export function defaultBundledTemplateFiles(slug: string): string[] | undefined 
         return [`${ext}/media/data/finance/GOOG.csv`];
     }
     if (/run/i.test(slug) || /report/i.test(slug)) {
-        return [1, 2, 3, 4].map(
-            n => `${ext}/media/data/dashboards/runs/run_00${n}.csv`
-        );
+        return [
+            `${ext}/media/data/dashboards/runs/run_001.csv`,
+            `${ext}/media/data/dashboards/runs/run_002.csv`,
+            `${ext}/media/data/dashboards/runs/run_003/data.csv`,
+            `${ext}/media/data/dashboards/runs/run_004/data.csv`
+        ];
     }
     return undefined;
 }

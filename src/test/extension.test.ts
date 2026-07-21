@@ -2298,6 +2298,12 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(typeof userSettings.enumLegendShowIndex, 'boolean');
 	});
 
+	test('UserSettings should include gridAutoApplyFilePatternPresets setting', () => {
+		const userSettings = new vsplotter.UserSettings();
+		assert.strictEqual(userSettings.gridAutoApplyFilePatternPresets, false);
+		assert.strictEqual(typeof userSettings.gridAutoApplyFilePatternPresets, 'boolean');
+	});
+
 	test('FileExplorerRootItem should respect autoRefreshFileExplorer setting', async () => {
 		const rootItem = new vsplotter.FileExplorerRootItem();
 		let watchersCreated = 0;
@@ -4919,7 +4925,12 @@ suite('VSPlotter Test Suite', () => {
             const userSettings = new vsplotter.UserSettings({
                 workspace: {
                     getConfiguration: () => ({
-                        get: (key: string, defaultValue: unknown) => defaultValue
+                        get: (key: string, defaultValue: unknown) => {
+                            if (key === 'gridAutoApplyFilePatternPresets') {
+                                return true;
+                            }
+                            return defaultValue;
+                        }
                     })
                 }
             });
@@ -4983,6 +4994,9 @@ suite('VSPlotter Test Suite', () => {
                 workspace: {
                     getConfiguration: () => ({
                         get: (key: string, defaultValue: unknown) => {
+                            if (key === 'gridAutoApplyFilePatternPresets') {
+                                return true;
+                            }
                             if (key === 'gridOptions.pagination') {
                                 return false;
                             }
@@ -5019,6 +5033,82 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(goog.gridOptions.pagination, false);
         });
 
+        test('resolveEffectiveGridSettings skips file-pattern presets when gridAutoApplyFilePatternPresets is false', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            (provider as any)._autoPlotConfigs = [
+                {
+                    '.*sensor.*\\.csv$': [{
+                        gridOptions: {
+                            pagination: true,
+                            paginationPageSize: 25
+                        },
+                        userOptions: {
+                            enableAutofitOnLoad: true,
+                            visibleColumns: ['Value']
+                        },
+                        title: 'Sensor grid'
+                    }]
+                }
+            ];
+
+            const userSettings = new vsplotter.UserSettings({
+                workspace: {
+                    getConfiguration: () => ({
+                        get: (key: string, defaultValue: unknown) => {
+                            if (key === 'gridOptions.pagination') {
+                                return false;
+                            }
+                            if (key === 'gridOptions.paginationPageSize') {
+                                return 100000;
+                            }
+                            return defaultValue;
+                        }
+                    })
+                }
+            });
+            assert.strictEqual(userSettings.gridAutoApplyFilePatternPresets, false);
+
+            const resolved = provider.resolveEffectiveGridSettings(
+                '/data/sensor_log.csv',
+                userSettings
+            );
+            assert.strictEqual(resolved.gridOptions.pagination, false);
+            assert.strictEqual(resolved.gridOptions.paginationPageSize, 100000);
+            assert.strictEqual(resolved.userOptions.visibleColumns, undefined);
+            assert.strictEqual(resolved.userOptions.enableAutofitOnLoad, false);
+            assert.strictEqual(resolved.title, undefined);
+
+            // Explicit click still applies the preset
+            const explicit = new vsplotter.GridSettings(
+                { pagination: true, paginationPageSize: 25 } as never,
+                {
+                    enableColumnQuickFilter: false,
+                    enableAutofitOnLoad: true,
+                    visibleColumns: ['Value']
+                },
+                'Sensor grid'
+            );
+            const clicked = provider.resolveEffectiveGridSettings(
+                '/data/sensor_log.csv',
+                userSettings,
+                explicit
+            );
+            assert.strictEqual(clicked.gridOptions.pagination, true);
+            assert.strictEqual(clicked.gridOptions.paginationPageSize, 25);
+            assert.deepStrictEqual(clicked.userOptions.visibleColumns, ['Value']);
+            assert.strictEqual(clicked.title, 'Sensor grid');
+
+            // Forced includeAutoConfig still merges patterns
+            const forced = provider.resolveEffectiveGridSettings(
+                '/data/sensor_log.csv',
+                userSettings,
+                undefined,
+                { includeAutoConfig: true }
+            );
+            assert.strictEqual(forced.gridOptions.pagination, true);
+            assert.deepStrictEqual(forced.userOptions.visibleColumns, ['Value']);
+        });
+
         test('resolveEffectiveGridSettings includeAutoConfig:false keeps workspace pagination', () => {
             const provider = new vsplotter.PlotTreeDataProvider();
             (provider as any)._autoPlotConfigs = [
@@ -5037,6 +5127,9 @@ suite('VSPlotter Test Suite', () => {
                 workspace: {
                     getConfiguration: () => ({
                         get: (key: string, defaultValue: unknown) => {
+                            if (key === 'gridAutoApplyFilePatternPresets') {
+                                return true;
+                            }
                             if (key === 'gridOptions.pagination') {
                                 return false;
                             }
@@ -6787,6 +6880,42 @@ suite('VSPlotter Test Suite', () => {
                 assert.strictEqual(sc.x.time, true);
                 assert.strictEqual(sc.y.auto, false);
             }
+        });
+
+        test('createPlotInfo preserves horizontal and grid subplotLayout for dashboards', async () => {
+            const samplePath = path.join(__dirname, '..', '..', 'media', 'data', 'sampledata.csv');
+            for (const layout of ['horizontal', 'grid'] as const) {
+                const settings = new vsplotter.PlotSettings(
+                    'X',
+                    ['Sin(x)', 'Cos(x)'],
+                    { title: `dash-${layout}` } as any,
+                    layout
+                );
+                const info = await vsplotter.createPlotInfo(
+                    samplePath, settings, true, undefined, undefined, true
+                );
+                assert.ok(info.subplots && info.subplots.length === 2, `${layout}: expected 2 panels`);
+                assert.strictEqual(info.subplotLayout, layout);
+            }
+        });
+
+        test('createPlotInfo grid + subplotGroups yields grouped panels with layout', async () => {
+            const samplePath = path.join(__dirname, '..', '..', 'media', 'data', 'sampledata.csv');
+            const settings = new vsplotter.PlotSettings(
+                'X',
+                ['Sin(x)', 'Cos(x)', 'EnumTest'],
+                { title: 'dash-grid-groups' } as any,
+                'grid',
+                [['Sin(x)', 'Cos(x)'], ['EnumTest']]
+            );
+            const info = await vsplotter.createPlotInfo(
+                samplePath, settings, true, undefined, undefined, true
+            );
+            assert.ok(info.subplots && info.subplots.length === 2, 'expected 2 grouped panels');
+            assert.strictEqual(info.subplotLayout, 'grid');
+            // First panel: X + Sin + Cos; second: X + EnumTest
+            assert.strictEqual(info.subplots![0].data.length, 3);
+            assert.strictEqual(info.subplots![1].data.length, 2);
         });
     });
 

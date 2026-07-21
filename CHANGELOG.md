@@ -4,6 +4,22 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.10.2] - 2026-07-20
+
+### Added
+- **`vsplotter.gridAutoApplyFilePatternPresets`**: Opt-in (default **false**) to merge file-path-regex grid presets from `.vscode/vsplotter.json` when opening a matching file (e.g. **Create Grid Table from file**). When off, those presets apply only when clicked in the Plots tree — same as global `""` Saved Grid Settings. Workspace `vsplotter.gridUserOptions` / `gridOptions` and explicitly opened saved grids are unchanged.
+- **Dashboard `withColor(events, color)`**: Expression / hook helper that shallow-copies event points with a canvas CSS `color` for plot annotations (e.g. `withColor(stepViolations(col('Cnt'), 1), 'red')`). Featured in Feature Showcase under Series shape & implication.
+- **GUI regression — grid pattern auto-apply**: Screenshots `11`–`13` cover file-pattern preset off / on / explicit click (`media/gifs/gui-regression-shots/`).
+- **GUI regression — dashboard subplot layouts**: Screenshot `08d` covers horizontal / grid(+groups) / vertical dashboard plot widgets.
+- **GUI regression — Runs aggregate / both / sections**: Screenshots `08e`–`08g` cover multi-file path labels (summary File column + full-path section headings).
+
+### Fixed
+- **Dashboard plot subplot layouts**: `subplots` (`vertical` / `horizontal` / `grid` / `none`) and `subplotGroups` now arrange panels like normal charts. The dashboard RPC previously dropped `subplotLayout`, so multi-Y plots always stacked full-width (vertical). Serialize now includes `subplotLayout`; `dashboard.js` wraps panels in layout-specific flex containers (cursor/zoom sync unchanged).
+- **Aggregate / both file tables**: The Per-file summary and `compare` `File` columns use the shortest unique path suffix (e.g. `run1/data.csv` vs `run2/data.csv`) instead of bare basenames when peer runs share a filename; the cell tooltip shows the full path.
+- **Per-file / both File switcher**: Dropdown labels use the same shortest unique path suffix; the select (and each option) tooltip shows the full path.
+- **Sections mode headings**: Each stacked section separator shows the full file path (not just the basename).
+- **Runs sample layout**: `run_003` / `run_004` are now `runs/run_003/data.csv` and `runs/run_004/data.csv` (shared basename) so sample dashboards exercise shortest-unique-path File labels.
+
 ## [1.10.1] - 2026-07-19
 
 ### Added

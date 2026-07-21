@@ -226,7 +226,7 @@ At least one gate among `expr` / `limits-*` / `timing-*` / `when-*` is required.
 <vsp-plot
   x="Time"
   y="Temp"
-  overlay-sources="run_001.csv,run_002.csv,run_003.csv"
+  overlay-sources="run_001.csv,run_002.csv,run_003/data.csv"
   overlay-align-mode="interpolate"
   title="Temp overlay"></vsp-plot>
 

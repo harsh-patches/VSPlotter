@@ -263,6 +263,16 @@
         if (f) {
             setFileInfoText(f);
         }
+        syncFileSwitcherTooltip();
+    }
+
+    /** Full path on the closed select (option titles are unreliable in Chromium). */
+    function syncFileSwitcherTooltip() {
+        if (!switcherEl) {
+            return;
+        }
+        const selected = switcherEl.value || currentFile || '';
+        switcherEl.title = selected;
     }
 
     // Header "Open in Grid": open the current file directly, but for multi-file
@@ -417,6 +427,44 @@
     }
 
     /**
+     * Shortest unique path suffixes for a set of absolute paths (keeps the filename
+     * extension). Duplicate basenames grow parent segments until unique, e.g.
+     *   ['/a/run1/data.csv', '/a/run2/data.csv'] → ['run1/data.csv', 'run2/data.csv']
+     * Mirrors src/vsplotter.ts disambiguateFilePaths, but retains the extension for
+     * File-column labels.
+     */
+    function disambiguateFilePaths(filePaths) {
+        const segments = filePaths.map(fp => String(fp).replace(/\\/g, '/').split('/'));
+        const labels = segments.map(s => s[s.length - 1] || '');
+        let depth = 1;
+        const maxDepth = segments.length ? Math.max.apply(null, segments.map(s => s.length)) : 0;
+
+        while (depth < maxDepth) {
+            const duplicateIndices = {};
+            for (let i = 0; i < labels.length; i++) {
+                for (let j = i + 1; j < labels.length; j++) {
+                    if (labels[i] === labels[j]) {
+                        duplicateIndices[i] = true;
+                        duplicateIndices[j] = true;
+                    }
+                }
+            }
+            const keys = Object.keys(duplicateIndices);
+            if (!keys.length) {
+                break;
+            }
+            depth++;
+            for (let k = 0; k < keys.length; k++) {
+                const i = Number(keys[k]);
+                const s = segments[i];
+                const start = Math.max(0, s.length - depth);
+                labels[i] = s.slice(start).join('/');
+            }
+        }
+        return labels;
+    }
+
+    /**
      * Map a widget/tag `source` string to a matched file path.
      * Tries exact path, then path suffix / endsWith, then basename.
      */
@@ -556,7 +604,8 @@
             monotonicViolations: (y, opts) => A.monotonicViolations(defaultX, y, opts),
             implies: (n, ante, cons) => A.implies(n, ante, cons),
             violationCount: (n, ante, cons) => A.violationCount(n, ante, cons),
-            violations: (n, ante, cons) => A.violations(defaultX, n, ante, cons)
+            violations: (n, ante, cons) => A.violations(defaultX, n, ante, cons),
+            withColor: A.withColor
         };
     }
 
@@ -1722,17 +1771,44 @@
     function renderPlotInto(w, resolved, annotations, bands, refLines, limitOverlays) {
         const subplots = resolved.subplots;
         if (subplots && subplots.length) {
+            // Match chart.html createSubplots: honor subplotLayout (vertical | horizontal | grid).
+            const layout = resolved.subplotLayout || 'vertical';
+            const wrap = el('div', 'dash-subplots dash-subplots-' + layout);
+            w.appendChild(wrap);
+
             // eslint-disable-next-line no-undef
             const sync = typeof uPlot !== 'undefined' && uPlot.sync
                 ? uPlot.sync('dash-subplots-' + (++dashSyncSeq))
                 : null;
             const syncCtx = sync ? { key: sync.key, peers: [] } : null;
-            for (const sp of subplots) {
+
+            const n = subplots.length;
+            let cols = 1;
+            if (layout === 'horizontal') {
+                cols = n;
+            } else if (layout === 'grid') {
+                cols = Math.ceil(Math.sqrt(n));
+            }
+            const baseH = (resolved.opts && resolved.opts.height) || 280;
+            // Dashboards grow with content (unlike the fixed chart webview viewport), so keep
+            // a readable per-panel height instead of dividing a shared fixed height by N.
+            const panelHeight = layout === 'grid' ? Math.max(180, Math.floor(baseH * 0.9)) : baseH;
+
+            for (let i = 0; i < n; i++) {
+                const sp = subplots[i];
                 const host = el('div', 'dash-plot');
-                w.appendChild(host);
+                if (layout === 'grid') {
+                    // flex-basis accounts for gap so N columns fit one row
+                    const gapPx = 4;
+                    host.style.flex = '0 0 calc(' + (100 / cols) + '% - ' + gapPx + 'px)';
+                    host.style.width = 'calc(' + (100 / cols) + '% - ' + gapPx + 'px)';
+                    host.style.maxWidth = 'calc(' + (100 / cols) + '% - ' + gapPx + 'px)';
+                }
+                const opts = Object.assign({}, sp.opts || {}, { height: panelHeight });
+                wrap.appendChild(host);
                 mountUplot(
                     host,
-                    { opts: sp.opts, enumAxisConfigs: sp.enumAxisConfigs },
+                    { opts: opts, enumAxisConfigs: sp.enumAxisConfigs },
                     sp.data,
                     annotations,
                     bands,
@@ -2088,10 +2164,14 @@
         thead.appendChild(htr);
         table.appendChild(thead);
         const tbody = el('tbody');
-        for (const f of payload.files) {
+        const fileLabels = disambiguateFilePaths(payload.files || []);
+        for (let fi = 0; fi < payload.files.length; fi++) {
+            const f = payload.files[fi];
             const ctx = buildCtx(tables[f]);
             const tr = el('tr');
-            tr.appendChild(el('td', null, basenameOf(f)));
+            const fileCell = el('td', null, fileLabels[fi]);
+            fileCell.title = f;
+            tr.appendChild(fileCell);
             for (const s of statWidgets) {
                 let cell;
                 try {
@@ -2165,11 +2245,14 @@
         table.appendChild(thead);
 
         const tbody = el('tbody');
-        for (const f of payload.files) {
+        const fileLabels = disambiguateFilePaths(payload.files || []);
+        for (let fi = 0; fi < payload.files.length; fi++) {
+            const f = payload.files[fi];
             const tr = el('tr');
-            const fileCell = el('td', null, basenameOf(f));
+            const fileCell = el('td', null, fileLabels[fi]);
+            fileCell.title = f;
             if (baselineFile && f === baselineFile) {
-                fileCell.textContent = basenameOf(f) + ' (baseline)';
+                fileCell.textContent = fileLabels[fi] + ' (baseline)';
             }
             tr.appendChild(fileCell);
             const ctx = buildCtx(tables[f]);
@@ -2679,7 +2762,8 @@
                 forwardDelta: A.forwardDelta, uniformStep: A.uniformStep,
                 stepViolations: A.stepViolations,
                 isMonotonic: A.isMonotonic, monotonicViolations: A.monotonicViolations,
-                implies: A.implies, violationCount: A.violationCount, violations: A.violations
+                implies: A.implies, violationCount: A.violationCount, violations: A.violations,
+                withColor: A.withColor
             },
             // Expression-arity detectors: X pre-bound from the dashboard `x` column of the last api.load.
             get exprEvents() {
@@ -2780,7 +2864,7 @@
         for (const f of payload.files) {
             const table = await getTable(f);
             const section = el('div', 'dash-section');
-            section.appendChild(sectionHeading(basenameOf(f)));
+            section.appendChild(sectionHeading(f));
             if (payload.html) {
                 section.appendChild(await renderHtmlTemplate(table));
             } else {
@@ -3145,15 +3229,22 @@
                 const prevFile = switcherEl ? switcherEl.value : null;
                 switcherWrap.style.display = '';
                 switcherEl.innerHTML = '';
-                for (const f of payload.files) {
-                    const opt = el('option', null, basenameOf(f));
+                const switcherLabels = disambiguateFilePaths(payload.files || []);
+                for (let i = 0; i < payload.files.length; i++) {
+                    const f = payload.files[i];
+                    const opt = el('option', null, switcherLabels[i]);
                     opt.value = f;
+                    opt.title = f;
                     switcherEl.appendChild(opt);
                 }
                 if (prevFile && payload.files.indexOf(prevFile) >= 0) {
                     switcherEl.value = prevFile;
                 }
-                switcherEl.onchange = () => renderSelectedFileSection().catch(showFatal);
+                syncFileSwitcherTooltip();
+                switcherEl.onchange = () => {
+                    syncFileSwitcherTooltip();
+                    renderSelectedFileSection().catch(showFatal);
+                };
             }
             const holder = el('div');
             holder.id = 'perfile-holder';

@@ -1058,12 +1058,24 @@ export async function activate(context: vscode.ExtensionContext) {
     function serializePlotInfo(info: PlotInfo) {
         const maxPoints = new UserSettings().dashboardMaxPlotPoints;
         const ds = downsamplePlotData(info.data as unknown as (number | null)[][], maxPoints);
+        const subplots = info.subplots?.map(sp => {
+            const spd = downsamplePlotData(
+                sp.data as unknown as (number | null)[][],
+                maxPoints
+            );
+            return {
+                ...sp,
+                data: spd.data
+            };
+        });
         return {
             data: ds.data,
             opts: info.opts,
-            subplots: info.subplots,
+            subplots,
+            subplotLayout: info.subplotLayout,
             enumAxisConfigs: info.enumAxisConfigs,
             xIsDatetime: info.xIsDatetime,
+            datetimeTimezone: info.datetimeTimezone,
             downsampled: ds.downsampled,
             totalPoints: ds.totalPoints
         };

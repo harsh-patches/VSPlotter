@@ -3753,11 +3753,15 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     }
 
     /**
-     * Resolves effective grid options for a file: workspace defaults → file-pattern
+     * Resolves effective grid options for a file: workspace defaults → (optional) file-pattern
      * auto-config → explicit preset.
      *
-     * Global (`""`) grid entries are **not** auto-merged (tree-only, like plot presets
-     * under `""`). Click a Saved Grid Settings node to apply one explicitly.
+     * File-pattern presets merge only when `vsplotter.gridAutoApplyFilePatternPresets` is true
+     * (default false), or when `options.includeAutoConfig` is forced true. Click a Saved Grid
+     * Settings / file tree preset to apply one explicitly regardless of that setting.
+     *
+     * Global (`""`) grid entries are **never** auto-merged (tree-only, like plot presets
+     * under `""`).
      *
      * Pass `{ includeAutoConfig: false }` for embedded dashboard grids so demo / file-pattern
      * presets (e.g. pagination) do not override `vsplotter.gridOptions.*` or widget `gridOptions`.
@@ -3772,7 +3776,8 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         let userOptions: GridUserOptions = { ...userSettings.gridUserOptions };
         let title: string | undefined;
 
-        if (options?.includeAutoConfig !== false) {
+        const includeAutoConfig = options?.includeAutoConfig ?? userSettings.gridAutoApplyFilePatternPresets;
+        if (includeAutoConfig) {
             for (const gridSettings of this.collectAutoConfigGridSettings(filePath)) {
                 if (gridSettings.gridOptions) {
                     gridOptions = { ...gridOptions, ...gridSettings.gridOptions };
@@ -4530,6 +4535,11 @@ export class UserSettings {
     public readonly fileExplorerExcludePattern: string;
     public readonly gridOptions: GridOptions;
     public readonly gridUserOptions: GridUserOptions;
+    /**
+     * When true, file-pattern grid presets in `.vscode/vsplotter.json` merge into grids opened
+     * from a matching file. When false (default), those presets apply only when clicked.
+     */
+    public readonly gridAutoApplyFilePatternPresets: boolean;
     public readonly retainPlotContextWhenHidden: boolean;
     public readonly retainGridContextWhenHidden: boolean;
     public readonly defaultOpenAllPlotsMax: number;
@@ -4616,6 +4626,11 @@ export class UserSettings {
             columnTypes: this.getConfigurationValue(vscode, 'gridUserOptions.columnTypes', undefined),
             styles: this.getConfigurationValue(vscode, 'gridUserOptions.styles', DEFAULT_GRID_STYLES)
         };
+        this.gridAutoApplyFilePatternPresets = this.getConfigurationValue(
+            vscode,
+            'gridAutoApplyFilePatternPresets',
+            false
+        );
         this.retainPlotContextWhenHidden = this.getConfigurationValue(vscode, 'retainPlotContextWhenHidden', true);
         this.retainGridContextWhenHidden = this.getConfigurationValue(vscode, 'retainGridContextWhenHidden', true);
         this.defaultOpenAllPlotsMax = this.getConfigurationValue(vscode, 'defaultOpenAllPlotsMax', 4);

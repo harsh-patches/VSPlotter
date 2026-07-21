@@ -32,6 +32,8 @@ export interface EventPoint {
     width?: number;
     /** Integral of (y - level) over a pulse. */
     area?: number;
+    /** Optional canvas CSS color for plot annotations (stroke / band fill). */
+    color?: string;
 }
 
 export type NumericSeries = ReadonlyArray<number | null | undefined>;
@@ -1165,4 +1167,26 @@ export function violations(
         }
     }
     return out;
+}
+
+/**
+ * Shallow-copy event points with a canvas CSS `color` for plot annotations.
+ * Does not mutate the input. Non-array `events` → `[]`. Non-string / empty
+ * `color` → shallow copy of the array with items unchanged. Non-object entries
+ * are passed through unchanged.
+ */
+export function withColor(events: unknown, color: string): EventPoint[] {
+    if (!Array.isArray(events)) {
+        return [];
+    }
+    const apply = typeof color === 'string' && color.length > 0;
+    return events.map(ev => {
+        if (!ev || typeof ev !== 'object') {
+            return ev;
+        }
+        if (!apply) {
+            return { ...(ev as EventPoint) };
+        }
+        return { ...(ev as EventPoint), color };
+    }) as EventPoint[];
 }

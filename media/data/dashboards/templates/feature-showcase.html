@@ -42,8 +42,8 @@
   "files": [
     "{{EXTENSION}}/media/data/dashboards/runs/run_001.csv",
     "{{EXTENSION}}/media/data/dashboards/runs/run_002.csv",
-    "{{EXTENSION}}/media/data/dashboards/runs/run_003.csv",
-    "{{EXTENSION}}/media/data/dashboards/runs/run_004.csv",
+    "{{EXTENSION}}/media/data/dashboards/runs/run_003/data.csv",
+    "{{EXTENSION}}/media/data/dashboards/runs/run_004/data.csv",
     "{{EXTENSION}}/media/data/dashboards/split/telemetry.csv",
     "{{EXTENSION}}/media/data/dashboards/split/process.csv",
     "{{EXTENSION}}/media/data/sampledata.csv"
@@ -867,6 +867,11 @@
         expr="implies(data.rowCount, i => col('State')[i] === 'RUN', i => col('Temp')[i] <= 120)"
         detail="violationCount(data.rowCount, i => col('State')[i] === 'RUN', i => col('Temp')[i] <= 120) + ' RUN samples above 120'"></vsp-check>
     </div>
+    <div class="report-block">
+      <vsp-plot source="run_001.csv" x="Time" y="Temp"
+        annotations="withColor(violations(data.rowCount, i => col('State')[i] === 'RUN', i => col('Temp')[i] <= 120), 'rgba(241,76,76,0.85)')"
+        title="RUN ⇒ Temp ≤ 120 — withColor red markers"></vsp-plot>
+    </div>
     <a class="back-top" href="#report-top">↑ Back to top</a>
   </section>
 
@@ -1017,7 +1022,7 @@
     </p>
     <div class="report-block">
       <vsp-plot x="Time" y="Temp"
-        overlay-sources="run_001.csv,run_002.csv,run_003.csv,run_004.csv"
+        overlay-sources="run_001.csv,run_002.csv,run_003/data.csv,run_004/data.csv"
         overlay-align-mode="interpolate"
         title="Temp overlay — run_001…004"></vsp-plot>
     </div>
@@ -1026,7 +1031,7 @@
       <div class="showcase-fold-body">
         <div class="report-block">
           <vsp-plot x="Time" y="Temp,Pressure"
-            overlay-sources="run_001.csv,run_002.csv,run_003.csv,run_004.csv"
+            overlay-sources="run_001.csv,run_002.csv,run_003/data.csv,run_004/data.csv"
             overlay-align-mode="interpolate"
             subplots="vertical"
             title="Overlay runs with Temp / Pressure subplots"></vsp-plot>
@@ -1139,29 +1144,29 @@
     </p>
     <div class="stat-row">
       <vsp-stat source="run_001.csv" label="Baseline peak Temp" expr="max(baseline.col('Temp'))" format="2"></vsp-stat>
-      <vsp-stat source="run_004.csv" label="run_004 peak Temp" expr="max(col('Temp'))" format="2"></vsp-stat>
-      <vsp-stat source="run_004.csv" label="Δ vs baseline"
+      <vsp-stat source="run_004/data.csv" label="run_004 peak Temp" expr="max(col('Temp'))" format="2"></vsp-stat>
+      <vsp-stat source="run_004/data.csv" label="Δ vs baseline"
         expr="delta(max(col('Temp')), max(baseline.col('Temp')))" format="2"></vsp-stat>
-      <vsp-stat source="run_004.csv" label="% vs baseline"
+      <vsp-stat source="run_004/data.csv" label="% vs baseline"
         expr="pct(max(col('Temp')), max(baseline.col('Temp')))" format="2"></vsp-stat>
     </div>
     <div class="check-row" style="margin-top:12px;">
       <vsp-check source="run_002.csv" label="run_002 peak drift ≤ 2% of baseline"
         expr="Math.abs(pct(max(col('Temp')), max(baseline.col('Temp')))) <= 2"
         detail="'drift = ' + pct(max(col('Temp')), max(baseline.col('Temp'))).toFixed(2) + '%'"></vsp-check>
-      <vsp-check source="run_003.csv" label="run_003 peak drift ≤ 2% of baseline"
+      <vsp-check source="run_003/data.csv" label="run_003 peak drift ≤ 2% of baseline"
         expr="Math.abs(pct(max(col('Temp')), max(baseline.col('Temp')))) <= 2"
         detail="'drift = ' + pct(max(col('Temp')), max(baseline.col('Temp'))).toFixed(2) + '%'"></vsp-check>
-      <vsp-check source="run_004.csv" label="run_004 peak drift ≤ 2% of baseline"
+      <vsp-check source="run_004/data.csv" label="run_004 peak drift ≤ 2% of baseline"
         expr="Math.abs(pct(max(col('Temp')), max(baseline.col('Temp')))) <= 2"
         detail="'drift = ' + pct(max(col('Temp')), max(baseline.col('Temp'))).toFixed(2) + '%'"></vsp-check>
       <vsp-check label="All runs within 1.5° of baseline (src())"
-        expr="['run_002.csv','run_003.csv','run_004.csv'].every(f => Math.abs(delta(max(src(f).col('Temp')), max(baseline.col('Temp')))) <= 1.5)"
-        detail="'worst |Δ| = ' + Math.max.apply(null, ['run_002.csv','run_003.csv','run_004.csv'].map(f => Math.abs(delta(max(src(f).col('Temp')), max(baseline.col('Temp')))))).toFixed(2) + '°'"></vsp-check>
+        expr="['run_002.csv','run_003/data.csv','run_004/data.csv'].every(f => Math.abs(delta(max(src(f).col('Temp')), max(baseline.col('Temp')))) <= 1.5)"
+        detail="'worst |Δ| = ' + Math.max.apply(null, ['run_002.csv','run_003/data.csv','run_004/data.csv'].map(f => Math.abs(delta(max(src(f).col('Temp')), max(baseline.col('Temp')))))).toFixed(2) + '°'"></vsp-check>
     </div>
     <div class="report-block">
       <vsp-plot x="Time" y="Temp"
-        overlay-sources="run_001.csv,run_002.csv,run_003.csv,run_004.csv"
+        overlay-sources="run_001.csv,run_002.csv,run_003/data.csv,run_004/data.csv"
         overlay-align-mode="interpolate"
         limits-column="Temp" limits-max="126" limits-label="fleet max"
         title="Baseline vs candidate runs (Temp, fleet max corridor)"></vsp-plot>

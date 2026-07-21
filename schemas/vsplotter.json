@@ -598,7 +598,7 @@
         },
         "columnTypes": {
           "type": "object",
-          "description": "Override inferred column types when opening a grid. Keys are exact column names or JavaScript regex patterns. Regex is used only when the key is not an exact header and contains regex metacharacters (e.g. `^`, `$`, `.*`). Plain names with dots (e.g. `C1.234`) are literal-only — a lone `.` is not treated as \"any character\". Merged in order: workspace defaults, global \"\" presets, file-pattern presets, then the explicit saved grid entry.",
+          "description": "Override inferred column types when opening a grid. Keys are exact column names or JavaScript regex patterns. Regex is used only when the key is not an exact header and contains regex metacharacters (e.g. `^`, `$`, `.*`). Plain names with dots (e.g. `C1.234`) are literal-only — a lone `.` is not treated as \"any character\". Merged in order: workspace defaults, then (when vsplotter.gridAutoApplyFilePatternPresets is true) file-pattern presets, then the explicit saved grid entry. Global \"\" presets apply only when clicked.",
           "patternProperties": {
             "^.*$": {
               "type": "string",
