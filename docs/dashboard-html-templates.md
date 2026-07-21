@@ -106,7 +106,8 @@ At least one gate among `expr` / `limits-*` / `timing-*` / `when-*` is required.
 | `when-measure-source` / `when-measure-column` / `when-measure-agg` | with when | Measure file + column + `min`/`max`/`mean` |
 | `when-measure-min` / `when-measure-max` / `when-measure-warn-min` / `when-measure-warn-max` | with when | Aggregate bounds (at least one hard bound) |
 | `severity` | no | `error` (default) or `warn` — soft-fail for boolean `expr` only |
-| `detail` | no | Expression shown as supporting text; when omitted with limits/timing/when, measured metrics are shown |
+| `detail` | no | Expression shown as supporting text for every outcome; when omitted with limits/timing/when, measured metrics are shown |
+| `detail-pass` / `detail-fail` / `detail-warn` | no | Opt-in per-outcome detail expressions (JSON: `detailPass` / `detailFail` / `detailWarn`); fall back to `detail` |
 | `format` | no | Decimal places when `detail` (or gate metrics) resolves to a number |
 | `source` | no | Bind to a matched CSV (default table for `expr` / `limits` / `timing`) |
 | `link` | no | Drill-down target: slug of a plot's `id`/title (HTML plots expose `data-widget-id` from their `id` attr or title) — adds a **Show on plot** button that scrolls to and flashes the chart |
@@ -143,6 +144,15 @@ At least one gate among `expr` / `limits-*` / `timing-*` / `when-*` is required.
   label="Ends in COOLDOWN"
   expr="col('State')[data.rowCount - 1] === 'COOLDOWN'"
   detail="'final state: ' + col('State')[data.rowCount - 1]"></vsp-check>
+
+<!-- Opt-in pass vs fail detail (detail still works as a shared fallback) -->
+<vsp-check
+  label="Peak temp ≤ 125°"
+  limits-column="Temp"
+  limits-max="125"
+  format="1"
+  detail-pass="'peak ' + max(col('Temp')).toFixed(1) + '° — within limit'"
+  detail-fail="'peak ' + max(col('Temp')).toFixed(1) + '° — over 125°'"></vsp-check>
 ```
 
 #### `<vsp-plot>` — interactive chart

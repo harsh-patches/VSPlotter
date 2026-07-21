@@ -273,9 +273,18 @@ export interface CheckWidget {
      * Ignored when the expression returns an explicit `'pass'|'warn'|'fail'` string.
      */
     severity?: 'error' | 'warn';
-    /** Optional expression rendered as supporting detail (e.g. the measured value). */
+    /**
+     * Optional expression rendered as supporting detail for every outcome
+     * (e.g. the measured value). Used when no state-specific detail applies.
+     */
     detail?: string;
-    /** Optional number format applied to `detail` when it resolves to a number. */
+    /** Opt-in detail expression when the check is PASS (falls back to {@link detail}). */
+    detailPass?: string;
+    /** Opt-in detail expression when the check is FAIL (falls back to {@link detail}). */
+    detailFail?: string;
+    /** Opt-in detail expression when the check is WARN (falls back to {@link detail}). */
+    detailWarn?: string;
+    /** Optional number format applied to detail expressions when they resolve to a number. */
     format?: string;
     /**
      * Drill-down target: the `title`/`id` of another widget to scroll to and flash
@@ -285,6 +294,47 @@ export interface CheckWidget {
     span?: number;
     /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
     source?: WidgetSource;
+}
+
+/**
+ * Pick the detail expression for a check outcome.
+ * State-specific fields (`detailPass` / `detailFail` / `detailWarn`) win; otherwise `detail`.
+ */
+export function resolveCheckDetailExpr(
+    widget: {
+        detail?: string;
+        detailPass?: string;
+        detailFail?: string;
+        detailWarn?: string;
+    },
+    state: 'pass' | 'warn' | 'fail' | 'err'
+): string | undefined {
+    if (state === 'pass' && typeof widget.detailPass === 'string' && widget.detailPass.length) {
+        return widget.detailPass;
+    }
+    if (state === 'fail' && typeof widget.detailFail === 'string' && widget.detailFail.length) {
+        return widget.detailFail;
+    }
+    if (state === 'warn' && typeof widget.detailWarn === 'string' && widget.detailWarn.length) {
+        return widget.detailWarn;
+    }
+    if (typeof widget.detail === 'string' && widget.detail.length) {
+        return widget.detail;
+    }
+    return undefined;
+}
+
+/** True when the author supplied any custom detail expression (state-specific or shared). */
+export function checkHasCustomDetail(widget: {
+    detail?: string;
+    detailPass?: string;
+    detailFail?: string;
+    detailWarn?: string;
+}): boolean {
+    return (typeof widget.detail === 'string' && widget.detail.length > 0)
+        || (typeof widget.detailPass === 'string' && widget.detailPass.length > 0)
+        || (typeof widget.detailFail === 'string' && widget.detailFail.length > 0)
+        || (typeof widget.detailWarn === 'string' && widget.detailWarn.length > 0);
 }
 
 /** One declared column in a {@link CompareWidget}. */
@@ -1061,6 +1111,18 @@ export function isValidWidget(w: unknown): w is DashboardWidget {
                 return false;
             }
             if (w.link !== undefined && typeof w.link !== 'string') {
+                return false;
+            }
+            if (w.detail !== undefined && typeof w.detail !== 'string') {
+                return false;
+            }
+            if (w.detailPass !== undefined && typeof w.detailPass !== 'string') {
+                return false;
+            }
+            if (w.detailFail !== undefined && typeof w.detailFail !== 'string') {
+                return false;
+            }
+            if (w.detailWarn !== undefined && typeof w.detailWarn !== 'string') {
                 return false;
             }
             return hasValue || hasLimits || hasTiming || hasWhen;

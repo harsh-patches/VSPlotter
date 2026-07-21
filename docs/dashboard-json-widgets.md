@@ -37,7 +37,7 @@ Use `widgets: […]` when you want a fast grid layout without writing HTML. The 
 |---|---|---|
 | `markdown` | `text`, `span?`, `source?` | Headings/paragraphs; supports `{{file.*}}` / `{{data.*}}` tokens. |
 | `stat` | `label`, `value`, `format?`, `span?`, `source?` | Scalar expression; `format` is a decimal count. |
-| `check` | `label`, `value?`, `limits?`, `timing?`, `when?`, `severity?`, `detail?`, `format?`, `span?`, `source?` | Freeform `value` and/or declarative `limits` / `timing` / `when` → **PASS** / **WARN** / **FAIL** (precedence: when > timing > limits > value). |
+| `check` | `label`, `value?`, `limits?`, `timing?`, `when?`, `severity?`, `detail?`, `detailPass?`, `detailFail?`, `detailWarn?`, `format?`, `span?`, `source?` | Freeform `value` and/or declarative `limits` / `timing` / `when` → **PASS** / **WARN** / **FAIL** (precedence: when > timing > limits > value). Opt-in `detailPass` / `detailFail` / `detailWarn` pick a detail expression by outcome; string `detail` still applies to every outcome (fallback). |
 | `events` | `title`, `value`, `span?`, `source?` | Expression returning event points, rendered as a table. (`title` is required in JSON.) |
 | `plot` | `x?`, `y?`, `annotations?`, `sigmaBounds?`, `referenceLines?`, `limits?`, `subplots?`, `subplotGroups?`, `overlayAlignMode?`, `span?`, `source?`, plus plot fields (`opts`, `xColumnType`, …) | Chart; `annotations` overlay events; `subplots` is `vertical` \| `horizontal` \| `grid` \| `none`; `subplotGroups` is `string[][]`; `overlayAlignMode` is `interpolate` \| `index`; `sigmaBounds` is `{ column?, k?, scale?, mode? }` (`mode`: `control` \| `series`); `referenceLines` is `{ column?, stat?, value?, scale?, label?, color? }` or an array; `limits` is `{ column?, min?, max?, warnMin?, warnMax?, label?, scale? }` or an array (spec corridor + fail regions). Multi-file overlay in JSON is `mode: "aggregate"` on the dashboard (HTML may also set `overlay-sources` on one plot). |
 | `compare` | `columns`, `title?`, `limits?`, `span?` | **Aggregate/both only.** Per-file table of exprs with optional baseline deltas (JSON-only; see below). |
@@ -70,6 +70,11 @@ JSON declarative gate examples:
     "measure": { "source": "telemetry.csv", "column": "Temp", "agg": "max", "max": 125 }
   },
   "format": "1" }
+
+{ "type": "check", "label": "Peak ≤ 125°",
+  "limits": { "column": "Temp", "max": 125 }, "format": "1",
+  "detailPass": "'peak ' + max(col('Temp')).toFixed(1) + '° — within limit'",
+  "detailFail": "'peak ' + max(col('Temp')).toFixed(1) + '° — over 125°'" }
 ```
 
 `when` requires `mode: "composite"` (both CSVs in the matched set). HTML attribute forms are in [`<vsp-check>`](dashboard-html-templates.md#vsp-check--pass--warn--fail-gate).

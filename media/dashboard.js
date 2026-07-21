@@ -1212,11 +1212,17 @@
         const resolvedLimits = widget.limits && !Array.isArray(widget.limits)
             ? interpolateLimitParams(widget.limits)
             : widget.limits;
+        const hasCustomDetail = !!(
+            (typeof widget.detail === 'string' && widget.detail)
+            || (typeof widget.detailPass === 'string' && widget.detailPass)
+            || (typeof widget.detailFail === 'string' && widget.detailFail)
+            || (typeof widget.detailWarn === 'string' && widget.detailWarn)
+        );
         try {
             if (widget.when && isWhenLike(widget.when)) {
                 const gate = await evalWhenGateLocal(widget.when);
                 out.state = gate.status;
-                if (!widget.detail) {
+                if (!hasCustomDetail) {
                     out.detail = gate.detail;
                 }
             } else if (widget.timing && isTimingLike(widget.timing)) {
@@ -1231,7 +1237,7 @@
                         : null;
                     const gate = evalTimingGateLocal(widget.timing, xSeries, ctx.col(colName));
                     out.state = gate.status;
-                    if (!widget.detail) {
+                    if (!hasCustomDetail) {
                         out.detail = gate.detail;
                     }
                 }
@@ -1243,7 +1249,7 @@
                 } else {
                     const gate = evalLimitGateLocal(resolvedLimits, ctx.col(colName));
                     out.state = gate.status;
-                    if (!widget.detail) {
+                    if (!hasCustomDetail) {
                         out.detail = formatLimitDetail(gate, resolvedLimits, widget.format);
                     }
                 }
@@ -1261,9 +1267,20 @@
             out.state = 'err';
             out.detail = 'err: ' + e.message;
         }
-        if (widget.detail) {
+        // Prefer state-specific detail (opt-in); fall back to shared `detail` (legacy).
+        let detailExpr = null;
+        if (out.state === 'pass' && typeof widget.detailPass === 'string' && widget.detailPass) {
+            detailExpr = widget.detailPass;
+        } else if (out.state === 'fail' && typeof widget.detailFail === 'string' && widget.detailFail) {
+            detailExpr = widget.detailFail;
+        } else if (out.state === 'warn' && typeof widget.detailWarn === 'string' && widget.detailWarn) {
+            detailExpr = widget.detailWarn;
+        } else if (typeof widget.detail === 'string' && widget.detail) {
+            detailExpr = widget.detail;
+        }
+        if (detailExpr) {
             try {
-                out.detail = formatValue(evalExpr(widget.detail, ctx), widget.format);
+                out.detail = formatValue(evalExpr(detailExpr, ctx), widget.format);
             } catch (e) {
                 out.detail = 'err: ' + e.message;
             }
@@ -2526,6 +2543,9 @@
             const label = node.getAttribute('label') || '';
             const expr = node.getAttribute('expr') || node.getAttribute('value') || '';
             const detail = node.getAttribute('detail') || undefined;
+            const detailPass = node.getAttribute('detail-pass') || undefined;
+            const detailFail = node.getAttribute('detail-fail') || undefined;
+            const detailWarn = node.getAttribute('detail-warn') || undefined;
             const format = node.getAttribute('format') || undefined;
             const severity = node.getAttribute('severity') || undefined;
             const link = node.getAttribute('link') || undefined;
@@ -2533,6 +2553,15 @@
             const timing = timingFromNode(node);
             const when = whenFromNode(node);
             const checkWidget = { type: 'check', label, detail, format };
+            if (detailPass) {
+                checkWidget.detailPass = detailPass;
+            }
+            if (detailFail) {
+                checkWidget.detailFail = detailFail;
+            }
+            if (detailWarn) {
+                checkWidget.detailWarn = detailWarn;
+            }
             if (limits) {
                 checkWidget.limits = limits;
             }

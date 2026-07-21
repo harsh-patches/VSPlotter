@@ -13,6 +13,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **GUI regression — dashboard subplot layouts**: Screenshot `08d` covers horizontal / grid(+groups) / vertical dashboard plot widgets.
 - **GUI regression — Runs aggregate / both / sections**: Screenshots `08e`–`08g` cover multi-file path labels (summary File column + full-path section headings).
 - **GUI regression — dashboard grid cellClassRules**: Screenshot `08h` covers an embedded grid with string `cellClassRules` on sampledata `X`.
+- **Dashboard check detail by outcome**: Opt-in `detailPass` / `detailFail` / `detailWarn` (HTML: `detail-pass` / `detail-fail` / `detail-warn`) pick a detail expression by PASS/FAIL/WARN; string `detail` remains the shared fallback.
 
 ### Fixed
 - **Dashboard plot subplot layouts**: `subplots` (`vertical` / `horizontal` / `grid` / `none`) and `subplotGroups` now arrange panels like normal charts. The dashboard RPC previously dropped `subplotLayout`, so multi-Y plots always stacked full-width (vertical). Serialize now includes `subplotLayout`; `dashboard.js` wraps panels in layout-specific flex containers (cursor/zoom sync unchanged).

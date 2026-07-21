@@ -47,7 +47,9 @@ import {
     EXPORT_MANIFEST_MARKER,
     EXPORT_PAYLOAD_MARKER,
     sanitizeHtmlForUntrusted,
-    isPathUnderRoot
+    isPathUnderRoot,
+    resolveCheckDetailExpr,
+    checkHasCustomDetail
 } from '../dashboard';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -68,6 +70,21 @@ suite('dashboard: widget validation', () => {
         assert.ok(isValidWidget({ type: 'check', label: 'Peak', limits: { column: 'Temp', max: 125 } }));
         assert.ok(isValidWidget({
             type: 'check',
+            label: 'Peak',
+            value: 'true',
+            detail: "'shared'",
+            detailPass: "'ok'",
+            detailFail: "'bad'",
+            detailWarn: "'soft'"
+        }));
+        assert.ok(!isValidWidget({
+            type: 'check',
+            label: 'Peak',
+            value: 'true',
+            detailPass: 1 as unknown as string
+        }));
+        assert.ok(isValidWidget({
+            type: 'check',
             label: 'Enter RUN',
             timing: { column: 'State', enter: 'RUN', within: 50 }
         }));
@@ -86,6 +103,29 @@ suite('dashboard: widget validation', () => {
             y: ['Temp'],
             limits: { column: 'Temp', max: 125, label: 'spec max' }
         }));
+    });
+
+    test('resolveCheckDetailExpr prefers state-specific over shared detail', () => {
+        const w = {
+            detail: "'shared'",
+            detailPass: "'pass detail'",
+            detailFail: "'fail detail'",
+            detailWarn: "'warn detail'"
+        };
+        assert.strictEqual(resolveCheckDetailExpr(w, 'pass'), "'pass detail'");
+        assert.strictEqual(resolveCheckDetailExpr(w, 'fail'), "'fail detail'");
+        assert.strictEqual(resolveCheckDetailExpr(w, 'warn'), "'warn detail'");
+        assert.strictEqual(resolveCheckDetailExpr(w, 'err'), "'shared'");
+        assert.strictEqual(
+            resolveCheckDetailExpr({ detail: "'only shared'" }, 'fail'),
+            "'only shared'"
+        );
+        assert.strictEqual(
+            resolveCheckDetailExpr({ detailFail: "'fail only'" }, 'pass'),
+            undefined
+        );
+        assert.ok(checkHasCustomDetail(w));
+        assert.ok(!checkHasCustomDetail({}));
     });
 
     test('accepts optional source on widgets', () => {

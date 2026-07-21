@@ -1153,7 +1153,19 @@
         },
         "detail": {
           "type": "string",
-          "description": "Optional expression shown as supporting text (often the measured value); when omitted with limits/timing/when, measured metrics are shown"
+          "description": "Optional expression shown as supporting text for every outcome (often the measured value). Used when no state-specific detailPass/detailFail/detailWarn applies. When omitted with limits/timing/when, measured metrics are shown."
+        },
+        "detailPass": {
+          "type": "string",
+          "description": "Opt-in detail expression when the check is PASS (falls back to detail)."
+        },
+        "detailFail": {
+          "type": "string",
+          "description": "Opt-in detail expression when the check is FAIL (falls back to detail)."
+        },
+        "detailWarn": {
+          "type": "string",
+          "description": "Opt-in detail expression when the check is WARN (falls back to detail)."
         },
         "format": {
           "type": "string",
