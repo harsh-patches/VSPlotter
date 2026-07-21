@@ -264,17 +264,24 @@ Datetime X works when `vsplotter.datetimeColumns.enabled` is on (default). Scaff
 
 ### Recipe G — JS hook (multi-file cards)
 
+Hooks are a curated JS dialect (`Math`, `JSON`, `Promise`, … — no DOM/`fetch`/`vscode`). Full API: [JS hooks](dashboard-js-hooks.md) · [Analysis API](dashboard-analysis-api.md).
+
 ```js
 // .vscode/dashboards/summary.vsplotter.js
-export default async function ({ files, api, ui }) {
-  ui.markdown('# Folder summary\n' + files.length + ' runs.');
+export default async function ({ files, api, ui, params }) {
+  ui.markdown('# Folder summary\n' + files.length + ' runs. Spread uses Math.abs.');
+  const peaks = [];
   for (const f of files) {
     const t = await api.load(f);
     const peak = api.stats.max(t.col('Temp'));
     const n = api.events.crossings(t.col('Time'), t.col('Temp'), 100).length;
     const base = f.split(/[\\/]/).pop();
+    peaks.push(peak);
     ui.stat(base, peak.toFixed(1) + '° · ' + n + ' crossings');
     ui.check(base + ' — ≤ 5 crossings', n <= 5, n + ' crossings');
+  }
+  if (peaks.length) {
+    ui.stat('Peak spread', Math.abs(Math.max.apply(null, peaks) - Math.min.apply(null, peaks)), '1');
   }
 }
 ```
@@ -292,7 +299,7 @@ export default async function ({ files, api, ui }) {
 }
 ```
 
-**Arity tip:** expression helpers use `crossings(col('Temp'), 100)` (X pre-bound). Hook `api.events.crossings` needs `(xSeries, ySeries, level)`. Prefer `api.exprEvents.crossings(col, level)` for expression-identical arity after `api.load`.
+**Arity tip:** expression helpers use `crossings(col('Temp'), 100)` (X pre-bound). Hook `api.events.crossings` needs `(xSeries, ySeries, level)`. Prefer `api.exprEvents.crossings(col, level)` for expression-identical arity after `api.load`. Toolbar values are on `params` / `api.params`.
 
 ### Recipe H — Market Comparison (aggregate)
 

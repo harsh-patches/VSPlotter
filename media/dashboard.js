@@ -3,13 +3,15 @@
  *
  * Renders dashboards from a small payload posted by the extension host and pulls plot/grid/table
  * data on demand over an RPC (dashRequest/dashResponse). Untrusted expressions (stat/events/
- * annotations) and JS hooks run here in a `new Function` sandbox against a curated context; only
- * the host touches disk.
+ * annotations) and JS hooks run here in a curated Function realm (see
+ * dashboard-hook-realm.js): allowlisted fundamentals (Math, JSON, …) are bound,
+ * host/DOM/network globals are shadowed. Only the host touches disk.
  */
 (function () {
     'use strict';
 
     const A = window.VSPlotterAnalysis;
+    const HookRealm = window.VSPlotterHookRealm;
     // IDE: acquireVsCodeApi(). CLI offline folders: cli-webview-boot.js stubs it and may
     // set window.__vsplotterDashProvider for local table/plot/grid RPC.
     const vscode = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : null;
@@ -2822,11 +2824,15 @@
             },
             grid: async (widget) => {
                 const file = (widget && widget.file) || hookState.currentFile;
+                // Accept JSON-style gridOptions/userOptions as well as hook-style options/columns.
+                const columns = (widget && (widget.columns ||
+                    (widget.userOptions && widget.userOptions.visibleColumns))) || undefined;
+                const options = (widget && (widget.options || widget.gridOptions)) || undefined;
                 try {
                     const gridInfo = await request('grid', {
                         file: file,
-                        columns: widget && widget.columns,
-                        options: widget && widget.options
+                        columns: columns,
+                        options: options
                     });
                     const node = renderGrid(widget || {}, gridInfo);
                     layout.appendChild(node);
@@ -2845,11 +2851,24 @@
                 'Workspace is untrusted — JS hooks are disabled. Trust this workspace to run dashboard hooks.'));
             return;
         }
+        if (!HookRealm || typeof HookRealm.compileHookModule !== 'function') {
+            container.appendChild(el('div', 'dash-error',
+                'Hook runtime missing (dashboard-hook-realm.js). Reload the dashboard.'));
+            return;
+        }
         const files = payload.files.slice();
         hookState.currentFile = selectedFile || files[0];
         const defaultXName = payload.x;
         // Resolve default X from the current file once loaded; exprEvents rebinds per load via api.load.
         let exprDefaultX = null;
+
+        const makeLoadedTable = (f, t) => ({
+            path: f,
+            headers: t.headers,
+            rows: t.rows,
+            col: n => t.cols[n] || []
+        });
+
         const api = {
             load: async f => {
                 hookState.currentFile = f;
@@ -2857,9 +2876,58 @@
                 exprDefaultX = defaultXName && t.cols[defaultXName]
                     ? t.cols[defaultXName].map(toNum)
                     : null;
-                return { path: f, headers: t.headers, rows: t.rows, col: n => t.cols[n] || [] };
+                return makeLoadedTable(f, t);
             },
             files: files,
+            /** Toolbar parameter map (same values as expression `params`). */
+            params: paramValues,
+            /** Dashboard default X column name (may be undefined). */
+            x: defaultXName,
+            mode: payload.mode || 'per-file',
+            title: payload.title || payload.name || '',
+            /** Absolute path of the designated baseline file, when set and matched. */
+            baselineFile: payload.baselineFile || null,
+            /**
+             * Baseline handle (same shape as expression `baseline` / `src()`), when the
+             * baseline table is available. Loads it on first access if needed.
+             */
+            get baseline() {
+                const bf = payload.baselineFile;
+                if (!bf) {
+                    return null;
+                }
+                const cached = tableCache[bf];
+                return cached ? buildSrcHandle(cached) : null;
+            },
+            /**
+             * Resolve a matched file by basename/path and return a src()-style handle.
+             * Loads the table if needed (unlike expression `src()`, which requires composite prefetch).
+             */
+            src: async name => {
+                const file = resolveFile(name);
+                if (!file) {
+                    throw new Error(
+                        "api.src('" + name + "'): unresolved file — include it in the dashboard files list"
+                    );
+                }
+                const t = await getTable(file);
+                hookState.currentFile = file;
+                exprDefaultX = defaultXName && t.cols[defaultXName]
+                    ? t.cols[defaultXName].map(toNum)
+                    : null;
+                return buildSrcHandle(t);
+            },
+            /**
+             * Ensure baseline is loaded, then return the baseline handle (or null).
+             */
+            loadBaseline: async () => {
+                const bf = payload.baselineFile;
+                if (!bf) {
+                    return null;
+                }
+                const t = await getTable(bf);
+                return buildSrcHandle(t);
+            },
             analysis: A,
             stats: makeStats(),
             events: {
@@ -2883,15 +2951,13 @@
             }
         };
         const ui = makeHookUi(container);
-        let src = payload.hook.replace(/export\s+default\s+/, 'module.exports = ');
-        const module = { exports: {} };
-        // eslint-disable-next-line no-new-func
-        new Function('module', 'exports', src)(module, module.exports);
-        const fn = module.exports && module.exports.default ? module.exports.default : module.exports;
-        if (typeof fn !== 'function') {
-            throw new Error('Hook module must export a default function');
-        }
-        await fn({ files: files, api: api, ui: ui });
+        const fn = HookRealm.compileHookModule(payload.hook, HookRealm.createHookStdlib());
+        await fn({
+            files: files,
+            api: api,
+            ui: ui,
+            params: paramValues
+        });
     }
 
     // ---- top-level render ---------------------------------------------------

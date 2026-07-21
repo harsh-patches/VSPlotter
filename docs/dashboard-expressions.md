@@ -2,7 +2,9 @@
 
 Sandboxed JavaScript for HTML `expr`/`value` attributes and JSON `value` / `annotations` fields. The dashboard’s `x` field binds event detectors to that column (else row index).
 
-Hub: [Dashboards](html-dashboards.md) · HTML tags: [dashboard-html-templates.md](dashboard-html-templates.md) · JSON: [dashboard-json-widgets.md](dashboard-json-widgets.md)
+**Full per-function signatures** (args, returns, examples): [Analysis API](dashboard-analysis-api.md). This chapter is the tutorial / cheat sheet.
+
+Hub: [Dashboards](html-dashboards.md) · HTML tags: [dashboard-html-templates.md](dashboard-html-templates.md) · JSON: [dashboard-json-widgets.md](dashboard-json-widgets.md) · Hooks: [dashboard-js-hooks.md](dashboard-js-hooks.md)
 
 
 Expressions are JavaScript evaluated with a fixed sandbox context. Used by **HTML** `expr`/`value` attributes and **JSON** `value` / `annotations` fields. The dashboard’s `x` field binds event detectors to that column (else row index).
@@ -24,7 +26,7 @@ Scalars and detectors are available both as top-level names and under `stats.*` 
 
 ### Scalars
 
-`min`, `max`, `mean`, `median`, `std`, `stdSample`, `variance`, `sum`, `count`, `percentile`, `quantiles`, `histogram`, `corr`, `rolling`, `cumsum`, `linfit`, `decimate` / `resample`, `numeric`, `delta`, `pct` — each takes a series from `col(…)` (except `corr(a,b)`, `linfit(y)` / `linfit(x,y)`, and `delta`/`pct` which take scalars).
+`min`, `max`, `mean`, `median`, `std`, `stdSample`, `variance`, `sum`, `count`, `percentile`, `quantiles`, `histogram`, `corr`, `rolling`, `cumsum`, `linfit`, `decimate` / `resample`, `numeric`, `delta`, `pct` — each takes a series from `col(…)` (except `corr(a,b)`, `linfit(y)` / `linfit(x,y)`, and `delta`/`pct` which take scalars). See [Analysis API — scalars](dashboard-analysis-api.md#scalars--series-helpers-apistats) for full signatures (`linfit` → `{ slope, intercept, r2 }`, `histogram` → bins, `rolling` window/`stat`, …).
 
 ```html
 <vsp-stat label="Mean Pressure" expr="mean(col('Pressure'))" format="2"></vsp-stat>
@@ -74,10 +76,13 @@ See [Cookbook Recipe H](dashboard-cookbook.md#recipe-h--market-comparison-aggreg
 | `maxDwell(series, value)` / `maxRegionWidth(series, pred)` | number | Longest contiguous episode width (no `minDwell` — use `Math.min(...regions(…).map(r => r.width))` for shortest) |
 | `timeUntil(series, from, to)` | number or `null` | Elapsed from leaving `from` to entering `to` |
 | `statePath(series)` / `matchesSequence(series, seq)` | path / boolean | Contiguous state-path subsequence match |
-| `uniformStep(series, step, opts?)` / `stepViolations(...)` | boolean / points | Constant forward step (`opts.modulus` for uint wrap) |
+| `forwardDelta(prev, next, modulus?)` | number | Forward step with optional uint wrap (building block for step gates) |
+| `uniformStep(series, step, opts?)` / `stepViolations(...)` | boolean / points | Constant forward step (`opts.modulus` / `opts.tol`) |
 | `isMonotonic(series, opts?)` / `monotonicViolations(...)` | boolean / points | Monotonicity (`direction`, optional `modulus`) |
 | `implies(n, ante, cons)` / `violationCount` / `violations` | boolean / number / points | Per-sample “if A then B” |
 | `withColor(events, color)` | points | Shallow-copy events with a canvas CSS `color` for plot annotations |
+
+Option objects (`PeakOptions`, `StepOptions`, `MonoOptions`) and every return shape: [Analysis API](dashboard-analysis-api.md).
 
 ```html
 <!-- Snippets -->

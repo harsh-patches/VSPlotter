@@ -26,6 +26,7 @@ Before hydration, value-only tokens are interpolated into the markup:
 | `{{file.dir}}` | Parent directory |
 | `{{data.rowCount}}` | Number of rows |
 | `{{data.headers}}` | Comma-separated header list |
+| `{{params.name}}` | Toolbar parameter value (e.g. `{{params.tempLimit}}`) — also usable inside `limits-*` numeric bounds |
 
 ```html
 <span class="sub">{{file.basename}} · {{data.rowCount}} rows</span>
@@ -162,6 +163,7 @@ At least one gate among `expr` / `limits-*` / `timing-*` / `when-*` is required.
 | `x` | recommended | X column name |
 | `y` | yes | Comma-separated Y columns (`"Temp,Pressure"`) |
 | `title` | no | Chart title |
+| `id` | no | Stable slug for check `link` drill-down (`data-widget-id`); falls back to a slug of `title` when omitted |
 | `subplots` | no | `vertical` / `horizontal` / `grid` / `none` — split Y into linked panels (cursor + X-zoom sync) |
 | `subplot-groups` | no | Panel grouping: `Temp\|Pressure` or `Temp,Pressure\|State` (`\|` between panels, commas within) |
 | `overlay-sources` | no | Comma-separated matched file basenames/paths to overlay (same metric across peer CSVs) |
@@ -322,14 +324,26 @@ Omit `visible` to show all columns. Pagination and page size follow **`vsplotter
 | `text` | no | Markdown source (or put text as the element’s content) |
 | `source` | no | Bind `{{file.*}}` / `{{data.*}}` tokens to a matched CSV |
 
-Supports headings (`#` / `##` / `###`), paragraphs, and `` `code` ``. Tokens like `{{file.basename}}` are interpolated.
+Supports headings (`#` / `##` / `###`), paragraphs, and `` `code` `` only — **not** bold, italics, lists, or tables. Tokens like `{{file.basename}}` are interpolated.
 
 ```html
 <vsp-markdown text="# Run report — `{{file.basename}}`
-**Rows:** {{data.rowCount}}"></vsp-markdown>
+Rows: {{data.rowCount}}"></vsp-markdown>
 ```
 
 For richer typography, prefer ordinary HTML (`<h2>`, `<p class="lead">`) around widgets — that is what [`report.html`](../media/data/dashboards/report.html) does.
+
+### Fold controls (`data-folds`)
+
+The host wires expand/collapse for collapsible sections used by the Feature Showcase:
+
+| Attribute | Where | Meaning |
+|---|---|---|
+| `data-folds="expand"` / `"collapse"` | Button / control | Expand or collapse all fold targets under the nearest `data-folds-root` ancestor (or document) |
+| `data-folds-root` | Ancestor element | Scopes which folds a control affects |
+| `details.showcase-fold` or `details[data-fold]` | Fold targets | Native `<details>` sections the controls toggle |
+
+See the Feature Showcase template and [Cookbook](dashboard-cookbook.md) for a working TOC + Expand all / Collapse all pattern.
 
 ### Layout patterns
 

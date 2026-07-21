@@ -10,8 +10,9 @@ This hub covers orientation and a minimal first dashboard. Detailed chapters:
 | [Configuration](dashboard-configuration.md) | `__dashboards__`, modes, manifests, params, baseline, export, samples |
 | [HTML templates](dashboard-html-templates.md) | `<vsp-*>` tags, CSS layout patterns |
 | [JSON widgets](dashboard-json-widgets.md) | Widget reference, aggregate/composite, `compare` |
-| [JS hooks](dashboard-js-hooks.md) | Hook contract, `api` / `ui` |
+| [JS hooks](dashboard-js-hooks.md) | Hook contract, curated stdlib (`Math`, …), `api` / `ui` |
 | [Expression language](dashboard-expressions.md) | Scalars, detectors, `src()`, baseline / `delta` / `pct` |
+| [Analysis API](dashboard-analysis-api.md) | **Full** per-function signatures (expressions + hooks) |
 
 > **Try it first:** run **VSPlotter: Show Sample Dashboard** and pick **Feature Showcase** (full `<vsp-*>` gallery), **Runs (HTML report)** (per-file report), **Split run (HTML)** (one pane from `telemetry.csv` + `process.csv` via `source`), **Market Comparison (aggregate)** (fictional tickers with risk gates), or **Live Refresh Dashboard** (a writable workspace CSV you can edit while the panel is open). Bundled files live under [`media/data/dashboards/`](../media/data/dashboards/). The same picker also has JSON, sections, and JS hook examples, plus every bundled HTML template (Gate Card, Parameterized Rolling Checks, Run Report, Split Run, Finance Dashboard) except the Blank starter.
 
@@ -25,7 +26,8 @@ This hub covers orientation and a minimal first dashboard. Detailed chapters:
 6. [JSON widgets](dashboard-json-widgets.md)
 7. [JS hooks](dashboard-js-hooks.md)
 8. [Expression language](dashboard-expressions.md)
-9. [Tips & troubleshooting](#tips--troubleshooting)
+9. [Analysis API](dashboard-analysis-api.md)
+10. [Tips & troubleshooting](#tips--troubleshooting)
 
 ---
 
@@ -188,6 +190,7 @@ Older bookmarks to sections of this file now live in focused chapters:
 | JSON widgets | [dashboard-json-widgets.md](dashboard-json-widgets.md) |
 | JS hooks | [dashboard-js-hooks.md](dashboard-js-hooks.md) |
 | Expression language | [dashboard-expressions.md](dashboard-expressions.md) |
+| Analysis API | [dashboard-analysis-api.md](dashboard-analysis-api.md) |
 
 ### Cookbook: produce these dashboards
 

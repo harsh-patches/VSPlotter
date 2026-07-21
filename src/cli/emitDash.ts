@@ -22,6 +22,7 @@ const DASH_MEDIA_ROOT = [
     'darktheme.css',
     'dashboard.js',
     'dashboard-analysis.js',
+    'dashboard-hook-realm.js',
     'plot-decor.js',
     'export-uplot.js',
     'cli-webview-boot.js',
