@@ -68,6 +68,7 @@ import {
     resolveDashboardAssetPath,
     dashboardAssetSearchRoots,
     extractAndResolveHtmlIncludes,
+    buildShowSampleDashboardPicks,
 } from './dashboard';
 import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
@@ -3032,48 +3033,26 @@ export async function activate(context: vscode.ExtensionContext) {
                 );
                 return;
             }
-            // Merge in bundled HTML templates (except the blank starter) so every
-            // template from templates/index.json is offered without hand-maintained
-            // entries in the example JSON. Skip templates the example JSON already
-            // references by path or shadows by name (e.g. "Split run (composite)"),
-            // so the picker never shows near-duplicate entries.
-            const referencedHtml = new Set(defs.map(d => d.html).filter(Boolean));
-            const sampleNames = new Set(defs.map(d => d.name.toLowerCase()));
-            const templateItems: (vscode.QuickPickItem & { def: DashboardDef })[] = [];
-            for (const t of loadBundledTemplateCatalog()) {
-                if (t.id === 'blank') {
-                    continue;
-                }
-                const html = `templates/${t.file}`;
-                if (referencedHtml.has(html) || sampleNames.has(t.label.toLowerCase())) {
-                    continue;
-                }
-                templateItems.push({
-                    label: t.label,
-                    description: t.category,
-                    detail: t.description,
-                    def: { name: t.label, title: t.label, html }
-                });
-            }
-            if (defs.length === 0 && templateItems.length === 0) {
+            // Group by authoring layer (JSON → hooks → HTML). Example-json HTML samples
+            // sit with remaining bundled templates; Live Refresh / Feature Showcase last.
+            const picks = buildShowSampleDashboardPicks(defs, loadBundledTemplateCatalog(), {
+                liveRefreshName: LIVE_REFRESH_SAMPLE_NAME
+            });
+            if (picks.length === 0) {
                 vscode.window.showErrorMessage('No sample dashboards found.');
                 return;
             }
-            const items: (vscode.QuickPickItem & { def?: DashboardDef })[] = [];
-            if (defs.length > 0) {
-                items.push({ label: 'Sample dashboards', kind: vscode.QuickPickItemKind.Separator });
-                items.push(...defs.map(d => ({
-                    label: d.name,
-                    description: d.name === LIVE_REFRESH_SAMPLE_NAME
-                        ? 'live demo · creates a writable workspace CSV'
-                        : `${d.mode || 'per-file'}${d.html ? ' · html' : ''}${d.hook ? ' · hook' : ''}`,
-                    def: d
-                })));
-            }
-            if (templateItems.length > 0) {
-                items.push({ label: 'Bundled HTML templates', kind: vscode.QuickPickItemKind.Separator });
-                items.push(...templateItems);
-            }
+            const items: (vscode.QuickPickItem & { def?: DashboardDef })[] = picks.map(p => {
+                if (p.separator) {
+                    return { label: p.label, kind: vscode.QuickPickItemKind.Separator };
+                }
+                return {
+                    label: p.label,
+                    description: p.description,
+                    detail: p.detail,
+                    def: p.def
+                };
+            });
             const pick = await vscode.window.showQuickPick(items, {
                 placeHolder: 'Select a sample dashboard'
             });

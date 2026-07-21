@@ -505,6 +505,127 @@ export interface BundledTemplateCatalogEntry {
     category: string;
 }
 
+/** Quick-pick row for {@link buildShowSampleDashboardPicks} (no vscode dependency). */
+export interface SampleDashboardPickItem {
+    /** Separator label when `separator` is true; otherwise the pick label. */
+    label: string;
+    separator?: boolean;
+    description?: string;
+    detail?: string;
+    def?: DashboardDef;
+}
+
+const LATE_HTML_SAMPLE_NAMES = new Set([
+    'live refresh dashboard',
+    'feature showcase'
+]);
+
+/**
+ * Authoring layer for Show Sample Dashboard grouping.
+ * Hook wins over html when both are set (same precedence as open/export).
+ */
+export function sampleDashboardAuthoringKind(d: DashboardDef): 'json' | 'hook' | 'html' {
+    if (d.hook) {
+        return 'hook';
+    }
+    if (d.html) {
+        return 'html';
+    }
+    return 'json';
+}
+
+/**
+ * Build Show Sample Dashboard quick-pick rows grouped by authoring layer:
+ * JSON samples → JS hooks → HTML samples (example-json HTML first, then remaining
+ * bundled templates). Live Refresh and Feature Showcase stay last within HTML.
+ * Skips catalog templates already referenced by `html` path or shadowed by name.
+ */
+export function buildShowSampleDashboardPicks(
+    defs: DashboardDef[],
+    catalog: BundledTemplateCatalogEntry[],
+    options?: { liveRefreshName?: string }
+): SampleDashboardPickItem[] {
+    const liveName = options?.liveRefreshName || 'Live Refresh Dashboard';
+    const referencedHtml = new Set(
+        defs.map(d => d.html).filter((h): h is string => typeof h === 'string' && h.length > 0)
+    );
+    const sampleNames = new Set(defs.map(d => d.name.toLowerCase()));
+
+    const jsonDefs = defs.filter(d => sampleDashboardAuthoringKind(d) === 'json');
+    const hookDefs = defs.filter(d => sampleDashboardAuthoringKind(d) === 'hook');
+    const htmlFromExample = defs.filter(d => sampleDashboardAuthoringKind(d) === 'html');
+
+    const catalogHtml: SampleDashboardPickItem[] = [];
+    for (const t of catalog) {
+        if (t.id === 'blank') {
+            continue;
+        }
+        const html = `templates/${t.file}`;
+        if (referencedHtml.has(html) || sampleNames.has(t.label.toLowerCase())) {
+            continue;
+        }
+        catalogHtml.push({
+            label: t.label,
+            description: t.category,
+            detail: t.description,
+            def: { name: t.label, title: t.label, html }
+        });
+    }
+
+    const describeExample = (d: DashboardDef): string => {
+        if (d.name === liveName) {
+            return 'live demo · creates a writable workspace CSV';
+        }
+        const kind = sampleDashboardAuthoringKind(d);
+        if (kind === 'html') {
+            return `${d.mode || 'per-file'} · html`;
+        }
+        if (kind === 'hook') {
+            return `${d.mode || 'per-file'} · hook`;
+        }
+        return d.mode || 'per-file';
+    };
+
+    const toPick = (d: DashboardDef): SampleDashboardPickItem => ({
+        label: d.name,
+        description: describeExample(d),
+        def: d
+    });
+
+    const lateHtml: DashboardDef[] = [];
+    const earlyHtml: DashboardDef[] = [];
+    for (const d of htmlFromExample) {
+        if (LATE_HTML_SAMPLE_NAMES.has(d.name.toLowerCase())) {
+            lateHtml.push(d);
+        } else {
+            earlyHtml.push(d);
+        }
+    }
+    // Stable late order: Live Refresh then Feature Showcase when both present.
+    lateHtml.sort((a, b) => {
+        const ai = a.name.toLowerCase() === 'live refresh dashboard' ? 0 : 1;
+        const bi = b.name.toLowerCase() === 'live refresh dashboard' ? 0 : 1;
+        return ai - bi;
+    });
+
+    const items: SampleDashboardPickItem[] = [];
+    if (jsonDefs.length > 0) {
+        items.push({ label: 'JSON samples', separator: true });
+        items.push(...jsonDefs.map(toPick));
+    }
+    if (hookDefs.length > 0) {
+        items.push({ label: 'JS hooks', separator: true });
+        items.push(...hookDefs.map(toPick));
+    }
+    if (earlyHtml.length > 0 || catalogHtml.length > 0 || lateHtml.length > 0) {
+        items.push({ label: 'HTML samples', separator: true });
+        items.push(...earlyHtml.map(toPick));
+        items.push(...catalogHtml);
+        items.push(...lateHtml.map(toPick));
+    }
+    return items;
+}
+
 const WIDGET_TYPES = new Set(['markdown', 'stat', 'events', 'plot', 'grid', 'check', 'compare']);
 
 const VALID_PARAM_TYPES = new Set(['number', 'select', 'column', 'range']);

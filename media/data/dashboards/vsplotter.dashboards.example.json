@@ -177,6 +177,8 @@
       "title": "Runs — JS hook",
       "match": ".*runs/run_.*\\.csv$",
       "mode": "per-file",
+      "layout": "grid",
+      "columns": 4,
       "x": "Time",
       "hook": "summary.vsplotter.js"
     },
@@ -216,8 +218,7 @@
       "match": ".*runs/run_.*\\.csv$",
       "mode": "per-file",
       "fileExplorer": false,
-      "layout": "grid",
-      "columns": 4,
+      "layout": "rows",
       "x": "Time",
       "widgets": [
         {
@@ -232,6 +233,7 @@
           "type": "events",
           "span": 4,
           "title": "State transitions",
+          "x": "Time",
           "value": "transitions(col('State'))"
         }
       ]

@@ -57,6 +57,7 @@ export default async function ({ files, api, ui, params }) {
 
     const first = await api.load(files[0]);
     ui.plot({
+        span: 4,
         x: 'Time',
         y: ['Temp', 'Pressure'],
         annotations: 'crossings(col(\'Temp\'), 100)',

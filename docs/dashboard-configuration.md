@@ -288,7 +288,7 @@ Joining / merging rows across CSVs is **not required** and is not provided by th
 | Live Refresh Dashboard | HTML + writable workspace CSV |
 | Feature Showcase | HTML → [`templates/feature-showcase.html`](../media/data/dashboards/templates/feature-showcase.html) (embedded `{{EXTENSION}}` `files`) |
 
-The picker also lists every bundled HTML template from [`templates/index.json`](../media/data/dashboards/templates/index.json) except the Blank starter — Gate Card, Parameterized Rolling Checks, Run Report, Split Run (composite), Finance Dashboard, and Feature Showcase — each opened against its embedded `{{EXTENSION}}` sample `files`.
+The picker groups by authoring layer — **JSON samples**, **JS hooks**, then **HTML samples** (example-json HTML first, then remaining bundled templates from [`templates/index.json`](../media/data/dashboards/templates/index.json) except Blank). **Live Refresh Dashboard** and **Feature Showcase** stay last under HTML. Catalog entries already referenced by `html` path or shadowed by name (e.g. Feature Showcase, Split Run) are not duplicated.
 
 ---
 

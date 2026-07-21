@@ -58,7 +58,9 @@ import {
     sanitizeHtmlForUntrusted,
     isPathUnderRoot,
     resolveCheckDetailExpr,
-    checkHasCustomDetail
+    checkHasCustomDetail,
+    buildShowSampleDashboardPicks,
+    sampleDashboardAuthoringKind
 } from '../dashboard';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -1221,6 +1223,76 @@ suite('dashboard: templates registry', () => {
     test('slugifyTemplateName', () => {
         assert.strictEqual(slugifyTemplateName('Run Report'), 'run-report');
         assert.strictEqual(slugifyTemplateName('Finance Dashboard!'), 'finance-dashboard');
+    });
+});
+
+suite('dashboard: Show Sample Dashboard picks', () => {
+    test('sampleDashboardAuthoringKind prefers hook over html', () => {
+        assert.strictEqual(sampleDashboardAuthoringKind({ name: 'J', widgets: [] }), 'json');
+        assert.strictEqual(sampleDashboardAuthoringKind({ name: 'H', html: 'a.html' }), 'html');
+        assert.strictEqual(sampleDashboardAuthoringKind({ name: 'K', hook: 'a.js' }), 'hook');
+        assert.strictEqual(
+            sampleDashboardAuthoringKind({ name: 'Both', html: 'a.html', hook: 'a.js' }),
+            'hook'
+        );
+    });
+
+    test('buildShowSampleDashboardPicks groups by layer and keeps late HTML last', () => {
+        const defs = [
+            { name: 'Signal Summary', mode: 'per-file' as const, widgets: [{ type: 'markdown' as const, text: 'x' }] },
+            { name: 'Runs (HTML report)', html: 'report.html' },
+            { name: 'Runs (JS hook)', hook: 'summary.vsplotter.js', mode: 'per-file' as const },
+            { name: 'Live Refresh Dashboard', html: 'live-refresh.html' },
+            { name: 'Feature Showcase', html: 'templates/feature-showcase.html' },
+            { name: 'Split run (composite)', mode: 'composite' as const, widgets: [{ type: 'markdown' as const, text: 'x' }] }
+        ];
+        const catalog = [
+            {
+                id: 'blank',
+                label: 'Blank',
+                description: 'starter',
+                file: 'blank.html',
+                category: 'Starter'
+            },
+            {
+                id: 'gate-card',
+                label: 'Gate Card',
+                description: 'recipe cards',
+                file: 'gate-card.html',
+                category: 'Starter'
+            },
+            {
+                id: 'feature-showcase',
+                label: 'Feature Showcase',
+                description: 'gallery',
+                file: 'feature-showcase.html',
+                category: 'Reference'
+            },
+            {
+                id: 'split-run',
+                label: 'Split Run (composite)',
+                description: 'shadowed by JSON name',
+                file: 'split-run.html',
+                category: 'Operations'
+            }
+        ];
+        const picks = buildShowSampleDashboardPicks(defs, catalog);
+        const labels = picks.map(p => (p.separator ? `[${p.label}]` : p.label));
+        assert.deepStrictEqual(labels, [
+            '[JSON samples]',
+            'Signal Summary',
+            'Split run (composite)',
+            '[JS hooks]',
+            'Runs (JS hook)',
+            '[HTML samples]',
+            'Runs (HTML report)',
+            'Gate Card',
+            'Live Refresh Dashboard',
+            'Feature Showcase'
+        ]);
+        // Blank skipped; Feature Showcase catalog entry skipped (path); Split Run template skipped (name).
+        assert.ok(!labels.includes('Blank'));
+        assert.strictEqual(labels.filter(l => l === 'Feature Showcase').length, 1);
     });
 });
 

@@ -12,6 +12,7 @@
       "type": "events",
       "span": 4,
       "title": "State transitions",
+      "x": "Time",
       "value": "transitions(col('State'))"
     }
   ]

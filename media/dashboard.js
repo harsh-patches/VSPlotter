@@ -2817,7 +2817,7 @@
                 layout.appendChild(w);
             },
             events: (title, evs) => {
-                const w = widgetShell({ span: 2 }, title);
+                const w = widgetShell({ span: payload.columns || 2 }, title);
                 w.appendChild(Array.isArray(evs) && evs.length ? renderEventsTable(evs) : el('div', 'stat-label', 'No events'));
                 layout.appendChild(w);
             },

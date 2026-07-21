@@ -423,6 +423,7 @@ Share widget packs across individual and combined views with `include` (register
   "__dashboards__": {
     "Runs (charts pack)": {
       "fileExplorer": false,
+      "layout": "rows",
       "x": "Time",
       "widgets": [
         {

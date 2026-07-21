@@ -312,7 +312,7 @@ ui.events('State transitions', api.events.transitions(time, state));
 |---|---|
 | **Signature** | `async (widget: PlotWidget) => void` |
 | **Required** | `y: string[]` (column names) |
-| **Common** | `x?`, `title?`, `annotations?` (expr string), `limits?`, `file?` |
+| **Common** | `x?`, `title?`, `span?`, `annotations?` (expr string), `limits?`, `file?` |
 | **Also accepted** | `subplots`, `subplotGroups`, `sigmaBounds`, `referenceLines`, … (same as JSON plot widgets) |
 | **Default `file`** | Last `api.load` / `api.src` |
 
@@ -375,6 +375,7 @@ export default async function ({ files, api, ui, params }) {
   }
 
   await ui.plot({
+    span: 4,
     x: 'Time',
     y: ['Temp', 'Pressure'],
     annotations: "crossings(col('Temp'), 100)",
