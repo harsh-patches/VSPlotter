@@ -1974,11 +1974,82 @@
                     delete c.valueGetter;
                 }
             }
+            if (c.cellClassRules) {
+                c.cellClassRules = buildCellClassRules(c.cellClassRules);
+            }
             if (visSet && c.field) {
                 c.hide = !visSet.has(c.field);
             }
             return c;
         });
+    }
+
+    /**
+     * Compile string cellClassRules (VSPlotter expr language: `value` + `params`)
+     * into AG Grid predicate functions. Mirrors media/plot-standalone.js.
+     */
+    function buildCellClassRules(rulesObj) {
+        if (!rulesObj || typeof rulesObj === 'function') {
+            return rulesObj;
+        }
+        const result = {};
+        const entries = Object.entries(rulesObj);
+        for (let i = 0; i < entries.length; i++) {
+            const className = entries[i][0];
+            const expr = entries[i][1];
+            if (typeof expr === 'function') {
+                result[className] = expr;
+                continue;
+            }
+            let compiledFn = null;
+            if (typeof expr === 'string') {
+                try {
+                    // eslint-disable-next-line no-new-func
+                    compiledFn = new Function('params', 'value', 'return ' + expr);
+                } catch (e) {
+                    compiledFn = null;
+                }
+            }
+            result[className] = (function (fn) {
+                return function (params) {
+                    if (!fn) {
+                        return false;
+                    }
+                    try {
+                        return !!fn(params, params.value);
+                    } catch (e) {
+                        return false;
+                    }
+                };
+            })(compiledFn);
+        }
+        return result;
+    }
+
+    function toKebabCase(str) {
+        return String(str).replace(/([a-z])([A-Z])/g, '$1-$2').replace(/_/g, '-').toLowerCase();
+    }
+
+    /** Inject userOptions.styles as CSS (same contract as plot-standalone grids). */
+    function injectGridUserStyles(styles) {
+        if (!styles || typeof styles !== 'object') {
+            return;
+        }
+        const id = 'vsplotter-dash-grid-styles';
+        let styleTag = document.getElementById(id);
+        if (!styleTag) {
+            styleTag = document.createElement('style');
+            styleTag.id = id;
+            document.head.appendChild(styleTag);
+        }
+        const cssText = Object.keys(styles).map(className => {
+            const styleObj = styles[className] || {};
+            const rules = Object.keys(styleObj).map(k =>
+                toKebabCase(k) + ': ' + styleObj[k] + ';'
+            ).join(' ');
+            return '.' + className + ' { ' + rules + ' }';
+        }).join('\n');
+        styleTag.textContent = cssText;
     }
 
     // Match media/plot-standalone.js DEFAULT_USER_GRID_OPTIONS / src DEFAULT_GRID_OPTIONS.
@@ -2015,14 +2086,19 @@
         const vis = gridInfo.userOptions && gridInfo.userOptions.visibleColumns;
         const exportHeaders = vis && vis.length ? vis.slice() : headers.slice();
         host._vsExportGrid = { headers: exportHeaders, rows: rowData };
+        injectGridUserStyles(gridInfo.userOptions && gridInfo.userOptions.styles);
+        const defaultColDef = Object.assign(
+            {},
+            DASH_GRID_DEFAULTS.defaultColDef,
+            fromHost.defaultColDef || {}
+        );
+        if (defaultColDef.cellClassRules) {
+            defaultColDef.cellClassRules = buildCellClassRules(defaultColDef.cellClassRules);
+        }
         const options = Object.assign({}, DASH_GRID_DEFAULTS, fromHost, {
             columnDefs: compileColumnDefs(gridInfo),
             rowData: rowData,
-            defaultColDef: Object.assign(
-                {},
-                DASH_GRID_DEFAULTS.defaultColDef,
-                fromHost.defaultColDef || {}
-            )
+            defaultColDef: defaultColDef
         });
         const tracked = { host: host, api: null, timer: null, options: options };
         gridInstances.push(tracked);

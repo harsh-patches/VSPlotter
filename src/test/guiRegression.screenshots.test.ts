@@ -482,6 +482,48 @@ suite('GUI regression screenshots', function () {
                 'Runs (sections)': {
                     ...sampleRaw.__dashboards__['Runs (sections)'],
                     files: runFiles
+                },
+                'Grid cellClassRules': {
+                    title: 'Grid cellClassRules',
+                    mode: 'per-file',
+                    x: 'X',
+                    files: [SAMPLE_CSV],
+                    layout: 'grid',
+                    columns: 1,
+                    widgets: [
+                        {
+                            type: 'markdown',
+                            span: 1,
+                            text: '# Dashboard grid cellClassRules\nX column bands: info / ok / warning.'
+                        },
+                        {
+                            type: 'grid',
+                            span: 1,
+                            title: 'X with cellClassRules',
+                            gridOptions: {
+                                pagination: true,
+                                paginationPageSize: 20,
+                                columnDefs: [
+                                    {
+                                        field: 'X',
+                                        headerName: 'X',
+                                        cellClassRules: {
+                                            'cell-info': 'value >= 0 && value < 4',
+                                            'cell-ok': 'value >= 4 && value < 8',
+                                            'cell-warning': 'value >= 8 && value < 12'
+                                        }
+                                    },
+                                    { field: 'Sin(x)', headerName: 'Sin(x)' },
+                                    { field: 'Cos(x)', headerName: 'Cos(x)' },
+                                    { field: 'EnumTest', headerName: 'EnumTest' }
+                                ]
+                            },
+                            userOptions: {
+                                visibleColumns: ['X', 'Sin(x)', 'Cos(x)', 'EnumTest'],
+                                enableAutofitOnLoad: true
+                            }
+                        }
+                    ]
                 }
             }
         };
@@ -918,6 +960,17 @@ suite('GUI regression screenshots', function () {
             );
         }
         shot('08g-dashboard-runs-sections');
+        await closePanels();
+        await dismissNotifications();
+
+        // Embedded dashboard grids must compile string cellClassRules (same as plot-standalone).
+        await exportRenderedDashboard(
+            'Grid cellClassRules',
+            'grid-cell-class-rules.html',
+            ['X with cellClassRules', 'Dashboard grid cellClassRules']
+        );
+        await sleep(2000);
+        shot('08h-dashboard-grid-cell-class-rules');
         await closePanels();
         await dismissNotifications();
     });
