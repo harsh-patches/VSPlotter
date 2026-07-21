@@ -67,6 +67,7 @@ import {
     paramDefaults,
     resolveDashboardAssetPath,
     dashboardAssetSearchRoots,
+    extractAndResolveHtmlIncludes,
 } from './dashboard';
 import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
@@ -1279,6 +1280,9 @@ export async function activate(context: vscode.ExtensionContext) {
             htmlBody?: string;
             hookBody?: string;
             paramValues?: Record<string, number | string>;
+            /** Extra catalog entries for `<vsp-include dashboard="…">` (e.g. sample defs). */
+            includeCatalog?: readonly DashboardDef[];
+            htmlIncludes?: Record<string, unknown[]>;
         }
     ) {
         const userSettings = new UserSettings();
@@ -1287,6 +1291,15 @@ export async function activate(context: vscode.ExtensionContext) {
         if (htmlBody === undefined && def.html) {
             const loaded = readDashboardHtmlTemplate(def.html, baseDir);
             htmlBody = loaded?.body;
+        }
+        let htmlIncludes = options?.htmlIncludes;
+        if (htmlBody !== undefined && htmlIncludes === undefined && /<vsp-include\b/i.test(htmlBody)) {
+            const resolved = resolveHtmlBodyIncludes(htmlBody, baseDir, options?.includeCatalog);
+            if (resolved.error) {
+                throw new Error(resolved.error);
+            }
+            htmlBody = resolved.htmlBody;
+            htmlIncludes = resolved.htmlIncludes;
         }
         if (htmlBody !== undefined && !trusted) {
             htmlBody = sanitizeHtmlForUntrusted(htmlBody);
@@ -1320,6 +1333,7 @@ export async function activate(context: vscode.ExtensionContext) {
             widgets: def.widgets,
             html: htmlBody,
             htmlPath: def.html,
+            htmlIncludes: htmlIncludes || undefined,
             hook: hookSource,
             hookPath: def.hook,
             report,
@@ -1333,6 +1347,43 @@ export async function activate(context: vscode.ExtensionContext) {
             enumLegendShowIndex: userSettings.enumLegendShowIndex,
             interactiveExportSizeThresholdBytes: INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES
         };
+    }
+
+    /**
+     * Resolve `<vsp-include>` tags in an HTML dashboard body using the workspace
+     * dashboard catalog (plus any extra sample defs).
+     */
+    function resolveHtmlBodyIncludes(
+        htmlBody: string,
+        baseDir: string,
+        extraCatalog?: readonly DashboardDef[]
+    ): {
+        htmlBody: string;
+        htmlIncludes: Record<string, unknown[]>;
+        error?: string;
+    } {
+        const catalog = new Map<string, DashboardDef>();
+        for (const d of plotTreeDataProvider.getDashboards()) {
+            catalog.set(d.name, d);
+        }
+        if (extraCatalog) {
+            for (const d of extraCatalog) {
+                catalog.set(d.name, d);
+            }
+        }
+        const result = extractAndResolveHtmlIncludes(
+            htmlBody,
+            catalog,
+            dashboardAssetRoots(baseDir)
+        );
+        if (result.errors.length > 0) {
+            return {
+                htmlBody,
+                htmlIncludes: {},
+                error: 'Dashboard HTML include failed:\n' + result.errors.join('\n')
+            };
+        }
+        return { htmlBody: result.body, htmlIncludes: result.htmlIncludes };
     }
 
     async function handleDashboardOpenInGrid(
@@ -1389,8 +1440,28 @@ export async function activate(context: vscode.ExtensionContext) {
             htmlBody?: string;
             hookBody?: string;
             paramValues?: Record<string, number | string>;
+            includeCatalog?: readonly DashboardDef[];
+            htmlIncludes?: Record<string, unknown[]>;
         }
-    ): RegisteredDashboard {
+    ): RegisteredDashboard | undefined {
+        let panelOptions = { ...options };
+        let htmlBody = options?.htmlBody;
+        if (htmlBody === undefined && def.html) {
+            htmlBody = readDashboardHtmlTemplate(def.html, baseDir)?.body;
+        }
+        if (htmlBody && /<vsp-include\b/i.test(htmlBody)) {
+            const resolved = resolveHtmlBodyIncludes(htmlBody, baseDir, options?.includeCatalog);
+            if (resolved.error) {
+                vscode.window.showErrorMessage(resolved.error);
+                return undefined;
+            }
+            panelOptions = {
+                ...options,
+                htmlBody: resolved.htmlBody,
+                htmlIncludes: resolved.htmlIncludes
+            };
+        }
+
         const userSettings = new UserSettings();
         const panel = vscode.window.createWebviewPanel(
             'vsplotterDashboard',
@@ -1414,8 +1485,8 @@ export async function activate(context: vscode.ExtensionContext) {
             panel.webview.postMessage({
                 command: 'createDashboard',
                 data: buildDashboardPayload(def, files, baseDir, {
-                    ...options,
-                    paramValues: sessionParams || options?.paramValues
+                    ...panelOptions,
+                    paramValues: sessionParams || panelOptions?.paramValues
                 }),
                 // Always merge prior in-session values over defaults (first load prev is {}).
                 preserveParams: true
@@ -2291,6 +2362,9 @@ export async function activate(context: vscode.ExtensionContext) {
                     return;
                 }
                 const entry = openDashboardPanel(def, files, baseDir, { htmlBody: resolved.htmlBody });
+                if (!entry) {
+                    return;
+                }
                 // Deferred: the webview posts renderComplete once the dashboard has drawn.
                 entry.pendingExportOutputPath = output;
                 entry.pendingExportScope = scope;
@@ -3057,7 +3131,10 @@ export async function activate(context: vscode.ExtensionContext) {
                 vscode.window.showWarningMessage('No sample files matched this dashboard.');
                 return;
             }
-            openDashboardPanel(resolved.def, files, baseDir, { htmlBody: resolved.htmlBody });
+            openDashboardPanel(resolved.def, files, baseDir, {
+                htmlBody: resolved.htmlBody,
+                includeCatalog: defs
+            });
             if (def.name === LIVE_REFRESH_SAMPLE_NAME) {
                 vscode.window.showInformationMessage(
                     `Edit and save ${LIVE_REFRESH_SAMPLE_FILE}; the open dashboard should update automatically.`

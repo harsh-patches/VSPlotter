@@ -40,6 +40,10 @@ import {
     isValidReportMeta,
     isValidParamDefs,
     parseDashboardsWithErrors,
+    expandDashboardIncludes,
+    extractAndResolveHtmlIncludes,
+    VSP_INCLUDE_ID_ATTR,
+    parseHtmlTagAttributes,
     resolveBaselineFile,
     paramDefaults,
     interpolateParamsInLimit,
@@ -646,6 +650,111 @@ suite('dashboard: include composition', () => {
         );
         assert.ok(
             pack.widgets!.some(
+                w => (w as { title?: string }).title === 'Temp / Pressure vs Time'
+            )
+        );
+    });
+});
+
+suite('dashboard: HTML vsp-include', () => {
+    const dashRoot = path.join(__dirname, '..', '..', 'media', 'data', 'dashboards');
+    const roots = dashboardAssetSearchRoots(undefined, path.join(__dirname, '..', '..'));
+
+    test('extractAndResolveHtmlIncludes stamps ids and resolves src packs', () => {
+        const html = `
+<section>
+  <h2>KPIs</h2>
+  <vsp-include src="fragments/runs-kpis.json" layout="grid" columns="4"></vsp-include>
+</section>`;
+        const { body, htmlIncludes, errors } = extractAndResolveHtmlIncludes(
+            html,
+            new Map(),
+            roots
+        );
+        assert.deepStrictEqual(errors, []);
+        assert.ok(body.includes(`${VSP_INCLUDE_ID_ATTR}="inc-0"`));
+        assert.ok(!body.includes('src="fragments/runs-kpis.json"'));
+        assert.ok(body.includes('layout="grid"'));
+        assert.ok(htmlIncludes['inc-0']?.some(w => (w as { label?: string }).label === 'Peak Temp'));
+    });
+
+    test('dashboard= resolves named catalog entry; html-only rejected', () => {
+        const catalog = new Map([
+            [
+                'Charts',
+                {
+                    name: 'Charts',
+                    widgets: [{ type: 'plot' as const, x: 'Time', y: ['Temp'] }]
+                }
+            ],
+            ['HtmlOnly', { name: 'HtmlOnly', html: 'report.html' }]
+        ]);
+        const ok = extractAndResolveHtmlIncludes(
+            '<vsp-include dashboard="Charts"></vsp-include>',
+            catalog,
+            roots
+        );
+        assert.deepStrictEqual(ok.errors, []);
+        assert.strictEqual(ok.htmlIncludes['inc-0']?.length, 1);
+
+        const bad = extractAndResolveHtmlIncludes(
+            '<vsp-include dashboard="HtmlOnly"></vsp-include>',
+            catalog,
+            roots
+        );
+        assert.ok(bad.errors.some(e => /no widgets|html\/hook/i.test(e)));
+    });
+
+    test('rejects html/js src and missing refs; parseHtmlTagAttributes works', () => {
+        assert.deepStrictEqual(parseHtmlTagAttributes(' src="a.json" layout="grid" '), {
+            src: 'a.json',
+            layout: 'grid'
+        });
+        const htmlJs = extractAndResolveHtmlIncludes(
+            '<vsp-include src="frag.html"></vsp-include>',
+            new Map(),
+            roots
+        );
+        assert.ok(htmlJs.errors.some(e => /HTML\/JS/i.test(e)));
+
+        const missing = extractAndResolveHtmlIncludes(
+            '<vsp-include src="fragments/nope.json"></vsp-include>',
+            new Map(),
+            roots
+        );
+        assert.ok(missing.errors.some(e => /not found/i.test(e)));
+    });
+
+    test('bundled runs-include-shell resolves both src and dashboard packs', () => {
+        const shell = fs.readFileSync(path.join(dashRoot, 'runs-include-shell.html'), 'utf8');
+        const { config, body } = parseEmbeddedDashboardManifest(shell);
+        assert.ok(config);
+        assert.strictEqual(config!.title, 'Runs — HTML include shell');
+
+        const samples = JSON.parse(
+            fs.readFileSync(path.join(dashRoot, 'vsplotter.dashboards.example.json'), 'utf8')
+        );
+        const { dashboards } = parseDashboardsWithErrors(samples.__dashboards__, undefined, {
+            searchRoots: roots
+        });
+        const catalog = new Map(dashboards.map(d => [d.name, d]));
+        const { body: stamped, htmlIncludes, errors } = extractAndResolveHtmlIncludes(
+            body,
+            catalog,
+            roots
+        );
+        assert.deepStrictEqual(
+            errors,
+            [],
+            errors.join('; ')
+        );
+        assert.ok(stamped.includes(`${VSP_INCLUDE_ID_ATTR}="inc-0"`));
+        assert.ok(stamped.includes(`${VSP_INCLUDE_ID_ATTR}="inc-1"`));
+        assert.ok(
+            htmlIncludes['inc-0']?.some(w => (w as { label?: string }).label === 'Peak Temp')
+        );
+        assert.ok(
+            htmlIncludes['inc-1']?.some(
                 w => (w as { title?: string }).title === 'Temp / Pressure vs Time'
             )
         );

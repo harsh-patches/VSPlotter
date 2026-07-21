@@ -47,7 +47,9 @@ All widgets accept optional **`span`** (integer 1–4) for grid layout. `markdow
 
 ### Includes
 
-To reuse widget lists across dashboards, set `include` on the def (registered `__dashboards__` names and/or JSON fragment paths). Includes expand into the same effective `widgets` list before open/export — see [Configuration — Includes](dashboard-configuration.md#includes) and [Cookbook Recipe J](dashboard-cookbook.md#recipe-j--include-composition).
+To reuse widget lists across **JSON** dashboards, set `include` on the def (registered `__dashboards__` names and/or JSON fragment paths). Includes expand into the same effective `widgets` list before open/export — see [Configuration — Includes](dashboard-configuration.md#includes) and [Cookbook Recipe J](dashboard-cookbook.md#recipe-j--include-composition).
+
+To mount those packs inside an **HTML** shell (section headings, CSS), use [`<vsp-include>`](dashboard-html-templates.md#vsp-include--mount-json-widget-packs) — not top-level `"html"` + `"include"`.
 
 JSON declarative gate examples:
 

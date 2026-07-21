@@ -16,6 +16,7 @@ Use this cookbook as a production checklist. Every recipe below is self-containe
 | Peer runs: overlay + one-row-per-file summary | JSON | `aggregate` | Recipe D |
 | Peer runs: overlay + per-file drill-down | JSON | `both` | Recipe I · sample **Runs (both)** |
 | Reuse widget packs across views (no copy-paste) | JSON | any | Recipe J · sample **Runs (include pack)** |
+| HTML report shell + JSON packs (section chrome) | HTML + `<vsp-include>` | `per-file` / `sections` / `composite` | Recipe K · sample **Runs (HTML include shell)** |
 | Peer runs: full widget set stacked per file | JSON or HTML | `sections` | Recipe E |
 | Stock / datetime series (`Date`, `Adj Close`) | HTML | `per-file` | Recipe F · template **Finance Dashboard** |
 | Peer tickers: risk overlay + summary gates | JSON | `aggregate` | Recipe H · sample **Market Comparison (aggregate)** |
@@ -450,6 +451,23 @@ Share widget packs across individual and combined views with `include` (register
 ```
 
 Fragment files live beside other dashboard assets (e.g. [`media/data/dashboards/fragments/`](../media/data/dashboards/fragments/)) and are plain `{ "widgets": […] }` (optional nested `include`). Full reference: [Configuration — Includes](dashboard-configuration.md#includes). Try **Show Sample Dashboard → Runs (include pack)**.
+
+### Recipe K — HTML shell + `<vsp-include>`
+
+Wrap JSON packs in deliverable HTML sections. The template owns headings/CSS; packs supply widgets:
+
+```html
+<section class="report-block">
+  <h2>Thermal KPIs</h2>
+  <vsp-include src="fragments/runs-kpis.json" layout="grid" columns="4"></vsp-include>
+</section>
+<section class="report-block">
+  <h2>Charts</h2>
+  <vsp-include dashboard="Runs (charts pack)" layout="grid" columns="4"></vsp-include>
+</section>
+```
+
+Register with `"html": "runs-include-shell.html"` (see bundled sample). **Restrictions** (no HTML→HTML, no aggregate via includes, no top-level `html`+`include`): [HTML templates — vsp-include](dashboard-html-templates.md#vsp-include--mount-json-widget-packs).
 
 ### Feature Showcase map
 

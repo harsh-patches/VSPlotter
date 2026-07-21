@@ -2137,7 +2137,24 @@
 
     async function renderWidgetsForFile(table) {
         const container = makeLayoutContainer();
-        for (const widget of payload.widgets || []) {
+        await appendWidgetsToContainer(container, payload.widgets || [], table);
+        return container;
+    }
+
+    /**
+     * Render a widget list into `container` (JSON path and `<vsp-include>` islands).
+     * `compare` widgets are not supported inside HTML includes — show an error stub.
+     */
+    async function appendWidgetsToContainer(container, widgets, table, opts) {
+        const rejectCompare = opts && opts.rejectCompare;
+        for (const widget of widgets || []) {
+            if (rejectCompare && widget.type === 'compare') {
+                const stub = el('div', 'dash-error');
+                stub.textContent =
+                    'compare widgets are not supported inside <vsp-include> (JSON aggregate only)';
+                container.appendChild(stub);
+                continue;
+            }
             const resolved = await tableForWidget(widget, table);
             if (resolved.error) {
                 container.appendChild(sourceErrorWidget(widget, resolved.error));
@@ -2173,7 +2190,36 @@
                 container.appendChild(node);
             }
         }
-        return container;
+    }
+
+    async function hydrateHtmlIncludes(container, table) {
+        const includes = payload.htmlIncludes || {};
+        const nodes = Array.prototype.slice.call(container.querySelectorAll('vsp-include'));
+        for (const node of nodes) {
+            const errAttr = node.getAttribute('data-vsp-include-error');
+            if (errAttr) {
+                node.innerHTML = '';
+                node.appendChild(el('div', 'dash-error', 'vsp-include: ' + errAttr));
+                continue;
+            }
+            const id = node.getAttribute('data-vsp-include-id');
+            if (!id || !includes[id]) {
+                node.innerHTML = '';
+                node.appendChild(
+                    el('div', 'dash-error', 'vsp-include: missing resolved pack' + (id ? ' "' + id + '"' : ''))
+                );
+                continue;
+            }
+            const layout = node.getAttribute('layout') || 'grid';
+            const columns = node.getAttribute('columns');
+            const inner = el('div', 'dash-' + layout + '-layout vsp-include-island');
+            if (layout === 'grid') {
+                inner.style.setProperty('--dash-cols', String(columns || payload.columns || 2));
+            }
+            node.innerHTML = '';
+            node.appendChild(inner);
+            await appendWidgetsToContainer(inner, includes[id], table, { rejectCompare: true });
+        }
     }
 
     async function renderAggregateSection() {
@@ -2502,6 +2548,7 @@
         }
         container.innerHTML = interpolate(htmlSrc, templateVars(table));
         wireFoldControls(container);
+        await hydrateHtmlIncludes(container, table);
 
         const stats = Array.prototype.slice.call(container.querySelectorAll('vsp-stat'));
         for (const node of stats) {

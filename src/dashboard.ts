@@ -1624,6 +1624,97 @@ function resolveIncludeRef(
     );
 }
 
+/** Attribute stamped on resolved `<vsp-include>` tags for webview island lookup. */
+export const VSP_INCLUDE_ID_ATTR = 'data-vsp-include-id';
+
+/**
+ * Scan an HTML dashboard body for `<vsp-include src|dashboard="…">`, resolve each
+ * pack to widgets (same rules as JSON {@link expandDashboardIncludes}), and stamp
+ * the tags with {@link VSP_INCLUDE_ID_ATTR} so the webview can mount islands without
+ * filesystem access.
+ *
+ * Direction is HTML → JSON packs only. Does not allow including `.html` / `.js` via `src`.
+ */
+export function extractAndResolveHtmlIncludes(
+    htmlBody: string,
+    catalog: ReadonlyMap<string, DashboardDef>,
+    searchRoots: readonly string[]
+): {
+    body: string;
+    htmlIncludes: Record<string, DashboardWidget[]>;
+    errors: string[];
+} {
+    const htmlIncludes: Record<string, DashboardWidget[]> = {};
+    const errors: string[] = [];
+    let slot = 0;
+
+    // Only match real include tags (must declare src= or dashboard=). Avoids
+    // false hits on prose/comments that mention "<vsp-include>".
+    const tagRe =
+        /<vsp-include\b(?=[^>]*\b(?:src|dashboard)\s*=)([^>]*)(?:\s*\/>|>([\s\S]*?)<\/\s*vsp-include\s*>)/gi;
+
+    const body = htmlBody.replace(tagRe, (_full, attrChunk: string) => {
+        const attrs = parseHtmlTagAttributes(attrChunk || '');
+        const src = attrs.src?.trim() || '';
+        const dashboard = attrs.dashboard?.trim() || '';
+        const slotId = `inc-${slot++}`;
+
+        if ((src && dashboard) || (!src && !dashboard)) {
+            errors.push(
+                `<vsp-include> #${slot} must set exactly one of src="…" or dashboard="…"`
+            );
+            return includeErrorStub(slotId, 'set exactly one of src or dashboard');
+        }
+
+        if (src && /\.(html?|js)$/i.test(src)) {
+            errors.push(
+                `<vsp-include src="${src}"> cannot include HTML/JS files (JSON packs only)`
+            );
+            return includeErrorStub(slotId, 'HTML/JS includes are not supported');
+        }
+
+        const ref = dashboard || src;
+        const resolved = expandDashboardIncludes(
+            { name: `vsp-include:${slotId}`, include: [ref] },
+            catalog,
+            searchRoots
+        );
+        if (resolved.error) {
+            errors.push(`<vsp-include> #${slot} (${ref}): ${resolved.error}`);
+            return includeErrorStub(slotId, resolved.error);
+        }
+
+        htmlIncludes[slotId] = resolved.widgets;
+        const layout = attrs.layout ? ` layout="${escapeHtmlAttr(attrs.layout)}"` : '';
+        const columns = attrs.columns ? ` columns="${escapeHtmlAttr(attrs.columns)}"` : '';
+        return `<vsp-include ${VSP_INCLUDE_ID_ATTR}="${slotId}"${layout}${columns}></vsp-include>`;
+    });
+
+    return { body, htmlIncludes, errors };
+}
+
+function includeErrorStub(slotId: string, message: string): string {
+    return (
+        `<vsp-include ${VSP_INCLUDE_ID_ATTR}="${slotId}" ` +
+        `data-vsp-include-error="${escapeHtmlAttr(message)}"></vsp-include>`
+    );
+}
+
+function escapeHtmlAttr(s: string): string {
+    return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
+
+/** Parse `name="value"` / `name='value'` attributes from a raw HTML tag attribute chunk. */
+export function parseHtmlTagAttributes(attrChunk: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    const re = /([A-Za-z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(attrChunk)) !== null) {
+        out[m[1].toLowerCase()] = m[2] ?? m[3] ?? m[4] ?? '';
+    }
+    return out;
+}
+
 /** Whether the config object contains a dashboards section. */
 export function hasDashboardsSection(config: unknown): boolean {
     return isPlainObject(config) && isPlainObject(config[VS_DASHBOARDS_CONFIG_KEY]);

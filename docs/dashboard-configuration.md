@@ -247,6 +247,8 @@ Compose JSON widget lists without copy-pasting. Declare `include` on a dashboard
 
 See **Show Sample Dashboard → Runs (include pack)** and [Cookbook Recipe J](dashboard-cookbook.md#recipe-j--include-composition).
 
+For an **HTML shell** that mounts those same JSON packs with pretty section chrome, use [`<vsp-include>`](dashboard-html-templates.md#vsp-include--mount-json-widget-packs) (not top-level `"html"` + `"include"`).
+
 ### Folder modes (`mode`)
 
 | Mode | Behavior |
@@ -278,6 +280,7 @@ Joining / merging rows across CSVs is **not required** and is not provided by th
 | Runs (per file / aggregate / both / sections) | JSON (shared KPI fragments via `include`) |
 | Runs (include pack) | JSON composed from fragments + named **Runs (charts pack)** |
 | Runs (HTML report) | HTML → [`report.html`](../media/data/dashboards/report.html) |
+| Runs (HTML include shell) | HTML → [`runs-include-shell.html`](../media/data/dashboards/runs-include-shell.html) (`<vsp-include>` → JSON packs) |
 | Runs (JS hook) | JS → [`summary.vsplotter.js`](../media/data/dashboards/summary.vsplotter.js) |
 | Split run (composite) | JSON with per-widget `source` over `split/*.csv` |
 | Split run (HTML) | HTML → [`split-report.html`](../media/data/dashboards/split-report.html) |

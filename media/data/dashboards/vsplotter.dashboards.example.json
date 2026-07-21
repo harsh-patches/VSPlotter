@@ -166,6 +166,11 @@
       "html": "report.html"
     },
 
+    "Runs (HTML include shell)": {
+      "title": "Runs — HTML include shell",
+      "html": "runs-include-shell.html"
+    },
+
     "Runs (JS hook)": {
       "title": "Runs — JS hook",
       "match": ".*runs/run_.*\\.csv$",

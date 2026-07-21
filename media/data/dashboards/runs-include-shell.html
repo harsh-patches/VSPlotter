@@ -1,0 +1,69 @@
+<script type="application/vnd.vsplotter+json" id="vsp-dashboard">
+{
+  "title": "Runs — HTML include shell",
+  "match": ".*runs/run_.*\\.csv$",
+  "mode": "per-file",
+  "x": "Time"
+}
+</script>
+<!--
+  HTML shell that mounts JSON widget packs via vsp-include.
+  Section chrome is plain HTML; packs resolve on the host (src= fragments or
+  dashboard= registered JSON names). See docs/dashboard-html-templates.md.
+-->
+<style>
+  .include-shell { max-width: 1100px; }
+  .include-shell .hero {
+    margin: 0 0 16px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--vscode-panel-border, #454545);
+  }
+  .include-shell .hero h1 { margin: 0 0 6px; font-size: 1.35rem; }
+  .include-shell .hero .sub {
+    color: var(--vscode-descriptionForeground, #888);
+    font-size: 12px;
+  }
+  .include-shell .report-block {
+    margin: 18px 0;
+    padding: 12px 14px;
+    border: 1px solid var(--vscode-panel-border, #454545);
+    border-radius: 6px;
+    background: var(--vscode-editor-background, transparent);
+  }
+  .include-shell .report-block > h2 {
+    margin: 0 0 10px;
+    font-size: 1.05rem;
+    border-bottom: 1px solid var(--vscode-panel-border, #454545);
+    padding-bottom: 6px;
+  }
+  .include-shell .report-block > p.lead {
+    margin: 0 0 10px;
+    font-size: 12px;
+    color: var(--vscode-descriptionForeground, #888);
+  }
+</style>
+
+<div class="include-shell">
+  <header class="hero">
+    <h1>Runs — HTML include shell</h1>
+    <div class="sub">
+      File <code>{{file.basename}}</code> · {{data.rowCount}} rows ·
+      KPIs and charts come from JSON packs via <code>&lt;vsp-include&gt;</code>
+    </div>
+  </header>
+
+  <section class="report-block" id="kpis">
+    <h2>1. Thermal KPIs</h2>
+    <p class="lead">Mounted from <code>fragments/runs-kpis.json</code>.</p>
+    <vsp-include src="fragments/runs-kpis.json" layout="grid" columns="4"></vsp-include>
+  </section>
+
+  <section class="report-block" id="charts">
+    <h2>2. Charts pack</h2>
+    <p class="lead">
+      Mounted from registered dashboard <code>Runs (charts pack)</code>
+      (same widgets as <code>fragments/runs-charts.json</code>).
+    </p>
+    <vsp-include dashboard="Runs (charts pack)" layout="grid" columns="4"></vsp-include>
+  </section>
+</div>

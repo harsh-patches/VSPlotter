@@ -1,0 +1,18 @@
+{
+  "widgets": [
+    {
+      "type": "plot",
+      "span": 4,
+      "title": "Temp / Pressure vs Time",
+      "x": "Time",
+      "y": ["Temp", "Pressure"],
+      "annotations": "crossings(col('Temp'), 100)"
+    },
+    {
+      "type": "events",
+      "span": 4,
+      "title": "State transitions",
+      "value": "transitions(col('State'))"
+    }
+  ]
+}

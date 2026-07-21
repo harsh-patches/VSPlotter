@@ -34,6 +34,46 @@ Before hydration, value-only tokens are interpolated into the markup:
 
 Tokens are for **static text**. Computed values belong in `expr` attributes on widgets.
 
+### `<vsp-include>` — mount JSON widget packs
+
+Use a top-level HTML shell for section chrome (headings, borders, TOC) and pull in reusable JSON packs:
+
+```html
+<section class="report-block">
+  <h2>Thermal KPIs</h2>
+  <vsp-include src="fragments/runs-kpis.json" layout="grid" columns="4"></vsp-include>
+</section>
+<section class="report-block">
+  <h2>Charts</h2>
+  <vsp-include dashboard="Runs (charts pack)" layout="grid" columns="4"></vsp-include>
+</section>
+```
+
+| Attribute | Required | Description |
+|---|---|---|
+| `src` | one of | JSON fragment path (`{ "widgets": […] }`, optional nested JSON `include`), resolved under the usual dashboard asset roots |
+| `dashboard` | one of | `__dashboards__` map key whose **widgets** (after JSON `include` expansion) are mounted |
+| `layout` | no | Island layout: `grid` (default), `rows`, or `columns` |
+| `columns` | no | Column count when `layout="grid"` |
+
+The host resolves packs before the webview runs (IDE + CLI). Direction is **HTML → JSON packs only**.
+
+#### Restrictions (v1)
+
+| Allowed | Forbidden / unsupported |
+|---|---|
+| `src="….json"` fragment packs | Including `.html` / `.js` via `src` |
+| `dashboard="Registered JSON name"` | Including html/hook-only dashboards (no widgets) |
+| Nested **JSON** `include` inside the resolved pack | `<vsp-include>` inside another HTML file / SSI-style HTML partials |
+| Modes where the HTML body renders: `per-file`, `sections`, `composite`, per-file half of `both` | Driving the **aggregate** surface via includes (`mode: aggregate` ignores HTML; aggregate half of `both` does not fold packs into the summary table) |
+| Widget types `markdown` / `stat` / `check` / `events` / `plot` / `grid` | `compare` inside an HTML-mounted pack (shows an island error stub) |
+| Multiple `<vsp-include>` tags + plain HTML section delimiters | Top-level `"html"` + `"include"` on the same `__dashboards__` entry (still a validation error — use the tag instead) |
+| | JS hooks (hook replaces the HTML path; tags never run) |
+
+**CLI note:** `vsplotter dash` resolves `src=` fragments only (no `__dashboards__` catalog). Prefer `src=` in templates meant for offline emit.
+
+Try **Show Sample Dashboard → Runs (HTML include shell)**. JSON-only composition (no HTML shell) remains [`include` on `__dashboards__`](dashboard-configuration.md#includes).
+
 ### Custom CSS
 
 Author any CSS in a `<style>` block. Tags render as custom elements; style them directly:

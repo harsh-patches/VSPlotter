@@ -42,6 +42,7 @@ const DATA = path.join(EXT_ROOT, 'media', 'data');
 const SAMPLE_CSV = path.join(DATA, 'sampledata.csv');
 const RUNS_DIR = path.join(DATA, 'dashboards', 'runs');
 const REPORT_HTML = path.join(DATA, 'dashboards', 'report.html');
+const INCLUDE_SHELL_HTML = path.join(DATA, 'dashboards', 'runs-include-shell.html');
 const FEATURE_SHOWCASE_HTML = path.join(DATA, 'dashboards', 'templates', 'feature-showcase.html');
 const SAMPLE_DASHBOARDS = path.join(DATA, 'dashboards', 'vsplotter.dashboards.example.json');
 const SPLIT_DIR = path.join(DATA, 'dashboards', 'split');
@@ -451,6 +452,11 @@ suite('GUI regression screenshots', function () {
                     mode: 'per-file',
                     x: 'Time',
                     html: REPORT_HTML,
+                    files: runFiles
+                },
+                'Runs (HTML include shell)': {
+                    ...sampleRaw.__dashboards__['Runs (HTML include shell)'],
+                    html: INCLUDE_SHELL_HTML,
                     files: runFiles
                 },
                 'Signal Summary': {
@@ -1131,6 +1137,21 @@ suite('GUI regression screenshots', function () {
             ['Runs — include pack', 'Peak Temp', 'Temp overlay', 'Temp / Pressure vs Time', 'Per-file summary']
         );
         shot('08i-dashboard-runs-include-pack');
+        await closePanels();
+        await dismissNotifications();
+
+        await exportRenderedDashboard(
+            'Runs (HTML include shell)',
+            'runs-html-include-shell.html',
+            [
+                'Runs — HTML include shell',
+                'Thermal KPIs',
+                'Charts pack',
+                'Peak Temp',
+                'Temp / Pressure vs Time'
+            ]
+        );
+        shot('08j-dashboard-html-include-shell');
         await closePanels();
         await dismissNotifications();
 
