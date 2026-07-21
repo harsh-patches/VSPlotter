@@ -922,7 +922,7 @@ suite('GUI regression screenshots', function () {
         const aggHtml = await exportRenderedDashboard(
             'Runs (aggregate)',
             'runs-aggregate.html',
-            ['Per-file summary', 'Temp overlay', 'Peak Temp', 'run_003/data.csv', 'run_004/data.csv']
+            ['Per-file summary', 'Temp overlay', 'Peak Temp', 'run_003/data.csv', 'run_004/data.csv', 'WARN']
         );
         assert.ok(
             aggHtml.includes('Per-file summary'),
@@ -931,6 +931,10 @@ suite('GUI regression screenshots', function () {
         assert.ok(
             aggHtml.includes('run_003/data.csv') && aggHtml.includes('run_004/data.csv'),
             'aggregate File column must disambiguate shared data.csv basenames'
+        );
+        assert.ok(
+            /badge-warn|summary-file badge-warn|>WARN</.test(aggHtml),
+            'aggregate summary must include a WARN row (peak warn band on run_002)'
         );
         shot('08e-dashboard-runs-aggregate');
         await closePanels();

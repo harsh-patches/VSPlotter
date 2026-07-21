@@ -2274,11 +2274,18 @@
                 }
                 tr.appendChild(el('td', null, cell));
             }
+            let rowWorst = null;
             for (const c of checkWidgets) {
                 const res = await evalCheck(c, ctx);
                 const td = el('td');
                 td.appendChild(el('span', 'check-cell badge-' + res.state, checkBadgeLabel(res.state)));
                 tr.appendChild(td);
+                const st = res.state === 'err' ? 'fail' : res.state;
+                rowWorst = rowWorst == null ? st : worseStatus(rowWorst, st);
+            }
+            if (rowWorst) {
+                fileCell.className = 'summary-file badge-' + rowWorst;
+                fileCell.title = f + ' — row ' + rowWorst.toUpperCase();
             }
             for (const ev of eventWidgets) {
                 let cell;

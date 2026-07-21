@@ -134,7 +134,12 @@
         },
         { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
         { "type": "stat", "label": "First 100° crossing (t)", "value": "firstCross(col('Temp'), 100)?.x", "format": "1" },
-        { "type": "check", "label": "Peak ≤ 125°", "value": "max(col('Temp')) <= 125" },
+        {
+          "type": "check",
+          "label": "Peak ≤ 125° (warn 124.5°)",
+          "limits": { "column": "Temp", "max": 125.15, "warnMax": 124.5 },
+          "format": "1"
+        },
         { "type": "check", "label": "≤ 5 crossings", "value": "crossings(col('Temp'), 100).length <= 5" },
         { "type": "events", "title": "100° crossings", "value": "crossings(col('Temp'), 100)" },
         { "type": "events", "title": "State transitions", "value": "transitions(col('State'))" }

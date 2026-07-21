@@ -200,7 +200,7 @@ Cross-file boolean compounds also work via `src('telemetry.csv')` in `expr` when
 }
 ```
 
-In `aggregate`, plots overlay all matched files; `stat` / `check` / `events` become columns of a **one-row-per-file** summary table. File labels use the shortest unique path suffix (full path in the tooltip) when peer runs share a basename. For peer-ticker risk gates and a `compare` table vs a baseline, see [Recipe H](#recipe-h--market-comparison-aggregate) or **Show Sample Dashboard → Market Comparison (aggregate)**.
+In `aggregate`, plots overlay all matched files; `stat` / `check` / `events` become columns of a **one-row-per-file** summary table. File labels use the shortest unique path suffix (full path in the tooltip) when peer runs share a basename; when the row has checks, the File cell is tinted by the worst PASS/WARN/FAIL outcome. For peer-ticker risk gates and a `compare` table vs a baseline, see [Recipe H](#recipe-h--market-comparison-aggregate) or **Show Sample Dashboard → Market Comparison (aggregate)**.
 
 ### Recipe E — JSON sections (all files on one pane)
 

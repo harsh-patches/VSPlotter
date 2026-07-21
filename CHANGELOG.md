@@ -12,6 +12,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **GUI regression — grid pattern auto-apply**: Screenshots `11`–`13` cover file-pattern preset off / on / explicit click (`media/gifs/gui-regression-shots/`).
 - **GUI regression — dashboard subplot layouts**: Screenshot `08d` covers horizontal / grid(+groups) / vertical dashboard plot widgets.
 - **GUI regression — Runs aggregate / both / sections**: Screenshots `08e`–`08g` cover multi-file path labels (summary File column + full-path section headings).
+- **Per-file summary File tint**: In aggregate / both, the File cell is tinted PASS/WARN/FAIL from the worst check on that row. Runs (aggregate) uses a peak warn band so `run_002` is WARN in screenshot `08e`.
 - **GUI regression — dashboard grid cellClassRules**: Screenshot `08h` covers an embedded grid with string `cellClassRules` on sampledata `X`.
 - **Dashboard check detail by outcome**: Opt-in `detailPass` / `detailFail` / `detailWarn` (HTML: `detail-pass` / `detail-fail` / `detail-warn`) pick a detail expression by PASS/FAIL/WARN; string `detail` remains the shared fallback.
 
