@@ -1,13 +1,13 @@
 # Dashboard expression language
 
-Sandboxed JavaScript for HTML `expr`/`value` attributes and JSON `value` / `annotations` fields. The dashboard’s `x` field binds event detectors to that column (else row index).
+Sandboxed JavaScript for HTML `expr`/`value` attributes and JSON `value` / `annotations` fields. The dashboard’s `x` field binds event detectors to that column (else row index). JSON / HTML **`events`** widgets may set their own `x` / `x="…"` to override that binding for that widget only.
 
 **Full per-function signatures** (args, returns, examples): [Analysis API](dashboard-analysis-api.md). This chapter is the tutorial / cheat sheet.
 
 Hub: [Dashboards](html-dashboards.md) · HTML tags: [dashboard-html-templates.md](dashboard-html-templates.md) · JSON: [dashboard-json-widgets.md](dashboard-json-widgets.md) · Hooks: [dashboard-js-hooks.md](dashboard-js-hooks.md)
 
 
-Expressions are JavaScript evaluated with a fixed sandbox context. Used by **HTML** `expr`/`value` attributes and **JSON** `value` / `annotations` fields. The dashboard’s `x` field binds event detectors to that column (else row index).
+Expressions are JavaScript evaluated with a fixed sandbox context. Used by **HTML** `expr`/`value` attributes and **JSON** `value` / `annotations` fields. The dashboard’s `x` field binds event detectors to that column (else row index). **`events`** widgets can override with widget / attribute `x`.
 
 ### Context
 
@@ -59,6 +59,8 @@ Math.max.apply(null, col('Daily Return (%)').slice(1).map(v => Math.abs(v)))
 See [Cookbook Recipe H](dashboard-cookbook.md#recipe-h--market-comparison-aggregate) for a full peer-ticker aggregate.
 
 ### Event detectors
+
+Detectors are Y-first: X comes from the dashboard `x` column (or sample index). On an `events` widget, optional `x` / `x="Col"` overrides that for the widget’s expression only.
 
 | Helper | Returns | Typical use |
 |---|---|---|

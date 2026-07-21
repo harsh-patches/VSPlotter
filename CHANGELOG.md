@@ -7,6 +7,8 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ## [1.10.2] - 2026-07-20
 
 ### Added
+- **Dashboard `events` widget `x`**: Optional X column override for detectors (`"x": "timestamp"` / `<vsp-events x="timestamp">`). Falls back to dashboard `x`, then sample index. Aggregate summary event counts honor the override. Docs: JSON widgets, HTML templates, expressions.
+- **Runs Temp overlay full width**: Shared `fragments/runs-temp-overlay.json` uses `span: 4` so include-pack / aggregate samples fill the grid (was half-width under `columns: 4`).
 - **HTML `<vsp-include>`**: HTML dashboard templates can mount JSON widget packs (`src="fragments/….json"` or `dashboard="Name"`) as islands inside section chrome. Host resolves packs; webview hydrates. Restrictions documented (no HTML→HTML, no aggregate via includes, no top-level `html`+`include`). Sample **Runs (HTML include shell)**; GUI shot `08j-dashboard-html-include-shell`.
 - **Dashboard `include` composition**: JSON dashboards may declare `"include": ["Other Dashboard", "fragments/pack.json"]` to compose shared widget packs (registered names or fragment files) without duplicating lists. Parent owns match/mode/layout; includes expand at config load. Samples: `media/data/dashboards/fragments/`, **Runs (include pack)**. Docs: configuration Includes, cookbook Recipe J. GUI regression shot `08i-dashboard-runs-include-pack`.
 - **Dashboard JS hook realm**: Hooks compile in a curated stdlib (`Math`, `JSON`, `Array`, `Object`, `Date`, `Map`, `Set`, `Promise`, …) with host/DOM/network globals shadowed (`document`, `fetch`, `vscode`, …). New `media/dashboard-hook-realm.js` (IDE + CLI offline dashboards).

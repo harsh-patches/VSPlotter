@@ -2,7 +2,7 @@
   "widgets": [
     {
       "type": "plot",
-      "span": 2,
+      "span": 4,
       "title": "Temp overlay",
       "x": "Time",
       "y": ["Temp"],

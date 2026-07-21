@@ -68,6 +68,9 @@ suite('dashboard: widget validation', () => {
         assert.ok(isValidWidget({ type: 'markdown', text: 'hi' }));
         assert.ok(isValidWidget({ type: 'stat', label: 'Peak', value: 'max(col("T"))' }));
         assert.ok(isValidWidget({ type: 'events', title: 'x', value: 'transitions(col("S"))' }));
+        assert.ok(isValidWidget({ type: 'events', title: 'x', value: 'transitions(col("S"))', x: 'Time' }));
+        assert.ok(!isValidWidget({ type: 'events', title: 'x', value: 'transitions(col("S"))', x: '' }));
+        assert.ok(!isValidWidget({ type: 'events', title: 'x', value: 'transitions(col("S"))', x: 1 as unknown as string }));
         assert.ok(isValidWidget({ type: 'plot', x: 'T', y: ['A'] }));
         assert.ok(isValidWidget({ type: 'grid', userOptions: {} }));
         assert.ok(isValidWidget({

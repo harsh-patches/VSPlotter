@@ -64,6 +64,11 @@ export interface EventsWidget {
     title: string;
     /** Sandboxed expression returning an EventPoint[] (evaluated in the webview). */
     value: string;
+    /**
+     * X column for detectors in `value` (falls back to dashboard `x`, then sample index).
+     * Same meaning as plot widget `x`.
+     */
+    x?: string;
     span?: number;
     /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
     source?: WidgetSource;
@@ -1113,6 +1118,9 @@ export function isValidWidget(w: unknown): w is DashboardWidget {
         case 'stat':
             return typeof w.label === 'string' && typeof w.value === 'string';
         case 'events':
+            if (w.x !== undefined && (typeof w.x !== 'string' || !w.x.length)) {
+                return false;
+            }
             return typeof w.title === 'string' && typeof w.value === 'string';
         case 'plot': {
             if (w.y !== undefined && !Array.isArray(w.y)) {

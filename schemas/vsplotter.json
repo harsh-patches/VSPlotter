@@ -1199,6 +1199,11 @@
           "minLength": 1,
           "description": "Expression returning EventPoint[] (e.g. transitions(col('State')))"
         },
+        "x": {
+          "type": "string",
+          "minLength": 1,
+          "description": "X column for detectors in value (falls back to dashboard x, then sample index)"
+        },
         "span": { "$ref": "#/definitions/WidgetSpan" },
         "source": { "$ref": "#/definitions/WidgetSource" }
       }

@@ -95,12 +95,14 @@
           "type": "events",
           "span": 2,
           "title": "State transitions",
+          "x": "Time",
           "value": "transitions(col('State'))"
         },
         {
           "type": "events",
           "span": 2,
           "title": "Temp pulses above 100",
+          "x": "Time",
           "value": "pulses(col('Temp'), 100)"
         }
       ]
@@ -111,7 +113,7 @@
       "match": ".*runs/run_.*\\.csv$",
       "mode": "aggregate",
       "layout": "grid",
-      "columns": 2,
+      "columns": 4,
       "x": "Time",
       "include": [
         "fragments/runs-aggregate-intro.json",

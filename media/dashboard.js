@@ -640,8 +640,12 @@
         };
     }
 
-    function buildCtx(table) {
-        const defaultXName = payload.x;
+    /**
+     * Expression context for a table. Optional `xOverride` (column name) binds detectors
+     * for events widgets; otherwise uses dashboard payload.x, then sample index.
+     */
+    function buildCtx(table, xOverride) {
+        const defaultXName = (xOverride && String(xOverride)) || payload.x;
         const defaultX = defaultXName && table.cols[defaultXName]
             ? table.cols[defaultXName].map(toNum)
             : null;
@@ -2161,7 +2165,7 @@
                 continue;
             }
             const tbl = resolved.table;
-            const ctx = buildCtx(tbl);
+            const ctx = buildCtx(tbl, widget.type === 'events' ? widget.x : undefined);
             let node;
             if (widget.type === 'markdown') {
                 node = widgetShell(widget);
@@ -2338,7 +2342,8 @@
             for (const ev of eventWidgets) {
                 let cell;
                 try {
-                    const arr = evalExpr(ev.value, ctx);
+                    const evCtx = buildCtx(tables[f], ev.x);
+                    const arr = evalExpr(ev.value, evCtx);
                     cell = Array.isArray(arr) ? String(arr.length) : '—';
                 } catch (e) {
                     cell = 'err';
@@ -2585,8 +2590,13 @@
             }
             const title = node.getAttribute('title') || 'Events';
             const expr = node.getAttribute('expr') || node.getAttribute('value') || '';
+            const xAttr = node.getAttribute('x') || undefined;
+            const evWidget = { type: 'events', title, value: expr };
+            if (xAttr) {
+                evWidget.x = xAttr;
+            }
             node.textContent = '';
-            node.appendChild(renderEvents({ type: 'events', title, value: expr }, buildCtx(resolved.table)));
+            node.appendChild(renderEvents(evWidget, buildCtx(resolved.table, xAttr)));
         }
 
         const checkNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-check'));

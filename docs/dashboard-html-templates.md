@@ -316,10 +316,12 @@ Point events draw as vertical lines; interval events (`pulses`, `plateaus`, `reg
 |---|---|---|
 | `title` | no | Table heading (default `Events`) |
 | `expr` / `value` | yes | Expression returning an array of event points |
+| `x` | no | X column for detectors (falls back to dashboard `x`, then sample index) |
 | `source` | no | Bind to a matched CSV |
 
 ```html
 <vsp-events title="State transitions" expr="transitions(col('State'))"></vsp-events>
+<vsp-events title="State @ timestamp" x="timestamp" expr="transitions(col('State'))"></vsp-events>
 <vsp-events source="process.csv" title="State transitions" expr="transitions(col('State'))"></vsp-events>
 ```
 
