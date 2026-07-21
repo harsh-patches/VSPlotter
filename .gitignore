@@ -13,6 +13,7 @@ src/test/*
 !src/test/guiRegression.screenshots.test.ts
 !src/test/formatDemo.screenshots.test.ts
 !src/test/cli.test.ts
+!src/test/dashboardHookRealm.test.ts
 !media/data
 docs/reports/
 media/gifs/gui-regression-shots/*.png
