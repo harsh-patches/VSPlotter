@@ -6,15 +6,15 @@ This hub covers orientation and a minimal first dashboard. Detailed chapters:
 
 | Chapter | Contents |
 |---|---|
-| [Cookbook](dashboard-cookbook.md) | Decision tree, sample schemas, Recipes A–I (including Market Comparison) |
-| [Configuration](dashboard-configuration.md) | `__dashboards__`, modes, manifests, params, baseline, export, samples |
+| [Cookbook](dashboard-cookbook.md) | Decision tree, sample schemas, Recipes A–J (including Market Comparison and `include`) |
+| [Configuration](dashboard-configuration.md) | `__dashboards__`, modes, includes, manifests, params, baseline, export, samples |
 | [HTML templates](dashboard-html-templates.md) | `<vsp-*>` tags, CSS layout patterns |
-| [JSON widgets](dashboard-json-widgets.md) | Widget reference, aggregate/composite, `compare` |
+| [JSON widgets](dashboard-json-widgets.md) | Widget reference, aggregate/composite, `compare`, `include` |
 | [JS hooks](dashboard-js-hooks.md) | Hook contract, curated stdlib (`Math`, …), `api` / `ui` |
 | [Expression language](dashboard-expressions.md) | Scalars, detectors, `src()`, baseline / `delta` / `pct` |
 | [Analysis API](dashboard-analysis-api.md) | **Full** per-function signatures (expressions + hooks) |
 
-> **Try it first:** run **VSPlotter: Show Sample Dashboard** and pick **Feature Showcase** (full `<vsp-*>` gallery), **Runs (HTML report)** (per-file report), **Split run (HTML)** (one pane from `telemetry.csv` + `process.csv` via `source`), **Market Comparison (aggregate)** (fictional tickers with risk gates), or **Live Refresh Dashboard** (a writable workspace CSV you can edit while the panel is open). Bundled files live under [`media/data/dashboards/`](../media/data/dashboards/). The same picker also has JSON, sections, and JS hook examples, plus every bundled HTML template (Gate Card, Parameterized Rolling Checks, Run Report, Split Run, Finance Dashboard) except the Blank starter.
+> **Try it first:** run **VSPlotter: Show Sample Dashboard** and pick **Feature Showcase** (full `<vsp-*>` gallery), **Runs (HTML report)** (per-file report), **Runs (include pack)** (composed JSON via `include`), **Split run (HTML)** (one pane from `telemetry.csv` + `process.csv` via `source`), **Market Comparison (aggregate)** (fictional tickers with risk gates), or **Live Refresh Dashboard** (a writable workspace CSV you can edit while the panel is open). Bundled files live under [`media/data/dashboards/`](../media/data/dashboards/). The same picker also has JSON, sections, and JS hook examples, plus every bundled HTML template (Gate Card, Parameterized Rolling Checks, Run Report, Split Run, Finance Dashboard) except the Blank starter.
 
 ### Contents
 
@@ -37,7 +37,7 @@ This hub covers orientation and a minimal first dashboard. Detailed chapters:
 | Layer | Config field | Best for |
 |---|---|---|
 | **HTML template** | `html: "…"` | Document-style reports, custom layout/branding, CSS-driven cards; multi-CSV with `source` on tags |
-| **JSON widgets** | `widgets: […]` | Quick grid layouts without custom CSS; strongest **aggregate** / **sections** / **composite** modes |
+| **JSON widgets** | `widgets: […]` and/or `include: […]` | Quick grid layouts without custom CSS; strongest **aggregate** / **sections** / **composite** modes; compose packs with `include` |
 | **JS hook** | `hook: "…"` | Programmatic multi-file loops and custom logic |
 
 **Precedence** when more than one is set: **`hook` > `html` > `widgets`**.

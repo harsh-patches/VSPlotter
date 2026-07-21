@@ -2949,7 +2949,9 @@ export async function activate(context: vscode.ExtensionContext) {
             let defs: DashboardDef[] = [];
             try {
                 const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
-                defs = parseDashboards(raw.__dashboards__ || raw);
+                defs = parseDashboards(raw.__dashboards__ || raw, {
+                    searchRoots: dashboardAssetSearchRoots(undefined, context.extensionPath)
+                });
             } catch (err) {
                 vscode.window.showErrorMessage(
                     'Could not load sample dashboards: ' + (err instanceof Error ? err.message : String(err))

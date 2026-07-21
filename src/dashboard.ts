@@ -421,11 +421,42 @@ export interface DashboardDef {
      * Declarative toolbar parameters available as `params.name` in expressions.
      */
     params?: DashboardParamDef[];
+    /**
+     * Compose widgets from other registered dashboards (by map key) and/or JSON
+     * fragment files (relative/absolute paths). Expanded at parse/load time into
+     * {@link widgets}; parent owns match/mode/layout/params.
+     */
+    include?: string[];
+    /**
+     * JSON widget list (Layer 1). After {@link parseDashboardsWithErrors} expands
+     * `include`, this holds the effective (merged) widgets used at open/export.
+     */
     widgets?: DashboardWidget[];
+    /**
+     * Authoring-time local widgets before include expansion. Set only when
+     * `include` was present so {@link dashboardDefToConfigValue} can round-trip
+     * without duplicating included widgets into the config file.
+     */
+    localWidgets?: DashboardWidget[];
     /** Bundled/relative HTML template path (Layer 2). Overrides `widgets` for layout. */
     html?: string;
     /** Relative JS hook module path (Layer 3). Overrides `widgets`. */
     hook?: string;
+}
+
+/**
+ * JSON fragment file shape for dashboard `include` paths.
+ * Fragments are not registered under `__dashboards__` and stay out of the tree.
+ */
+export interface DashboardFragment {
+    widgets?: DashboardWidget[];
+    include?: string[];
+}
+
+/** Options for {@link parseDashboardsWithErrors} / {@link parseDashboards}. */
+export interface ParseDashboardsOptions {
+    /** Search roots for fragment file includes (see {@link dashboardAssetSearchRoots}). */
+    searchRoots?: readonly string[];
 }
 
 /** Declarative dashboard parameter control. */
@@ -1302,6 +1333,12 @@ export function dashboardValidationError(obj: unknown): string | null {
     if (obj.params !== undefined && !isValidParamDefs(obj.params)) {
         return '"params" must be an array of unique, valid parameter definitions';
     }
+    if (obj.include !== undefined) {
+        const includeErr = includeArrayValidationError(obj.include);
+        if (includeErr) {
+            return includeErr;
+        }
+    }
     if (obj.widgets !== undefined) {
         if (!Array.isArray(obj.widgets)) {
             return '"widgets" must be an array';
@@ -1313,11 +1350,75 @@ export function dashboardValidationError(obj: unknown): string | null {
             }
         }
     }
-    // A dashboard must declare at least one of: widgets, html, hook.
-    if (obj.widgets === undefined && obj.html === undefined && obj.hook === undefined) {
-        return 'must declare at least one of "widgets", "html", or "hook"';
+    // include is JSON-widget composition only — not with html/hook layers.
+    if (obj.include !== undefined && (obj.html !== undefined || obj.hook !== undefined)) {
+        return '"include" cannot be combined with "html" or "hook"';
+    }
+    // A dashboard must declare at least one of: widgets, html, hook, include.
+    if (
+        obj.widgets === undefined &&
+        obj.html === undefined &&
+        obj.hook === undefined &&
+        obj.include === undefined
+    ) {
+        return 'must declare at least one of "widgets", "html", "hook", or "include"';
     }
     return null;
+}
+
+/** Validate an `include` string array. */
+function includeArrayValidationError(include: unknown): string | null {
+    if (!Array.isArray(include) || include.length === 0) {
+        return '"include" must be a non-empty array of non-empty strings';
+    }
+    for (let i = 0; i < include.length; i++) {
+        if (typeof include[i] !== 'string' || !(include[i] as string).length) {
+            return `"include[${i}]" must be a non-empty string`;
+        }
+    }
+    return null;
+}
+
+/**
+ * Validate a dashboard fragment file object (`widgets` and/or nested `include`).
+ * Returns an error string, or null when valid.
+ */
+export function dashboardFragmentValidationError(obj: unknown): string | null {
+    if (!isPlainObject(obj)) {
+        return 'fragment must be an object';
+    }
+    if (obj.include !== undefined) {
+        const includeErr = includeArrayValidationError(obj.include);
+        if (includeErr) {
+            return includeErr;
+        }
+    }
+    if (obj.widgets !== undefined) {
+        if (!Array.isArray(obj.widgets)) {
+            return '"widgets" must be an array';
+        }
+        for (let i = 0; i < obj.widgets.length; i++) {
+            if (!isValidWidget(obj.widgets[i])) {
+                const t = isPlainObject(obj.widgets[i]) ? (obj.widgets[i] as { type?: unknown }).type : undefined;
+                return `widget #${i + 1}${typeof t === 'string' ? ` (type "${t}")` : ''} is invalid`;
+            }
+        }
+    }
+    if (obj.widgets === undefined && obj.include === undefined) {
+        return 'fragment must declare at least one of "widgets" or "include"';
+    }
+    // Reject dashboard chrome keys that belong on a full def, not a fragment.
+    for (const key of Object.keys(obj)) {
+        if (key !== 'widgets' && key !== 'include') {
+            return `fragment must not declare "${key}" (only "widgets" and "include" are allowed)`;
+        }
+    }
+    return null;
+}
+
+/** Whether `obj` is a valid dashboard fragment. */
+export function isValidDashboardFragment(obj: unknown): boolean {
+    return dashboardFragmentValidationError(obj) === null;
 }
 
 /** Validate a dashboard definition (name is supplied separately by {@link parseDashboards}). */
@@ -1336,23 +1437,56 @@ export interface DashboardParseError {
 /**
  * Parse the `__dashboards__` config value (a map of name -> definition), returning both the
  * valid definitions (with `name` filled in) and structured errors for the invalid ones.
+ * When a def has `include`, widgets are expanded (includes first, then local widgets).
  */
 export function parseDashboardsWithErrors(
     raw: unknown,
-    configPath?: string
+    configPath?: string,
+    options?: ParseDashboardsOptions
 ): { dashboards: DashboardDef[]; errors: DashboardParseError[] } {
     if (!isPlainObject(raw)) {
         return { dashboards: [], errors: [] };
     }
+    const searchRoots = options?.searchRoots ?? [];
     const dashboards: DashboardDef[] = [];
     const errors: DashboardParseError[] = [];
+    const catalog = new Map<string, DashboardDef>();
+
+    // Pass 1: structural validate and build catalog (unexpanded).
     for (const [name, def] of Object.entries(raw)) {
         const reason = dashboardValidationError(def);
         if (reason === null) {
-            dashboards.push({ ...(def as object), name } as DashboardDef);
+            const entry = { ...(def as object), name } as DashboardDef;
+            catalog.set(name, entry);
         } else {
             errors.push(configPath ? { name, reason, path: configPath } : { name, reason });
         }
+    }
+
+    // Pass 2: expand includes into effective widgets.
+    for (const [name, entry] of catalog) {
+        if (!entry.include?.length) {
+            dashboards.push(entry);
+            continue;
+        }
+        const localWidgets = entry.widgets
+            ? (JSON.parse(JSON.stringify(entry.widgets)) as DashboardWidget[])
+            : [];
+        const expanded = expandDashboardIncludes(entry, catalog, searchRoots);
+        if (expanded.error) {
+            errors.push(
+                configPath
+                    ? { name, reason: expanded.error, path: configPath }
+                    : { name, reason: expanded.error }
+            );
+            continue;
+        }
+        dashboards.push({
+            ...entry,
+            localWidgets,
+            widgets: expanded.widgets,
+            include: entry.include
+        });
     }
     return { dashboards, errors };
 }
@@ -1361,12 +1495,133 @@ export function parseDashboardsWithErrors(
  * Parse the `__dashboards__` config value (a map of name -> definition) into an array
  * with `name` filled in. Invalid definitions are skipped (with the name recorded via console).
  */
-export function parseDashboards(raw: unknown): DashboardDef[] {
-    const { dashboards, errors } = parseDashboardsWithErrors(raw);
+export function parseDashboards(
+    raw: unknown,
+    options?: ParseDashboardsOptions
+): DashboardDef[] {
+    const { dashboards, errors } = parseDashboardsWithErrors(raw, undefined, options);
     for (const e of errors) {
         console.warn(`Skipping invalid dashboard definition "${e.name}": ${e.reason}`);
     }
     return dashboards;
+}
+
+/**
+ * Depth-first expand of `include` refs (registered dashboard names, then fragment files)
+ * followed by the def's own local `widgets`.
+ */
+export function expandDashboardIncludes(
+    def: Pick<DashboardDef, 'name' | 'include' | 'widgets' | 'html' | 'hook'>,
+    catalog: ReadonlyMap<string, DashboardDef>,
+    searchRoots: readonly string[],
+    stack: string[] = []
+): { widgets: DashboardWidget[]; error?: string } {
+    const label = def.name || '<anonymous>';
+    if (stack.includes(label)) {
+        return {
+            widgets: [],
+            error: `include cycle detected: ${[...stack, label].join(' → ')}`
+        };
+    }
+
+    const nextStack = [...stack, label];
+    const out: DashboardWidget[] = [];
+
+    if (def.include?.length) {
+        for (const ref of def.include) {
+            const resolved = resolveIncludeRef(ref, catalog, searchRoots, nextStack);
+            if (resolved.error) {
+                return { widgets: [], error: resolved.error };
+            }
+            out.push(...resolved.widgets);
+        }
+    }
+
+    if (def.widgets?.length) {
+        out.push(...cloneWidgets(def.widgets));
+    }
+
+    return { widgets: out };
+}
+
+function cloneWidgets(widgets: DashboardWidget[]): DashboardWidget[] {
+    return JSON.parse(JSON.stringify(widgets)) as DashboardWidget[];
+}
+
+/**
+ * Resolve one include entry: `__dashboards__` map key first, else fragment JSON path.
+ */
+function resolveIncludeRef(
+    ref: string,
+    catalog: ReadonlyMap<string, DashboardDef>,
+    searchRoots: readonly string[],
+    stack: string[]
+): { widgets: DashboardWidget[]; error?: string } {
+    const named = catalog.get(ref);
+    if (named) {
+        const hasCompose =
+            (named.include?.length ?? 0) > 0 ||
+            (named.localWidgets?.length ?? 0) > 0 ||
+            // Unexpanded (or no-include) entries keep authoring widgets on `widgets`.
+            (named.localWidgets === undefined && (named.widgets?.length ?? 0) > 0);
+        if (!hasCompose) {
+            return {
+                widgets: [],
+                error: `include "${ref}" has no widgets to compose` +
+                    (named.html !== undefined || named.hook !== undefined
+                        ? ' (html/hook-only dashboard)'
+                        : '')
+            };
+        }
+        // Prefer authoring-local widgets when the entry was already expanded.
+        const local =
+            named.localWidgets !== undefined ? named.localWidgets : named.widgets;
+        return expandDashboardIncludes(
+            {
+                name: named.name,
+                include: named.include,
+                widgets: local
+            },
+            catalog,
+            searchRoots,
+            stack
+        );
+    }
+
+    const abs = resolveDashboardAssetPath(ref, searchRoots);
+    if (!abs) {
+        return {
+            widgets: [],
+            error: `include "${ref}" not found (no dashboard named "${ref}" and no fragment file under search roots)`
+        };
+    }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(fs.readFileSync(abs, 'utf-8'));
+    } catch (err) {
+        return {
+            widgets: [],
+            error: `include "${ref}" failed to read/parse ${abs}: ${
+                err instanceof Error ? err.message : String(err)
+            }`
+        };
+    }
+    const fragErr = dashboardFragmentValidationError(parsed);
+    if (fragErr) {
+        return { widgets: [], error: `include "${ref}" fragment invalid: ${fragErr}` };
+    }
+    const frag = parsed as DashboardFragment;
+    // Use the file path as the stack label so cycles through files are detectable.
+    return expandDashboardIncludes(
+        {
+            name: `file:${abs}`,
+            include: frag.include,
+            widgets: frag.widgets
+        },
+        catalog,
+        searchRoots,
+        stack
+    );
 }
 
 /** Whether the config object contains a dashboards section. */
@@ -1433,7 +1688,14 @@ export function dashboardDefToConfigValue(def: DashboardDef): Record<string, unk
     if (def.params !== undefined) {
         out.params = JSON.parse(JSON.stringify(def.params));
     }
-    if (def.widgets !== undefined) {
+    if (def.include !== undefined) {
+        out.include = [...def.include];
+        // Round-trip authoring widgets only — not the expanded merge.
+        const local = def.localWidgets ?? [];
+        if (local.length > 0) {
+            out.widgets = JSON.parse(JSON.stringify(local));
+        }
+    } else if (def.widgets !== undefined) {
         out.widgets = JSON.parse(JSON.stringify(def.widgets));
     }
     if (def.html !== undefined) {

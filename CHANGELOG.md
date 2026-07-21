@@ -7,6 +7,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ## [1.10.2] - 2026-07-20
 
 ### Added
+- **Dashboard `include` composition**: JSON dashboards may declare `"include": ["Other Dashboard", "fragments/pack.json"]` to compose shared widget packs (registered names or fragment files) without duplicating lists. Parent owns match/mode/layout; includes expand at config load. Samples: `media/data/dashboards/fragments/`, **Runs (include pack)**. Docs: configuration Includes, cookbook Recipe J. GUI regression shot `08i-dashboard-runs-include-pack`.
 - **Dashboard JS hook realm**: Hooks compile in a curated stdlib (`Math`, `JSON`, `Array`, `Object`, `Date`, `Map`, `Set`, `Promise`, …) with host/DOM/network globals shadowed (`document`, `fetch`, `vscode`, …). New `media/dashboard-hook-realm.js` (IDE + CLI offline dashboards).
 - **Hook API parity**: `params` argument; `api.params`, `api.x`, `api.mode`, `api.title`, `api.src(name)`, `api.baseline` / `api.baselineFile` / `api.loadBaseline()`; `ui.grid` accepts JSON-style `gridOptions` / `userOptions` aliases.
 - **Dashboard Analysis API docs**: [`docs/dashboard-analysis-api.md`](docs/dashboard-analysis-api.md) — every scalar/detector with expression vs hook signatures, args, returns, and examples. Expanded [`docs/dashboard-js-hooks.md`](docs/dashboard-js-hooks.md) (primer, stdlib, full `api`/`ui`, recipes). HTML/expr polish (`{{params.*}}` token table, plot `id`, fold controls, `forwardDelta`).

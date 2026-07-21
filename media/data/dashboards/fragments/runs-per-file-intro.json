@@ -1,0 +1,9 @@
+{
+  "widgets": [
+    {
+      "type": "markdown",
+      "span": 4,
+      "text": "# Run report — `{{file.basename}}`\nColumns: {{data.headers}}"
+    }
+  ]
+}

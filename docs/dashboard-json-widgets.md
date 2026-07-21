@@ -45,6 +45,10 @@ Use `widgets: […]` when you want a fast grid layout without writing HTML. The 
 
 All widgets accept optional **`span`** (integer 1–4) for grid layout. `markdown` / `stat` / `check` / `events` / `plot` / `grid` also accept optional **`source`** (basename / path suffix / absolute path of a matched CSV). `compare` does not use `source` — it always walks every matched file. Use `layout` / `columns` on the dashboard def to control the overall grid.
 
+### Includes
+
+To reuse widget lists across dashboards, set `include` on the def (registered `__dashboards__` names and/or JSON fragment paths). Includes expand into the same effective `widgets` list before open/export — see [Configuration — Includes](dashboard-configuration.md#includes) and [Cookbook Recipe J](dashboard-cookbook.md#recipe-j--include-composition).
+
 JSON declarative gate examples:
 
 ```json

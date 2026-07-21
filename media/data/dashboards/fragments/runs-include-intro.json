@@ -1,0 +1,9 @@
+{
+  "widgets": [
+    {
+      "type": "markdown",
+      "span": 4,
+      "text": "# Runs — include pack\nAssembled from shared fragments + a named charts pack (no duplicated widget lists)."
+    }
+  ]
+}

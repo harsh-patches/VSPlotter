@@ -1,0 +1,12 @@
+{
+  "widgets": [
+    {
+      "type": "plot",
+      "span": 2,
+      "title": "Temp overlay",
+      "x": "Time",
+      "y": ["Temp"],
+      "overlayAlignMode": "interpolate"
+    }
+  ]
+}

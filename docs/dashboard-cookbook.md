@@ -15,6 +15,7 @@ Use this cookbook as a production checklist. Every recipe below is self-containe
 | One logical run split across CSVs (different columns) | HTML or JSON | `composite` + `source` | Recipe C · template **Split Run** |
 | Peer runs: overlay + one-row-per-file summary | JSON | `aggregate` | Recipe D |
 | Peer runs: overlay + per-file drill-down | JSON | `both` | Recipe I · sample **Runs (both)** |
+| Reuse widget packs across views (no copy-paste) | JSON | any | Recipe J · sample **Runs (include pack)** |
 | Peer runs: full widget set stacked per file | JSON or HTML | `sections` | Recipe E |
 | Stock / datetime series (`Date`, `Adj Close`) | HTML | `per-file` | Recipe F · template **Finance Dashboard** |
 | Peer tickers: risk overlay + summary gates | JSON | `aggregate` | Recipe H · sample **Market Comparison (aggregate)** |
@@ -411,6 +412,44 @@ Notes:
 ```
 
 See the bundled **Runs (both)** sample. `compare` widgets appear only in the aggregate section.
+
+### Recipe J — Include composition
+
+Share widget packs across individual and combined views with `include` (registered dashboard names and/or JSON fragment files). The parent owns `match` / `mode` / layout; includes contribute widgets only.
+
+```json
+{
+  "__dashboards__": {
+    "Runs (charts pack)": {
+      "fileExplorer": false,
+      "x": "Time",
+      "widgets": [
+        {
+          "type": "plot",
+          "span": 4,
+          "title": "Temp / Pressure vs Time",
+          "x": "Time",
+          "y": ["Temp", "Pressure"]
+        }
+      ]
+    },
+    "Runs (include pack)": {
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "both",
+      "layout": "grid",
+      "columns": 4,
+      "x": "Time",
+      "include": [
+        "fragments/runs-kpis.json",
+        "fragments/runs-temp-overlay.json",
+        "Runs (charts pack)"
+      ]
+    }
+  }
+}
+```
+
+Fragment files live beside other dashboard assets (e.g. [`media/data/dashboards/fragments/`](../media/data/dashboards/fragments/)) and are plain `{ "widgets": […] }` (optional nested `include`). Full reference: [Configuration — Includes](dashboard-configuration.md#includes). Try **Show Sample Dashboard → Runs (include pack)**.
 
 ### Feature Showcase map
 

@@ -372,6 +372,11 @@ suite('dashboard: definition validation', () => {
                 { type: 'events', source: 'process.csv', title: 'States', value: 'transitions(col("State"))' }
             ]
         }));
+        assert.ok(isValidDashboard({ include: ['fragments/runs-kpis.json'] }));
+        assert.ok(isValidDashboard({
+            include: ['Other'],
+            widgets: [{ type: 'markdown', text: 'local' }]
+        }));
     });
 
     test('rejects empty or malformed definitions', () => {
@@ -383,6 +388,10 @@ suite('dashboard: definition validation', () => {
         assert.ok(!isValidDashboard({ html: 'a.html', x: 3 as any }));
         assert.ok(!isValidDashboard({ html: 'a.html', columns: '3' as any }));
         assert.ok(isValidDashboard({ html: 'a.html', title: 'T', x: 'Time', columns: 2 }));
+        assert.ok(!isValidDashboard({ include: [] }));
+        assert.ok(!isValidDashboard({ include: [''], widgets: [{ type: 'markdown', text: 'x' }] }));
+        assert.ok(!isValidDashboard({ html: 'a.html', include: ['frag.json'] }));
+        assert.ok(!isValidDashboard({ hook: 'a.js', include: ['frag.json'] }));
     });
 });
 
@@ -487,6 +496,159 @@ suite('dashboard: parse and detect', () => {
         assert.ok(hasDashboardsSection({ [VS_DASHBOARDS_CONFIG_KEY]: { A: { html: 'x' } } }));
         assert.ok(!hasDashboardsSection({ '': [] }));
         assert.ok(!hasDashboardsSection(null));
+    });
+});
+
+suite('dashboard: include composition', () => {
+    const dashRoot = path.join(__dirname, '..', '..', 'media', 'data', 'dashboards');
+    const roots = dashboardAssetSearchRoots(undefined, path.join(__dirname, '..', '..'));
+
+    test('named include concatenates widgets; local widgets append', () => {
+        const { dashboards, errors } = parseDashboardsWithErrors(
+            {
+                Core: {
+                    widgets: [
+                        { type: 'stat', label: 'Peak', value: 'max(col("Temp"))' }
+                    ]
+                },
+                Combined: {
+                    include: ['Core'],
+                    widgets: [{ type: 'markdown', text: '# Extra' }]
+                }
+            },
+            undefined,
+            { searchRoots: roots }
+        );
+        assert.deepStrictEqual(errors, []);
+        const combined = dashboards.find(d => d.name === 'Combined')!;
+        assert.ok(combined);
+        assert.strictEqual(combined.widgets!.length, 2);
+        assert.strictEqual((combined.widgets![0] as { label?: string }).label, 'Peak');
+        assert.strictEqual((combined.widgets![1] as { text?: string }).text, '# Extra');
+        assert.deepStrictEqual(combined.include, ['Core']);
+        assert.strictEqual(combined.localWidgets!.length, 1);
+    });
+
+    test('file fragment include resolves under search roots', () => {
+        const { dashboards, errors } = parseDashboardsWithErrors(
+            {
+                FromFrag: {
+                    mode: 'per-file',
+                    x: 'Time',
+                    include: ['fragments/runs-kpis.json']
+                }
+            },
+            undefined,
+            { searchRoots: roots }
+        );
+        assert.deepStrictEqual(errors, []);
+        const def = dashboards[0];
+        assert.ok(def.widgets!.length >= 4);
+        assert.ok(def.widgets!.some(w => (w as { label?: string }).label === 'Peak Temp'));
+        assert.ok(fs.existsSync(path.join(dashRoot, 'fragments', 'runs-kpis.json')));
+    });
+
+    test('nested includes and cycle detection', () => {
+        const ok = parseDashboardsWithErrors(
+            {
+                A: { include: ['B'], widgets: [{ type: 'markdown', text: 'a' }] },
+                B: { widgets: [{ type: 'stat', label: 'b', value: '1' }] }
+            },
+            undefined,
+            { searchRoots: roots }
+        );
+        assert.deepStrictEqual(ok.errors, []);
+        assert.strictEqual(ok.dashboards.find(d => d.name === 'A')!.widgets!.length, 2);
+
+        const cyclic = parseDashboardsWithErrors(
+            {
+                A: { include: ['B'] },
+                B: { include: ['A'] }
+            },
+            undefined,
+            { searchRoots: roots }
+        );
+        assert.ok(cyclic.errors.some(e => /cycle/i.test(e.reason)));
+        assert.strictEqual(cyclic.dashboards.length, 0);
+    });
+
+    test('missing name/path and html/hook-only targets error', () => {
+        const missing = parseDashboardsWithErrors(
+            { X: { include: ['does-not-exist.json'] } },
+            undefined,
+            { searchRoots: roots }
+        );
+        assert.ok(missing.errors.some(e => /not found/i.test(e.reason)));
+
+        const htmlOnly = parseDashboardsWithErrors(
+            {
+                HtmlOnly: { html: 'report.html' },
+                Consumer: { include: ['HtmlOnly'] }
+            },
+            undefined,
+            { searchRoots: roots }
+        );
+        assert.ok(htmlOnly.errors.some(e => /no widgets to compose/i.test(e.reason)));
+    });
+
+    test('dashboardDefToConfigValue round-trips include + local widgets only', () => {
+        const { dashboards } = parseDashboardsWithErrors(
+            {
+                Core: { widgets: [{ type: 'stat', label: 'Peak', value: '1' }] },
+                Pack: {
+                    include: ['Core'],
+                    widgets: [{ type: 'markdown', text: 'local' }]
+                }
+            },
+            undefined,
+            { searchRoots: roots }
+        );
+        const pack = dashboards.find(d => d.name === 'Pack')!;
+        const value = dashboardDefToConfigValue(pack);
+        assert.deepStrictEqual(value.include, ['Core']);
+        assert.deepStrictEqual(value.widgets, [{ type: 'markdown', text: 'local' }]);
+        assert.strictEqual(pack.widgets!.length, 2, 'runtime widgets stay expanded');
+    });
+
+    test('bundled Runs samples expand via include; include pack is present', () => {
+        const samples = JSON.parse(
+            fs.readFileSync(path.join(dashRoot, 'vsplotter.dashboards.example.json'), 'utf8')
+        );
+        const { dashboards, errors } = parseDashboardsWithErrors(
+            samples.__dashboards__,
+            undefined,
+            { searchRoots: roots }
+        );
+        assert.deepStrictEqual(
+            errors,
+            [],
+            errors.map(e => `${e.name}: ${e.reason}`).join('; ')
+        );
+        const byName = Object.fromEntries(dashboards.map(d => [d.name, d]));
+        assert.ok(byName['Runs (per file)']?.include?.length);
+        assert.ok(
+            byName['Runs (per file)'].widgets!.some(
+                w => (w as { label?: string }).label === 'Peak Temp'
+            )
+        );
+        assert.ok(
+            byName['Runs (both)'].widgets!.some(
+                w => (w as { text?: string }).text?.includes('combined view')
+            )
+        );
+        const pack = byName['Runs (include pack)'];
+        assert.ok(pack, 'Runs (include pack) sample must exist');
+        assert.ok(pack.include?.includes('Runs (charts pack)'));
+        assert.ok(pack.include?.includes('fragments/runs-kpis.json'));
+        assert.ok(pack.widgets!.some(w => (w as { label?: string }).label === 'Peak Temp'));
+        assert.ok(
+            pack.widgets!.some(w => (w as { title?: string }).title === 'Temp overlay')
+        );
+        assert.ok(
+            pack.widgets!.some(
+                w => (w as { title?: string }).title === 'Temp / Pressure vs Time'
+            )
+        );
     });
 });
 

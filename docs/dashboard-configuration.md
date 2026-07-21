@@ -186,7 +186,8 @@ Every **live** dashboard — HTML, JSON, or JS — lives under the reserved **`_
 
 | Field | Required | Notes |
 |---|---|---|
-| `html` \| `widgets` \| `hook` | **one of** | Authoring layer. Prefer a single layer per dashboard. |
+| `html` \| `widgets` \| `hook` \| `include` | **one of** | Authoring layer. Prefer a single layer per dashboard. `include` composes JSON widgets from other defs / fragment files (cannot combine with `html` / `hook`). |
+| `include` | optional | Non-empty string array: `__dashboards__` map keys and/or JSON fragment paths. Expanded before local `widgets`. See [Includes](#includes). |
 | `x` | recommended | Default X series for event detectors (`crossings`, `transitions`, …). Falls back to row index. |
 | `match` | optional | Regex against workspace paths (`/` separators). Omit to defer to an HTML embedded manifest. |
 | `glob` | optional | VS Code file-search glob (alternative to `match`). |
@@ -205,6 +206,46 @@ If neither `files` nor `match`/`glob` finds files, VSPlotter opens a multi-selec
 Matching dashboards also appear under **File Explorer** file nodes in the Plots tree (same `files` / `match` / `glob` rules, intersected with scanned explorer paths). Set `"fileExplorer": false` in JSON or the HTML embedded manifest to opt out. Unbound dashboards (no `files`/`match`/`glob`) stay under **Dashboards** only.
 
 **Path tip:** put templates and hooks under `.vscode/dashboards/` and reference them as `.vscode/dashboards/report.html` so they travel with the project.
+
+### Includes
+
+Compose JSON widget lists without copy-pasting. Declare `include` on a dashboard (optionally with local `widgets`):
+
+```json
+{
+  "__dashboards__": {
+    "Runs (charts pack)": {
+      "fileExplorer": false,
+      "x": "Time",
+      "widgets": [
+        { "type": "plot", "span": 4, "x": "Time", "y": ["Temp", "Pressure"] }
+      ]
+    },
+    "Runs (include pack)": {
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "both",
+      "x": "Time",
+      "include": [
+        "fragments/runs-kpis.json",
+        "Runs (charts pack)"
+      ],
+      "widgets": [
+        { "type": "markdown", "span": 4, "text": "# Combined view" }
+      ]
+    }
+  }
+}
+```
+
+| Rule | Behavior |
+|---|---|
+| Resolution | Each entry is a `__dashboards__` **map key** first; otherwise a **JSON fragment path** via the usual asset roots (workspace, `.vscode/dashboards/`, bundled `media/data/dashboards/`). |
+| Order | Depth-first: included widgets (already expanded) in `include` order, then the parent's own `widgets`. |
+| Parent owns | `match` / `glob` / `files` / `mode` / `layout` / `columns` / `x` / `params` / `baseline` / `report` / `title`. Included defs contribute **widgets only**. |
+| Fragments | Plain JSON `{ "widgets"?: [...], "include"?: [...] }` — not registered under `__dashboards__`, so they stay out of the Plots tree. Bundled examples: [`media/data/dashboards/fragments/`](../media/data/dashboards/fragments/). |
+| Limits | Cannot combine `include` with `html` or `hook`. Cycles and missing refs are reported as `__dashboards__` parse errors. |
+
+See **Show Sample Dashboard → Runs (include pack)** and [Cookbook Recipe J](dashboard-cookbook.md#recipe-j--include-composition).
 
 ### Folder modes (`mode`)
 
@@ -234,7 +275,8 @@ Joining / merging rows across CSVs is **not required** and is not provided by th
 | Sample | Layer |
 |---|---|
 | Signal Summary | JSON (single file; includes Sin+Cos\|EnumTest grid) |
-| Runs (per file / aggregate / both / sections) | JSON |
+| Runs (per file / aggregate / both / sections) | JSON (shared KPI fragments via `include`) |
+| Runs (include pack) | JSON composed from fragments + named **Runs (charts pack)** |
 | Runs (HTML report) | HTML → [`report.html`](../media/data/dashboards/report.html) |
 | Runs (JS hook) | JS → [`summary.vsplotter.js`](../media/data/dashboards/summary.vsplotter.js) |
 | Split run (composite) | JSON with per-widget `source` over `split/*.csv` |

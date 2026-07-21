@@ -1,0 +1,8 @@
+{
+  "widgets": [
+    { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
+    { "type": "stat", "label": "First 100° crossing (t)", "value": "firstCross(col('Temp'), 100)?.x", "format": "1" },
+    { "type": "stat", "label": "100° crossings", "value": "crossings(col('Temp'), 100).length" },
+    { "type": "stat", "label": "State transitions", "value": "transitions(col('State')).length" }
+  ]
+}

@@ -522,6 +522,14 @@ suite('GUI regression screenshots', function () {
                     ...sampleRaw.__dashboards__['Runs (sections)'],
                     files: runFiles
                 },
+                'Runs (charts pack)': {
+                    ...sampleRaw.__dashboards__['Runs (charts pack)'],
+                    files: runFiles
+                },
+                'Runs (include pack)': {
+                    ...sampleRaw.__dashboards__['Runs (include pack)'],
+                    files: runFiles
+                },
                 'Grid cellClassRules': {
                     title: 'Grid cellClassRules',
                     mode: 'per-file',
@@ -1114,6 +1122,15 @@ suite('GUI regression screenshots', function () {
             );
         }
         shot('08g-dashboard-runs-sections');
+        await closePanels();
+        await dismissNotifications();
+
+        await exportRenderedDashboard(
+            'Runs (include pack)',
+            'runs-include-pack.html',
+            ['Runs — include pack', 'Peak Temp', 'Temp overlay', 'Temp / Pressure vs Time', 'Per-file summary']
+        );
+        shot('08i-dashboard-runs-include-pack');
         await closePanels();
         await dismissNotifications();
 

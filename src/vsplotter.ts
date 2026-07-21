@@ -3165,9 +3165,23 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                         this._autoPlotConfigs.push(config);
                         const dashboardsRaw = (config as any)[VS_DASHBOARDS_CONFIG_KEY];
                         if (dashboardsRaw) {
+                            let extensionPath: string | undefined;
+                            try {
+                                extensionPath = vscode.extensions?.getExtension?.(
+                                    'RafaelArvelo.vsplotter'
+                                )?.extensionPath;
+                            } catch {
+                                extensionPath = undefined;
+                            }
                             const { dashboards, errors } = parseDashboardsWithErrors(
                                 dashboardsRaw,
-                                configPath.fsPath
+                                configPath.fsPath,
+                                {
+                                    searchRoots: dashboardAssetSearchRoots(
+                                        folder.uri.fsPath,
+                                        extensionPath
+                                    )
+                                }
                             );
                             this._dashboards.push(...dashboards);
                             this._dashboardErrors.push(...errors);
