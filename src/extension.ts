@@ -1843,7 +1843,19 @@ export async function activate(context: vscode.ExtensionContext) {
                     // directory may already exist
                 }
                 saveUri = vscode.Uri.file(resolved);
-                await vscode.workspace.fs.writeFile(saveUri, Buffer.from(html, 'utf8'));
+                // Atomic rename so pollers (GUI regression) never read a truncated file.
+                const tmpPath = `${resolved}.${process.pid}.tmp`;
+                fs.writeFileSync(tmpPath, html, 'utf8');
+                try {
+                    fs.renameSync(tmpPath, resolved);
+                } catch {
+                    try {
+                        fs.unlinkSync(resolved);
+                    } catch {
+                        // destination may not exist
+                    }
+                    fs.renameSync(tmpPath, resolved);
+                }
                 vscode.window.showInformationMessage(
                     `Dashboard exported to ${path.basename(saveUri.fsPath)}.`
                 );

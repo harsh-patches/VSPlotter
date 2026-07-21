@@ -21,6 +21,8 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **Dashboard check detail by outcome**: Opt-in `detailPass` / `detailFail` / `detailWarn` (HTML: `detail-pass` / `detail-fail` / `detail-warn`) pick a detail expression by PASS/FAIL/WARN; string `detail` remains the shared fallback.
 
 ### Fixed
+- **Programmatic dashboard export**: `exportDashboardTo` writes via temp file + rename so pollers never observe a truncated HTML file (Feature Showcase flake in GUI regression).
+- **GUI regression export wait**: Screenshot helpers wait for export size to stabilize above 5 KB before asserting content (same race).
 - **Dashboard plot subplot layouts**: `subplots` (`vertical` / `horizontal` / `grid` / `none`) and `subplotGroups` now arrange panels like normal charts. The dashboard RPC previously dropped `subplotLayout`, so multi-Y plots always stacked full-width (vertical). Serialize now includes `subplotLayout`; `dashboard.js` wraps panels in layout-specific flex containers (cursor/zoom sync unchanged).
 - **Aggregate / both file tables**: The Per-file summary and `compare` `File` columns use the shortest unique path suffix (e.g. `run1/data.csv` vs `run2/data.csv`) instead of bare basenames when peer runs share a filename; the cell tooltip shows the full path.
 - **Per-file / both File switcher**: Dropdown labels use the same shortest unique path suffix; the select (and each option) tooltip shows the full path.

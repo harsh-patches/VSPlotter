@@ -89,6 +89,47 @@ function installDemoHandlers(): void {
     });
 }
 
+/** Wait until an export path exists and its size is stable above minBytes (avoids truncated reads). */
+async function waitForStableExportFile(
+    output: string,
+    label: string,
+    minBytes = 5000,
+    timeoutMs = 30000
+): Promise<string> {
+    const deadline = Date.now() + timeoutMs;
+    while (!fs.existsSync(output) && Date.now() < deadline) {
+        await sleep(100);
+    }
+    assert.ok(fs.existsSync(output), `${label} did not finish rendering/exporting`);
+
+    let lastSize = -1;
+    let stableHits = 0;
+    while (Date.now() < deadline) {
+        let size = 0;
+        try {
+            size = fs.statSync(output).size;
+        } catch {
+            size = 0;
+        }
+        if (size > minBytes && size === lastSize) {
+            stableHits++;
+            if (stableHits >= 2) {
+                const html = fs.readFileSync(output, 'utf8');
+                assert.ok(html.length > minBytes, `${label} export was unexpectedly small`);
+                return html;
+            }
+        } else {
+            stableHits = 0;
+        }
+        lastSize = size;
+        await sleep(100);
+    }
+    const finalSize = fs.existsSync(output) ? fs.statSync(output).size : 0;
+    assert.fail(
+        `${label} export did not stabilize above ${minBytes} bytes (last size=${finalSize})`
+    );
+}
+
 async function exportRenderedDashboard(): Promise<void> {
     fs.mkdirSync(EXPORTS, { recursive: true });
     const output = path.join(EXPORTS, 'format-demo.html');
@@ -103,14 +144,7 @@ async function exportRenderedDashboard(): Promise<void> {
         format: 'static'
     });
 
-    const deadline = Date.now() + 30000;
-    while (!fs.existsSync(output) && Date.now() < deadline) {
-        await sleep(100);
-    }
-    assert.ok(fs.existsSync(output), 'Format Demo did not finish rendering/exporting');
-
-    const html = fs.readFileSync(output, 'utf8');
-    assert.ok(html.length > 5000, 'Format Demo export was unexpectedly small');
+    const html = await waitForStableExportFile(output, 'Format Demo');
     assert.ok(!html.includes('Dashboard error:'), 'Format Demo rendered an error');
     for (const text of ['Custom format demo', 'Rows', 'Sensors from custom format']) {
         assert.ok(html.includes(text), `Format Demo export missing "${text}"`);
