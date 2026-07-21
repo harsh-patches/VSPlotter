@@ -1449,6 +1449,10 @@
           "items": { "type": "string", "minLength": 1 },
           "description": "Explicit absolute file paths (optional {{EXTENSION}} placeholder for the extension install dir). When present, bypasses match/glob."
         },
+        "fileExplorer": {
+          "type": "boolean",
+          "description": "When false, do not show this dashboard under matching File Explorer files. When true or omitted, nest under each explorer file matched by files/match/glob."
+        },
         "mode": {
           "type": "string",
           "enum": ["per-file", "aggregate", "both", "sections", "composite"],

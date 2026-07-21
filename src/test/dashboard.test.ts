@@ -15,6 +15,11 @@ import {
     findDashboardDefsForHtmlPath,
     mergeDashboardDef,
     substituteExtensionPaths,
+    shouldShowDashboardInFileExplorer,
+    listDashboardExplorerMatches,
+    intersectDashboardGlobWithExplorer,
+    resolveDashboardAssetPath,
+    dashboardAssetSearchRoots,
     prepareManifestForWorkspace,
     defaultBundledTemplateFiles,
     buildAdHocDashboardDef,
@@ -641,6 +646,120 @@ suite('dashboard: embedded manifest', () => {
         assert.strictEqual(out[1], '/abs/a.csv');
     });
 
+    test('shouldShowDashboardInFileExplorer defaults true; false opts out', () => {
+        assert.strictEqual(
+            shouldShowDashboardInFileExplorer({ name: 'A', html: 'a.html' }),
+            true
+        );
+        assert.strictEqual(
+            shouldShowDashboardInFileExplorer({ name: 'A', html: 'a.html', fileExplorer: true }),
+            true
+        );
+        assert.strictEqual(
+            shouldShowDashboardInFileExplorer({ name: 'A', html: 'a.html', fileExplorer: false }),
+            false
+        );
+    });
+
+    test('listDashboardExplorerMatches: files pin and match regex', () => {
+        const explorer = [
+            '/ws/media/data/run_001.csv',
+            '/ws/media/data/run_002.csv',
+            '/ws/other/noise.csv'
+        ];
+        const byFiles = listDashboardExplorerMatches(
+            {
+                name: 'Pinned',
+                html: 'a.html',
+                files: [`${EXTENSION_PATH_PLACEHOLDER}/media/data/run_001.csv`]
+            },
+            explorer,
+            '/ws'
+        );
+        assert.deepStrictEqual(byFiles, ['/ws/media/data/run_001.csv']);
+
+        const byMatch = listDashboardExplorerMatches(
+            { name: 'Runs', html: 'a.html', match: '.*/run_.*\\.csv$' },
+            explorer,
+            '/ws'
+        );
+        assert.deepStrictEqual(byMatch, [
+            '/ws/media/data/run_001.csv',
+            '/ws/media/data/run_002.csv'
+        ]);
+
+        const unbound = listDashboardExplorerMatches(
+            { name: 'Free', widgets: [{ type: 'markdown', text: 'x' }] },
+            explorer,
+            '/ws'
+        );
+        assert.deepStrictEqual(unbound, []);
+
+        const bad = listDashboardExplorerMatches(
+            { name: 'Bad', html: 'a.html', match: '(unclosed' },
+            explorer,
+            '/ws'
+        );
+        assert.deepStrictEqual(bad, []);
+    });
+
+    test('intersectDashboardGlobWithExplorer keeps explorer hits only', () => {
+        const out = intersectDashboardGlobWithExplorer(
+            ['/ws/a.csv', '/ws/missing.csv', '/ws/b.csv'],
+            ['/ws/b.csv', '/ws/a.csv']
+        );
+        assert.deepStrictEqual(out, ['/ws/a.csv', '/ws/b.csv']);
+    });
+
+    test('resolveDashboardAssetPath finds sample html/hook under media/data/dashboards', () => {
+        const extRoot = path.join(__dirname, '..', '..');
+        const roots = dashboardAssetSearchRoots(extRoot, extRoot);
+        const html = resolveDashboardAssetPath('report.html', roots);
+        const hook = resolveDashboardAssetPath('summary.vsplotter.js', roots);
+        assert.ok(html && html.endsWith(`${path.sep}report.html`), `html=${html}`);
+        assert.ok(hook && hook.endsWith(`${path.sep}summary.vsplotter.js`), `hook=${hook}`);
+        assert.ok(fs.existsSync(html!));
+        assert.ok(fs.existsSync(hook!));
+        assert.strictEqual(
+            resolveDashboardAssetPath('does-not-exist-dashboard.html', roots),
+            undefined
+        );
+    });
+
+    test('fileExplorer validates, serializes, merges, and parses from embedded HTML', () => {
+        assert.ok(isValidDashboard({ html: 'a.html', fileExplorer: false }));
+        assert.ok(!isValidDashboard({ html: 'a.html', fileExplorer: 'no' as any }));
+        assert.ok(isValidEmbeddedDashboardConfig({ fileExplorer: false }));
+        assert.ok(!isValidEmbeddedDashboardConfig({ fileExplorer: 1 as any }));
+
+        const value = dashboardDefToConfigValue({
+            name: 'X',
+            html: 'a.html',
+            fileExplorer: false
+        });
+        assert.strictEqual(value.fileExplorer, false);
+        assert.strictEqual(value.name, undefined);
+
+        const merged = mergeDashboardDef(
+            { name: 'X', html: 'a.html' },
+            { fileExplorer: false, match: '.*\\.csv$' }
+        );
+        assert.strictEqual(merged.fileExplorer, false);
+        assert.strictEqual(merged.match, '.*\\.csv$');
+
+        const jsonWins = mergeDashboardDef(
+            { name: 'X', html: 'a.html', fileExplorer: true },
+            { fileExplorer: false }
+        );
+        assert.strictEqual(jsonWins.fileExplorer, true);
+
+        const { config } = parseEmbeddedDashboardManifest(
+            `<script type="application/vnd.vsplotter+json">{"fileExplorer":false,"match":".*x.*"}</script><div></div>`
+        );
+        assert.strictEqual(config?.fileExplorer, false);
+        assert.strictEqual(config?.match, '.*x.*');
+    });
+
     test('defaultBundledTemplateFiles covers non-blank starters only', () => {
         assert.strictEqual(defaultBundledTemplateFiles('blank'), undefined);
         assert.ok(defaultBundledTemplateFiles('run-report')?.some(f => f.includes('run_001.csv')));
@@ -682,7 +801,7 @@ suite('dashboard: embedded manifest', () => {
         assert.strictEqual(config?.x, 'Time');
     });
 
-    test('prepareManifestForWorkspace blank keeps match and drops files', () => {
+    test('prepareManifestForWorkspace blank keeps match, drops files, opts out of File Explorer', () => {
         const html = `<script type="application/vnd.vsplotter+json">
 {"title":"Blank Dashboard","match":".*\\\\.(csv|tsv)$","mode":"per-file","files":["{{EXTENSION}}/media/data/sampledata.csv"]}
 </script><div>body</div>`;
@@ -691,8 +810,20 @@ suite('dashboard: embedded manifest', () => {
         assert.strictEqual(config?.title, 'Blank Dashboard');
         assert.strictEqual(config?.match, '.*\\.(csv|tsv)$');
         assert.strictEqual(config?.mode, 'per-file');
+        assert.strictEqual(config?.fileExplorer, false);
         assert.ok(!config?.files);
         assert.ok(out.includes('<div>body</div>'));
+    });
+
+    test('bundled blank template opts out of File Explorer nesting', () => {
+        const p = path.join(
+            __dirname, '..', '..',
+            'media', 'data', 'dashboards', 'templates', 'blank.html'
+        );
+        const { config } = parseEmbeddedDashboardManifest(fs.readFileSync(p, 'utf8'));
+        assert.ok(config);
+        assert.strictEqual(config!.fileExplorer, false);
+        assert.strictEqual(shouldShowDashboardInFileExplorer({ name: 'Blank', html: 'blank.html', ...config! }), false);
     });
 
     test('bundled feature-showcase manifest is valid and declares new features', () => {

@@ -18,6 +18,14 @@ import {
     VS_TEMPLATES_CONFIG_KEY,
     parseDashboardsWithErrors,
     parseTemplates,
+    parseEmbeddedDashboardManifest,
+    mergeDashboardDef,
+    normalizeDashboardHtmlPath,
+    shouldShowDashboardInFileExplorer,
+    listDashboardExplorerMatches,
+    intersectDashboardGlobWithExplorer,
+    resolveDashboardAssetPath,
+    dashboardAssetSearchRoots,
 } from './dashboard';
 import {
     FormatRegistry,
@@ -1661,6 +1669,12 @@ export class PlotTreeItem extends vscode.TreeItem {
     public children: PlotTreeItem[];
     /** Dashboard definition when this node represents a dashboard under DashboardsRootItem. */
     public dashboardDef?: DashboardDef;
+    /**
+     * When a dashboard is nested under File Explorer, the bound CSV/data path.
+     * Kept separate from {@link filename} so the item is not constructed as a file node
+     * (which would start Expanded and steal click handling from `openDashboard`).
+     */
+    public dashboardSourceFile?: string;
 
     /**
      * Creates a new PlotTreeItem.
@@ -2006,14 +2020,30 @@ export function createFormatHandlerTreeItem(handler: FormatHandler): PlotTreeIte
 /**
  * Builds a clickable tree leaf for a dashboard definition.
  */
-export function createDashboardTreeItem(def: DashboardDef): PlotTreeItem {
+export function createDashboardTreeItem(
+    def: DashboardDef,
+    options?: { filePath?: string }
+): PlotTreeItem {
     const label = def.title || def.name;
-    const item = new PlotTreeItem(label, undefined, undefined, TreeIdScope.Dashboards);
+    const filePath = options?.filePath;
+    // Do not pass filePath as PlotTreeItem.filename — that ctor path marks the item as a
+    // file node (Expanded + file icon) and can prevent the dashboard command from firing.
+    const item = new PlotTreeItem(
+        label,
+        undefined,
+        undefined,
+        filePath ? TreeIdScope.Explorer : TreeIdScope.Dashboards
+    );
     item.dashboardDef = def;
+    if (filePath) {
+        item.dashboardSourceFile = filePath;
+    }
     item.contextValue = def.html ? 'dashboard' : 'dashboardJson';
     item.iconPath = new vscode.ThemeIcon('dashboard');
     item.collapsibleState = vscode.TreeItemCollapsibleState.None;
-    item.id = `${TreeIdScope.Dashboards}::${def.name}`;
+    item.id = filePath
+        ? `${TreeIdScope.Explorer}::${filePath}::dashboard::${def.name}`
+        : `${TreeIdScope.Dashboards}::${def.name}`;
 
     const parts: string[] = [`mode: ${def.mode || 'per-file'}`];
     if (def.html) {
@@ -2022,16 +2052,19 @@ export function createDashboardTreeItem(def: DashboardDef): PlotTreeItem {
     if (def.hook) {
         parts.push('hook');
     }
-    if (def.match) {
+    if (filePath) {
+        parts.push(`file: ${path.basename(filePath)}`);
+    } else if (def.match) {
         parts.push(`match: ${def.match}`);
     } else if (def.glob) {
         parts.push(`glob: ${def.glob}`);
     }
     item.tooltip = `${def.name}\n${parts.join(' · ')}`;
+    // Serializable args (not the TreeItem itself): name + optional bound CSV for File Explorer nests.
     item.command = {
         command: 'vsplotter.openDashboard',
         title: 'Open Dashboard',
-        arguments: [item]
+        arguments: filePath ? [def.name, filePath] : [def.name]
     };
     return item;
 }
@@ -3162,6 +3195,109 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     }
 
     /**
+     * Merge embedded HTML manifest (match/files/fileExplorer/…) into a registered def for tree nesting.
+     * JSON fields win over embedded via {@link mergeDashboardDef}.
+     */
+    private effectiveDashboardDefForTree(def: DashboardDef, baseDir: string): DashboardDef {
+        if (!def.html) {
+            return def;
+        }
+        try {
+            const htmlPath =
+                resolveDashboardAssetPath(def.html, dashboardAssetSearchRoots(baseDir)) ||
+                normalizeDashboardHtmlPath(def.html, baseDir);
+            if (!fs.existsSync(htmlPath)) {
+                return def;
+            }
+            const raw = fs.readFileSync(htmlPath, 'utf8');
+            const { config } = parseEmbeddedDashboardManifest(raw);
+            return mergeDashboardDef(def, config);
+        } catch (err) {
+            console.warn(`Failed to read embedded dashboard config for "${def.name}":`, err);
+            return def;
+        }
+    }
+
+    /**
+     * Nest dashboards under matching File Explorer files (unless `fileExplorer: false`).
+     */
+    async attachFileExplorerDashboards(
+        vscode: any = require('vscode'),
+        extensionPath?: string,
+        baseDir?: string
+    ): Promise<void> {
+        let extPath = extensionPath;
+        if (!extPath) {
+            try {
+                extPath = vscode.extensions?.getExtension?.('RafaelArvelo.vsplotter')?.extensionPath;
+            } catch {
+                extPath = undefined;
+            }
+        }
+        if (!extPath) {
+            extPath = '';
+        }
+        const workspaceRoot =
+            baseDir ||
+            vscode.workspace?.workspaceFolders?.[0]?.uri?.fsPath ||
+            extPath ||
+            '';
+
+        // Clear prior nested dashboard leaves (config reload without full rescan).
+        for (const [, fileItem] of this.fileExplorerRoot.getFileItemMap()) {
+            const kept = fileItem.children.filter(c => !c.dashboardDef);
+            if (kept.length !== fileItem.children.length) {
+                fileItem.children = kept;
+            }
+        }
+
+        const explorerPaths = [...this.fileExplorerRoot.getFileItemMap().keys()];
+        if (explorerPaths.length === 0 || this._dashboards.length === 0) {
+            return;
+        }
+
+        for (const def of this._dashboards) {
+            const effective = this.effectiveDashboardDefForTree(def, workspaceRoot);
+            if (!shouldShowDashboardInFileExplorer(effective)) {
+                continue;
+            }
+
+            let matches: string[] = [];
+            if (effective.files && effective.files.length > 0) {
+                matches = listDashboardExplorerMatches(effective, explorerPaths, extPath);
+            } else if (effective.glob) {
+                try {
+                    const uris = await vscode.workspace.findFiles(effective.glob);
+                    matches = intersectDashboardGlobWithExplorer(
+                        uris.map((u: { fsPath: string }) => u.fsPath),
+                        explorerPaths
+                    );
+                } catch (err) {
+                    console.warn(`Dashboard glob "${effective.glob}" failed:`, err);
+                    matches = [];
+                }
+            } else if (effective.match) {
+                matches = listDashboardExplorerMatches(effective, explorerPaths, extPath);
+            }
+
+            for (const filePath of matches) {
+                const fileItem = this.fileExplorerRoot.findFileItem(filePath);
+                if (!fileItem) {
+                    continue;
+                }
+                const exists = fileItem.children.some(c => c.dashboardDef?.name === def.name);
+                if (exists) {
+                    continue;
+                }
+                fileItem.addChild(createDashboardTreeItem(def, { filePath }));
+                if (fileItem.collapsibleState === vscode.TreeItemCollapsibleState.None) {
+                    fileItem.collapsibleState = vscode.TreeItemCollapsibleState.Collapsed;
+                }
+            }
+        }
+    }
+
+    /**
      * Validates an auto-plot configuration object
      * Supports both PlotSettings and GridSettings for backward compatibility
      */
@@ -3269,6 +3405,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                 this.syncFileMetadata(vscode);
                 this.applyOverlayAutoConfigs();
             });
+            await this.attachFileExplorerDashboards(vscode);
             this.fireTreeDataChanged();
         };
         // Serialize so an explicit reload and a config-watcher reload cannot rebuild
@@ -3349,6 +3486,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             this.syncFileMetadata(vscode);
             this.applyOverlayAutoConfigs();
         });
+        await this.attachFileExplorerDashboards(vscode);
 
         // Set up config file watchers
         this.setupConfigWatchers(vscode);

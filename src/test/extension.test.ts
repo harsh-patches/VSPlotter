@@ -5204,7 +5204,7 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(item.dashboardDef, def);
             assert.strictEqual(item.collapsibleState, vscode.TreeItemCollapsibleState.None);
             assert.strictEqual(item.command?.command, 'vsplotter.openDashboard');
-            assert.deepStrictEqual(item.command?.arguments, [item]);
+            assert.deepStrictEqual(item.command?.arguments, [def.name]);
             assert.strictEqual(item.id, 'dashboards::Run Summary');
 
             const htmlItem = vsplotter.createDashboardTreeItem({
@@ -5212,6 +5212,7 @@ suite('VSPlotter Test Suite', () => {
                 html: '.vscode/dashboards/report.html'
             });
             assert.strictEqual(htmlItem.contextValue, 'dashboard');
+            assert.deepStrictEqual(htmlItem.command?.arguments, ['HTML Report']);
         });
 
         test('getChildren always includes Dashboards root (empty or populated)', async () => {
@@ -5237,6 +5238,98 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(roots![4].children.length, 1);
             assert.strictEqual(roots![4].children[0].contextValue, 'dashboardJson');
             assert.strictEqual(roots![4].children[0].dashboardDef?.name, 'Signal');
+        });
+
+        test('createDashboardTreeItem with filePath uses explorer-scoped id', () => {
+            const def = {
+                name: 'Gate',
+                html: 'gate.html',
+                files: ['/ws/run_001.csv']
+            };
+            const filePath = '/ws/run_001.csv';
+            const nested = vsplotter.createDashboardTreeItem(def, { filePath });
+            const catalog = vsplotter.createDashboardTreeItem(def);
+            assert.strictEqual(nested.dashboardSourceFile, filePath);
+            assert.strictEqual(nested.filename, undefined);
+            assert.strictEqual(nested.id, `explorer::${filePath}::dashboard::Gate`);
+            assert.strictEqual(catalog.id, 'dashboards::Gate');
+            assert.notStrictEqual(nested.id, catalog.id);
+            assert.strictEqual(nested.dashboardDef, def);
+            assert.strictEqual(nested.command?.command, 'vsplotter.openDashboard');
+            assert.deepStrictEqual(nested.command?.arguments, [def.name, filePath]);
+            assert.strictEqual(nested.collapsibleState, vscode.TreeItemCollapsibleState.None);
+        });
+
+        test('attachFileExplorerDashboards nests by default; fileExplorer false opts out', async () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const fileA = '/ws/data/run_001.csv';
+            const fileB = '/ws/data/run_002.csv';
+            const fileC = '/ws/data/other.csv';
+
+            for (const filePath of [fileA, fileB, fileC]) {
+                const fileItem = new vsplotter.PlotTreeItem(path.basename(filePath), filePath, undefined, vsplotter.TreeIdScope.Explorer);
+                fileItem.contextValue = 'file';
+                provider.fileExplorerRoot.addChild(fileItem);
+                provider.fileExplorerRoot.getFileItemMap().set(filePath, fileItem);
+            }
+
+            (provider as any)._dashboards = [
+                {
+                    name: 'Runs',
+                    match: '.*/run_.*\\.csv$',
+                    widgets: [{ type: 'markdown', text: 'x' }]
+                },
+                {
+                    name: 'OptOut',
+                    match: '.*/run_.*\\.csv$',
+                    fileExplorer: false,
+                    widgets: [{ type: 'markdown', text: 'y' }]
+                },
+                {
+                    name: 'Unbound',
+                    widgets: [{ type: 'markdown', text: 'z' }]
+                }
+            ];
+            (provider as any).buildDashboardsRoot();
+
+            await provider.attachFileExplorerDashboards(
+                {
+                    workspace: { findFiles: async () => [], workspaceFolders: [{ uri: { fsPath: '/ws' } }] },
+                    TreeItemCollapsibleState: vscode.TreeItemCollapsibleState
+                },
+                '/ws',
+                '/ws'
+            );
+
+            const aKids = provider.fileExplorerRoot.findFileItem(fileA)!.children;
+            const bKids = provider.fileExplorerRoot.findFileItem(fileB)!.children;
+            const cKids = provider.fileExplorerRoot.findFileItem(fileC)!.children;
+            assert.strictEqual(aKids.filter(c => c.dashboardDef?.name === 'Runs').length, 1);
+            assert.strictEqual(bKids.filter(c => c.dashboardDef?.name === 'Runs').length, 1);
+            assert.strictEqual(aKids.filter(c => c.dashboardDef?.name === 'OptOut').length, 0);
+            assert.strictEqual(cKids.filter(c => c.dashboardDef).length, 0);
+            assert.strictEqual(
+                provider.dashboardsRoot.children.filter(c => c.dashboardDef?.name === 'Runs').length,
+                1
+            );
+            assert.strictEqual(
+                provider.dashboardsRoot.children.filter(c => c.dashboardDef?.name === 'OptOut').length,
+                1
+            );
+
+            // Re-attach clears and rebuilds without duplicates
+            await provider.attachFileExplorerDashboards(
+                {
+                    workspace: { findFiles: async () => [], workspaceFolders: [{ uri: { fsPath: '/ws' } }] },
+                    TreeItemCollapsibleState: vscode.TreeItemCollapsibleState
+                },
+                '/ws',
+                '/ws'
+            );
+            assert.strictEqual(
+                provider.fileExplorerRoot.findFileItem(fileA)!.children.filter(c => c.dashboardDef?.name === 'Runs').length,
+                1
+            );
         });
     });
 

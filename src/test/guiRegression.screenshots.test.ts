@@ -798,6 +798,40 @@ suite('GUI regression screenshots', function () {
             'editor must show the tree node file'
         );
         shot('06b-open-in-editor');
+
+        // Dashboards with files/match/glob nest under matching File Explorer files by default.
+        const run001 = path.join(RUNS_DIR, 'run_001.csv');
+        const nestFile =
+            fileMap.get(run001) ??
+            [...fileMap.entries()].find(
+                ([p]) => path.resolve(p) === path.resolve(run001)
+            )?.[1];
+        assert.ok(nestFile, 'run_001.csv must be present in the explorer file map');
+        const nestedDashboards = nestFile.children.filter(c => c.dashboardDef);
+        assert.ok(
+            nestedDashboards.length > 0,
+            `expected nested dashboards under run_001.csv, got ${nestFile.children.map(c => String(c.label)).join(',') || '(none)'}`
+        );
+        // Close the editor so the Plots tree is the visual focus for the nest shot.
+        await vscode.commands.executeCommand('workbench.action.closeActiveEditor').then(
+            () => undefined, () => undefined
+        );
+        await sleep(400);
+        await vscode.commands.executeCommand('vsplotterPlots.focus').then(
+            () => undefined, () => undefined
+        );
+        await sleep(400);
+        if (treeView) {
+            await treeView.reveal(nestFile as any, {
+                expand: true, focus: true, select: false
+            }).then(() => undefined, () => undefined);
+            await sleep(400);
+            await treeView.reveal(nestedDashboards[0] as any, {
+                expand: false, focus: true, select: true
+            }).then(() => undefined, () => undefined);
+        }
+        await sleep(1000);
+        shot('06c-explorer-dashboard-nest');
     });
 
     // Pack: dashboard  (matches --grep 'GUI regression.*dashboard')

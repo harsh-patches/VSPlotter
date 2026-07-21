@@ -38,6 +38,7 @@ Put optional metadata in the template itself (stripped before the fragment is in
 | `title`, `mode`, `x`, `layout`, `columns` | Same meaning as JSON `__dashboards__` |
 | `match` / `glob` | Workspace file binding |
 | `files` | Explicit absolute paths; when present after merge, bypasses `match`/`glob`. Use `{{EXTENSION}}` for paths under the extension install dir (bundled demos) |
+| `fileExplorer` | When `false`, keep catalog-only in the Plots tree. When omitted/`true`, nest under matching File Explorer files |
 | `report`, `baseline`, `params` | Same meaning as JSON `__dashboards__` — report metadata header, baseline run designation, and declarative toolbar parameters, all self-contained in the template (see the Feature Showcase template) |
 
 **JSON deferral:** register the HTML under `__dashboards__` with only `html` (and optional `title`) — omit `match` / `mode` / `x` so the embedded manifest owns file binding and defaults. Override any field in JSON when the same template needs different bindings:
@@ -190,6 +191,7 @@ Every **live** dashboard — HTML, JSON, or JS — lives under the reserved **`_
 | `match` | optional | Regex against workspace paths (`/` separators). Omit to defer to an HTML embedded manifest. |
 | `glob` | optional | VS Code file-search glob (alternative to `match`). |
 | `files` | optional | Explicit absolute paths (optional `{{EXTENSION}}` placeholder). When set, bypasses `match`/`glob`. |
+| `fileExplorer` | optional | When `false`, do not nest under File Explorer. When `true` or omitted, nest under each explorer file matched by `files` / `match` / `glob`. Opening a nested leaf binds to that one file; the **Dashboards** catalog entry still resolves the full file set. |
 | `mode` | optional | `per-file` (default), `aggregate`, `both`, `sections`, or `composite`. |
 | `layout` | optional | `grid` (default), `rows`, or `columns` — mainly affects JSON widget layout. |
 | `columns` | optional | Column count for `layout: "grid"` (JSON); integer ≥ 1. |
@@ -199,6 +201,8 @@ Every **live** dashboard — HTML, JSON, or JS — lives under the reserved **`_
 | `baseline` | optional | Basename or path fragment of a golden file; enables `baseline` / `delta` / `pct` and `compare` deltas. |
 
 If neither `files` nor `match`/`glob` finds files, VSPlotter opens a multi-select QuickPick of workspace data files (same checkbox UI as plot/grid pickers). Empty workspaces (or **Browse folder…**) use a folder picker, then the same multi-select over files found under that folder. Right-clicking a folder restricts a `match`/`glob` dashboard to files under that folder.
+
+Matching dashboards also appear under **File Explorer** file nodes in the Plots tree (same `files` / `match` / `glob` rules, intersected with scanned explorer paths). Set `"fileExplorer": false` in JSON or the HTML embedded manifest to opt out. Unbound dashboards (no `files`/`match`/`glob`) stay under **Dashboards** only.
 
 **Path tip:** put templates and hooks under `.vscode/dashboards/` and reference them as `.vscode/dashboards/report.html` so they travel with the project.
 

@@ -64,6 +64,8 @@ import {
     duplicateDashboardDef,
     resolveBaselineFile,
     paramDefaults,
+    resolveDashboardAssetPath,
+    dashboardAssetSearchRoots,
 } from './dashboard';
 import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
@@ -1177,12 +1179,20 @@ export async function activate(context: vscode.ExtensionContext) {
         }
     }
 
+    function dashboardAssetRoots(baseDir: string): string[] {
+        return dashboardAssetSearchRoots(baseDir, context.extensionPath);
+    }
+
     function readDashboardTemplateRaw(relOrAbs: string, baseDir: string): string | undefined {
+        const resolved = resolveDashboardAssetPath(relOrAbs, dashboardAssetRoots(baseDir));
+        if (!resolved) {
+            console.warn('Dashboard template not found:', relOrAbs, '(searched under', dashboardAssetRoots(baseDir).join(', '), ')');
+            return undefined;
+        }
         try {
-            const p = path.isAbsolute(relOrAbs) ? relOrAbs : path.join(baseDir, relOrAbs);
-            return fs.readFileSync(p, 'utf-8');
+            return fs.readFileSync(resolved, 'utf-8');
         } catch (err) {
-            console.warn('Dashboard template not found:', relOrAbs, err);
+            console.warn('Dashboard template not readable:', resolved, err);
             return undefined;
         }
     }
@@ -1969,12 +1979,17 @@ export async function activate(context: vscode.ExtensionContext) {
         if (!def.html) {
             return { def };
         }
-        const loaded = readDashboardHtmlTemplate(def.html, baseDir);
+        const absHtml = resolveDashboardAssetPath(def.html, dashboardAssetRoots(baseDir));
+        if (!absHtml) {
+            return { def };
+        }
+        const loaded = readDashboardHtmlTemplate(absHtml, baseDir);
         if (!loaded) {
             return { def };
         }
         return {
-            def: mergeDashboardDef(def, loaded.config),
+            // Keep an absolute html path so later reads (export/live reopen) do not depend on baseDir.
+            def: mergeDashboardDef({ ...def, html: absHtml }, loaded.config),
             htmlBody: loaded.body
         };
     }
@@ -2140,7 +2155,9 @@ export async function activate(context: vscode.ExtensionContext) {
     }
 
     context.subscriptions.push(
-        vscode.commands.registerCommand('vsplotter.openDashboard', async (arg?: vscode.Uri | PlotTreeItem) => {
+        vscode.commands.registerCommand(
+            'vsplotter.openDashboard',
+            async (arg?: vscode.Uri | PlotTreeItem | string, sourceFileArg?: string) => {
             const defs = plotTreeDataProvider.getDashboards();
             if (defs.length === 0) {
                 vscode.window.showInformationMessage(
@@ -2149,10 +2166,26 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
 
-            const treeItem = arg && (arg as PlotTreeItem).dashboardDef
-                ? (arg as PlotTreeItem)
-                : undefined;
-            let def: DashboardDef | undefined = treeItem?.dashboardDef;
+            let def: DashboardDef | undefined;
+            let boundFile: string | undefined;
+            let folderFilter: string | undefined;
+
+            if (typeof arg === 'string') {
+                // Tree item.command passes serializable [name, sourceFile?].
+                def = defs.find(d => d.name === arg);
+                if (typeof sourceFileArg === 'string' && sourceFileArg.length > 0) {
+                    boundFile = path.resolve(sourceFileArg);
+                }
+            } else if (arg && (arg as PlotTreeItem).dashboardDef) {
+                const treeItem = arg as PlotTreeItem;
+                def = defs.find(d => d.name === treeItem.dashboardDef!.name) || treeItem.dashboardDef;
+                if (treeItem.dashboardSourceFile) {
+                    boundFile = path.resolve(treeItem.dashboardSourceFile);
+                }
+            } else if (arg && typeof (arg as vscode.Uri).fsPath === 'string') {
+                folderFilter = (arg as vscode.Uri).fsPath;
+            }
+
             if (!def) {
                 def = await pickDashboard(defs, 'Select a dashboard');
             }
@@ -2160,21 +2193,32 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
 
-            const folderFilter =
-                !treeItem && arg && typeof (arg as vscode.Uri).fsPath === 'string'
-                    ? (arg as vscode.Uri).fsPath
-                    : undefined;
             const baseDir = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || context.extensionPath;
             const resolved = resolveHtmlDashboardDef(def, baseDir);
             def = resolved.def;
-            let files = await resolveDashboardFiles(def, folderFilter);
-            if (files.length === 0) {
-                const picked = await promptDashboardFiles();
-                if (!picked) {
-                    vscode.window.showWarningMessage('No files matched this dashboard.');
-                    return;
+
+            // Resolve relative hook paths the same way as html (sample defs live under media/data/dashboards).
+            if (def.hook) {
+                const absHook = resolveDashboardAssetPath(def.hook, dashboardAssetRoots(baseDir));
+                if (absHook) {
+                    def = { ...def, hook: absHook };
                 }
-                files = picked;
+            }
+
+            let files: string[];
+            if (boundFile) {
+                // Nested under File Explorer — bind to the parent file only.
+                files = [boundFile];
+            } else {
+                files = await resolveDashboardFiles(def, folderFilter);
+                if (files.length === 0) {
+                    const picked = await promptDashboardFiles();
+                    if (!picked) {
+                        vscode.window.showWarningMessage('No files matched this dashboard.');
+                        return;
+                    }
+                    files = picked;
+                }
             }
             openDashboardPanel(def, files, baseDir, { htmlBody: resolved.htmlBody });
         })
@@ -2460,7 +2504,8 @@ export async function activate(context: vscode.ExtensionContext) {
     async function registerDashboardHtmlInConfig(
         htmlPath: string,
         preferredName: string,
-        title?: string
+        title?: string,
+        extras?: { fileExplorer?: boolean }
     ): Promise<string | undefined> {
         const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
         const configPath = getWorkspaceVsplotterConfigPath();
@@ -2481,6 +2526,9 @@ export async function activate(context: vscode.ExtensionContext) {
         const entry: Record<string, unknown> = { html: relativeHtml };
         if (title) {
             entry.title = title;
+        }
+        if (extras?.fileExplorer === false) {
+            entry.fileExplorer = false;
         }
         dashboards[name] = entry;
         config[VS_DASHBOARDS_CONFIG_KEY] = dashboards;
@@ -2683,7 +2731,8 @@ export async function activate(context: vscode.ExtensionContext) {
                 registeredName = await registerDashboardHtmlInConfig(
                     saveUri.fsPath,
                     preferredName,
-                    embedded?.title || pick.label
+                    embedded?.title || pick.label,
+                    { fileExplorer: embedded?.fileExplorer }
                 );
             } catch (err) {
                 vscode.window.showErrorMessage(

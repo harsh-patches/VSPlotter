@@ -7,6 +7,8 @@
  * expressions in its sandbox.
  */
 
+import * as fs from 'fs';
+import * as path from 'path';
 import {
     maxDwell,
     matchesSequence,
@@ -398,6 +400,11 @@ export interface DashboardDef {
      * When present after merge, bypasses `match`/`glob`.
      */
     files?: string[];
+    /**
+     * When false, do not show under File Explorer matching files.
+     * When true or omitted, show under each explorer file matched by `files` / `match` / `glob`.
+     */
+    fileExplorer?: boolean;
     mode?: DashboardMode;
     layout?: DashboardLayout;
     columns?: number;
@@ -440,7 +447,7 @@ export interface DashboardParamDef {
 export type EmbeddedDashboardConfig = Pick<
     DashboardDef,
     'title' | 'mode' | 'x' | 'match' | 'glob' | 'layout' | 'columns' | 'files' |
-    'report' | 'baseline' | 'params'
+    'fileExplorer' | 'report' | 'baseline' | 'params'
 >;
 
 /** Entry under `__templates__` in `.vscode/vsplotter.json`. */
@@ -1271,6 +1278,9 @@ export function dashboardValidationError(obj: unknown): string | null {
     if (obj.files !== undefined && !isValidFilesArray(obj.files)) {
         return '"files" must be a non-empty array of non-empty strings';
     }
+    if (obj.fileExplorer !== undefined && typeof obj.fileExplorer !== 'boolean') {
+        return '"fileExplorer" must be a boolean';
+    }
     if (obj.mode !== undefined && !VALID_MODES.has(obj.mode as string)) {
         return `"mode" must be one of: ${[...VALID_MODES].join(', ')}`;
     }
@@ -1399,6 +1409,9 @@ export function dashboardDefToConfigValue(def: DashboardDef): Record<string, unk
     if (def.files !== undefined) {
         out.files = JSON.parse(JSON.stringify(def.files));
     }
+    if (def.fileExplorer !== undefined) {
+        out.fileExplorer = def.fileExplorer;
+    }
     if (def.mode !== undefined) {
         out.mode = def.mode;
     }
@@ -1520,6 +1533,9 @@ export function isValidEmbeddedDashboardConfig(obj: unknown): obj is EmbeddedDas
     if (obj.files !== undefined && !isValidFilesArray(obj.files)) {
         return false;
     }
+    if (obj.fileExplorer !== undefined && typeof obj.fileExplorer !== 'boolean') {
+        return false;
+    }
     if (obj.report !== undefined && !isValidReportMeta(obj.report)) {
         return false;
     }
@@ -1583,6 +1599,9 @@ export function parseEmbeddedDashboardManifest(html: string): {
     }
     if (parsed.files !== undefined) {
         config.files = parsed.files;
+    }
+    if (parsed.fileExplorer !== undefined) {
+        config.fileExplorer = parsed.fileExplorer;
     }
     if (parsed.report !== undefined) {
         config.report = parsed.report;
@@ -1996,6 +2015,10 @@ export function mergeDashboardDef(
     if (files !== undefined) {
         out.files = files;
     }
+    const fileExplorer = pick('fileExplorer');
+    if (fileExplorer !== undefined) {
+        out.fileExplorer = fileExplorer;
+    }
     const report = pick('report');
     if (report !== undefined) {
         out.report = report;
@@ -2022,6 +2045,143 @@ export function substituteExtensionPaths(files: string[], extensionPath: string)
         }
         return f;
     });
+}
+
+/**
+ * Search roots for relative dashboard `html` / `hook` paths when opening from the Plots tree
+ * (workspace root is the usual baseDir; sample defs use paths relative to media/data/dashboards).
+ */
+export function dashboardAssetSearchRoots(
+    workspaceRoot?: string,
+    extensionPath?: string
+): string[] {
+    const roots: string[] = [];
+    if (workspaceRoot) {
+        roots.push(workspaceRoot);
+        roots.push(path.join(workspaceRoot, '.vscode', 'dashboards'));
+    }
+    if (extensionPath) {
+        roots.push(path.join(extensionPath, 'media', 'data', 'dashboards'));
+    }
+    return roots;
+}
+
+/**
+ * Resolve a dashboard html/hook path to an existing file.
+ * Absolute paths are used as-is when present; relative paths are tried under each search root.
+ */
+export function resolveDashboardAssetPath(
+    relOrAbs: string,
+    searchRoots: readonly string[]
+): string | undefined {
+    const tryFile = (p: string): string | undefined => {
+        try {
+            if (fs.existsSync(p) && fs.statSync(p).isFile()) {
+                return path.normalize(p);
+            }
+        } catch {
+            // ignore missing / inaccessible
+        }
+        return undefined;
+    };
+
+    if (path.isAbsolute(relOrAbs)) {
+        return tryFile(relOrAbs);
+    }
+    for (const root of searchRoots) {
+        if (!root) {
+            continue;
+        }
+        const hit = tryFile(path.join(root, relOrAbs));
+        if (hit) {
+            return hit;
+        }
+    }
+    return undefined;
+}
+
+/** True unless the author opted out with `fileExplorer: false`. */
+export function shouldShowDashboardInFileExplorer(def: DashboardDef): boolean {
+    return def.fileExplorer !== false;
+}
+
+/**
+ * Paths from an explorer file map that this dashboard should nest under.
+ * Uses `files` (with `{{EXTENSION}}`) → else `match` against known paths.
+ * `glob` is not resolved here — callers that support async `findFiles` should
+ * handle it and pass results via {@link intersectDashboardGlobWithExplorer}.
+ */
+export function listDashboardExplorerMatches(
+    def: DashboardDef,
+    explorerPaths: Iterable<string>,
+    extensionPath: string
+): string[] {
+    const mapByNorm = new Map<string, string>();
+    for (const p of explorerPaths) {
+        mapByNorm.set(normalizeExplorerPathKey(p), p);
+    }
+    if (mapByNorm.size === 0) {
+        return [];
+    }
+
+    if (def.files && def.files.length > 0) {
+        const expanded = substituteExtensionPaths(def.files, extensionPath);
+        const out: string[] = [];
+        const seen = new Set<string>();
+        for (const f of expanded) {
+            const key = normalizeExplorerPathKey(f);
+            const hit = mapByNorm.get(key);
+            if (hit && !seen.has(key)) {
+                seen.add(key);
+                out.push(hit);
+            }
+        }
+        return out.sort();
+    }
+
+    if (def.match) {
+        let re: RegExp;
+        try {
+            re = new RegExp(def.match);
+        } catch {
+            return [];
+        }
+        const out: string[] = [];
+        for (const [key, original] of mapByNorm) {
+            if (re.test(key)) {
+                out.push(original);
+            }
+        }
+        return out.sort();
+    }
+
+    return [];
+}
+
+/** Intersect `findFiles` (or similar) glob hits with explorer paths. */
+export function intersectDashboardGlobWithExplorer(
+    globHits: Iterable<string>,
+    explorerPaths: Iterable<string>
+): string[] {
+    const mapByNorm = new Map<string, string>();
+    for (const p of explorerPaths) {
+        mapByNorm.set(normalizeExplorerPathKey(p), p);
+    }
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const f of globHits) {
+        const key = normalizeExplorerPathKey(f);
+        const hit = mapByNorm.get(key);
+        if (hit && !seen.has(key)) {
+            seen.add(key);
+            out.push(hit);
+        }
+    }
+    return out.sort();
+}
+
+function normalizeExplorerPathKey(p: string): string {
+    return normalizePathSeparators(p).replace(/\/+$/, '');
 }
 
 /**
@@ -2124,6 +2284,7 @@ export function prepareManifestForWorkspace(html: string, slug: string): string 
 
     if (isBlank) {
         delete next.files;
+        next.fileExplorer = false;
         if (!next.match && !next.glob) {
             next.match = '.*\\.(csv|tsv)$';
         }

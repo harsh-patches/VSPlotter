@@ -249,6 +249,7 @@ Fixture quick reference:
 | E3 include/exclude regex | — | set `fileExplorerIncludePattern`/`ExcludePattern`; refresh | filtered listing | — | filter ignored |
 | E4 load auto-plot config | `vsplotter.sampledata.comprehensive.json` | copy to `.vscode/vsplotter.json`; `plotTreeDataProvider.reloadAutoPlotConfigs(vscode)` | saved plots/grids/dashboards appear | `autoplot-loaded` | tree unchanged |
 | E5 save auto-plot config | tree with presets | `executeCommand('vsplotter.saveConfigToFile', target)` (pass path to avoid save dialog) | valid JSON written | — | dialog hang / invalid JSON |
+| E6 explorer dashboard nest | `__dashboards__` with `files`/`match`/`glob` hitting explorer CSVs | after reload, expand a matching file in File Explorer | dashboard leaves under the file (catalog still under Dashboards); `"fileExplorer": false` stays catalog-only | `06c-explorer-dashboard-nest` | no nested leaves / duplicate ids |
 
 > `saveConfigToFile`/`loadConfigFromFile` open native file dialogs when no path arg is given.
 > Seed/read `.vscode/vsplotter.json` directly and call

@@ -44,7 +44,7 @@ Use **HTML** when you want the dashboard to **read like a deliverable** — numb
 
 ```mermaid
 flowchart LR
-  config[".vscode/vsplotter.json<br/>__dashboards__"] --> tree["Plots tree · Dashboards"]
+  config[".vscode/vsplotter.json<br/>__dashboards__"] --> tree["Plots tree · Dashboards + File Explorer"]
   config --> open["Open Dashboard"]
   tree --> host["Host loads CSVs + template/hook"]
   open --> host
@@ -111,10 +111,13 @@ Save a file next to your workspace (paths are resolved from the **workspace root
 ### 3. Open it
 
 - Click a dashboard under the **Dashboards** section in the **VSPlotter Plots** tree, or
+- Click a dashboard nested under a matching file in **File Explorer** (opens bound to that file only), or
 - **VSPlotter: Open Dashboard** (`Ctrl+Alt+B` / `⌃⌥B`), or
 - Plots view title-bar dashboard button, or
 - Right-click a folder → **Open Dashboard** (scopes `match`/`glob` to that folder), or
 - Right-click the `.html` template → **Open as Dashboard** (see below)
+
+Dashboards with `files` / `match` / `glob` that hit File Explorer paths appear under those files by default. Set `"fileExplorer": false` in the `__dashboards__` entry or the HTML embedded manifest to keep them catalog-only.
 
 Use the toolbar **File** switcher in `per-file` mode, the stacked sections in `sections` mode, or `source`-bound widgets in `composite` mode. **Open in Grid** opens the full table; live refresh honors `vsplotter.liveRefresh.enabled` when source CSVs change.
 
@@ -128,6 +131,7 @@ Next: [Open as Dashboard / embedded manifests / templates / export](dashboard-co
 | Symptom | Likely cause |
 |---|---|
 | Dashboard missing from tree | Invalid `__dashboards__` entry — check the Problems panel on `.vscode/vsplotter.json` for the reason |
+| Missing under a file in File Explorer | No `files`/`match`/`glob` hit, path not in the explorer scan, or `"fileExplorer": false` |
 | Blank / “template not found” | `html` / `hook` path wrong relative to workspace root — check spelling and folders |
 | Stats show `err: …` | Typo in column name inside `col('…')`, or bad expression syntax |
 | “Workspace is untrusted” | Expressions/hooks are restricted until the workspace is trusted |
