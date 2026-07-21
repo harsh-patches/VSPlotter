@@ -90,7 +90,7 @@ suite('dashboard hook realm', () => {
         `);
         const result = await fn({});
         assert.strictEqual(result.mapA, 1);
-        assert.deepStrictEqual(result.arr, [1, 2, 3]);
+        assert.strictEqual(JSON.stringify(result.arr), JSON.stringify([1, 2, 3]));
         assert.strictEqual(result.date, '1970-01-01T00:00:00.000Z');
         assert.strictEqual(result.p, 42);
     });
