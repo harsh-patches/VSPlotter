@@ -200,7 +200,7 @@ Every **live** dashboard — HTML, JSON, or JS — lives under the reserved **`_
 | `report` | optional | Header/export metadata: `{ runId, subtitle, fields, logo }`. |
 | `baseline` | optional | Basename or path fragment of a golden file; enables `baseline` / `delta` / `pct` and `compare` deltas. |
 
-If neither `files` nor `match`/`glob` finds files, VSPlotter opens a multi-select QuickPick of workspace data files (same checkbox UI as plot/grid pickers). Empty workspaces (or **Browse folder…**) use a folder picker, then the same multi-select over files found under that folder. Right-clicking a folder restricts a `match`/`glob` dashboard to files under that folder.
+If neither `files` nor `match`/`glob` finds files, VSPlotter opens a multi-select QuickPick of workspace data files (same checkbox UI as plot/grid pickers). Empty workspaces (or **Browse folder…**) use a folder picker, then the same multi-select over files found under that folder. Right-clicking a folder in the VS Code Explorer — or a folder / workspace-folder node in the Plots **File Explorer** tree — restricts resolved `files` / `match` / `glob` to paths under that folder.
 
 Matching dashboards also appear under **File Explorer** file nodes in the Plots tree (same `files` / `match` / `glob` rules, intersected with scanned explorer paths). Set `"fileExplorer": false` in JSON or the HTML embedded manifest to opt out. Unbound dashboards (no `files`/`match`/`glob`) stay under **Dashboards** only.
 

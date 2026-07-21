@@ -28,6 +28,8 @@ import {
     UserSettings,
     PlotSettings,
     GridSettings,
+    isExplorerFolderTreeItem,
+    folderFilterFromOpenDashboardArg,
 } from '../vsplotter';
 import {
     type FormatConversionHost,
@@ -786,23 +788,30 @@ suite('GUI regression screenshots', function () {
         await preparePlotsTreeShot();
         shot('05-plots-tree');
 
+        type FolderNode = {
+            children?: Array<{ label?: string | { label?: string }; filename?: string; children?: unknown[]; contextValue?: string }>;
+            label?: string | { label?: string };
+            filename?: string;
+            contextValue?: string;
+        };
+        const findFolder = (node: FolderNode, name: string): FolderNode | undefined => {
+            const label = typeof node.label === 'string' ? node.label : node.label?.label;
+            if (label === name || (node.filename && node.filename.endsWith(name))) {
+                return node;
+            }
+            for (const child of node.children || []) {
+                const hit = findFolder(child as FolderNode, name);
+                if (hit) { return hit; }
+            }
+            return undefined;
+        };
+
         // Deeper expand: reveal media/data (reveal expand max is 3 from a root).
         const treeView = getPlotsTreeView();
         if (treeView) {
-            const findFolder = (node: { children?: Array<{ label?: string | { label?: string }; filename?: string; children?: unknown[] }>, label?: string | { label?: string }, filename?: string }, name: string): typeof node | undefined => {
-                const label = typeof node.label === 'string' ? node.label : node.label?.label;
-                if (label === name || (node.filename && node.filename.endsWith(name))) {
-                    return node;
-                }
-                for (const child of node.children || []) {
-                    const hit = findFolder(child as typeof node, name);
-                    if (hit) { return hit; }
-                }
-                return undefined;
-            };
             const dataFolder =
-                findFolder(plotTreeDataProvider.fileExplorerRoot as any, 'data') ||
-                findFolder(plotTreeDataProvider.fileExplorerRoot as any, 'media');
+                findFolder(plotTreeDataProvider.fileExplorerRoot as FolderNode, 'data') ||
+                findFolder(plotTreeDataProvider.fileExplorerRoot as FolderNode, 'media');
             if (dataFolder) {
                 await treeView.reveal(dataFolder as any, {
                     expand: 2, focus: true, select: true
@@ -869,6 +878,76 @@ suite('GUI regression screenshots', function () {
         }
         await sleep(1000);
         shot('06c-explorer-dashboard-nest');
+
+        // Open Dashboard from a Plots tree folder node — same folderFilter as Explorer right-click.
+        const runsFolder = findFolder(plotTreeDataProvider.fileExplorerRoot as FolderNode, 'runs');
+        assert.ok(
+            runsFolder && typeof runsFolder.filename === 'string',
+            'runs folder must exist in the File Explorer tree'
+        );
+        assert.ok(
+            isExplorerFolderTreeItem(runsFolder),
+            `expected folder contextValue on runs node, got ${runsFolder.contextValue}`
+        );
+        assert.strictEqual(
+            folderFilterFromOpenDashboardArg(runsFolder),
+            path.resolve(runsFolder.filename!),
+            'openDashboard arg helper must resolve the tree folder path'
+        );
+
+        const originalShowQuickPick = vscode.window.showQuickPick;
+        vscode.window.showQuickPick = (async (items: unknown) => {
+            const list = Array.isArray(items)
+                ? items as Array<{ label?: string; def?: { name?: string } }>
+                : [];
+            return (
+                list.find(i => i.def?.name === 'Feature Showcase' || i.label === 'Feature Showcase') ||
+                list[0]
+            );
+        }) as unknown as typeof vscode.window.showQuickPick;
+        try {
+            let opened = false;
+            const openP = Promise.resolve(
+                vscode.commands.executeCommand('vsplotter.openDashboard', runsFolder)
+            ).then(() => {
+                opened = true;
+            });
+            await withTimeout(openP, 25000, 'openDashboard(runs folder tree item)');
+            assert.ok(opened, 'openDashboard(runs folder) timed out before completing');
+        } finally {
+            vscode.window.showQuickPick = originalShowQuickPick;
+        }
+        await sleep(3500);
+        if (treeView) {
+            await treeView.reveal(runsFolder as any, {
+                expand: true, focus: true, select: true
+            }).then(() => undefined, () => undefined);
+        }
+        await sleep(800);
+        shot('06d-explorer-folder-open-dashboard');
+
+        // Reuse the open panel: Sources must be runs/* only (not sampledata / split).
+        const scopedHtml = await exportRenderedDashboard(
+            'Feature Showcase',
+            'feature-showcase-folder-scoped.html',
+            ['Feature Showcase', 'Sources:'],
+            'interactive'
+        );
+        const sourcesLine = scopedHtml.match(/Sources:\s*([^<\n]+)/);
+        assert.ok(sourcesLine, 'folder-scoped export must include Sources meta line');
+        const sources = sourcesLine![1];
+        assert.ok(sources.includes('run_001'), `expected run_001 in Sources, got: ${sources}`);
+        assert.ok(
+            !/\bsampledata\.csv\b/i.test(sources),
+            `folder filter must exclude sampledata.csv from Sources, got: ${sources}`
+        );
+        assert.ok(
+            !/\btelemetry\.csv\b/i.test(sources),
+            `folder filter must exclude telemetry.csv from Sources, got: ${sources}`
+        );
+
+        await closePanels();
+        await dismissNotifications();
     });
 
     // Pack: dashboard  (matches --grep 'GUI regression.*dashboard')

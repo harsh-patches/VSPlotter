@@ -352,6 +352,16 @@
           "group": "inline"
         },
         {
+          "command": "vsplotter.openDashboard",
+          "when": "view == vsplotterPlots && (viewItem == folder || viewItem == workspace-folder)",
+          "group": "inline"
+        },
+        {
+          "command": "vsplotter.openDashboard",
+          "when": "view == vsplotterPlots && (viewItem == folder || viewItem == workspace-folder)",
+          "group": "context"
+        },
+        {
           "command": "vsplotter.duplicateDashboard",
           "when": "view == vsplotterPlots && (viewItem == dashboard || viewItem == dashboardJson)",
           "group": "inline",

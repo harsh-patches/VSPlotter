@@ -2018,6 +2018,38 @@ export function createFormatHandlerTreeItem(handler: FormatHandler): PlotTreeIte
 }
 
 /**
+ * True when a Plots tree node is a File Explorer folder (or workspace-folder root)
+ * with a resolvable directory path in {@link PlotTreeItem.filename}.
+ */
+export function isExplorerFolderTreeItem(
+    item: { contextValue?: string; filename?: string }
+): boolean {
+    return (
+        (item.contextValue === 'folder' || item.contextValue === 'workspace-folder') &&
+        typeof item.filename === 'string' &&
+        item.filename.length > 0
+    );
+}
+
+/**
+ * Folder path for {@link vsplotter.openDashboard} when invoked from the VS Code Explorer
+ * (Uri) or a Plots tree folder node. Returns undefined for dashboard leaves / name strings.
+ */
+export function folderFilterFromOpenDashboardArg(arg: unknown): string | undefined {
+    if (arg == null || typeof arg === 'string') {
+        return undefined;
+    }
+    if (isExplorerFolderTreeItem(arg as PlotTreeItem)) {
+        return path.resolve((arg as PlotTreeItem).filename!);
+    }
+    const maybeUri = arg as { fsPath?: unknown; scheme?: unknown };
+    if (typeof maybeUri.fsPath === 'string' && typeof maybeUri.scheme === 'string') {
+        return maybeUri.fsPath;
+    }
+    return undefined;
+}
+
+/**
  * Builds a clickable tree leaf for a dashboard definition.
  */
 export function createDashboardTreeItem(

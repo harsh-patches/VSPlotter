@@ -21,6 +21,7 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, cre
          getEffectiveFileExtensions,
          syncFormatRegistry,
          setPlotsTreeView,
+         folderFilterFromOpenDashboardArg,
          type OverlayAlignMode,
          type PlotComputedColumnDef,
          type XColumnType,
@@ -2194,8 +2195,9 @@ export async function activate(context: vscode.ExtensionContext) {
                 if (treeItem.dashboardSourceFile) {
                     boundFile = path.resolve(treeItem.dashboardSourceFile);
                 }
-            } else if (arg && typeof (arg as vscode.Uri).fsPath === 'string') {
-                folderFilter = (arg as vscode.Uri).fsPath;
+            } else {
+                // Explorer folder Uri, or Plots tree folder / workspace-folder node.
+                folderFilter = folderFilterFromOpenDashboardArg(arg);
             }
 
             if (!def) {

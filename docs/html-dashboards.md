@@ -116,7 +116,8 @@ Save a file next to your workspace (paths are resolved from the **workspace root
 - Click a dashboard nested under a matching file in **File Explorer** (opens bound to that file only), or
 - **VSPlotter: Open Dashboard** (`Ctrl+Alt+B` / `⌃⌥B`), or
 - Plots view title-bar dashboard button, or
-- Right-click a folder → **Open Dashboard** (scopes `match`/`glob` to that folder), or
+- Right-click a folder in the VS Code Explorer → **Open Dashboard** (scopes `match`/`glob`/`files` to that folder), or
+- Right-click (or use the inline dashboard action on) a folder in the Plots **File Explorer** tree → **Open Dashboard** (same folder scope), or
 - Right-click the `.html` template → **Open as Dashboard** (see below)
 
 Dashboards with `files` / `match` / `glob` that hit File Explorer paths appear under those files by default. Set `"fileExplorer": false` in the `__dashboards__` entry or the HTML embedded manifest to keep them catalog-only.

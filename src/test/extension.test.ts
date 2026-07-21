@@ -5260,6 +5260,61 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(nested.collapsibleState, vscode.TreeItemCollapsibleState.None);
         });
 
+        test('isExplorerFolderTreeItem / folderFilterFromOpenDashboardArg', () => {
+            const folder = new vsplotter.PlotTreeItem('runs', '/ws/data/runs', undefined, vsplotter.TreeIdScope.Explorer);
+            folder.contextValue = 'folder';
+            folder.iconPath = new vscode.ThemeIcon('folder');
+            assert.ok(vsplotter.isExplorerFolderTreeItem(folder));
+            assert.strictEqual(
+                vsplotter.folderFilterFromOpenDashboardArg(folder),
+                path.resolve('/ws/data/runs')
+            );
+
+            const workspaceFolder = new vsplotter.PlotTreeItem('ws', '/ws', undefined, vsplotter.TreeIdScope.Explorer);
+            workspaceFolder.contextValue = 'workspace-folder';
+            assert.ok(vsplotter.isExplorerFolderTreeItem(workspaceFolder));
+            assert.strictEqual(
+                vsplotter.folderFilterFromOpenDashboardArg(workspaceFolder),
+                path.resolve('/ws')
+            );
+
+            const fileItem = new vsplotter.PlotTreeItem('run.csv', '/ws/data/runs/run.csv', undefined, vsplotter.TreeIdScope.Explorer);
+            fileItem.contextValue = 'file';
+            assert.ok(!vsplotter.isExplorerFolderTreeItem(fileItem));
+            assert.strictEqual(vsplotter.folderFilterFromOpenDashboardArg(fileItem), undefined);
+
+            const dash = vsplotter.createDashboardTreeItem({
+                name: 'Gate',
+                widgets: [{ type: 'markdown', text: 'x' }]
+            });
+            assert.ok(!vsplotter.isExplorerFolderTreeItem(dash));
+            assert.strictEqual(vsplotter.folderFilterFromOpenDashboardArg(dash), undefined);
+            assert.strictEqual(vsplotter.folderFilterFromOpenDashboardArg('Gate'), undefined);
+            assert.strictEqual(vsplotter.folderFilterFromOpenDashboardArg(undefined), undefined);
+
+            const uri = vscode.Uri.file('/ws/data/runs');
+            assert.strictEqual(vsplotter.folderFilterFromOpenDashboardArg(uri), uri.fsPath);
+
+            // package.json contributes Open Dashboard on Plots tree folders
+            const pkg = JSON.parse(
+                fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8')
+            );
+            const menus = (pkg.contributes?.menus?.['view/item/context'] || []) as Array<{
+                command?: string;
+                when?: string;
+            }>;
+            const folderMenus = menus.filter(
+                m =>
+                    m.command === 'vsplotter.openDashboard' &&
+                    typeof m.when === 'string' &&
+                    m.when.includes('viewItem == folder')
+            );
+            assert.ok(
+                folderMenus.length >= 1,
+                'expected view/item/context Open Dashboard for folder / workspace-folder'
+            );
+        });
+
         test('attachFileExplorerDashboards nests by default; fileExplorer false opts out', async () => {
             const provider = new vsplotter.PlotTreeDataProvider();
             const fileA = '/ws/data/run_001.csv';
