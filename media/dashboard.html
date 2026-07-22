@@ -72,6 +72,20 @@
         }
         #dashboard-fileinfo .file-path-label { color: #4FC1FF; }
         #dashboard-root { padding: 12px; flex: 1 1 auto; overflow: auto; min-height: 0; }
+        .dash-load-banner {
+            flex: 0 0 auto;
+            padding: 8px 12px;
+            font-size: 12px;
+            color: var(--vscode-descriptionForeground, #999);
+            background: var(--vscode-editorWidget-background, rgba(255,255,255,0.04));
+            border-bottom: 1px solid var(--vscode-panel-border, #454545);
+        }
+        .dash-load-banner[hidden] { display: none !important; }
+        .dash-widget-pending {
+            font-size: 12px;
+            color: var(--vscode-descriptionForeground, #999);
+            padding: 12px 4px;
+        }
         .dash-section { margin-bottom: 24px; }
         .dash-section > .section-heading {
             font-size: 13px;
@@ -297,6 +311,7 @@
     <div id="dashboard-fileinfo">
         <span class="file-path-label">File:</span> <span id="file-path-text">—</span>
     </div>
+    <div id="dash-load-banner" class="dash-load-banner" hidden>Loading…</div>
     <div id="dashboard-root"></div>
 
     <script src="{{MEDIA_URI}}/lib/ag-grid-community.min.js"></script>

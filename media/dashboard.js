@@ -62,6 +62,7 @@
     const rootEl = document.getElementById('dashboard-root');
     const titleEl = document.getElementById('dash-title');
     const infoEl = document.getElementById('dash-info');
+    const loadBannerEl = document.getElementById('dash-load-banner');
     const fileInfoTextEl = document.getElementById('file-path-text');
     const switcherWrap = document.getElementById('file-switcher-wrap');
     const switcherEl = document.getElementById('file-switcher');
@@ -69,6 +70,62 @@
     const exportBtn = document.getElementById('export-btn');
     const refreshBtn = document.getElementById('refresh-btn');
     const liveBtn = document.getElementById('live-btn');
+
+    /** Toolbar + banner status — visible even while content builds in a detached staging tree. */
+    function setDashStatus(text, generation) {
+        if (generation !== undefined && generation !== renderGeneration) {
+            return;
+        }
+        if (infoEl) {
+            infoEl.textContent = text || '';
+        }
+        if (loadBannerEl) {
+            if (text) {
+                loadBannerEl.textContent = text;
+                loadBannerEl.hidden = false;
+            } else {
+                loadBannerEl.hidden = true;
+            }
+        }
+    }
+
+    function hideDashStatus() {
+        if (loadBannerEl) {
+            loadBannerEl.hidden = true;
+        }
+    }
+
+    /** Yield so status text / light widgets can paint before heavy plot/grid RPCs. */
+    function yieldToUi() {
+        return new Promise(function (resolve) {
+            requestAnimationFrame(function () {
+                setTimeout(resolve, 0);
+            });
+        });
+    }
+
+    /**
+     * Prefetch tables in parallel with live progress (avoids sequential getTable storms).
+     * Returns when all succeed; individual failures reject the whole Promise.all.
+     */
+    async function loadTablesParallel(files, generation) {
+        const list = files || [];
+        const total = list.length;
+        if (total === 0) {
+            return;
+        }
+        let done = 0;
+        setDashStatus('Loading 0/' + total + ' files…', generation);
+        await Promise.all(
+            list.map(function (f) {
+                return getTable(f, generation).then(function (t) {
+                    done++;
+                    setDashStatus('Loading ' + done + '/' + total + ' files…', generation);
+                    return t;
+                });
+            })
+        );
+    }
 
     let currentFile = null;
     /** Rolling accumulation of check states for the verdict banner. */
@@ -375,6 +432,16 @@
             liveEnabled = !(payload && payload.liveRefreshEnabled === false);
             syncLiveButton();
             checkRollup = [];
+            // Immediate chrome feedback — do not wait for the first parse RPC.
+            if (titleEl) {
+                titleEl.textContent = (payload && (payload.title || payload.name)) || 'Dashboard';
+            }
+            const nFiles = payload && payload.files ? payload.files.length : 0;
+            setDashStatus(
+                nFiles > 1
+                    ? 'Preparing ' + nFiles + ' files…'
+                    : 'Preparing dashboard…'
+            );
             scheduleRenderDashboard(false);
             return;
         }
@@ -547,6 +614,8 @@
     }
 
     function showFatal(err) {
+        hideDashStatus();
+        restoreInfoText();
         clearPlotChartsIn(rootEl);
         rootEl.innerHTML = '';
         const box = el('div', 'dash-error', 'Dashboard error: ' + (err && err.message ? err.message : String(err)));
@@ -554,6 +623,9 @@
     }
 
     async function getTable(file, generation) {
+        if (generation != null && generation !== renderGeneration) {
+            throw new Error('cancelled');
+        }
         if (tableCache[file]) {
             return tableCache[file];
         }
@@ -2139,30 +2211,35 @@
         return container;
     }
 
-    async function renderWidgetsForFile(table) {
+    async function renderWidgetsForFile(table, generation) {
         const container = makeLayoutContainer();
-        await appendWidgetsToContainer(container, payload.widgets || [], table);
+        await appendWidgetsToContainer(container, payload.widgets || [], table, { generation: generation });
         return container;
     }
 
     /**
      * Render a widget list into `container` (JSON path and `<vsp-include>` islands).
      * `compare` widgets are not supported inside HTML includes — show an error stub.
+     * Preserves document order: light widgets mount immediately; plot/grid insert
+     * placeholders in place and fill in parallel.
      */
     async function appendWidgetsToContainer(container, widgets, table, opts) {
         const rejectCompare = opts && opts.rejectCompare;
-        for (const widget of widgets || []) {
+        const generation = opts && opts.generation;
+        const list = widgets || [];
+
+        async function mountOne(widget, into) {
             if (rejectCompare && widget.type === 'compare') {
                 const stub = el('div', 'dash-error');
                 stub.textContent =
                     'compare widgets are not supported inside <vsp-include> (JSON aggregate only)';
-                container.appendChild(stub);
-                continue;
+                into.appendChild(stub);
+                return;
             }
             const resolved = await tableForWidget(widget, table);
             if (resolved.error) {
-                container.appendChild(sourceErrorWidget(widget, resolved.error));
-                continue;
+                into.appendChild(sourceErrorWidget(widget, resolved.error));
+                return;
             }
             const tbl = resolved.table;
             const ctx = buildCtx(tbl, widget.type === 'events' ? widget.x : undefined);
@@ -2182,21 +2259,83 @@
                 try {
                     const gridInfo = await request('grid', {
                         file: tbl.file,
-                        widget: { gridOptions: widget.gridOptions, userOptions: widget.userOptions, title: widget.title }
+                        widget: {
+                            gridOptions: widget.gridOptions,
+                            userOptions: widget.userOptions,
+                            title: widget.title
+                        }
                     });
                     node = renderGrid(widget, gridInfo);
                 } catch (e) {
                     node = widgetShell(widget, widget.title || 'Grid');
                     node.appendChild(el('div', 'dash-error', 'grid error: ' + e.message));
                 }
+            } else if (widget.type === 'compare') {
+                // Aggregate path handles compare; ignore here if somehow present.
+                return;
             }
             if (node) {
-                container.appendChild(node);
+                into.appendChild(node);
             }
+        }
+
+        function isHeavy(w) {
+            return !!(w && (w.type === 'plot' || w.type === 'grid'));
+        }
+
+        let heavyTotal = 0;
+        for (let i = 0; i < list.length; i++) {
+            if (isHeavy(list[i])) {
+                heavyTotal++;
+            }
+        }
+
+        const heavyJobs = [];
+        let yieldedForHeavy = false;
+        for (let i = 0; i < list.length; i++) {
+            const widget = list[i];
+            if (isHeavy(widget)) {
+                if (!yieldedForHeavy && heavyTotal > 0) {
+                    setDashStatus('Rendering ' + heavyTotal + ' chart(s)/grid(s)…', generation);
+                    await yieldToUi();
+                    yieldedForHeavy = true;
+                }
+                const placeholder = widgetShell(
+                    widget,
+                    widget.title || (widget.type === 'plot' ? 'Plot' : 'Grid')
+                );
+                placeholder.appendChild(el('div', 'dash-widget-pending', 'Loading…'));
+                container.appendChild(placeholder);
+                heavyJobs.push(
+                    (async function (ph, w) {
+                        try {
+                            const holder = el('div');
+                            await mountOne(w, holder);
+                            const built = holder.firstChild;
+                            if (built) {
+                                ph.replaceWith(built);
+                            } else {
+                                ph.innerHTML = '';
+                                ph.appendChild(el('div', 'dash-error', 'widget failed to render'));
+                            }
+                        } catch (e) {
+                            ph.innerHTML = '';
+                            ph.appendChild(
+                                el('div', 'dash-error', (w.type || 'widget') + ' error: ' + (e && e.message ? e.message : String(e)))
+                            );
+                        }
+                    })(placeholder, widget)
+                );
+            } else {
+                await mountOne(widget, container);
+            }
+        }
+        if (heavyJobs.length) {
+            await Promise.all(heavyJobs);
         }
     }
 
-    async function hydrateHtmlIncludes(container, table) {
+    async function hydrateHtmlIncludes(container, table, generation) {
         const includes = payload.htmlIncludes || {};
         const nodes = Array.prototype.slice.call(container.querySelectorAll('vsp-include'));
         for (const node of nodes) {
@@ -2222,56 +2361,107 @@
             }
             node.innerHTML = '';
             node.appendChild(inner);
-            await appendWidgetsToContainer(inner, includes[id], table, { rejectCompare: true });
+            await appendWidgetsToContainer(inner, includes[id], table, {
+                rejectCompare: true,
+                generation: generation
+            });
         }
     }
 
-    async function renderAggregateSection() {
+    async function renderAggregateSection(generation) {
         const section = el('div', 'dash-section');
         section.appendChild(el('div', 'section-heading', 'Aggregate — ' + payload.files.length + ' files'));
         const container = makeLayoutContainer();
 
-        // Load all tables for per-file expression evaluation.
+        // Load all tables in parallel for per-file expression evaluation.
+        const files = payload.files || [];
+        await loadTablesParallel(files, generation);
+        if (generation !== undefined && generation !== renderGeneration) {
+            return section;
+        }
         const tables = {};
-        for (const f of payload.files) {
-            tables[f] = await getTable(f);
+        for (let i = 0; i < files.length; i++) {
+            if (generation !== undefined && generation !== renderGeneration) {
+                return section;
+            }
+            tables[files[i]] = await getTable(files[i], generation);
+        }
+        setDashStatus('Building aggregate summary…', generation);
+        await yieldToUi();
+        if (generation !== undefined && generation !== renderGeneration) {
+            return section;
         }
 
-        // markdown once, plots as overlays, stat/events/check collapsed into a summary table.
+        // Preserve widget order: markdown/compare/plot/grid placeholders in place;
+        // stat/check/events still collapse into a trailing summary table.
+        const heavyJobs = [];
         const statWidgets = [];
         const eventWidgets = [];
         const checkWidgets = [];
+        let heavyTotal = 0;
+        for (const w of payload.widgets || []) {
+            if (w && (w.type === 'plot' || w.type === 'grid')) {
+                heavyTotal++;
+            }
+        }
+        let yieldedForHeavy = false;
+
         for (const widget of payload.widgets || []) {
             if (widget.type === 'markdown') {
                 const anyTable = tables[payload.files[0]];
                 const node = widgetShell(widget);
                 node.appendChild(tinyMarkdown(interpolate(widget.text, templateVars(anyTable), true)));
                 container.appendChild(node);
-            } else if (widget.type === 'plot') {
-                const node = await renderPlot(widget, null, payload.files, true);
-                container.appendChild(node);
             } else if (widget.type === 'compare') {
                 container.appendChild(renderCompareWidget(widget, tables));
-            } else if (widget.type === 'grid') {
-                const first = payload.files[0];
-                try {
-                    const gridInfo = await request('grid', {
-                        file: first,
-                        widget: {
-                            gridOptions: widget.gridOptions,
-                            userOptions: widget.userOptions,
-                            title: widget.title
-                        }
-                    });
-                    const node = renderGrid(widget, gridInfo);
-                    node.appendChild(el('div', 'check-detail',
-                        'Showing ' + basenameOf(first) + ' (first file)'));
-                    container.appendChild(node);
-                } catch (e) {
-                    const node = widgetShell(widget, widget.title || 'Grid');
-                    node.appendChild(el('div', 'dash-error', 'grid error: ' + e.message));
-                    container.appendChild(node);
+            } else if (widget.type === 'plot' || widget.type === 'grid') {
+                if (!yieldedForHeavy && heavyTotal > 0) {
+                    setDashStatus('Rendering ' + heavyTotal + ' chart(s)/grid(s)…', generation);
+                    await yieldToUi();
+                    yieldedForHeavy = true;
                 }
+                const placeholder = widgetShell(
+                    widget,
+                    widget.title || (widget.type === 'plot' ? 'Plot' : 'Grid')
+                );
+                placeholder.appendChild(el('div', 'dash-widget-pending', 'Loading…'));
+                container.appendChild(placeholder);
+                heavyJobs.push(
+                    (async function (ph, w) {
+                        try {
+                            let node;
+                            if (w.type === 'plot') {
+                                node = await renderPlot(w, null, payload.files, true);
+                            } else {
+                                const first = payload.files[0];
+                                try {
+                                    const gridInfo = await request('grid', {
+                                        file: first,
+                                        widget: {
+                                            gridOptions: w.gridOptions,
+                                            userOptions: w.userOptions,
+                                            title: w.title
+                                        }
+                                    });
+                                    node = renderGrid(w, gridInfo);
+                                    node.appendChild(el('div', 'check-detail',
+                                        'Showing ' + basenameOf(first) + ' (first file)'));
+                                } catch (e) {
+                                    node = widgetShell(w, w.title || 'Grid');
+                                    node.appendChild(el('div', 'dash-error', 'grid error: ' + e.message));
+                                }
+                            }
+                            if (node) {
+                                ph.replaceWith(node);
+                            }
+                        } catch (e) {
+                            ph.innerHTML = '';
+                            ph.appendChild(
+                                el('div', 'dash-error', (w.type || 'widget') + ' error: ' + (e && e.message ? e.message : String(e)))
+                            );
+                        }
+                    })(placeholder, widget)
+                );
             } else if (widget.type === 'stat') {
                 statWidgets.push(widget);
             } else if (widget.type === 'check') {
@@ -2285,6 +2475,10 @@
             const summary = widgetShell({ span: payload.columns || 2 }, 'Per-file summary');
             summary.appendChild(await buildSummaryTable(tables, statWidgets, eventWidgets, checkWidgets));
             container.appendChild(summary);
+        }
+
+        if (heavyJobs.length) {
+            await Promise.all(heavyJobs);
         }
         section.appendChild(container);
         return section;
@@ -2545,7 +2739,7 @@
         }
     }
 
-    async function renderHtmlTemplate(table) {
+    async function renderHtmlTemplate(table, generation) {
         const container = el('div');
         let htmlSrc = payload.html || '';
         if (!isTrusted()) {
@@ -2553,7 +2747,7 @@
         }
         container.innerHTML = interpolate(htmlSrc, templateVars(table));
         wireFoldControls(container);
-        await hydrateHtmlIncludes(container, table);
+        await hydrateHtmlIncludes(container, table, generation);
 
         const stats = Array.prototype.slice.call(container.querySelectorAll('vsp-stat'));
         for (const node of stats) {
@@ -3073,9 +3267,9 @@
         if (payload.hook) {
             await runHook(section, file);
         } else if (payload.html) {
-            section.appendChild(await renderHtmlTemplate(table));
+            section.appendChild(await renderHtmlTemplate(table, generation));
         } else {
-            section.appendChild(await renderWidgetsForFile(table));
+            section.appendChild(await renderWidgetsForFile(table, generation));
         }
         if (generation !== renderGeneration) {
             return;
@@ -3086,7 +3280,7 @@
         }
     }
 
-    async function renderSectionsMode() {
+    async function renderSectionsMode(generation) {
         switcherWrap.style.display = 'none';
         renderSourceList();
         if (payload.hook) {
@@ -3096,37 +3290,47 @@
             renderTarget.appendChild(section);
             return;
         }
-        for (const f of payload.files) {
-            const table = await getTable(f);
+        const files = payload.files || [];
+        await loadTablesParallel(files, generation);
+        for (let i = 0; i < files.length; i++) {
+            if (generation !== undefined && generation !== renderGeneration) {
+                return;
+            }
+            const f = files[i];
+            setDashStatus('Rendering section ' + (i + 1) + '/' + files.length + '…', generation);
+            await yieldToUi();
+            const table = await getTable(f, generation);
             const section = el('div', 'dash-section');
             section.appendChild(sectionHeading(f));
             if (payload.html) {
-                section.appendChild(await renderHtmlTemplate(table));
+                section.appendChild(await renderHtmlTemplate(table, generation));
             } else {
-                section.appendChild(await renderWidgetsForFile(table));
+                section.appendChild(await renderWidgetsForFile(table, generation));
             }
             renderTarget.appendChild(section);
         }
     }
 
-    async function prefetchAllTables() {
-        await Promise.all((payload.files || []).map(f => getTable(f)));
+    async function prefetchAllTables(generation) {
+        await loadTablesParallel(payload.files || [], generation);
     }
 
-    async function renderCompositeMode() {
+    async function renderCompositeMode(generation) {
         switcherWrap.style.display = 'none';
         renderSourceList();
         // Prefetch every matched file so expr src('basename') can resolve synchronously.
-        await prefetchAllTables();
+        await prefetchAllTables(generation);
+        setDashStatus('Rendering composite widgets…', generation);
+        await yieldToUi();
         const defaultFile = payload.files[0];
-        const table = await getTable(defaultFile);
+        const table = await getTable(defaultFile, generation);
         const section = el('div', 'dash-section');
         if (payload.hook) {
             await runHook(section, defaultFile);
         } else if (payload.html) {
-            section.appendChild(await renderHtmlTemplate(table));
+            section.appendChild(await renderHtmlTemplate(table, generation));
         } else {
-            section.appendChild(await renderWidgetsForFile(table));
+            section.appendChild(await renderWidgetsForFile(table, generation));
         }
         renderTarget.appendChild(section);
     }
@@ -3353,9 +3557,13 @@
 
     /** Finalize a render pass: refresh the verdict banner and notify the host. */
     function finishRender() {
+        hideDashStatus();
+        restoreInfoText();
         updateVerdictBanner();
         try {
-            vscode.postMessage({ command: 'renderComplete' });
+            if (vscode) {
+                vscode.postMessage({ command: 'renderComplete' });
+            }
         } catch (_) { /* ignore */ }
     }
 
@@ -3370,43 +3578,60 @@
         }
         checkRollup = [];
         titleEl.textContent = payload.title || payload.name || 'Dashboard';
-        infoEl.textContent = payload.files.length + ' file' + (payload.files.length === 1 ? '' : 's');
-
-        // Double-buffer: build into a detached tree while the previous content stays
-        // visible, then swap in one operation. Prevents the blank/strobe effect when
-        // live refresh re-renders several times per second.
-        const staging = el('div');
-        renderTarget = staging;
+        const nFiles = payload.files ? payload.files.length : 0;
+        setDashStatus(
+            nFiles > 1
+                ? 'Loading dashboard (' + nFiles + ' files)…'
+                : 'Loading dashboard…',
+            generation
+        );
+        // Cold start: paint into the live root so KPIs / section chrome appear as they
+        // finish. Live refresh: double-buffer so the previous view stays visible.
+        const useStaging = rootEl.childNodes.length > 0;
+        const staging = useStaging ? el('div') : null;
+        const buildRoot = useStaging ? staging : rootEl;
+        renderTarget = buildRoot;
+        if (!useStaging) {
+            clearPlotChartsIn(rootEl);
+            rootEl.innerHTML = '';
+            await yieldToUi();
+        }
         try {
-            await renderDashboardBody(generation, staging);
+            await renderDashboardBody(generation, buildRoot);
         } catch (e) {
-            clearPlotChartsIn(staging);
+            clearPlotChartsIn(buildRoot);
             throw e;
         } finally {
             renderTarget = rootEl;
         }
         if (generation !== renderGeneration) {
             // Superseded mid-render — drop the staged tree and its unmounted widgets.
-            clearPlotChartsIn(staging);
+            if (useStaging) {
+                clearPlotChartsIn(staging);
+            }
             return;
         }
-        const prevScrollTop = rootEl.scrollTop;
-        const prevScrollLeft = rootEl.scrollLeft;
-        clearPlotChartsIn(rootEl);
-        rootEl.innerHTML = '';
-        while (staging.firstChild) {
-            rootEl.appendChild(staging.firstChild);
-        }
-        flushDeferredMounts();
-        if (prevScrollTop || prevScrollLeft) {
-            rootEl.scrollTop = prevScrollTop;
-            rootEl.scrollLeft = prevScrollLeft;
-            // Charts/grids may still be sizing; re-apply once layout settles.
-            requestAnimationFrame(() => {
-                if (Math.abs(rootEl.scrollTop - prevScrollTop) > 1) {
-                    rootEl.scrollTop = prevScrollTop;
-                }
-            });
+        if (useStaging) {
+            const prevScrollTop = rootEl.scrollTop;
+            const prevScrollLeft = rootEl.scrollLeft;
+            clearPlotChartsIn(rootEl);
+            rootEl.innerHTML = '';
+            while (staging.firstChild) {
+                rootEl.appendChild(staging.firstChild);
+            }
+            flushDeferredMounts();
+            if (prevScrollTop || prevScrollLeft) {
+                rootEl.scrollTop = prevScrollTop;
+                rootEl.scrollLeft = prevScrollLeft;
+                // Charts/grids may still be sizing; re-apply once layout settles.
+                requestAnimationFrame(() => {
+                    if (Math.abs(rootEl.scrollTop - prevScrollTop) > 1) {
+                        rootEl.scrollTop = prevScrollTop;
+                    }
+                });
+            }
+        } else {
+            flushDeferredMounts();
         }
         finishRender();
     }
@@ -3439,11 +3664,11 @@
         renderParamsBar();
 
         if (mode === 'sections') {
-            await renderSectionsMode();
+            await renderSectionsMode(generation);
             return;
         }
         if (mode === 'composite') {
-            await renderCompositeMode();
+            await renderCompositeMode(generation);
             return;
         }
 
@@ -3453,7 +3678,7 @@
         }
 
         if (mode === 'aggregate' || mode === 'both') {
-            const agg = await renderAggregateSection();
+            const agg = await renderAggregateSection(generation);
             staging.appendChild(agg);
         }
 

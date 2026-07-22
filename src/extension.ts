@@ -69,7 +69,13 @@ import {
     dashboardAssetSearchRoots,
     extractAndResolveHtmlIncludes,
     buildShowSampleDashboardPicks,
+    createDashboardParseProgressReporter,
+    shouldUseDashboardParseProgress,
 } from './dashboard';
+import {
+    DashboardParseCache,
+    clonePlotFileData,
+} from './dashboardParseCache';
 import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
 
@@ -982,6 +988,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 }
                 seenDashboards.add(dashEntry.panel);
                 try {
+                    dashboardParseCaches.get(dashEntry.panel)?.invalidate(rawPath);
                     await dashEntry.reload?.();
                 } catch (err) {
                     console.warn('Live dashboard refresh failed:', err);
@@ -998,8 +1005,126 @@ export async function activate(context: vscode.ExtensionContext) {
     //                 DASHBOARDS
     // ============================================
 
+    /** Per-panel parsed-file cache (avoids re-parse across table/plot/grid RPCs). */
+    const dashboardParseCaches = new WeakMap<vscode.WebviewPanel, DashboardParseCache>();
+
+    function getDashboardParseCache(panel: vscode.WebviewPanel): DashboardParseCache {
+        let cache = dashboardParseCaches.get(panel);
+        if (!cache) {
+            cache = new DashboardParseCache();
+            dashboardParseCaches.set(panel, cache);
+        }
+        return cache;
+    }
+
+    /**
+     * Parse options for dashboard host loads.
+     * Progress callbacks force `parseCSVIncremental`, which is much slower than a single
+     * `readFile` for typical CSVs — only attach `onProgress` above the large-file threshold
+     * (same 5 MB cutoff as `parseCSV`). Smaller files get a brief "loading…" status instead.
+     * `quiet` skips all status-bar updates and never attaches `onProgress` (used while warming
+     * many files in the background so warm cannot fight RPC status or force the slow path).
+     */
+    function dashboardParseOptions(
+        filePath: string,
+        extras?: { convertNumericColumns?: boolean; progressLabel?: string; quiet?: boolean }
+    ): {
+        allowPrompt: false;
+        convertNumericColumns?: boolean;
+        onProgress?: (progress: ParseProgress) => void;
+    } {
+        const fileLabel = extras?.progressLabel ?? path.basename(filePath);
+        const opts: {
+            allowPrompt: false;
+            convertNumericColumns?: boolean;
+            onProgress?: (progress: ParseProgress) => void;
+        } = {
+            allowPrompt: false,
+            convertNumericColumns: extras?.convertNumericColumns
+        };
+        let size = 0;
+        try {
+            size = fs.statSync(filePath).size;
+        } catch {
+            size = 0;
+        }
+        // quiet: no status bar and no onProgress (keeps the fast readFile path when possible).
+        if (!extras?.quiet) {
+            if (shouldUseDashboardParseProgress(size)) {
+                opts.onProgress = createDashboardParseProgressReporter(
+                    fileLabel,
+                    vscode.window.setStatusBarMessage.bind(vscode.window)
+                );
+            } else {
+                vscode.window.setStatusBarMessage(`Dashboard: loading ${fileLabel}…`, 2000);
+            }
+        }
+        return opts;
+    }
+
+    /** Background-parse all matched files so composite/aggregate RPC bursts hit the cache. */
+    function warmDashboardParseCache(panel: vscode.WebviewPanel, files: string[]): void {
+        if (files.length < 2) {
+            return;
+        }
+        const cache = getDashboardParseCache(panel);
+        const total = files.length;
+        const warmGeneration = cache.generation;
+        let completed = 0;
+        // Single start/end status — avoid per-file spam fighting RPC "loading…" messages.
+        vscode.window.setStatusBarMessage(`Dashboard: warming ${total} files…`, 8000);
+        for (const file of files) {
+            let size = 0;
+            try {
+                size = fs.statSync(file).size;
+            } catch {
+                size = 0;
+            }
+            // Large files: attach onProgress during warm so in-flight RPC joiners still get
+            // "Dashboard: parsing …". Small files stay quiet (aggregate warming message only).
+            const quiet = !shouldUseDashboardParseProgress(size);
+            void cache
+                .getOrParse(file, (fp) =>
+                    parseFile(fp, dashboardParseOptions(fp, {
+                        convertNumericColumns: true,
+                        quiet
+                    }))
+                )
+                .then(() => {
+                    completed++;
+                    if (cache.generation !== warmGeneration) {
+                        return;
+                    }
+                    if (completed >= total) {
+                        vscode.window.setStatusBarMessage(
+                            `Dashboard: warmed ${total} files`,
+                            1500
+                        );
+                    }
+                })
+                .catch((err) => {
+                    completed++;
+                    console.warn('Dashboard warm parse failed:', file, err);
+                });
+        }
+    }
+
+    async function loadDashboardFileData(
+        file: string,
+        cache: DashboardParseCache,
+        extras?: { convertNumericColumns?: boolean; quiet?: boolean }
+    ): Promise<PlotFileData> {
+        return cache.getOrParse(file, (fp) =>
+            parseFile(fp, dashboardParseOptions(fp, {
+                convertNumericColumns: extras?.convertNumericColumns ?? true,
+                quiet: extras?.quiet
+            }))
+        );
+    }
+
     async function readDashboardTable(
-        file: string
+        file: string,
+        cache: DashboardParseCache
     ): Promise<{
         headers: string[];
         rows: Record<string, string | number | null>[];
@@ -1007,7 +1132,7 @@ export async function activate(context: vscode.ExtensionContext) {
         truncated: boolean;
     }> {
         // Dashboards must not prompt for format params (e.g. HDF5 dataset); pin interactively first.
-        const fileData = await parseFile(file, { convertNumericColumns: true, allowPrompt: false });
+        const fileData = await loadDashboardFileData(file, cache, { convertNumericColumns: true });
         const allRows = fileData.rowData as Record<string, string | number | null>[];
         const totalRows = allRows.length;
         const cap = new UserSettings().dashboardMaxTableRows;
@@ -1086,29 +1211,61 @@ export async function activate(context: vscode.ExtensionContext) {
         };
     }
 
-    async function buildDashboardPlot(file: string, widget: PlotWidget) {
+    async function buildDashboardPlot(file: string, widget: PlotWidget, cache: DashboardParseCache) {
         const settings = dashboardPlotSettings(widget);
+        const fileData = await loadDashboardFileData(file, cache, { convertNumericColumns: true });
+        // Clone: processFileData may write columnTypes (e.g. datetime) onto the object.
+        const plotData = clonePlotFileData(fileData);
         const info = await createPlotInfo(
             file,
             settings,
             new UserSettings().enumerateStrings,
+            plotData,
             undefined,
-            { allowPrompt: false },
             true
         );
         return serializePlotInfo(info);
     }
 
-    async function buildDashboardOverlayPlot(files: string[], widget: PlotWidget) {
+    async function buildDashboardOverlayPlot(
+        files: string[],
+        widget: PlotWidget,
+        cache: DashboardParseCache
+    ) {
         if (files.length < 2) {
-            return buildDashboardPlot(files[0], widget);
+            return buildDashboardPlot(files[0], widget, cache);
         }
         const settings = dashboardPlotSettings(widget, files);
-        const info = await createOverlayPlotInfo(settings, { allowPrompt: false });
+        // Ensure every overlay peer is parsed (reuses warm/table cache when fresh).
+        await Promise.all(
+            files.map((f) => loadDashboardFileData(f, cache, { convertNumericColumns: true, quiet: true }))
+        );
+        let largest = files[0];
+        let largestSize = 0;
+        for (const f of files) {
+            try {
+                const sz = fs.statSync(f).size;
+                if (sz > largestSize) {
+                    largestSize = sz;
+                    largest = f;
+                }
+            } catch {
+                // ignore missing
+            }
+        }
+        // snapshot() already clones each table so overlay processFileData cannot corrupt the cache.
+        const info = await createOverlayPlotInfo(
+            settings,
+            dashboardParseOptions(largest, {
+                progressLabel: `overlay (${files.length} files)`,
+                quiet: true
+            }),
+            cache.snapshot()
+        );
         return serializePlotInfo(info);
     }
 
-    async function buildDashboardGrid(file: string, widget: GridWidget) {
+    async function buildDashboardGrid(file: string, widget: GridWidget, cache: DashboardParseCache) {
         const userSettings = new UserSettings();
         const gridSettings = new GridSettings(
             widget.gridOptions as never,
@@ -1123,14 +1280,16 @@ export async function activate(context: vscode.ExtensionContext) {
             gridSettings,
             { includeAutoConfig: false }
         );
-        const fileData = await parseFile(file, { convertNumericColumns: true, allowPrompt: false });
-        applyColumnTypesToPlotFileData(fileData, resolved.userOptions.columnTypes, true);
+        const fileData = await loadDashboardFileData(file, cache, { convertNumericColumns: true });
+        // Copy before column-type mutation so the panel parse cache stays pristine for plots/tables.
+        const gridData = clonePlotFileData(fileData);
+        applyColumnTypesToPlotFileData(gridData, resolved.userOptions.columnTypes, true);
         return {
-            data: fileData,
+            data: gridData,
             gridOptions: resolved.gridOptions,
             userOptions: resolved.userOptions,
             filename: file,
-            rowCount: fileData.rowData.length
+            rowCount: gridData.rowData.length
         };
     }
 
@@ -1140,6 +1299,7 @@ export async function activate(context: vscode.ExtensionContext) {
         allowedFiles: string[]
     ): Promise<void> {
         const requestId = message.requestId;
+        const cache = getDashboardParseCache(panel);
         try {
             const assertAllowed = (file: string | undefined) => {
                 if (!file || typeof file !== 'string') {
@@ -1154,23 +1314,35 @@ export async function activate(context: vscode.ExtensionContext) {
             switch (message.kind) {
                 case 'table':
                     assertAllowed(message.file);
-                    result = await readDashboardTable(message.file as string);
+                    result = await readDashboardTable(message.file as string, cache);
                     break;
                 case 'plot':
                     assertAllowed(message.file);
-                    result = await buildDashboardPlot(message.file as string, message.widget as PlotWidget);
+                    result = await buildDashboardPlot(
+                        message.file as string,
+                        message.widget as PlotWidget,
+                        cache
+                    );
                     break;
                 case 'overlayPlot': {
                     const list = Array.isArray(message.files) ? message.files : [];
                     for (const f of list) {
                         assertAllowed(f);
                     }
-                    result = await buildDashboardOverlayPlot(list as string[], message.widget as PlotWidget);
+                    result = await buildDashboardOverlayPlot(
+                        list as string[],
+                        message.widget as PlotWidget,
+                        cache
+                    );
                     break;
                 }
                 case 'grid':
                     assertAllowed(message.file);
-                    result = await buildDashboardGrid(message.file as string, message.widget as GridWidget);
+                    result = await buildDashboardGrid(
+                        message.file as string,
+                        message.widget as GridWidget,
+                        cache
+                    );
                     break;
                 default:
                     throw new Error('Unknown dashboard request: ' + message.kind);
@@ -1497,6 +1669,9 @@ export async function activate(context: vscode.ExtensionContext) {
         const baselineFile = resolveBaselineFile(def.baseline, files);
         const allowedRpcFiles = baselineFile ? [...files, baselineFile] : files.slice();
 
+        // Multi-file dashboards: start parsing under a concurrency pool before RPC storms.
+        warmDashboardParseCache(panel, allowedRpcFiles);
+
         const entry: RegisteredDashboard = {
             panel,
             files,
@@ -1594,6 +1769,8 @@ export async function activate(context: vscode.ExtensionContext) {
             }
             if (message.command === 'reloadDashboard') {
                 // Preserve in-session param values across Refresh (webview also merges).
+                getDashboardParseCache(panel).clear();
+                warmDashboardParseCache(panel, allowedRpcFiles);
                 const session =
                     message.params && typeof message.params === 'object' && !Array.isArray(message.params)
                         ? (message.params as Record<string, number | string>)
