@@ -60,8 +60,13 @@ import {
     resolveCheckDetailExpr,
     checkHasCustomDetail,
     buildShowSampleDashboardPicks,
-    sampleDashboardAuthoringKind
+    sampleDashboardAuthoringKind,
+    formatDashboardParseStatusMessage,
+    createDashboardParseProgressReporter,
+    shouldUseDashboardParseProgress,
+    DASHBOARD_PARSE_PROGRESS_MIN_BYTES
 } from '../dashboard';
+import { parseFile } from '../vsplotter';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -1623,5 +1628,74 @@ suite('dashboard: report, params, baseline, compare', () => {
         assert.ok(!/javascript:/i.test(clean));
         assert.ok(clean.includes('<div'));
         assert.ok(clean.includes('>x</a>'));
+    });
+});
+
+suite('dashboard: parse status bar progress', () => {
+    test('formatDashboardParseStatusMessage matches host wording', () => {
+        assert.strictEqual(
+            formatDashboardParseStatusMessage('run_001.csv', 42.5, 500),
+            'Dashboard: parsing run_001.csv: 42.5% (500 rows)'
+        );
+        assert.strictEqual(
+            formatDashboardParseStatusMessage('overlay (4 files)', 100, 121),
+            'Dashboard: parsing overlay (4 files): 100.0% (121 rows)'
+        );
+    });
+
+    test('shouldUseDashboardParseProgress gates incremental path at 5 MB', () => {
+        assert.strictEqual(DASHBOARD_PARSE_PROGRESS_MIN_BYTES, 5 * 1024 * 1024);
+        assert.ok(!shouldUseDashboardParseProgress(0));
+        assert.ok(!shouldUseDashboardParseProgress(1024));
+        assert.ok(!shouldUseDashboardParseProgress(DASHBOARD_PARSE_PROGRESS_MIN_BYTES - 1));
+        assert.ok(shouldUseDashboardParseProgress(DASHBOARD_PARSE_PROGRESS_MIN_BYTES));
+        assert.ok(shouldUseDashboardParseProgress(DASHBOARD_PARSE_PROGRESS_MIN_BYTES + 1));
+    });
+
+    test('createDashboardParseProgressReporter posts hideAfterMs 1000', () => {
+        const calls: { message: string; hideAfterMs?: number }[] = [];
+        const onProgress = createDashboardParseProgressReporter('telemetry.csv', (message, hideAfterMs) => {
+            calls.push({ message, hideAfterMs });
+        });
+        onProgress({ percentage: 10, rowsParsed: 12 });
+        assert.strictEqual(calls.length, 1);
+        assert.strictEqual(calls[0].hideAfterMs, 1000);
+        assert.strictEqual(
+            calls[0].message,
+            'Dashboard: parsing telemetry.csv: 10.0% (12 rows)'
+        );
+    });
+
+    test('parseFile onProgress drives dashboard reporter for sampledata', async () => {
+        const sample = path.join(__dirname, '..', '..', 'media', 'data', 'sampledata.csv');
+        assert.ok(fs.existsSync(sample), 'sampledata.csv fixture');
+        assert.ok(
+            !shouldUseDashboardParseProgress(fs.statSync(sample).size),
+            'fixture is small — host skips onProgress to keep the fast parse path'
+        );
+        const messages: string[] = [];
+        const onProgress = createDashboardParseProgressReporter(
+            path.basename(sample),
+            (message) => { messages.push(message); }
+        );
+        // Explicit onProgress still exercises the reporter + incremental path (large-file UX).
+        const data = await parseFile(sample, {
+            convertNumericColumns: true,
+            allowPrompt: false,
+            onProgress
+        });
+        assert.ok(data.rowData.length > 0);
+        assert.ok(
+            messages.length > 0,
+            'incremental parse should invoke onProgress at least once'
+        );
+        assert.ok(
+            messages.every(m => m.startsWith('Dashboard: parsing sampledata.csv:')),
+            `unexpected messages: ${messages.join(' | ')}`
+        );
+        assert.ok(
+            messages.some(m => m.includes('%') && m.includes('rows')),
+            'messages should include percentage and row count'
+        );
     });
 });

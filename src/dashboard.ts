@@ -2530,6 +2530,45 @@ export function substituteExtensionPaths(files: string[], extensionPath: string)
 }
 
 /**
+ * Status-bar text while a dashboard host parses a matched source file.
+ * Kept in sync with plot/grid `setStatusBarMessage` wording (dashboard-prefixed).
+ */
+export function formatDashboardParseStatusMessage(
+    fileLabel: string,
+    percentage: number,
+    rowsParsed: number
+): string {
+    return `Dashboard: parsing ${fileLabel}: ${percentage.toFixed(1)}% (${rowsParsed} rows)`;
+}
+
+/**
+ * Byte size at/above which dashboard loads attach `onProgress` (incremental CSV path).
+ * Matches {@link parseCSV}'s large-file threshold — below this, a single `readFile` is faster.
+ */
+export const DASHBOARD_PARSE_PROGRESS_MIN_BYTES = 5 * 1024 * 1024;
+
+/** Whether dashboard host parsing should use the incremental + status-bar progress path. */
+export function shouldUseDashboardParseProgress(fileSizeBytes: number): boolean {
+    return Number.isFinite(fileSizeBytes) && fileSizeBytes >= DASHBOARD_PARSE_PROGRESS_MIN_BYTES;
+}
+
+/**
+ * Build an `onProgress` callback that mirrors standalone plot/grid status-bar updates.
+ * `setStatusBarMessage` is injected so unit tests need not load the VS Code window API.
+ */
+export function createDashboardParseProgressReporter(
+    fileLabel: string,
+    setStatusBarMessage: (message: string, hideAfterMs?: number) => unknown
+): (progress: { percentage: number; rowsParsed: number }) => void {
+    return (progress) => {
+        setStatusBarMessage(
+            formatDashboardParseStatusMessage(fileLabel, progress.percentage, progress.rowsParsed),
+            1000
+        );
+    };
+}
+
+/**
  * Search roots for relative dashboard `html` / `hook` paths when opening from the Plots tree
  * (workspace root is the usual baseDir; sample defs use paths relative to media/data/dashboards).
  */

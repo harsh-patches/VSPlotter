@@ -7013,7 +7013,9 @@ export function generateOverlaySubplotConfigs(
  */
 export async function createOverlayPlotInfo(
     settings: PlotSettings,
-    parseOptions?: ParseOptions
+    parseOptions?: ParseOptions,
+    /** Optional pre-parsed tables keyed by absolute/normalized path (dashboard host cache). */
+    preloaded?: ReadonlyMap<string, PlotFileData>
 ): Promise<PlotInfo> {
     if (!PlotSettings.isOverlay(settings) || !settings.overlayFiles) {
         throw new Error('createOverlayPlotInfo requires PlotSettings with overlayFiles (length >= 2)');
@@ -7028,7 +7030,11 @@ export async function createOverlayPlotInfo(
 
     for (let fileIdx = 0; fileIdx < overlayFiles.length; fileIdx++) {
         const filePath = overlayFiles[fileIdx];
-        const fileData = await parseFile(filePath, parseOptions);
+        const resolvedKey = path.normalize(path.resolve(filePath));
+        const fileData =
+            preloaded?.get(resolvedKey) ??
+            preloaded?.get(filePath) ??
+            (await parseFile(filePath, parseOptions));
         const basename = displayNames[fileIdx];
         const perFileSettings = new PlotSettings(
             xColumn,

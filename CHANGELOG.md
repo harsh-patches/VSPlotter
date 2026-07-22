@@ -4,6 +4,14 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.10.3] - 2026-07-22
+
+### Fixed
+- **Dashboard parse status bar**: Loading tables, plots, overlay plots, and embedded grids in a dashboard now reports progress in the VS Code status bar. Files **≥ 5 MB** use incremental `onProgress` (`Dashboard: parsing …`); smaller files keep the fast single-`readFile` path with a brief `Dashboard: loading …` message (attaching `onProgress` always forced the slow incremental parser). Helpers `formatDashboardParseStatusMessage` / `createDashboardParseProgressReporter` / `shouldUseDashboardParseProgress` cover wording and the size gate in unit tests.
+- **Dashboard multi-file parse efficiency**: Per-panel host cache (`DashboardParseCache`) dedupes table/plot/grid/overlay parses by path+mtime, caps concurrent parses (2–4), and warms all matched files when a multi-file dashboard opens. Overlay plots reuse cached tables. Live refresh / Reload invalidate the cache.
+- **Dashboard progressive load UX**: Toolbar/banner show live status as soon as a dashboard opens. Cold starts paint into the live DOM (KPIs and section chrome appear before charts finish). Multi-file modes prefetch tables in parallel with `N/M` progress; plot/grid placeholders fill in parallel while preserving widget document order. Status updates are generation-gated so superseded renders cannot leave a stuck “Loading…” banner. Live refresh still double-buffers to avoid blank strobing.
+- **Dashboard parse cache correctness**: Cache epochs abandon in-flight sharing after live refresh / Reload so stale parses cannot re-commit; superseded awaiters resolve to fresh cache data (or retry) instead of abandoned bytes; plot/overlay/grid paths clone cached tables before mutation; aggregate loads honor render generation cancellation; `quiet` warm skips `onProgress` for small files only (large-file warms keep parsing progress so RPC joiners still see it); fatal errors clear the load banner.
+
 ## [1.10.2] - 2026-07-20
 
 ### Added
