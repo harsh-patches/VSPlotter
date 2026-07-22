@@ -21,8 +21,9 @@ Navigation index for authoring guides and contributor docs. Product overview and
 | [dashboard-configuration.md](dashboard-configuration.md) | Registration, modes, params, baseline, export, samples, custom-format data sources |
 | [dashboard-html-templates.md](dashboard-html-templates.md) | `<vsp-*>` tags and CSS layout patterns |
 | [dashboard-json-widgets.md](dashboard-json-widgets.md) | Widget reference, aggregate/composite, `compare` |
-| [dashboard-js-hooks.md](dashboard-js-hooks.md) | Hook contract, `api` / `ui` |
+| [dashboard-js-hooks.md](dashboard-js-hooks.md) | Hook contract, curated stdlib (`Math`, …), `api` / `ui` |
 | [dashboard-expressions.md](dashboard-expressions.md) | Expression sandbox, detectors, `src()`, baseline helpers |
+| [dashboard-analysis-api.md](dashboard-analysis-api.md) | Full per-function analysis API (args, returns, examples) |
 
 ## Schemas and samples
 

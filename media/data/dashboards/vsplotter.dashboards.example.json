@@ -61,16 +61,11 @@
       "layout": "grid",
       "columns": 4,
       "x": "Time",
+      "include": [
+        "fragments/runs-per-file-intro.json",
+        "fragments/runs-kpis.json"
+      ],
       "widgets": [
-        {
-          "type": "markdown",
-          "span": 4,
-          "text": "# Run report — `{{file.basename}}`\nColumns: {{data.headers}}"
-        },
-        { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
-        { "type": "stat", "label": "First 100° crossing (t)", "value": "firstCross(col('Temp'), 100)?.x", "format": "1" },
-        { "type": "stat", "label": "100° crossings", "value": "crossings(col('Temp'), 100).length" },
-        { "type": "stat", "label": "State transitions", "value": "transitions(col('State')).length" },
         { "type": "stat", "label": "Samples above 110°", "value": "countWhere(col('Temp'), v => v > 110)" },
         { "type": "stat", "label": "Episodes above 100°", "value": "regions(col('Temp'), v => v > 100).length" },
         { "type": "stat", "label": "Samples in RUN state", "value": "countWhere(col('State'), v => v === 'RUN')" },
@@ -100,12 +95,14 @@
           "type": "events",
           "span": 2,
           "title": "State transitions",
+          "x": "Time",
           "value": "transitions(col('State'))"
         },
         {
           "type": "events",
           "span": 2,
           "title": "Temp pulses above 100",
+          "x": "Time",
           "value": "pulses(col('Temp'), 100)"
         }
       ]
@@ -116,25 +113,21 @@
       "match": ".*runs/run_.*\\.csv$",
       "mode": "aggregate",
       "layout": "grid",
-      "columns": 2,
+      "columns": 4,
       "x": "Time",
+      "include": [
+        "fragments/runs-aggregate-intro.json",
+        "fragments/runs-temp-overlay.json"
+      ],
       "widgets": [
-        {
-          "type": "markdown",
-          "span": 2,
-          "text": "# Runs — folder summary\nOverlaid temperature across all runs plus a one-row-per-file summary."
-        },
-        {
-          "type": "plot",
-          "span": 2,
-          "title": "Temp overlay",
-          "x": "Time",
-          "y": ["Temp"],
-          "overlayAlignMode": "interpolate"
-        },
         { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
         { "type": "stat", "label": "First 100° crossing (t)", "value": "firstCross(col('Temp'), 100)?.x", "format": "1" },
-        { "type": "check", "label": "Peak ≤ 125°", "value": "max(col('Temp')) <= 125" },
+        {
+          "type": "check",
+          "label": "Peak ≤ 125° (warn 124.5°)",
+          "limits": { "column": "Temp", "max": 125.15, "warnMax": 124.5 },
+          "format": "1"
+        },
         { "type": "check", "label": "≤ 5 crossings", "value": "crossings(col('Temp'), 100).length <= 5" },
         { "type": "events", "title": "100° crossings", "value": "crossings(col('Temp'), 100)" },
         { "type": "events", "title": "State transitions", "value": "transitions(col('State'))" }
@@ -148,16 +141,11 @@
       "layout": "grid",
       "columns": 4,
       "x": "Time",
+      "include": [
+        "fragments/runs-both-intro.json",
+        "fragments/runs-kpis.json"
+      ],
       "widgets": [
-        {
-          "type": "markdown",
-          "span": 4,
-          "text": "# Runs — combined view\nAggregate section on top, per-file details below (use the File selector)."
-        },
-        { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
-        { "type": "stat", "label": "First 100° crossing (t)", "value": "firstCross(col('Temp'), 100)?.x", "format": "1" },
-        { "type": "stat", "label": "100° crossings", "value": "crossings(col('Temp'), 100).length" },
-        { "type": "stat", "label": "State transitions", "value": "transitions(col('State')).length" },
         {
           "type": "plot",
           "span": 4,
@@ -180,10 +168,17 @@
       "html": "report.html"
     },
 
+    "Runs (HTML include shell)": {
+      "title": "Runs — HTML include shell",
+      "html": "runs-include-shell.html"
+    },
+
     "Runs (JS hook)": {
       "title": "Runs — JS hook",
       "match": ".*runs/run_.*\\.csv$",
       "mode": "per-file",
+      "layout": "grid",
+      "columns": 4,
       "x": "Time",
       "hook": "summary.vsplotter.js"
     },
@@ -215,6 +210,47 @@
           "y": ["Temp", "Pressure"],
           "annotations": "crossings(col('Temp'), 100)"
         }
+      ]
+    },
+
+    "Runs (charts pack)": {
+      "title": "Runs — charts pack (include source)",
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "per-file",
+      "fileExplorer": false,
+      "layout": "rows",
+      "x": "Time",
+      "widgets": [
+        {
+          "type": "plot",
+          "span": 4,
+          "title": "Temp / Pressure vs Time",
+          "x": "Time",
+          "y": ["Temp", "Pressure"],
+          "annotations": "crossings(col('Temp'), 100)"
+        },
+        {
+          "type": "events",
+          "span": 4,
+          "title": "State transitions",
+          "x": "Time",
+          "value": "transitions(col('State'))"
+        }
+      ]
+    },
+
+    "Runs (include pack)": {
+      "title": "Runs — include pack (composed)",
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "both",
+      "layout": "grid",
+      "columns": 4,
+      "x": "Time",
+      "include": [
+        "fragments/runs-include-intro.json",
+        "fragments/runs-kpis.json",
+        "fragments/runs-temp-overlay.json",
+        "Runs (charts pack)"
       ]
     },
 

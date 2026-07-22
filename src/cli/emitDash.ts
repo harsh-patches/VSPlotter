@@ -4,7 +4,9 @@ import {
     buildAdHocDashboardDef,
     paramDefaults,
     parseEmbeddedDashboardManifest,
-    substituteExtensionPaths
+    substituteExtensionPaths,
+    extractAndResolveHtmlIncludes,
+    dashboardAssetSearchRoots
 } from '../dashboard';
 import { parseFile } from '../vsplotter';
 import { copyDirContents, copyFile, ensureDir, mediaDir } from './paths';
@@ -22,6 +24,7 @@ const DASH_MEDIA_ROOT = [
     'darktheme.css',
     'dashboard.js',
     'dashboard-analysis.js',
+    'dashboard-hook-realm.js',
     'plot-decor.js',
     'export-uplot.js',
     'cli-webview-boot.js',
@@ -92,6 +95,30 @@ export async function emitDashboard(opts: EmitDashOptions): Promise<string> {
 
     const title = opts.title || defWithFiles.title || defWithFiles.name;
     const paramValues = paramDefaults(defWithFiles.params);
+
+    let htmlBody = body;
+    let htmlIncludes: Record<string, unknown[]> | undefined;
+    if (/<vsp-include\b/i.test(body)) {
+        // CLI has no __dashboards__ catalog — prefer src= fragment paths.
+        const roots = dashboardAssetSearchRoots(
+            path.dirname(opts.templatePath),
+            opts.extensionRoot
+        );
+        // Also search the bundled dashboards dir (fragments live there).
+        const dashData = path.join(opts.extensionRoot, 'media', 'data', 'dashboards');
+        const searchRoots = roots.includes(dashData) ? roots : [...roots, dashData];
+        const extracted = extractAndResolveHtmlIncludes(body, new Map(), searchRoots);
+        if (extracted.errors.length > 0) {
+            throw new Error(
+                'Dashboard HTML include failed (CLI resolves src= fragments only; ' +
+                    'dashboard= names need the IDE catalog):\n' +
+                    extracted.errors.join('\n')
+            );
+        }
+        htmlBody = extracted.body;
+        htmlIncludes = extracted.htmlIncludes;
+    }
+
     const dashPayload = {
         name: defWithFiles.name,
         title,
@@ -101,8 +128,9 @@ export async function emitDashboard(opts: EmitDashOptions): Promise<string> {
         x: defWithFiles.x,
         files,
         widgets: defWithFiles.widgets,
-        html: body,
+        html: htmlBody,
         htmlPath: opts.templatePath,
+        htmlIncludes,
         hook: undefined,
         hookPath: undefined,
         report: defWithFiles.report,

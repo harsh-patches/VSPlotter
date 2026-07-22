@@ -18,6 +18,14 @@ import {
     VS_TEMPLATES_CONFIG_KEY,
     parseDashboardsWithErrors,
     parseTemplates,
+    parseEmbeddedDashboardManifest,
+    mergeDashboardDef,
+    normalizeDashboardHtmlPath,
+    shouldShowDashboardInFileExplorer,
+    listDashboardExplorerMatches,
+    intersectDashboardGlobWithExplorer,
+    resolveDashboardAssetPath,
+    dashboardAssetSearchRoots,
 } from './dashboard';
 import {
     FormatRegistry,
@@ -1661,6 +1669,12 @@ export class PlotTreeItem extends vscode.TreeItem {
     public children: PlotTreeItem[];
     /** Dashboard definition when this node represents a dashboard under DashboardsRootItem. */
     public dashboardDef?: DashboardDef;
+    /**
+     * When a dashboard is nested under File Explorer, the bound CSV/data path.
+     * Kept separate from {@link filename} so the item is not constructed as a file node
+     * (which would start Expanded and steal click handling from `openDashboard`).
+     */
+    public dashboardSourceFile?: string;
 
     /**
      * Creates a new PlotTreeItem.
@@ -2004,16 +2018,64 @@ export function createFormatHandlerTreeItem(handler: FormatHandler): PlotTreeIte
 }
 
 /**
+ * True when a Plots tree node is a File Explorer folder (or workspace-folder root)
+ * with a resolvable directory path in {@link PlotTreeItem.filename}.
+ */
+export function isExplorerFolderTreeItem(
+    item: { contextValue?: string; filename?: string }
+): boolean {
+    return (
+        (item.contextValue === 'folder' || item.contextValue === 'workspace-folder') &&
+        typeof item.filename === 'string' &&
+        item.filename.length > 0
+    );
+}
+
+/**
+ * Folder path for {@link vsplotter.openDashboard} when invoked from the VS Code Explorer
+ * (Uri) or a Plots tree folder node. Returns undefined for dashboard leaves / name strings.
+ */
+export function folderFilterFromOpenDashboardArg(arg: unknown): string | undefined {
+    if (arg == null || typeof arg === 'string') {
+        return undefined;
+    }
+    if (isExplorerFolderTreeItem(arg as PlotTreeItem)) {
+        return path.resolve((arg as PlotTreeItem).filename!);
+    }
+    const maybeUri = arg as { fsPath?: unknown; scheme?: unknown };
+    if (typeof maybeUri.fsPath === 'string' && typeof maybeUri.scheme === 'string') {
+        return maybeUri.fsPath;
+    }
+    return undefined;
+}
+
+/**
  * Builds a clickable tree leaf for a dashboard definition.
  */
-export function createDashboardTreeItem(def: DashboardDef): PlotTreeItem {
+export function createDashboardTreeItem(
+    def: DashboardDef,
+    options?: { filePath?: string }
+): PlotTreeItem {
     const label = def.title || def.name;
-    const item = new PlotTreeItem(label, undefined, undefined, TreeIdScope.Dashboards);
+    const filePath = options?.filePath;
+    // Do not pass filePath as PlotTreeItem.filename — that ctor path marks the item as a
+    // file node (Expanded + file icon) and can prevent the dashboard command from firing.
+    const item = new PlotTreeItem(
+        label,
+        undefined,
+        undefined,
+        filePath ? TreeIdScope.Explorer : TreeIdScope.Dashboards
+    );
     item.dashboardDef = def;
+    if (filePath) {
+        item.dashboardSourceFile = filePath;
+    }
     item.contextValue = def.html ? 'dashboard' : 'dashboardJson';
     item.iconPath = new vscode.ThemeIcon('dashboard');
     item.collapsibleState = vscode.TreeItemCollapsibleState.None;
-    item.id = `${TreeIdScope.Dashboards}::${def.name}`;
+    item.id = filePath
+        ? `${TreeIdScope.Explorer}::${filePath}::dashboard::${def.name}`
+        : `${TreeIdScope.Dashboards}::${def.name}`;
 
     const parts: string[] = [`mode: ${def.mode || 'per-file'}`];
     if (def.html) {
@@ -2022,16 +2084,19 @@ export function createDashboardTreeItem(def: DashboardDef): PlotTreeItem {
     if (def.hook) {
         parts.push('hook');
     }
-    if (def.match) {
+    if (filePath) {
+        parts.push(`file: ${path.basename(filePath)}`);
+    } else if (def.match) {
         parts.push(`match: ${def.match}`);
     } else if (def.glob) {
         parts.push(`glob: ${def.glob}`);
     }
     item.tooltip = `${def.name}\n${parts.join(' · ')}`;
+    // Serializable args (not the TreeItem itself): name + optional bound CSV for File Explorer nests.
     item.command = {
         command: 'vsplotter.openDashboard',
         title: 'Open Dashboard',
-        arguments: [item]
+        arguments: filePath ? [def.name, filePath] : [def.name]
     };
     return item;
 }
@@ -3100,9 +3165,23 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                         this._autoPlotConfigs.push(config);
                         const dashboardsRaw = (config as any)[VS_DASHBOARDS_CONFIG_KEY];
                         if (dashboardsRaw) {
+                            let extensionPath: string | undefined;
+                            try {
+                                extensionPath = vscode.extensions?.getExtension?.(
+                                    'RafaelArvelo.vsplotter'
+                                )?.extensionPath;
+                            } catch {
+                                extensionPath = undefined;
+                            }
                             const { dashboards, errors } = parseDashboardsWithErrors(
                                 dashboardsRaw,
-                                configPath.fsPath
+                                configPath.fsPath,
+                                {
+                                    searchRoots: dashboardAssetSearchRoots(
+                                        folder.uri.fsPath,
+                                        extensionPath
+                                    )
+                                }
                             );
                             this._dashboards.push(...dashboards);
                             this._dashboardErrors.push(...errors);
@@ -3158,6 +3237,109 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         this.dashboardsRoot.clearStructure();
         for (const def of this._dashboards) {
             this.dashboardsRoot.addChild(createDashboardTreeItem(def));
+        }
+    }
+
+    /**
+     * Merge embedded HTML manifest (match/files/fileExplorer/…) into a registered def for tree nesting.
+     * JSON fields win over embedded via {@link mergeDashboardDef}.
+     */
+    private effectiveDashboardDefForTree(def: DashboardDef, baseDir: string): DashboardDef {
+        if (!def.html) {
+            return def;
+        }
+        try {
+            const htmlPath =
+                resolveDashboardAssetPath(def.html, dashboardAssetSearchRoots(baseDir)) ||
+                normalizeDashboardHtmlPath(def.html, baseDir);
+            if (!fs.existsSync(htmlPath)) {
+                return def;
+            }
+            const raw = fs.readFileSync(htmlPath, 'utf8');
+            const { config } = parseEmbeddedDashboardManifest(raw);
+            return mergeDashboardDef(def, config);
+        } catch (err) {
+            console.warn(`Failed to read embedded dashboard config for "${def.name}":`, err);
+            return def;
+        }
+    }
+
+    /**
+     * Nest dashboards under matching File Explorer files (unless `fileExplorer: false`).
+     */
+    async attachFileExplorerDashboards(
+        vscode: any = require('vscode'),
+        extensionPath?: string,
+        baseDir?: string
+    ): Promise<void> {
+        let extPath = extensionPath;
+        if (!extPath) {
+            try {
+                extPath = vscode.extensions?.getExtension?.('RafaelArvelo.vsplotter')?.extensionPath;
+            } catch {
+                extPath = undefined;
+            }
+        }
+        if (!extPath) {
+            extPath = '';
+        }
+        const workspaceRoot =
+            baseDir ||
+            vscode.workspace?.workspaceFolders?.[0]?.uri?.fsPath ||
+            extPath ||
+            '';
+
+        // Clear prior nested dashboard leaves (config reload without full rescan).
+        for (const [, fileItem] of this.fileExplorerRoot.getFileItemMap()) {
+            const kept = fileItem.children.filter(c => !c.dashboardDef);
+            if (kept.length !== fileItem.children.length) {
+                fileItem.children = kept;
+            }
+        }
+
+        const explorerPaths = [...this.fileExplorerRoot.getFileItemMap().keys()];
+        if (explorerPaths.length === 0 || this._dashboards.length === 0) {
+            return;
+        }
+
+        for (const def of this._dashboards) {
+            const effective = this.effectiveDashboardDefForTree(def, workspaceRoot);
+            if (!shouldShowDashboardInFileExplorer(effective)) {
+                continue;
+            }
+
+            let matches: string[] = [];
+            if (effective.files && effective.files.length > 0) {
+                matches = listDashboardExplorerMatches(effective, explorerPaths, extPath);
+            } else if (effective.glob) {
+                try {
+                    const uris = await vscode.workspace.findFiles(effective.glob);
+                    matches = intersectDashboardGlobWithExplorer(
+                        uris.map((u: { fsPath: string }) => u.fsPath),
+                        explorerPaths
+                    );
+                } catch (err) {
+                    console.warn(`Dashboard glob "${effective.glob}" failed:`, err);
+                    matches = [];
+                }
+            } else if (effective.match) {
+                matches = listDashboardExplorerMatches(effective, explorerPaths, extPath);
+            }
+
+            for (const filePath of matches) {
+                const fileItem = this.fileExplorerRoot.findFileItem(filePath);
+                if (!fileItem) {
+                    continue;
+                }
+                const exists = fileItem.children.some(c => c.dashboardDef?.name === def.name);
+                if (exists) {
+                    continue;
+                }
+                fileItem.addChild(createDashboardTreeItem(def, { filePath }));
+                if (fileItem.collapsibleState === vscode.TreeItemCollapsibleState.None) {
+                    fileItem.collapsibleState = vscode.TreeItemCollapsibleState.Collapsed;
+                }
+            }
         }
     }
 
@@ -3269,6 +3451,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                 this.syncFileMetadata(vscode);
                 this.applyOverlayAutoConfigs();
             });
+            await this.attachFileExplorerDashboards(vscode);
             this.fireTreeDataChanged();
         };
         // Serialize so an explicit reload and a config-watcher reload cannot rebuild
@@ -3349,6 +3532,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
             this.syncFileMetadata(vscode);
             this.applyOverlayAutoConfigs();
         });
+        await this.attachFileExplorerDashboards(vscode);
 
         // Set up config file watchers
         this.setupConfigWatchers(vscode);
@@ -3753,11 +3937,15 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     }
 
     /**
-     * Resolves effective grid options for a file: workspace defaults → file-pattern
+     * Resolves effective grid options for a file: workspace defaults → (optional) file-pattern
      * auto-config → explicit preset.
      *
-     * Global (`""`) grid entries are **not** auto-merged (tree-only, like plot presets
-     * under `""`). Click a Saved Grid Settings node to apply one explicitly.
+     * File-pattern presets merge only when `vsplotter.gridAutoApplyFilePatternPresets` is true
+     * (default false), or when `options.includeAutoConfig` is forced true. Click a Saved Grid
+     * Settings / file tree preset to apply one explicitly regardless of that setting.
+     *
+     * Global (`""`) grid entries are **never** auto-merged (tree-only, like plot presets
+     * under `""`).
      *
      * Pass `{ includeAutoConfig: false }` for embedded dashboard grids so demo / file-pattern
      * presets (e.g. pagination) do not override `vsplotter.gridOptions.*` or widget `gridOptions`.
@@ -3772,7 +3960,8 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         let userOptions: GridUserOptions = { ...userSettings.gridUserOptions };
         let title: string | undefined;
 
-        if (options?.includeAutoConfig !== false) {
+        const includeAutoConfig = options?.includeAutoConfig ?? userSettings.gridAutoApplyFilePatternPresets;
+        if (includeAutoConfig) {
             for (const gridSettings of this.collectAutoConfigGridSettings(filePath)) {
                 if (gridSettings.gridOptions) {
                     gridOptions = { ...gridOptions, ...gridSettings.gridOptions };
@@ -4530,6 +4719,11 @@ export class UserSettings {
     public readonly fileExplorerExcludePattern: string;
     public readonly gridOptions: GridOptions;
     public readonly gridUserOptions: GridUserOptions;
+    /**
+     * When true, file-pattern grid presets in `.vscode/vsplotter.json` merge into grids opened
+     * from a matching file. When false (default), those presets apply only when clicked.
+     */
+    public readonly gridAutoApplyFilePatternPresets: boolean;
     public readonly retainPlotContextWhenHidden: boolean;
     public readonly retainGridContextWhenHidden: boolean;
     public readonly defaultOpenAllPlotsMax: number;
@@ -4616,6 +4810,11 @@ export class UserSettings {
             columnTypes: this.getConfigurationValue(vscode, 'gridUserOptions.columnTypes', undefined),
             styles: this.getConfigurationValue(vscode, 'gridUserOptions.styles', DEFAULT_GRID_STYLES)
         };
+        this.gridAutoApplyFilePatternPresets = this.getConfigurationValue(
+            vscode,
+            'gridAutoApplyFilePatternPresets',
+            false
+        );
         this.retainPlotContextWhenHidden = this.getConfigurationValue(vscode, 'retainPlotContextWhenHidden', true);
         this.retainGridContextWhenHidden = this.getConfigurationValue(vscode, 'retainGridContextWhenHidden', true);
         this.defaultOpenAllPlotsMax = this.getConfigurationValue(vscode, 'defaultOpenAllPlotsMax', 4);

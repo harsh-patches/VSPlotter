@@ -27,6 +27,9 @@ import {
     getPlotsTreeView,
     UserSettings,
     PlotSettings,
+    GridSettings,
+    isExplorerFolderTreeItem,
+    folderFilterFromOpenDashboardArg,
 } from '../vsplotter';
 import {
     type FormatConversionHost,
@@ -39,6 +42,7 @@ const DATA = path.join(EXT_ROOT, 'media', 'data');
 const SAMPLE_CSV = path.join(DATA, 'sampledata.csv');
 const RUNS_DIR = path.join(DATA, 'dashboards', 'runs');
 const REPORT_HTML = path.join(DATA, 'dashboards', 'report.html');
+const INCLUDE_SHELL_HTML = path.join(DATA, 'dashboards', 'runs-include-shell.html');
 const FEATURE_SHOWCASE_HTML = path.join(DATA, 'dashboards', 'templates', 'feature-showcase.html');
 const SAMPLE_DASHBOARDS = path.join(DATA, 'dashboards', 'vsplotter.dashboards.example.json');
 const SPLIT_DIR = path.join(DATA, 'dashboards', 'split');
@@ -47,6 +51,26 @@ const PARQUET_FILE = path.join(DEMO_DIR, 'run.parquet');
 const VSPEX_FILE = path.join(DEMO_DIR, 'run.vspexample');
 const CONVERTER = path.join(DEMO_DIR, 'vspexample_to_table.js');
 const EXPORTS = path.join(EXT_ROOT, '.vsplotter', 'gui-test-exports');
+
+/** Absolute paths of every CSV under media/data/dashboards/runs/ (nested run_003/data.csv etc.). */
+function listRunCsvFiles(): string[] {
+    if (!fs.existsSync(RUNS_DIR)) {
+        return [];
+    }
+    const out: string[] = [];
+    const walk = (dir: string) => {
+        for (const name of fs.readdirSync(dir)) {
+            const full = path.join(dir, name);
+            if (fs.statSync(full).isDirectory()) {
+                walk(full);
+            } else if (name.endsWith('.csv')) {
+                out.push(full);
+            }
+        }
+    };
+    walk(RUNS_DIR);
+    return out.sort();
+}
 
 function sleep(ms: number): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, ms));
@@ -148,6 +172,50 @@ async function shotUntilPainted(
     );
 }
 
+/** Wait until an export path exists and its size is stable above minBytes (avoids truncated reads). */
+async function waitForStableExportFile(
+    output: string,
+    label: string,
+    minBytes = 5000,
+    timeoutMs = 30000
+): Promise<string> {
+    const deadline = Date.now() + timeoutMs;
+    while (!fs.existsSync(output) && Date.now() < deadline) {
+        await sleep(100);
+    }
+    assert.ok(fs.existsSync(output), `${label} did not finish rendering/exporting`);
+
+    let lastSize = -1;
+    let stableHits = 0;
+    while (Date.now() < deadline) {
+        let size = 0;
+        try {
+            size = fs.statSync(output).size;
+        } catch {
+            size = 0;
+        }
+        if (size > minBytes && size === lastSize) {
+            stableHits++;
+            if (stableHits >= 2) {
+                const html = fs.readFileSync(output, 'utf8');
+                assert.ok(
+                    html.length > minBytes,
+                    `${label} export was unexpectedly small`
+                );
+                return html;
+            }
+        } else {
+            stableHits = 0;
+        }
+        lastSize = size;
+        await sleep(100);
+    }
+    const finalSize = fs.existsSync(output) ? fs.statSync(output).size : 0;
+    assert.fail(
+        `${label} export did not stabilize above ${minBytes} bytes (last size=${finalSize})`
+    );
+}
+
 async function exportRenderedDashboard(
     name: string,
     outputName: string,
@@ -167,14 +235,7 @@ async function exportRenderedDashboard(
         format
     });
 
-    const deadline = Date.now() + 30000;
-    while (!fs.existsSync(output) && Date.now() < deadline) {
-        await sleep(100);
-    }
-    assert.ok(fs.existsSync(output), `dashboard "${name}" did not finish rendering/exporting`);
-
-    const html = fs.readFileSync(output, 'utf8');
-    assert.ok(html.length > 5000, `dashboard "${name}" export was unexpectedly small`);
+    const html = await waitForStableExportFile(output, `dashboard "${name}"`);
     assert.ok(!html.includes('Dashboard error:'), `dashboard "${name}" rendered an error`);
     for (const text of expectedText) {
         assert.ok(html.includes(text), `dashboard "${name}" export missing "${text}"`);
@@ -361,9 +422,7 @@ suite('GUI regression screenshots', function () {
         originalWorkspaceConfig = fs.existsSync(workspaceConfigPath)
             ? fs.readFileSync(workspaceConfigPath, 'utf8')
             : undefined;
-        const runFiles = fs.existsSync(RUNS_DIR)
-            ? fs.readdirSync(RUNS_DIR).filter(f => f.endsWith('.csv')).map(f => path.join(RUNS_DIR, f))
-            : [];
+        const runFiles = listRunCsvFiles();
         const sampleRaw = JSON.parse(fs.readFileSync(SAMPLE_DASHBOARDS, 'utf8'));
         const signalSummary = sampleRaw.__dashboards__['Signal Summary'];
         const cfg = {
@@ -377,12 +436,27 @@ suite('GUI regression screenshots', function () {
                     outputFormat: 'csv'
                 }
             },
+            // File-pattern grid preset for sampledata — used by the auto-apply off/on shots.
+            // Default vsplotter.gridAutoApplyFilePatternPresets=false means Create Grid ignores this.
+            '.*sampledata\\.csv$': [{
+                title: 'Sampledata narrow grid',
+                userOptions: {
+                    enableColumnQuickFilter: true,
+                    enableAutofitOnLoad: false,
+                    visibleColumns: ['X', 'Sin(x)', 'Cos(x)']
+                }
+            }],
             __dashboards__: {
                 'Runs (HTML report)': {
                     title: 'Runs — HTML template',
                     mode: 'per-file',
                     x: 'Time',
                     html: REPORT_HTML,
+                    files: runFiles
+                },
+                'Runs (HTML include shell)': {
+                    ...sampleRaw.__dashboards__['Runs (HTML include shell)'],
+                    html: INCLUDE_SHELL_HTML,
                     files: runFiles
                 },
                 'Signal Summary': {
@@ -407,6 +481,101 @@ suite('GUI regression screenshots', function () {
                         path.join(SPLIT_DIR, 'telemetry.csv'),
                         path.join(SPLIT_DIR, 'process.csv'),
                         SAMPLE_CSV
+                    ]
+                },
+                'Subplot Layouts': {
+                    title: 'Subplot Layouts',
+                    mode: 'per-file',
+                    x: 'X',
+                    files: [SAMPLE_CSV],
+                    widgets: [
+                        {
+                            type: 'plot',
+                            span: 4,
+                            title: 'Horizontal Sin | Cos',
+                            x: 'X',
+                            y: ['Sin(x)', 'Cos(x)'],
+                            subplots: 'horizontal'
+                        },
+                        {
+                            type: 'plot',
+                            span: 4,
+                            title: 'Grid Sin+Cos | EnumTest',
+                            x: 'X',
+                            y: ['Sin(x)', 'Cos(x)', 'EnumTest'],
+                            subplots: 'grid',
+                            subplotGroups: [['Sin(x)', 'Cos(x)'], ['EnumTest']]
+                        },
+                        {
+                            type: 'plot',
+                            span: 4,
+                            title: 'Vertical Sin | Cos',
+                            x: 'X',
+                            y: ['Sin(x)', 'Cos(x)'],
+                            subplots: 'vertical'
+                        }
+                    ]
+                },
+                'Runs (aggregate)': {
+                    ...sampleRaw.__dashboards__['Runs (aggregate)'],
+                    files: runFiles
+                },
+                'Runs (both)': {
+                    ...sampleRaw.__dashboards__['Runs (both)'],
+                    files: runFiles
+                },
+                'Runs (sections)': {
+                    ...sampleRaw.__dashboards__['Runs (sections)'],
+                    files: runFiles
+                },
+                'Runs (charts pack)': {
+                    ...sampleRaw.__dashboards__['Runs (charts pack)'],
+                    files: runFiles
+                },
+                'Runs (include pack)': {
+                    ...sampleRaw.__dashboards__['Runs (include pack)'],
+                    files: runFiles
+                },
+                'Grid cellClassRules': {
+                    title: 'Grid cellClassRules',
+                    mode: 'per-file',
+                    x: 'X',
+                    files: [SAMPLE_CSV],
+                    layout: 'grid',
+                    columns: 1,
+                    widgets: [
+                        {
+                            type: 'markdown',
+                            span: 1,
+                            text: '# Dashboard grid cellClassRules\nX column bands: info / ok / warning.'
+                        },
+                        {
+                            type: 'grid',
+                            span: 1,
+                            title: 'X with cellClassRules',
+                            gridOptions: {
+                                pagination: true,
+                                paginationPageSize: 20,
+                                columnDefs: [
+                                    {
+                                        field: 'X',
+                                        headerName: 'X',
+                                        cellClassRules: {
+                                            'cell-info': 'value >= 0 && value < 4',
+                                            'cell-ok': 'value >= 4 && value < 8',
+                                            'cell-warning': 'value >= 8 && value < 12'
+                                        }
+                                    },
+                                    { field: 'Sin(x)', headerName: 'Sin(x)' },
+                                    { field: 'Cos(x)', headerName: 'Cos(x)' },
+                                    { field: 'EnumTest', headerName: 'EnumTest' }
+                                ]
+                            },
+                            userOptions: {
+                                visibleColumns: ['X', 'Sin(x)', 'Cos(x)', 'EnumTest'],
+                                enableAutofitOnLoad: true
+                            }
+                        }
                     ]
                 }
             }
@@ -452,6 +621,11 @@ suite('GUI regression screenshots', function () {
         );
         await vscode.workspace.getConfiguration('vsplotter').update(
             'fileExplorerIncludePattern',
+            undefined,
+            vscode.ConfigurationTarget.Global
+        );
+        await vscode.workspace.getConfiguration('vsplotter').update(
+            'gridAutoApplyFilePatternPresets',
             undefined,
             vscode.ConfigurationTarget.Global
         );
@@ -507,6 +681,23 @@ suite('GUI regression screenshots', function () {
         await sleep(3000);
         shot('03-grid-sample');
 
+        // Pattern preset is loaded, but auto-apply defaults off — expect full column set.
+        const offSettings = new UserSettings();
+        assert.strictEqual(
+            offSettings.gridAutoApplyFilePatternPresets,
+            false,
+            'gridAutoApplyFilePatternPresets should default to false'
+        );
+        const offResolved = plotTreeDataProvider.resolveEffectiveGridSettings(
+            SAMPLE_CSV,
+            offSettings
+        );
+        assert.strictEqual(
+            offResolved.userOptions.visibleColumns,
+            undefined,
+            'file-pattern visibleColumns must not merge when auto-apply is off'
+        );
+
         await withTimeout(
             Promise.resolve(vscode.commands.executeCommand(
                 'vsplotter.createAGGrid', vscode.Uri.file(SAMPLE_CSV)
@@ -518,29 +709,123 @@ suite('GUI regression screenshots', function () {
         shot('04-grid-from-file');
     });
 
+    // Pack: grid — file-pattern auto-apply setting
+    test('grid — file-pattern preset auto-apply off vs on', async () => {
+        // Off (default): Create Grid shows all columns despite matching pattern preset.
+        await vscode.workspace.getConfiguration('vsplotter').update(
+            'gridAutoApplyFilePatternPresets',
+            false,
+            vscode.ConfigurationTarget.Global
+        );
+        let offResolved = plotTreeDataProvider.resolveEffectiveGridSettings(
+            SAMPLE_CSV,
+            new UserSettings()
+        );
+        assert.strictEqual(offResolved.userOptions.visibleColumns, undefined);
+
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createAGGrid', vscode.Uri.file(SAMPLE_CSV)
+            )),
+            20000,
+            'createAGGrid(no auto-apply)'
+        );
+        await sleep(3000);
+        shot('11-grid-pattern-no-autoapply');
+
+        await closePanels();
+
+        // On: same Create Grid path merges the sampledata narrow-grid preset.
+        await vscode.workspace.getConfiguration('vsplotter').update(
+            'gridAutoApplyFilePatternPresets',
+            true,
+            vscode.ConfigurationTarget.Global
+        );
+        const onResolved = plotTreeDataProvider.resolveEffectiveGridSettings(
+            SAMPLE_CSV,
+            new UserSettings()
+        );
+        assert.deepStrictEqual(
+            onResolved.userOptions.visibleColumns,
+            ['X', 'Sin(x)', 'Cos(x)'],
+            'file-pattern visibleColumns should merge when auto-apply is on'
+        );
+
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createAGGrid', vscode.Uri.file(SAMPLE_CSV)
+            )),
+            20000,
+            'createAGGrid(auto-apply)'
+        );
+        await sleep(3000);
+        shot('12-grid-pattern-autoapply');
+
+        await closePanels();
+
+        // Explicit preset click still applies even when auto-apply is turned back off.
+        await vscode.workspace.getConfiguration('vsplotter').update(
+            'gridAutoApplyFilePatternPresets',
+            false,
+            vscode.ConfigurationTarget.Global
+        );
+        const explicit = new GridSettings(
+            undefined,
+            {
+                enableColumnQuickFilter: true,
+                enableAutofitOnLoad: false,
+                visibleColumns: ['X', 'Sin(x)', 'Cos(x)']
+            },
+            'Sampledata narrow grid'
+        );
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createAGGrid', vscode.Uri.file(SAMPLE_CSV), explicit
+            )),
+            20000,
+            'createAGGrid(explicit preset)'
+        );
+        await sleep(3000);
+        shot('13-grid-pattern-explicit-click');
+
+        // Leave setting at default for later tests.
+        await vscode.workspace.getConfiguration('vsplotter').update(
+            'gridAutoApplyFilePatternPresets',
+            false,
+            vscode.ConfigurationTarget.Global
+        );
+    });
+
     // Pack: tree/explorer
     // Pack: tree / explorer
     test('tree — focus plots view and refresh explorer', async () => {
         await preparePlotsTreeShot();
         shot('05-plots-tree');
 
+        type FolderNode = {
+            children?: Array<{ label?: string | { label?: string }; filename?: string; children?: unknown[]; contextValue?: string }>;
+            label?: string | { label?: string };
+            filename?: string;
+            contextValue?: string;
+        };
+        const findFolder = (node: FolderNode, name: string): FolderNode | undefined => {
+            const label = typeof node.label === 'string' ? node.label : node.label?.label;
+            if (label === name || (node.filename && node.filename.endsWith(name))) {
+                return node;
+            }
+            for (const child of node.children || []) {
+                const hit = findFolder(child as FolderNode, name);
+                if (hit) { return hit; }
+            }
+            return undefined;
+        };
+
         // Deeper expand: reveal media/data (reveal expand max is 3 from a root).
         const treeView = getPlotsTreeView();
         if (treeView) {
-            const findFolder = (node: { children?: Array<{ label?: string | { label?: string }; filename?: string; children?: unknown[] }>, label?: string | { label?: string }, filename?: string }, name: string): typeof node | undefined => {
-                const label = typeof node.label === 'string' ? node.label : node.label?.label;
-                if (label === name || (node.filename && node.filename.endsWith(name))) {
-                    return node;
-                }
-                for (const child of node.children || []) {
-                    const hit = findFolder(child as typeof node, name);
-                    if (hit) { return hit; }
-                }
-                return undefined;
-            };
             const dataFolder =
-                findFolder(plotTreeDataProvider.fileExplorerRoot as any, 'data') ||
-                findFolder(plotTreeDataProvider.fileExplorerRoot as any, 'media');
+                findFolder(plotTreeDataProvider.fileExplorerRoot as FolderNode, 'data') ||
+                findFolder(plotTreeDataProvider.fileExplorerRoot as FolderNode, 'media');
             if (dataFolder) {
                 await treeView.reveal(dataFolder as any, {
                     expand: 2, focus: true, select: true
@@ -573,6 +858,110 @@ suite('GUI regression screenshots', function () {
             'editor must show the tree node file'
         );
         shot('06b-open-in-editor');
+
+        // Dashboards with files/match/glob nest under matching File Explorer files by default.
+        const run001 = path.join(RUNS_DIR, 'run_001.csv');
+        const nestFile =
+            fileMap.get(run001) ??
+            [...fileMap.entries()].find(
+                ([p]) => path.resolve(p) === path.resolve(run001)
+            )?.[1];
+        assert.ok(nestFile, 'run_001.csv must be present in the explorer file map');
+        const nestedDashboards = nestFile.children.filter(c => c.dashboardDef);
+        assert.ok(
+            nestedDashboards.length > 0,
+            `expected nested dashboards under run_001.csv, got ${nestFile.children.map(c => String(c.label)).join(',') || '(none)'}`
+        );
+        // Close the editor so the Plots tree is the visual focus for the nest shot.
+        await vscode.commands.executeCommand('workbench.action.closeActiveEditor').then(
+            () => undefined, () => undefined
+        );
+        await sleep(400);
+        await vscode.commands.executeCommand('vsplotterPlots.focus').then(
+            () => undefined, () => undefined
+        );
+        await sleep(400);
+        if (treeView) {
+            await treeView.reveal(nestFile as any, {
+                expand: true, focus: true, select: false
+            }).then(() => undefined, () => undefined);
+            await sleep(400);
+            await treeView.reveal(nestedDashboards[0] as any, {
+                expand: false, focus: true, select: true
+            }).then(() => undefined, () => undefined);
+        }
+        await sleep(1000);
+        shot('06c-explorer-dashboard-nest');
+
+        // Open Dashboard from a Plots tree folder node — same folderFilter as Explorer right-click.
+        const runsFolder = findFolder(plotTreeDataProvider.fileExplorerRoot as FolderNode, 'runs');
+        assert.ok(
+            runsFolder && typeof runsFolder.filename === 'string',
+            'runs folder must exist in the File Explorer tree'
+        );
+        assert.ok(
+            isExplorerFolderTreeItem(runsFolder),
+            `expected folder contextValue on runs node, got ${runsFolder.contextValue}`
+        );
+        assert.strictEqual(
+            folderFilterFromOpenDashboardArg(runsFolder),
+            path.resolve(runsFolder.filename!),
+            'openDashboard arg helper must resolve the tree folder path'
+        );
+
+        const originalShowQuickPick = vscode.window.showQuickPick;
+        vscode.window.showQuickPick = (async (items: unknown) => {
+            const list = Array.isArray(items)
+                ? items as Array<{ label?: string; def?: { name?: string } }>
+                : [];
+            return (
+                list.find(i => i.def?.name === 'Feature Showcase' || i.label === 'Feature Showcase') ||
+                list[0]
+            );
+        }) as unknown as typeof vscode.window.showQuickPick;
+        try {
+            let opened = false;
+            const openP = Promise.resolve(
+                vscode.commands.executeCommand('vsplotter.openDashboard', runsFolder)
+            ).then(() => {
+                opened = true;
+            });
+            await withTimeout(openP, 25000, 'openDashboard(runs folder tree item)');
+            assert.ok(opened, 'openDashboard(runs folder) timed out before completing');
+        } finally {
+            vscode.window.showQuickPick = originalShowQuickPick;
+        }
+        await sleep(3500);
+        if (treeView) {
+            await treeView.reveal(runsFolder as any, {
+                expand: true, focus: true, select: true
+            }).then(() => undefined, () => undefined);
+        }
+        await sleep(800);
+        shot('06d-explorer-folder-open-dashboard');
+
+        // Reuse the open panel: Sources must be runs/* only (not sampledata / split).
+        const scopedHtml = await exportRenderedDashboard(
+            'Feature Showcase',
+            'feature-showcase-folder-scoped.html',
+            ['Feature Showcase', 'Sources:'],
+            'interactive'
+        );
+        const sourcesLine = scopedHtml.match(/Sources:\s*([^<\n]+)/);
+        assert.ok(sourcesLine, 'folder-scoped export must include Sources meta line');
+        const sources = sourcesLine![1];
+        assert.ok(sources.includes('run_001'), `expected run_001 in Sources, got: ${sources}`);
+        assert.ok(
+            !/\bsampledata\.csv\b/i.test(sources),
+            `folder filter must exclude sampledata.csv from Sources, got: ${sources}`
+        );
+        assert.ok(
+            !/\btelemetry\.csv\b/i.test(sources),
+            `folder filter must exclude telemetry.csv from Sources, got: ${sources}`
+        );
+
+        await closePanels();
+        await dismissNotifications();
     });
 
     // Pack: dashboard  (matches --grep 'GUI regression.*dashboard')
@@ -663,6 +1052,119 @@ suite('GUI regression screenshots', function () {
         // Leave a clean renderer for the format pack (plot webviews otherwise stay blank).
         await closePanels();
         await dismissNotifications();
+
+        // Dashboard subplot layouts must match chart.html (not always-vertical stacks).
+        const subplotHtml = await exportRenderedDashboard(
+            'Subplot Layouts',
+            'subplot-layouts.html',
+            [
+                'Horizontal Sin | Cos',
+                'Grid Sin+Cos | EnumTest',
+                'Vertical Sin | Cos',
+                'dash-subplots-horizontal',
+                'dash-subplots-grid',
+                'dash-subplots-vertical'
+            ]
+        );
+        assert.ok(
+            subplotHtml.includes('dash-subplots-horizontal'),
+            'horizontal layout must emit dash-subplots-horizontal wrapper'
+        );
+        assert.ok(
+            subplotHtml.includes('dash-subplots-grid'),
+            'grid layout must emit dash-subplots-grid wrapper'
+        );
+        assert.ok(
+            subplotHtml.includes('dash-subplots-vertical'),
+            'vertical layout must emit dash-subplots-vertical wrapper'
+        );
+        shot('08d-dashboard-subplot-layouts');
+        await closePanels();
+        await dismissNotifications();
+
+        // Aggregate / both / sections — path labels in the File column and section headings.
+        const aggHtml = await exportRenderedDashboard(
+            'Runs (aggregate)',
+            'runs-aggregate.html',
+            ['Per-file summary', 'Temp overlay', 'Peak Temp', 'run_003/data.csv', 'run_004/data.csv', 'WARN']
+        );
+        assert.ok(
+            aggHtml.includes('Per-file summary'),
+            'aggregate mode must collapse stats into Per-file summary'
+        );
+        assert.ok(
+            aggHtml.includes('run_003/data.csv') && aggHtml.includes('run_004/data.csv'),
+            'aggregate File column must disambiguate shared data.csv basenames'
+        );
+        assert.ok(
+            /badge-warn|summary-file badge-warn|>WARN</.test(aggHtml),
+            'aggregate summary must include a WARN row (peak warn band on run_002)'
+        );
+        shot('08e-dashboard-runs-aggregate');
+        await closePanels();
+
+        await exportRenderedDashboard(
+            'Runs (both)',
+            'runs-both.html',
+            ['Runs — combined view', 'Per-file summary', 'Temp / Pressure vs Time']
+        );
+        shot('08f-dashboard-runs-both');
+        await closePanels();
+
+        const sectionsHtml = await exportRenderedDashboard(
+            'Runs (sections)',
+            'runs-sections.html',
+            ['Peak Temp']
+        );
+        const sectionRunFiles = listRunCsvFiles();
+        assert.ok(
+            sectionRunFiles.length >= 2,
+            'sections shot needs multiple run CSVs'
+        );
+        for (const f of sectionRunFiles) {
+            assert.ok(
+                sectionsHtml.includes(f),
+                `sections heading must include full path ${f}`
+            );
+        }
+        shot('08g-dashboard-runs-sections');
+        await closePanels();
+        await dismissNotifications();
+
+        await exportRenderedDashboard(
+            'Runs (include pack)',
+            'runs-include-pack.html',
+            ['Runs — include pack', 'Peak Temp', 'Temp overlay', 'Temp / Pressure vs Time', 'Per-file summary']
+        );
+        shot('08i-dashboard-runs-include-pack');
+        await closePanels();
+        await dismissNotifications();
+
+        await exportRenderedDashboard(
+            'Runs (HTML include shell)',
+            'runs-html-include-shell.html',
+            [
+                'Runs — HTML include shell',
+                'Thermal KPIs',
+                'Charts pack',
+                'Peak Temp',
+                'Temp / Pressure vs Time'
+            ]
+        );
+        shot('08j-dashboard-html-include-shell');
+        await closePanels();
+        await dismissNotifications();
+
+        // Embedded dashboard grids must compile string cellClassRules (same as plot-standalone).
+        await exportRenderedDashboard(
+            'Grid cellClassRules',
+            'grid-cell-class-rules.html',
+            ['X with cellClassRules', 'Dashboard grid cellClassRules']
+        );
+        await sleep(2000);
+        shot('08h-dashboard-grid-cell-class-rules');
+        await closePanels();
+        await dismissNotifications();
     });
 
     // Pack: format  (matches --grep 'GUI regression.*(plot|grid)' via wording, and formats)
@@ -731,7 +1233,7 @@ suite('GUI regression screenshots', function () {
         console.log('GUI regression screenshots:', pngs);
         // When DISPLAY is unset (plain `npm run test`) shots are skipped by design.
         if (process.env.DISPLAY) {
-            assert.ok(pngs.length >= 6, `expected ≥6 screenshots in ${SHOTS}, found ${pngs.join(',')}`);
+            assert.ok(pngs.length >= 10, `expected ≥10 screenshots in ${SHOTS}, found ${pngs.join(',')}`);
         }
     });
 });

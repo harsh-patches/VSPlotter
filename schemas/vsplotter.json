@@ -598,7 +598,7 @@
         },
         "columnTypes": {
           "type": "object",
-          "description": "Override inferred column types when opening a grid. Keys are exact column names or JavaScript regex patterns. Regex is used only when the key is not an exact header and contains regex metacharacters (e.g. `^`, `$`, `.*`). Plain names with dots (e.g. `C1.234`) are literal-only — a lone `.` is not treated as \"any character\". Merged in order: workspace defaults, global \"\" presets, file-pattern presets, then the explicit saved grid entry.",
+          "description": "Override inferred column types when opening a grid. Keys are exact column names or JavaScript regex patterns. Regex is used only when the key is not an exact header and contains regex metacharacters (e.g. `^`, `$`, `.*`). Plain names with dots (e.g. `C1.234`) are literal-only — a lone `.` is not treated as \"any character\". Merged in order: workspace defaults, then (when vsplotter.gridAutoApplyFilePatternPresets is true) file-pattern presets, then the explicit saved grid entry. Global \"\" presets apply only when clicked.",
           "patternProperties": {
             "^.*$": {
               "type": "string",
@@ -1153,7 +1153,19 @@
         },
         "detail": {
           "type": "string",
-          "description": "Optional expression shown as supporting text (often the measured value); when omitted with limits/timing/when, measured metrics are shown"
+          "description": "Optional expression shown as supporting text for every outcome (often the measured value). Used when no state-specific detailPass/detailFail/detailWarn applies. When omitted with limits/timing/when, measured metrics are shown."
+        },
+        "detailPass": {
+          "type": "string",
+          "description": "Opt-in detail expression when the check is PASS (falls back to detail)."
+        },
+        "detailFail": {
+          "type": "string",
+          "description": "Opt-in detail expression when the check is FAIL (falls back to detail)."
+        },
+        "detailWarn": {
+          "type": "string",
+          "description": "Opt-in detail expression when the check is WARN (falls back to detail)."
         },
         "format": {
           "type": "string",
@@ -1186,6 +1198,11 @@
           "type": "string",
           "minLength": 1,
           "description": "Expression returning EventPoint[] (e.g. transitions(col('State')))"
+        },
+        "x": {
+          "type": "string",
+          "minLength": 1,
+          "description": "X column for detectors in value (falls back to dashboard x, then sample index)"
         },
         "span": { "$ref": "#/definitions/WidgetSpan" },
         "source": { "$ref": "#/definitions/WidgetSource" }
@@ -1414,9 +1431,31 @@
         { "$ref": "#/definitions/CompareWidget" }
       ]
     },
+    "DashboardFragment": {
+      "type": "object",
+      "description": "JSON fragment file for dashboard include paths. Only widgets and nested include are allowed (not registered under __dashboards__).",
+      "additionalProperties": false,
+      "properties": {
+        "widgets": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/definitions/DashboardWidget" }
+        },
+        "include": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Nested includes (dashboard names or fragment paths)"
+        }
+      },
+      "anyOf": [
+        { "required": ["widgets"] },
+        { "required": ["include"] }
+      ]
+    },
     "DashboardDef": {
       "type": "object",
-      "description": "Dashboard definition (map key is the display name). Must declare at least one of widgets, html, or hook.",
+      "description": "Dashboard definition (map key is the display name). Must declare at least one of widgets, html, hook, or include.",
       "additionalProperties": false,
       "properties": {
         "title": {
@@ -1436,6 +1475,10 @@
           "minItems": 1,
           "items": { "type": "string", "minLength": 1 },
           "description": "Explicit absolute file paths (optional {{EXTENSION}} placeholder for the extension install dir). When present, bypasses match/glob."
+        },
+        "fileExplorer": {
+          "type": "boolean",
+          "description": "When false, do not show this dashboard under matching File Explorer files. When true or omitted, nest under each explorer file matched by files/match/glob."
         },
         "mode": {
           "type": "string",
@@ -1469,10 +1512,16 @@
           "items": { "$ref": "#/definitions/DashboardParamDef" },
           "description": "Declarative toolbar parameters available as params.name in expressions"
         },
+        "include": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Compose widgets from registered __dashboards__ names and/or JSON fragment file paths (resolved under workspace, .vscode/dashboards, and bundled media/data/dashboards). Expanded before local widgets. Cannot combine with html or hook."
+        },
         "widgets": {
           "type": "array",
           "minItems": 1,
-          "description": "JSON widget list (Layer 1). Ignored when html or hook is set (hook > html > widgets).",
+          "description": "JSON widget list (Layer 1). Ignored when html or hook is set (hook > html > widgets). Appended after include expansion.",
           "items": { "$ref": "#/definitions/DashboardWidget" }
         },
         "html": {
@@ -1489,7 +1538,8 @@
       "anyOf": [
         { "required": ["widgets"] },
         { "required": ["html"] },
-        { "required": ["hook"] }
+        { "required": ["hook"] },
+        { "required": ["include"] }
       ]
     },
     "DashboardTemplateDef": {

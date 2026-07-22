@@ -15,6 +15,11 @@ import {
     findDashboardDefsForHtmlPath,
     mergeDashboardDef,
     substituteExtensionPaths,
+    shouldShowDashboardInFileExplorer,
+    listDashboardExplorerMatches,
+    intersectDashboardGlobWithExplorer,
+    resolveDashboardAssetPath,
+    dashboardAssetSearchRoots,
     prepareManifestForWorkspace,
     defaultBundledTemplateFiles,
     buildAdHocDashboardDef,
@@ -35,6 +40,10 @@ import {
     isValidReportMeta,
     isValidParamDefs,
     parseDashboardsWithErrors,
+    expandDashboardIncludes,
+    extractAndResolveHtmlIncludes,
+    VSP_INCLUDE_ID_ATTR,
+    parseHtmlTagAttributes,
     resolveBaselineFile,
     paramDefaults,
     interpolateParamsInLimit,
@@ -47,7 +56,11 @@ import {
     EXPORT_MANIFEST_MARKER,
     EXPORT_PAYLOAD_MARKER,
     sanitizeHtmlForUntrusted,
-    isPathUnderRoot
+    isPathUnderRoot,
+    resolveCheckDetailExpr,
+    checkHasCustomDetail,
+    buildShowSampleDashboardPicks,
+    sampleDashboardAuthoringKind
 } from '../dashboard';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -57,6 +70,9 @@ suite('dashboard: widget validation', () => {
         assert.ok(isValidWidget({ type: 'markdown', text: 'hi' }));
         assert.ok(isValidWidget({ type: 'stat', label: 'Peak', value: 'max(col("T"))' }));
         assert.ok(isValidWidget({ type: 'events', title: 'x', value: 'transitions(col("S"))' }));
+        assert.ok(isValidWidget({ type: 'events', title: 'x', value: 'transitions(col("S"))', x: 'Time' }));
+        assert.ok(!isValidWidget({ type: 'events', title: 'x', value: 'transitions(col("S"))', x: '' }));
+        assert.ok(!isValidWidget({ type: 'events', title: 'x', value: 'transitions(col("S"))', x: 1 as unknown as string }));
         assert.ok(isValidWidget({ type: 'plot', x: 'T', y: ['A'] }));
         assert.ok(isValidWidget({ type: 'grid', userOptions: {} }));
         assert.ok(isValidWidget({
@@ -66,6 +82,21 @@ suite('dashboard: widget validation', () => {
         }));
         assert.ok(isValidWidget({ type: 'check', label: 'Peak', value: 'max(col("T")) < 100' }));
         assert.ok(isValidWidget({ type: 'check', label: 'Peak', limits: { column: 'Temp', max: 125 } }));
+        assert.ok(isValidWidget({
+            type: 'check',
+            label: 'Peak',
+            value: 'true',
+            detail: "'shared'",
+            detailPass: "'ok'",
+            detailFail: "'bad'",
+            detailWarn: "'soft'"
+        }));
+        assert.ok(!isValidWidget({
+            type: 'check',
+            label: 'Peak',
+            value: 'true',
+            detailPass: 1 as unknown as string
+        }));
         assert.ok(isValidWidget({
             type: 'check',
             label: 'Enter RUN',
@@ -86,6 +117,29 @@ suite('dashboard: widget validation', () => {
             y: ['Temp'],
             limits: { column: 'Temp', max: 125, label: 'spec max' }
         }));
+    });
+
+    test('resolveCheckDetailExpr prefers state-specific over shared detail', () => {
+        const w = {
+            detail: "'shared'",
+            detailPass: "'pass detail'",
+            detailFail: "'fail detail'",
+            detailWarn: "'warn detail'"
+        };
+        assert.strictEqual(resolveCheckDetailExpr(w, 'pass'), "'pass detail'");
+        assert.strictEqual(resolveCheckDetailExpr(w, 'fail'), "'fail detail'");
+        assert.strictEqual(resolveCheckDetailExpr(w, 'warn'), "'warn detail'");
+        assert.strictEqual(resolveCheckDetailExpr(w, 'err'), "'shared'");
+        assert.strictEqual(
+            resolveCheckDetailExpr({ detail: "'only shared'" }, 'fail'),
+            "'only shared'"
+        );
+        assert.strictEqual(
+            resolveCheckDetailExpr({ detailFail: "'fail only'" }, 'pass'),
+            undefined
+        );
+        assert.ok(checkHasCustomDetail(w));
+        assert.ok(!checkHasCustomDetail({}));
     });
 
     test('accepts optional source on widgets', () => {
@@ -327,6 +381,11 @@ suite('dashboard: definition validation', () => {
                 { type: 'events', source: 'process.csv', title: 'States', value: 'transitions(col("State"))' }
             ]
         }));
+        assert.ok(isValidDashboard({ include: ['fragments/runs-kpis.json'] }));
+        assert.ok(isValidDashboard({
+            include: ['Other'],
+            widgets: [{ type: 'markdown', text: 'local' }]
+        }));
     });
 
     test('rejects empty or malformed definitions', () => {
@@ -338,6 +397,10 @@ suite('dashboard: definition validation', () => {
         assert.ok(!isValidDashboard({ html: 'a.html', x: 3 as any }));
         assert.ok(!isValidDashboard({ html: 'a.html', columns: '3' as any }));
         assert.ok(isValidDashboard({ html: 'a.html', title: 'T', x: 'Time', columns: 2 }));
+        assert.ok(!isValidDashboard({ include: [] }));
+        assert.ok(!isValidDashboard({ include: [''], widgets: [{ type: 'markdown', text: 'x' }] }));
+        assert.ok(!isValidDashboard({ html: 'a.html', include: ['frag.json'] }));
+        assert.ok(!isValidDashboard({ hook: 'a.js', include: ['frag.json'] }));
     });
 });
 
@@ -442,6 +505,264 @@ suite('dashboard: parse and detect', () => {
         assert.ok(hasDashboardsSection({ [VS_DASHBOARDS_CONFIG_KEY]: { A: { html: 'x' } } }));
         assert.ok(!hasDashboardsSection({ '': [] }));
         assert.ok(!hasDashboardsSection(null));
+    });
+});
+
+suite('dashboard: include composition', () => {
+    const dashRoot = path.join(__dirname, '..', '..', 'media', 'data', 'dashboards');
+    const roots = dashboardAssetSearchRoots(undefined, path.join(__dirname, '..', '..'));
+
+    test('named include concatenates widgets; local widgets append', () => {
+        const { dashboards, errors } = parseDashboardsWithErrors(
+            {
+                Core: {
+                    widgets: [
+                        { type: 'stat', label: 'Peak', value: 'max(col("Temp"))' }
+                    ]
+                },
+                Combined: {
+                    include: ['Core'],
+                    widgets: [{ type: 'markdown', text: '# Extra' }]
+                }
+            },
+            undefined,
+            { searchRoots: roots }
+        );
+        assert.deepStrictEqual(errors, []);
+        const combined = dashboards.find(d => d.name === 'Combined')!;
+        assert.ok(combined);
+        assert.strictEqual(combined.widgets!.length, 2);
+        assert.strictEqual((combined.widgets![0] as { label?: string }).label, 'Peak');
+        assert.strictEqual((combined.widgets![1] as { text?: string }).text, '# Extra');
+        assert.deepStrictEqual(combined.include, ['Core']);
+        assert.strictEqual(combined.localWidgets!.length, 1);
+    });
+
+    test('file fragment include resolves under search roots', () => {
+        const { dashboards, errors } = parseDashboardsWithErrors(
+            {
+                FromFrag: {
+                    mode: 'per-file',
+                    x: 'Time',
+                    include: ['fragments/runs-kpis.json']
+                }
+            },
+            undefined,
+            { searchRoots: roots }
+        );
+        assert.deepStrictEqual(errors, []);
+        const def = dashboards[0];
+        assert.ok(def.widgets!.length >= 4);
+        assert.ok(def.widgets!.some(w => (w as { label?: string }).label === 'Peak Temp'));
+        assert.ok(fs.existsSync(path.join(dashRoot, 'fragments', 'runs-kpis.json')));
+    });
+
+    test('nested includes and cycle detection', () => {
+        const ok = parseDashboardsWithErrors(
+            {
+                A: { include: ['B'], widgets: [{ type: 'markdown', text: 'a' }] },
+                B: { widgets: [{ type: 'stat', label: 'b', value: '1' }] }
+            },
+            undefined,
+            { searchRoots: roots }
+        );
+        assert.deepStrictEqual(ok.errors, []);
+        assert.strictEqual(ok.dashboards.find(d => d.name === 'A')!.widgets!.length, 2);
+
+        const cyclic = parseDashboardsWithErrors(
+            {
+                A: { include: ['B'] },
+                B: { include: ['A'] }
+            },
+            undefined,
+            { searchRoots: roots }
+        );
+        assert.ok(cyclic.errors.some(e => /cycle/i.test(e.reason)));
+        assert.strictEqual(cyclic.dashboards.length, 0);
+    });
+
+    test('missing name/path and html/hook-only targets error', () => {
+        const missing = parseDashboardsWithErrors(
+            { X: { include: ['does-not-exist.json'] } },
+            undefined,
+            { searchRoots: roots }
+        );
+        assert.ok(missing.errors.some(e => /not found/i.test(e.reason)));
+
+        const htmlOnly = parseDashboardsWithErrors(
+            {
+                HtmlOnly: { html: 'report.html' },
+                Consumer: { include: ['HtmlOnly'] }
+            },
+            undefined,
+            { searchRoots: roots }
+        );
+        assert.ok(htmlOnly.errors.some(e => /no widgets to compose/i.test(e.reason)));
+    });
+
+    test('dashboardDefToConfigValue round-trips include + local widgets only', () => {
+        const { dashboards } = parseDashboardsWithErrors(
+            {
+                Core: { widgets: [{ type: 'stat', label: 'Peak', value: '1' }] },
+                Pack: {
+                    include: ['Core'],
+                    widgets: [{ type: 'markdown', text: 'local' }]
+                }
+            },
+            undefined,
+            { searchRoots: roots }
+        );
+        const pack = dashboards.find(d => d.name === 'Pack')!;
+        const value = dashboardDefToConfigValue(pack);
+        assert.deepStrictEqual(value.include, ['Core']);
+        assert.deepStrictEqual(value.widgets, [{ type: 'markdown', text: 'local' }]);
+        assert.strictEqual(pack.widgets!.length, 2, 'runtime widgets stay expanded');
+    });
+
+    test('bundled Runs samples expand via include; include pack is present', () => {
+        const samples = JSON.parse(
+            fs.readFileSync(path.join(dashRoot, 'vsplotter.dashboards.example.json'), 'utf8')
+        );
+        const { dashboards, errors } = parseDashboardsWithErrors(
+            samples.__dashboards__,
+            undefined,
+            { searchRoots: roots }
+        );
+        assert.deepStrictEqual(
+            errors,
+            [],
+            errors.map(e => `${e.name}: ${e.reason}`).join('; ')
+        );
+        const byName = Object.fromEntries(dashboards.map(d => [d.name, d]));
+        assert.ok(byName['Runs (per file)']?.include?.length);
+        assert.ok(
+            byName['Runs (per file)'].widgets!.some(
+                w => (w as { label?: string }).label === 'Peak Temp'
+            )
+        );
+        assert.ok(
+            byName['Runs (both)'].widgets!.some(
+                w => (w as { text?: string }).text?.includes('combined view')
+            )
+        );
+        const pack = byName['Runs (include pack)'];
+        assert.ok(pack, 'Runs (include pack) sample must exist');
+        assert.ok(pack.include?.includes('Runs (charts pack)'));
+        assert.ok(pack.include?.includes('fragments/runs-kpis.json'));
+        assert.ok(pack.widgets!.some(w => (w as { label?: string }).label === 'Peak Temp'));
+        assert.ok(
+            pack.widgets!.some(w => (w as { title?: string }).title === 'Temp overlay')
+        );
+        assert.ok(
+            pack.widgets!.some(
+                w => (w as { title?: string }).title === 'Temp / Pressure vs Time'
+            )
+        );
+    });
+});
+
+suite('dashboard: HTML vsp-include', () => {
+    const dashRoot = path.join(__dirname, '..', '..', 'media', 'data', 'dashboards');
+    const roots = dashboardAssetSearchRoots(undefined, path.join(__dirname, '..', '..'));
+
+    test('extractAndResolveHtmlIncludes stamps ids and resolves src packs', () => {
+        const html = `
+<section>
+  <h2>KPIs</h2>
+  <vsp-include src="fragments/runs-kpis.json" layout="grid" columns="4"></vsp-include>
+</section>`;
+        const { body, htmlIncludes, errors } = extractAndResolveHtmlIncludes(
+            html,
+            new Map(),
+            roots
+        );
+        assert.deepStrictEqual(errors, []);
+        assert.ok(body.includes(`${VSP_INCLUDE_ID_ATTR}="inc-0"`));
+        assert.ok(!body.includes('src="fragments/runs-kpis.json"'));
+        assert.ok(body.includes('layout="grid"'));
+        assert.ok(htmlIncludes['inc-0']?.some(w => (w as { label?: string }).label === 'Peak Temp'));
+    });
+
+    test('dashboard= resolves named catalog entry; html-only rejected', () => {
+        const catalog = new Map([
+            [
+                'Charts',
+                {
+                    name: 'Charts',
+                    widgets: [{ type: 'plot' as const, x: 'Time', y: ['Temp'] }]
+                }
+            ],
+            ['HtmlOnly', { name: 'HtmlOnly', html: 'report.html' }]
+        ]);
+        const ok = extractAndResolveHtmlIncludes(
+            '<vsp-include dashboard="Charts"></vsp-include>',
+            catalog,
+            roots
+        );
+        assert.deepStrictEqual(ok.errors, []);
+        assert.strictEqual(ok.htmlIncludes['inc-0']?.length, 1);
+
+        const bad = extractAndResolveHtmlIncludes(
+            '<vsp-include dashboard="HtmlOnly"></vsp-include>',
+            catalog,
+            roots
+        );
+        assert.ok(bad.errors.some(e => /no widgets|html\/hook/i.test(e)));
+    });
+
+    test('rejects html/js src and missing refs; parseHtmlTagAttributes works', () => {
+        assert.deepStrictEqual(parseHtmlTagAttributes(' src="a.json" layout="grid" '), {
+            src: 'a.json',
+            layout: 'grid'
+        });
+        const htmlJs = extractAndResolveHtmlIncludes(
+            '<vsp-include src="frag.html"></vsp-include>',
+            new Map(),
+            roots
+        );
+        assert.ok(htmlJs.errors.some(e => /HTML\/JS/i.test(e)));
+
+        const missing = extractAndResolveHtmlIncludes(
+            '<vsp-include src="fragments/nope.json"></vsp-include>',
+            new Map(),
+            roots
+        );
+        assert.ok(missing.errors.some(e => /not found/i.test(e)));
+    });
+
+    test('bundled runs-include-shell resolves both src and dashboard packs', () => {
+        const shell = fs.readFileSync(path.join(dashRoot, 'runs-include-shell.html'), 'utf8');
+        const { config, body } = parseEmbeddedDashboardManifest(shell);
+        assert.ok(config);
+        assert.strictEqual(config!.title, 'Runs — HTML include shell');
+
+        const samples = JSON.parse(
+            fs.readFileSync(path.join(dashRoot, 'vsplotter.dashboards.example.json'), 'utf8')
+        );
+        const { dashboards } = parseDashboardsWithErrors(samples.__dashboards__, undefined, {
+            searchRoots: roots
+        });
+        const catalog = new Map(dashboards.map(d => [d.name, d]));
+        const { body: stamped, htmlIncludes, errors } = extractAndResolveHtmlIncludes(
+            body,
+            catalog,
+            roots
+        );
+        assert.deepStrictEqual(
+            errors,
+            [],
+            errors.join('; ')
+        );
+        assert.ok(stamped.includes(`${VSP_INCLUDE_ID_ATTR}="inc-0"`));
+        assert.ok(stamped.includes(`${VSP_INCLUDE_ID_ATTR}="inc-1"`));
+        assert.ok(
+            htmlIncludes['inc-0']?.some(w => (w as { label?: string }).label === 'Peak Temp')
+        );
+        assert.ok(
+            htmlIncludes['inc-1']?.some(
+                w => (w as { title?: string }).title === 'Temp / Pressure vs Time'
+            )
+        );
     });
 });
 
@@ -601,6 +922,120 @@ suite('dashboard: embedded manifest', () => {
         assert.strictEqual(out[1], '/abs/a.csv');
     });
 
+    test('shouldShowDashboardInFileExplorer defaults true; false opts out', () => {
+        assert.strictEqual(
+            shouldShowDashboardInFileExplorer({ name: 'A', html: 'a.html' }),
+            true
+        );
+        assert.strictEqual(
+            shouldShowDashboardInFileExplorer({ name: 'A', html: 'a.html', fileExplorer: true }),
+            true
+        );
+        assert.strictEqual(
+            shouldShowDashboardInFileExplorer({ name: 'A', html: 'a.html', fileExplorer: false }),
+            false
+        );
+    });
+
+    test('listDashboardExplorerMatches: files pin and match regex', () => {
+        const explorer = [
+            '/ws/media/data/run_001.csv',
+            '/ws/media/data/run_002.csv',
+            '/ws/other/noise.csv'
+        ];
+        const byFiles = listDashboardExplorerMatches(
+            {
+                name: 'Pinned',
+                html: 'a.html',
+                files: [`${EXTENSION_PATH_PLACEHOLDER}/media/data/run_001.csv`]
+            },
+            explorer,
+            '/ws'
+        );
+        assert.deepStrictEqual(byFiles, ['/ws/media/data/run_001.csv']);
+
+        const byMatch = listDashboardExplorerMatches(
+            { name: 'Runs', html: 'a.html', match: '.*/run_.*\\.csv$' },
+            explorer,
+            '/ws'
+        );
+        assert.deepStrictEqual(byMatch, [
+            '/ws/media/data/run_001.csv',
+            '/ws/media/data/run_002.csv'
+        ]);
+
+        const unbound = listDashboardExplorerMatches(
+            { name: 'Free', widgets: [{ type: 'markdown', text: 'x' }] },
+            explorer,
+            '/ws'
+        );
+        assert.deepStrictEqual(unbound, []);
+
+        const bad = listDashboardExplorerMatches(
+            { name: 'Bad', html: 'a.html', match: '(unclosed' },
+            explorer,
+            '/ws'
+        );
+        assert.deepStrictEqual(bad, []);
+    });
+
+    test('intersectDashboardGlobWithExplorer keeps explorer hits only', () => {
+        const out = intersectDashboardGlobWithExplorer(
+            ['/ws/a.csv', '/ws/missing.csv', '/ws/b.csv'],
+            ['/ws/b.csv', '/ws/a.csv']
+        );
+        assert.deepStrictEqual(out, ['/ws/a.csv', '/ws/b.csv']);
+    });
+
+    test('resolveDashboardAssetPath finds sample html/hook under media/data/dashboards', () => {
+        const extRoot = path.join(__dirname, '..', '..');
+        const roots = dashboardAssetSearchRoots(extRoot, extRoot);
+        const html = resolveDashboardAssetPath('report.html', roots);
+        const hook = resolveDashboardAssetPath('summary.vsplotter.js', roots);
+        assert.ok(html && html.endsWith(`${path.sep}report.html`), `html=${html}`);
+        assert.ok(hook && hook.endsWith(`${path.sep}summary.vsplotter.js`), `hook=${hook}`);
+        assert.ok(fs.existsSync(html!));
+        assert.ok(fs.existsSync(hook!));
+        assert.strictEqual(
+            resolveDashboardAssetPath('does-not-exist-dashboard.html', roots),
+            undefined
+        );
+    });
+
+    test('fileExplorer validates, serializes, merges, and parses from embedded HTML', () => {
+        assert.ok(isValidDashboard({ html: 'a.html', fileExplorer: false }));
+        assert.ok(!isValidDashboard({ html: 'a.html', fileExplorer: 'no' as any }));
+        assert.ok(isValidEmbeddedDashboardConfig({ fileExplorer: false }));
+        assert.ok(!isValidEmbeddedDashboardConfig({ fileExplorer: 1 as any }));
+
+        const value = dashboardDefToConfigValue({
+            name: 'X',
+            html: 'a.html',
+            fileExplorer: false
+        });
+        assert.strictEqual(value.fileExplorer, false);
+        assert.strictEqual(value.name, undefined);
+
+        const merged = mergeDashboardDef(
+            { name: 'X', html: 'a.html' },
+            { fileExplorer: false, match: '.*\\.csv$' }
+        );
+        assert.strictEqual(merged.fileExplorer, false);
+        assert.strictEqual(merged.match, '.*\\.csv$');
+
+        const jsonWins = mergeDashboardDef(
+            { name: 'X', html: 'a.html', fileExplorer: true },
+            { fileExplorer: false }
+        );
+        assert.strictEqual(jsonWins.fileExplorer, true);
+
+        const { config } = parseEmbeddedDashboardManifest(
+            `<script type="application/vnd.vsplotter+json">{"fileExplorer":false,"match":".*x.*"}</script><div></div>`
+        );
+        assert.strictEqual(config?.fileExplorer, false);
+        assert.strictEqual(config?.match, '.*x.*');
+    });
+
     test('defaultBundledTemplateFiles covers non-blank starters only', () => {
         assert.strictEqual(defaultBundledTemplateFiles('blank'), undefined);
         assert.ok(defaultBundledTemplateFiles('run-report')?.some(f => f.includes('run_001.csv')));
@@ -642,7 +1077,7 @@ suite('dashboard: embedded manifest', () => {
         assert.strictEqual(config?.x, 'Time');
     });
 
-    test('prepareManifestForWorkspace blank keeps match and drops files', () => {
+    test('prepareManifestForWorkspace blank keeps match, drops files, opts out of File Explorer', () => {
         const html = `<script type="application/vnd.vsplotter+json">
 {"title":"Blank Dashboard","match":".*\\\\.(csv|tsv)$","mode":"per-file","files":["{{EXTENSION}}/media/data/sampledata.csv"]}
 </script><div>body</div>`;
@@ -651,8 +1086,20 @@ suite('dashboard: embedded manifest', () => {
         assert.strictEqual(config?.title, 'Blank Dashboard');
         assert.strictEqual(config?.match, '.*\\.(csv|tsv)$');
         assert.strictEqual(config?.mode, 'per-file');
+        assert.strictEqual(config?.fileExplorer, false);
         assert.ok(!config?.files);
         assert.ok(out.includes('<div>body</div>'));
+    });
+
+    test('bundled blank template opts out of File Explorer nesting', () => {
+        const p = path.join(
+            __dirname, '..', '..',
+            'media', 'data', 'dashboards', 'templates', 'blank.html'
+        );
+        const { config } = parseEmbeddedDashboardManifest(fs.readFileSync(p, 'utf8'));
+        assert.ok(config);
+        assert.strictEqual(config!.fileExplorer, false);
+        assert.strictEqual(shouldShowDashboardInFileExplorer({ name: 'Blank', html: 'blank.html', ...config! }), false);
     });
 
     test('bundled feature-showcase manifest is valid and declares new features', () => {
@@ -776,6 +1223,76 @@ suite('dashboard: templates registry', () => {
     test('slugifyTemplateName', () => {
         assert.strictEqual(slugifyTemplateName('Run Report'), 'run-report');
         assert.strictEqual(slugifyTemplateName('Finance Dashboard!'), 'finance-dashboard');
+    });
+});
+
+suite('dashboard: Show Sample Dashboard picks', () => {
+    test('sampleDashboardAuthoringKind prefers hook over html', () => {
+        assert.strictEqual(sampleDashboardAuthoringKind({ name: 'J', widgets: [] }), 'json');
+        assert.strictEqual(sampleDashboardAuthoringKind({ name: 'H', html: 'a.html' }), 'html');
+        assert.strictEqual(sampleDashboardAuthoringKind({ name: 'K', hook: 'a.js' }), 'hook');
+        assert.strictEqual(
+            sampleDashboardAuthoringKind({ name: 'Both', html: 'a.html', hook: 'a.js' }),
+            'hook'
+        );
+    });
+
+    test('buildShowSampleDashboardPicks groups by layer and keeps late HTML last', () => {
+        const defs = [
+            { name: 'Signal Summary', mode: 'per-file' as const, widgets: [{ type: 'markdown' as const, text: 'x' }] },
+            { name: 'Runs (HTML report)', html: 'report.html' },
+            { name: 'Runs (JS hook)', hook: 'summary.vsplotter.js', mode: 'per-file' as const },
+            { name: 'Live Refresh Dashboard', html: 'live-refresh.html' },
+            { name: 'Feature Showcase', html: 'templates/feature-showcase.html' },
+            { name: 'Split run (composite)', mode: 'composite' as const, widgets: [{ type: 'markdown' as const, text: 'x' }] }
+        ];
+        const catalog = [
+            {
+                id: 'blank',
+                label: 'Blank',
+                description: 'starter',
+                file: 'blank.html',
+                category: 'Starter'
+            },
+            {
+                id: 'gate-card',
+                label: 'Gate Card',
+                description: 'recipe cards',
+                file: 'gate-card.html',
+                category: 'Starter'
+            },
+            {
+                id: 'feature-showcase',
+                label: 'Feature Showcase',
+                description: 'gallery',
+                file: 'feature-showcase.html',
+                category: 'Reference'
+            },
+            {
+                id: 'split-run',
+                label: 'Split Run (composite)',
+                description: 'shadowed by JSON name',
+                file: 'split-run.html',
+                category: 'Operations'
+            }
+        ];
+        const picks = buildShowSampleDashboardPicks(defs, catalog);
+        const labels = picks.map(p => (p.separator ? `[${p.label}]` : p.label));
+        assert.deepStrictEqual(labels, [
+            '[JSON samples]',
+            'Signal Summary',
+            'Split run (composite)',
+            '[JS hooks]',
+            'Runs (JS hook)',
+            '[HTML samples]',
+            'Runs (HTML report)',
+            'Gate Card',
+            'Live Refresh Dashboard',
+            'Feature Showcase'
+        ]);
+        // Blank skipped; Feature Showcase catalog entry skipped (path); Split Run template skipped (name).
+        assert.ok(!labels.includes('Blank'));
+        assert.strictEqual(labels.filter(l => l === 'Feature Showcase').length, 1);
     });
 });
 

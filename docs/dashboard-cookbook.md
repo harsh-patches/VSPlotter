@@ -15,6 +15,8 @@ Use this cookbook as a production checklist. Every recipe below is self-containe
 | One logical run split across CSVs (different columns) | HTML or JSON | `composite` + `source` | Recipe C · template **Split Run** |
 | Peer runs: overlay + one-row-per-file summary | JSON | `aggregate` | Recipe D |
 | Peer runs: overlay + per-file drill-down | JSON | `both` | Recipe I · sample **Runs (both)** |
+| Reuse widget packs across views (no copy-paste) | JSON | any | Recipe J · sample **Runs (include pack)** |
+| HTML report shell + JSON packs (section chrome) | HTML + `<vsp-include>` | `per-file` / `sections` / `composite` | Recipe K · sample **Runs (HTML include shell)** |
 | Peer runs: full widget set stacked per file | JSON or HTML | `sections` | Recipe E |
 | Stock / datetime series (`Date`, `Adj Close`) | HTML | `per-file` | Recipe F · template **Finance Dashboard** |
 | Peer tickers: risk overlay + summary gates | JSON | `aggregate` | Recipe H · sample **Market Comparison (aggregate)** |
@@ -36,7 +38,7 @@ Use these when targeting extension samples, or mirror the same column names in y
 
 | Dataset | Path | Columns | Typical `x` |
 |---|---|---|---|
-| Runs | `media/data/dashboards/runs/run_00N.csv` | `Time`, `Temp`, `Pressure`, `State` (`IDLE`→`WARMUP`→`RUN`→`COOLDOWN`) | `Time` |
+| Runs | `media/data/dashboards/runs/` — `run_001.csv`, `run_002.csv`, `run_003/data.csv`, `run_004/data.csv` (shared `data.csv` basename for path disambiguation) | `Time`, `Temp`, `Pressure`, `State` (`IDLE`→`WARMUP`→`RUN`→`COOLDOWN`) | `Time` |
 | Split telemetry | `media/data/dashboards/split/telemetry.csv` | `Time`, `Temp`, `Pressure` | `Time` |
 | Split process | `media/data/dashboards/split/process.csv` | `Time`, `State` | `Time` |
 | Signal lab | `media/data/sampledata.csv` | `X`, `Sin(x)`, `Cos(x)`, `EnumTest`, … | `X` |
@@ -200,7 +202,7 @@ Cross-file boolean compounds also work via `src('telemetry.csv')` in `expr` when
 }
 ```
 
-In `aggregate`, plots overlay all matched files; `stat` / `check` / `events` become columns of a **one-row-per-file** summary table. For peer-ticker risk gates and a `compare` table vs a baseline, see [Recipe H](#recipe-h--market-comparison-aggregate) or **Show Sample Dashboard → Market Comparison (aggregate)**.
+In `aggregate`, plots overlay all matched files; `stat` / `check` / `events` become columns of a **one-row-per-file** summary table. File labels use the shortest unique path suffix (full path in the tooltip) when peer runs share a basename; when the row has checks, the File cell is tinted by the worst PASS/WARN/FAIL outcome. For peer-ticker risk gates and a `compare` table vs a baseline, see [Recipe H](#recipe-h--market-comparison-aggregate) or **Show Sample Dashboard → Market Comparison (aggregate)**.
 
 ### Recipe E — JSON sections (all files on one pane)
 
@@ -264,17 +266,24 @@ Datetime X works when `vsplotter.datetimeColumns.enabled` is on (default). Scaff
 
 ### Recipe G — JS hook (multi-file cards)
 
+Hooks are a curated JS dialect (`Math`, `JSON`, `Promise`, … — no DOM/`fetch`/`vscode`). Full API: [JS hooks](dashboard-js-hooks.md) · [Analysis API](dashboard-analysis-api.md).
+
 ```js
 // .vscode/dashboards/summary.vsplotter.js
-export default async function ({ files, api, ui }) {
-  ui.markdown('# Folder summary\n' + files.length + ' runs.');
+export default async function ({ files, api, ui, params }) {
+  ui.markdown('# Folder summary\n' + files.length + ' runs. Spread uses Math.abs.');
+  const peaks = [];
   for (const f of files) {
     const t = await api.load(f);
     const peak = api.stats.max(t.col('Temp'));
     const n = api.events.crossings(t.col('Time'), t.col('Temp'), 100).length;
     const base = f.split(/[\\/]/).pop();
+    peaks.push(peak);
     ui.stat(base, peak.toFixed(1) + '° · ' + n + ' crossings');
     ui.check(base + ' — ≤ 5 crossings', n <= 5, n + ' crossings');
+  }
+  if (peaks.length) {
+    ui.stat('Peak spread', Math.abs(Math.max.apply(null, peaks) - Math.min.apply(null, peaks)), '1');
   }
 }
 ```
@@ -292,7 +301,7 @@ export default async function ({ files, api, ui }) {
 }
 ```
 
-**Arity tip:** expression helpers use `crossings(col('Temp'), 100)` (X pre-bound). Hook `api.events.crossings` needs `(xSeries, ySeries, level)`. Prefer `api.exprEvents.crossings(col, level)` for expression-identical arity after `api.load`.
+**Arity tip:** expression helpers use `crossings(col('Temp'), 100)` (X pre-bound). Hook `api.events.crossings` needs `(xSeries, ySeries, level)`. Prefer `api.exprEvents.crossings(col, level)` for expression-identical arity after `api.load`. Toolbar values are on `params` / `api.params`.
 
 ### Recipe H — Market Comparison (aggregate)
 
@@ -405,6 +414,62 @@ Notes:
 
 See the bundled **Runs (both)** sample. `compare` widgets appear only in the aggregate section.
 
+### Recipe J — Include composition
+
+Share widget packs across individual and combined views with `include` (registered dashboard names and/or JSON fragment files). The parent owns `match` / `mode` / layout; includes contribute widgets only.
+
+```json
+{
+  "__dashboards__": {
+    "Runs (charts pack)": {
+      "fileExplorer": false,
+      "layout": "rows",
+      "x": "Time",
+      "widgets": [
+        {
+          "type": "plot",
+          "span": 4,
+          "title": "Temp / Pressure vs Time",
+          "x": "Time",
+          "y": ["Temp", "Pressure"]
+        }
+      ]
+    },
+    "Runs (include pack)": {
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "both",
+      "layout": "grid",
+      "columns": 4,
+      "x": "Time",
+      "include": [
+        "fragments/runs-kpis.json",
+        "fragments/runs-temp-overlay.json",
+        "Runs (charts pack)"
+      ]
+    }
+  }
+}
+```
+
+Fragment files live beside other dashboard assets (e.g. [`media/data/dashboards/fragments/`](../media/data/dashboards/fragments/)) and are plain `{ "widgets": […] }` (optional nested `include`). Full reference: [Configuration — Includes](dashboard-configuration.md#includes). Try **Show Sample Dashboard → Runs (include pack)**.
+
+### Recipe K — HTML shell + `<vsp-include>`
+
+Wrap JSON packs in deliverable HTML sections. The template owns headings/CSS; packs supply widgets:
+
+```html
+<section class="report-block">
+  <h2>Thermal KPIs</h2>
+  <vsp-include src="fragments/runs-kpis.json" layout="grid" columns="4"></vsp-include>
+</section>
+<section class="report-block">
+  <h2>Charts</h2>
+  <vsp-include dashboard="Runs (charts pack)" layout="grid" columns="4"></vsp-include>
+</section>
+```
+
+Register with `"html": "runs-include-shell.html"` (see bundled sample). **Restrictions** (no HTML→HTML, no aggregate via includes, no top-level `html`+`include`): [HTML templates — vsp-include](dashboard-html-templates.md#vsp-include--mount-json-widget-packs).
+
 ### Feature Showcase map
 
 Open **VSPlotter: Show Sample Dashboard → Feature Showcase**, scaffold **Feature Showcase** from **New Dashboard from Template**, or open [`feature-showcase.html`](../media/data/dashboards/templates/feature-showcase.html) when you need a working example of a specific capability. Collapsible `<details class="showcase-fold">` sections start open; TOC **Expand all** / **Collapse all** use `data-folds="expand|collapse"` (wired by the dashboard host — put `data-folds-root` on a common ancestor).
@@ -414,7 +479,7 @@ Open **VSPlotter: Show Sample Dashboard → Feature Showcase**, scaffold **Featu
 | Declarative limits | `limits-*` / warn band / intentional **Pressure** fail (tight max=2.4) / limits+sigma recipe cards — Temp stays on the accepted 125° story |
 | Parameters | Toolbar `tempLimit` / `pctile` / `smoothWin` as interactive sensitivity on the accepted Temp gate (`{{params.*}}` + `params.*`); check `link` drill-down |
 | Timing | `timing-enter` / hold / sequence / `timeUntil` gap; `matchesSequence` + State plot |
-| Series / implies | `uniformStep`, `isMonotonic`, `implies` / `violationCount` |
+| Series / implies | `uniformStep`, `isMonotonic`, `implies` / `violationCount` / `withColor` |
 | Chart layouts | Multi-Y, `subplots="grid"`, `overlay-sources` across `run_001…004` |
 | Sigma / refline | Control band vs `sigma-mode="series"`; `refline` |
 | Composite | `source=` tags, `src()`, `when-*` cross-file window+measure |

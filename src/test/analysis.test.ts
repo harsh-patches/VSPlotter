@@ -26,6 +26,7 @@ import {
     implies,
     violationCount,
     violations,
+    withColor,
     min,
     max,
     mean,
@@ -419,5 +420,32 @@ suite('analysis: implication helpers', () => {
         // Vacuous: antecedent never holds.
         assert.strictEqual(implies(4, () => false, () => false), true);
         assert.strictEqual(violationCount(4, () => false, () => false), 0);
+    });
+});
+
+suite('analysis: withColor', () => {
+    test('sets color on shallow copies without mutating input', () => {
+        const src = [{ index: 0, x: 1, kind: 'step' }, { index: 2, x: 3, kind: 'mono', color: 'blue' }];
+        const out = withColor(src, 'red');
+        assert.strictEqual(out.length, 2);
+        assert.strictEqual(out[0].color, 'red');
+        assert.strictEqual(out[1].color, 'red');
+        assert.notStrictEqual(out[0], src[0]);
+        assert.strictEqual(src[0].color, undefined);
+        assert.strictEqual(src[1].color, 'blue');
+    });
+
+    test('non-array / empty color edge cases', () => {
+        assert.deepStrictEqual(withColor(null, 'red'), []);
+        assert.deepStrictEqual(withColor(undefined, 'red'), []);
+        const src = [{ index: 0, x: 1, kind: 'step', color: 'blue' }];
+        const empty = withColor(src, '');
+        assert.strictEqual(empty.length, 1);
+        assert.strictEqual(empty[0].color, 'blue');
+        assert.notStrictEqual(empty[0], src[0]);
+        const bad = withColor(src, 1 as unknown as string);
+        assert.strictEqual(bad[0].color, 'blue');
+        assert.strictEqual(withColor([null, { index: 1, x: 2, kind: 'v' }], 'red')[0], null);
+        assert.strictEqual(withColor([null, { index: 1, x: 2, kind: 'v' }], 'red')[1].color, 'red');
     });
 });

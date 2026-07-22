@@ -21,6 +21,7 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, cre
          getEffectiveFileExtensions,
          syncFormatRegistry,
          setPlotsTreeView,
+         folderFilterFromOpenDashboardArg,
          type OverlayAlignMode,
          type PlotComputedColumnDef,
          type XColumnType,
@@ -64,6 +65,10 @@ import {
     duplicateDashboardDef,
     resolveBaselineFile,
     paramDefaults,
+    resolveDashboardAssetPath,
+    dashboardAssetSearchRoots,
+    extractAndResolveHtmlIncludes,
+    buildShowSampleDashboardPicks,
 } from './dashboard';
 import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
@@ -1058,12 +1063,24 @@ export async function activate(context: vscode.ExtensionContext) {
     function serializePlotInfo(info: PlotInfo) {
         const maxPoints = new UserSettings().dashboardMaxPlotPoints;
         const ds = downsamplePlotData(info.data as unknown as (number | null)[][], maxPoints);
+        const subplots = info.subplots?.map(sp => {
+            const spd = downsamplePlotData(
+                sp.data as unknown as (number | null)[][],
+                maxPoints
+            );
+            return {
+                ...sp,
+                data: spd.data
+            };
+        });
         return {
             data: ds.data,
             opts: info.opts,
-            subplots: info.subplots,
+            subplots,
+            subplotLayout: info.subplotLayout,
             enumAxisConfigs: info.enumAxisConfigs,
             xIsDatetime: info.xIsDatetime,
+            datetimeTimezone: info.datetimeTimezone,
             downsampled: ds.downsampled,
             totalPoints: ds.totalPoints
         };
@@ -1165,12 +1182,20 @@ export async function activate(context: vscode.ExtensionContext) {
         }
     }
 
+    function dashboardAssetRoots(baseDir: string): string[] {
+        return dashboardAssetSearchRoots(baseDir, context.extensionPath);
+    }
+
     function readDashboardTemplateRaw(relOrAbs: string, baseDir: string): string | undefined {
+        const resolved = resolveDashboardAssetPath(relOrAbs, dashboardAssetRoots(baseDir));
+        if (!resolved) {
+            console.warn('Dashboard template not found:', relOrAbs, '(searched under', dashboardAssetRoots(baseDir).join(', '), ')');
+            return undefined;
+        }
         try {
-            const p = path.isAbsolute(relOrAbs) ? relOrAbs : path.join(baseDir, relOrAbs);
-            return fs.readFileSync(p, 'utf-8');
+            return fs.readFileSync(resolved, 'utf-8');
         } catch (err) {
-            console.warn('Dashboard template not found:', relOrAbs, err);
+            console.warn('Dashboard template not readable:', resolved, err);
             return undefined;
         }
     }
@@ -1256,6 +1281,9 @@ export async function activate(context: vscode.ExtensionContext) {
             htmlBody?: string;
             hookBody?: string;
             paramValues?: Record<string, number | string>;
+            /** Extra catalog entries for `<vsp-include dashboard="…">` (e.g. sample defs). */
+            includeCatalog?: readonly DashboardDef[];
+            htmlIncludes?: Record<string, unknown[]>;
         }
     ) {
         const userSettings = new UserSettings();
@@ -1264,6 +1292,15 @@ export async function activate(context: vscode.ExtensionContext) {
         if (htmlBody === undefined && def.html) {
             const loaded = readDashboardHtmlTemplate(def.html, baseDir);
             htmlBody = loaded?.body;
+        }
+        let htmlIncludes = options?.htmlIncludes;
+        if (htmlBody !== undefined && htmlIncludes === undefined && /<vsp-include\b/i.test(htmlBody)) {
+            const resolved = resolveHtmlBodyIncludes(htmlBody, baseDir, options?.includeCatalog);
+            if (resolved.error) {
+                throw new Error(resolved.error);
+            }
+            htmlBody = resolved.htmlBody;
+            htmlIncludes = resolved.htmlIncludes;
         }
         if (htmlBody !== undefined && !trusted) {
             htmlBody = sanitizeHtmlForUntrusted(htmlBody);
@@ -1297,6 +1334,7 @@ export async function activate(context: vscode.ExtensionContext) {
             widgets: def.widgets,
             html: htmlBody,
             htmlPath: def.html,
+            htmlIncludes: htmlIncludes || undefined,
             hook: hookSource,
             hookPath: def.hook,
             report,
@@ -1310,6 +1348,43 @@ export async function activate(context: vscode.ExtensionContext) {
             enumLegendShowIndex: userSettings.enumLegendShowIndex,
             interactiveExportSizeThresholdBytes: INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES
         };
+    }
+
+    /**
+     * Resolve `<vsp-include>` tags in an HTML dashboard body using the workspace
+     * dashboard catalog (plus any extra sample defs).
+     */
+    function resolveHtmlBodyIncludes(
+        htmlBody: string,
+        baseDir: string,
+        extraCatalog?: readonly DashboardDef[]
+    ): {
+        htmlBody: string;
+        htmlIncludes: Record<string, unknown[]>;
+        error?: string;
+    } {
+        const catalog = new Map<string, DashboardDef>();
+        for (const d of plotTreeDataProvider.getDashboards()) {
+            catalog.set(d.name, d);
+        }
+        if (extraCatalog) {
+            for (const d of extraCatalog) {
+                catalog.set(d.name, d);
+            }
+        }
+        const result = extractAndResolveHtmlIncludes(
+            htmlBody,
+            catalog,
+            dashboardAssetRoots(baseDir)
+        );
+        if (result.errors.length > 0) {
+            return {
+                htmlBody,
+                htmlIncludes: {},
+                error: 'Dashboard HTML include failed:\n' + result.errors.join('\n')
+            };
+        }
+        return { htmlBody: result.body, htmlIncludes: result.htmlIncludes };
     }
 
     async function handleDashboardOpenInGrid(
@@ -1366,8 +1441,28 @@ export async function activate(context: vscode.ExtensionContext) {
             htmlBody?: string;
             hookBody?: string;
             paramValues?: Record<string, number | string>;
+            includeCatalog?: readonly DashboardDef[];
+            htmlIncludes?: Record<string, unknown[]>;
         }
-    ): RegisteredDashboard {
+    ): RegisteredDashboard | undefined {
+        let panelOptions = { ...options };
+        let htmlBody = options?.htmlBody;
+        if (htmlBody === undefined && def.html) {
+            htmlBody = readDashboardHtmlTemplate(def.html, baseDir)?.body;
+        }
+        if (htmlBody && /<vsp-include\b/i.test(htmlBody)) {
+            const resolved = resolveHtmlBodyIncludes(htmlBody, baseDir, options?.includeCatalog);
+            if (resolved.error) {
+                vscode.window.showErrorMessage(resolved.error);
+                return undefined;
+            }
+            panelOptions = {
+                ...options,
+                htmlBody: resolved.htmlBody,
+                htmlIncludes: resolved.htmlIncludes
+            };
+        }
+
         const userSettings = new UserSettings();
         const panel = vscode.window.createWebviewPanel(
             'vsplotterDashboard',
@@ -1391,8 +1486,8 @@ export async function activate(context: vscode.ExtensionContext) {
             panel.webview.postMessage({
                 command: 'createDashboard',
                 data: buildDashboardPayload(def, files, baseDir, {
-                    ...options,
-                    paramValues: sessionParams || options?.paramValues
+                    ...panelOptions,
+                    paramValues: sessionParams || panelOptions?.paramValues
                 }),
                 // Always merge prior in-session values over defaults (first load prev is {}).
                 preserveParams: true
@@ -1821,7 +1916,19 @@ export async function activate(context: vscode.ExtensionContext) {
                     // directory may already exist
                 }
                 saveUri = vscode.Uri.file(resolved);
-                await vscode.workspace.fs.writeFile(saveUri, Buffer.from(html, 'utf8'));
+                // Atomic rename so pollers (GUI regression) never read a truncated file.
+                const tmpPath = `${resolved}.${process.pid}.tmp`;
+                fs.writeFileSync(tmpPath, html, 'utf8');
+                try {
+                    fs.renameSync(tmpPath, resolved);
+                } catch {
+                    try {
+                        fs.unlinkSync(resolved);
+                    } catch {
+                        // destination may not exist
+                    }
+                    fs.renameSync(tmpPath, resolved);
+                }
                 vscode.window.showInformationMessage(
                     `Dashboard exported to ${path.basename(saveUri.fsPath)}.`
                 );
@@ -1957,12 +2064,17 @@ export async function activate(context: vscode.ExtensionContext) {
         if (!def.html) {
             return { def };
         }
-        const loaded = readDashboardHtmlTemplate(def.html, baseDir);
+        const absHtml = resolveDashboardAssetPath(def.html, dashboardAssetRoots(baseDir));
+        if (!absHtml) {
+            return { def };
+        }
+        const loaded = readDashboardHtmlTemplate(absHtml, baseDir);
         if (!loaded) {
             return { def };
         }
         return {
-            def: mergeDashboardDef(def, loaded.config),
+            // Keep an absolute html path so later reads (export/live reopen) do not depend on baseDir.
+            def: mergeDashboardDef({ ...def, html: absHtml }, loaded.config),
             htmlBody: loaded.body
         };
     }
@@ -2128,7 +2240,9 @@ export async function activate(context: vscode.ExtensionContext) {
     }
 
     context.subscriptions.push(
-        vscode.commands.registerCommand('vsplotter.openDashboard', async (arg?: vscode.Uri | PlotTreeItem) => {
+        vscode.commands.registerCommand(
+            'vsplotter.openDashboard',
+            async (arg?: vscode.Uri | PlotTreeItem | string, sourceFileArg?: string) => {
             const defs = plotTreeDataProvider.getDashboards();
             if (defs.length === 0) {
                 vscode.window.showInformationMessage(
@@ -2137,10 +2251,27 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
 
-            const treeItem = arg && (arg as PlotTreeItem).dashboardDef
-                ? (arg as PlotTreeItem)
-                : undefined;
-            let def: DashboardDef | undefined = treeItem?.dashboardDef;
+            let def: DashboardDef | undefined;
+            let boundFile: string | undefined;
+            let folderFilter: string | undefined;
+
+            if (typeof arg === 'string') {
+                // Tree item.command passes serializable [name, sourceFile?].
+                def = defs.find(d => d.name === arg);
+                if (typeof sourceFileArg === 'string' && sourceFileArg.length > 0) {
+                    boundFile = path.resolve(sourceFileArg);
+                }
+            } else if (arg && (arg as PlotTreeItem).dashboardDef) {
+                const treeItem = arg as PlotTreeItem;
+                def = defs.find(d => d.name === treeItem.dashboardDef!.name) || treeItem.dashboardDef;
+                if (treeItem.dashboardSourceFile) {
+                    boundFile = path.resolve(treeItem.dashboardSourceFile);
+                }
+            } else {
+                // Explorer folder Uri, or Plots tree folder / workspace-folder node.
+                folderFilter = folderFilterFromOpenDashboardArg(arg);
+            }
+
             if (!def) {
                 def = await pickDashboard(defs, 'Select a dashboard');
             }
@@ -2148,21 +2279,32 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
 
-            const folderFilter =
-                !treeItem && arg && typeof (arg as vscode.Uri).fsPath === 'string'
-                    ? (arg as vscode.Uri).fsPath
-                    : undefined;
             const baseDir = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || context.extensionPath;
             const resolved = resolveHtmlDashboardDef(def, baseDir);
             def = resolved.def;
-            let files = await resolveDashboardFiles(def, folderFilter);
-            if (files.length === 0) {
-                const picked = await promptDashboardFiles();
-                if (!picked) {
-                    vscode.window.showWarningMessage('No files matched this dashboard.');
-                    return;
+
+            // Resolve relative hook paths the same way as html (sample defs live under media/data/dashboards).
+            if (def.hook) {
+                const absHook = resolveDashboardAssetPath(def.hook, dashboardAssetRoots(baseDir));
+                if (absHook) {
+                    def = { ...def, hook: absHook };
                 }
-                files = picked;
+            }
+
+            let files: string[];
+            if (boundFile) {
+                // Nested under File Explorer — bind to the parent file only.
+                files = [boundFile];
+            } else {
+                files = await resolveDashboardFiles(def, folderFilter);
+                if (files.length === 0) {
+                    const picked = await promptDashboardFiles();
+                    if (!picked) {
+                        vscode.window.showWarningMessage('No files matched this dashboard.');
+                        return;
+                    }
+                    files = picked;
+                }
             }
             openDashboardPanel(def, files, baseDir, { htmlBody: resolved.htmlBody });
         })
@@ -2221,6 +2363,9 @@ export async function activate(context: vscode.ExtensionContext) {
                     return;
                 }
                 const entry = openDashboardPanel(def, files, baseDir, { htmlBody: resolved.htmlBody });
+                if (!entry) {
+                    return;
+                }
                 // Deferred: the webview posts renderComplete once the dashboard has drawn.
                 entry.pendingExportOutputPath = output;
                 entry.pendingExportScope = scope;
@@ -2448,7 +2593,8 @@ export async function activate(context: vscode.ExtensionContext) {
     async function registerDashboardHtmlInConfig(
         htmlPath: string,
         preferredName: string,
-        title?: string
+        title?: string,
+        extras?: { fileExplorer?: boolean }
     ): Promise<string | undefined> {
         const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
         const configPath = getWorkspaceVsplotterConfigPath();
@@ -2469,6 +2615,9 @@ export async function activate(context: vscode.ExtensionContext) {
         const entry: Record<string, unknown> = { html: relativeHtml };
         if (title) {
             entry.title = title;
+        }
+        if (extras?.fileExplorer === false) {
+            entry.fileExplorer = false;
         }
         dashboards[name] = entry;
         config[VS_DASHBOARDS_CONFIG_KEY] = dashboards;
@@ -2671,7 +2820,8 @@ export async function activate(context: vscode.ExtensionContext) {
                 registeredName = await registerDashboardHtmlInConfig(
                     saveUri.fsPath,
                     preferredName,
-                    embedded?.title || pick.label
+                    embedded?.title || pick.label,
+                    { fileExplorer: embedded?.fileExplorer }
                 );
             } catch (err) {
                 vscode.window.showErrorMessage(
@@ -2874,55 +3024,35 @@ export async function activate(context: vscode.ExtensionContext) {
             let defs: DashboardDef[] = [];
             try {
                 const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
-                defs = parseDashboards(raw.__dashboards__ || raw);
+                defs = parseDashboards(raw.__dashboards__ || raw, {
+                    searchRoots: dashboardAssetSearchRoots(undefined, context.extensionPath)
+                });
             } catch (err) {
                 vscode.window.showErrorMessage(
                     'Could not load sample dashboards: ' + (err instanceof Error ? err.message : String(err))
                 );
                 return;
             }
-            // Merge in bundled HTML templates (except the blank starter) so every
-            // template from templates/index.json is offered without hand-maintained
-            // entries in the example JSON. Skip templates the example JSON already
-            // references by path or shadows by name (e.g. "Split run (composite)"),
-            // so the picker never shows near-duplicate entries.
-            const referencedHtml = new Set(defs.map(d => d.html).filter(Boolean));
-            const sampleNames = new Set(defs.map(d => d.name.toLowerCase()));
-            const templateItems: (vscode.QuickPickItem & { def: DashboardDef })[] = [];
-            for (const t of loadBundledTemplateCatalog()) {
-                if (t.id === 'blank') {
-                    continue;
-                }
-                const html = `templates/${t.file}`;
-                if (referencedHtml.has(html) || sampleNames.has(t.label.toLowerCase())) {
-                    continue;
-                }
-                templateItems.push({
-                    label: t.label,
-                    description: t.category,
-                    detail: t.description,
-                    def: { name: t.label, title: t.label, html }
-                });
-            }
-            if (defs.length === 0 && templateItems.length === 0) {
+            // Group by authoring layer (JSON → hooks → HTML). Example-json HTML samples
+            // sit with remaining bundled templates; Live Refresh / Feature Showcase last.
+            const picks = buildShowSampleDashboardPicks(defs, loadBundledTemplateCatalog(), {
+                liveRefreshName: LIVE_REFRESH_SAMPLE_NAME
+            });
+            if (picks.length === 0) {
                 vscode.window.showErrorMessage('No sample dashboards found.');
                 return;
             }
-            const items: (vscode.QuickPickItem & { def?: DashboardDef })[] = [];
-            if (defs.length > 0) {
-                items.push({ label: 'Sample dashboards', kind: vscode.QuickPickItemKind.Separator });
-                items.push(...defs.map(d => ({
-                    label: d.name,
-                    description: d.name === LIVE_REFRESH_SAMPLE_NAME
-                        ? 'live demo · creates a writable workspace CSV'
-                        : `${d.mode || 'per-file'}${d.html ? ' · html' : ''}${d.hook ? ' · hook' : ''}`,
-                    def: d
-                })));
-            }
-            if (templateItems.length > 0) {
-                items.push({ label: 'Bundled HTML templates', kind: vscode.QuickPickItemKind.Separator });
-                items.push(...templateItems);
-            }
+            const items: (vscode.QuickPickItem & { def?: DashboardDef })[] = picks.map(p => {
+                if (p.separator) {
+                    return { label: p.label, kind: vscode.QuickPickItemKind.Separator };
+                }
+                return {
+                    label: p.label,
+                    description: p.description,
+                    detail: p.detail,
+                    def: p.def
+                };
+            });
             const pick = await vscode.window.showQuickPick(items, {
                 placeHolder: 'Select a sample dashboard'
             });
@@ -2980,7 +3110,10 @@ export async function activate(context: vscode.ExtensionContext) {
                 vscode.window.showWarningMessage('No sample files matched this dashboard.');
                 return;
             }
-            openDashboardPanel(resolved.def, files, baseDir, { htmlBody: resolved.htmlBody });
+            openDashboardPanel(resolved.def, files, baseDir, {
+                htmlBody: resolved.htmlBody,
+                includeCatalog: defs
+            });
             if (def.name === LIVE_REFRESH_SAMPLE_NAME) {
                 vscode.window.showInformationMessage(
                     `Edit and save ${LIVE_REFRESH_SAMPLE_FILE}; the open dashboard should update automatically.`

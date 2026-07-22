@@ -1,11 +1,13 @@
 # Dashboard expression language
 
-Sandboxed JavaScript for HTML `expr`/`value` attributes and JSON `value` / `annotations` fields. The dashboard’s `x` field binds event detectors to that column (else row index).
+Sandboxed JavaScript for HTML `expr`/`value` attributes and JSON `value` / `annotations` fields. The dashboard’s `x` field binds event detectors to that column (else row index). JSON / HTML **`events`** widgets may set their own `x` / `x="…"` to override that binding for that widget only.
 
-Hub: [Dashboards](html-dashboards.md) · HTML tags: [dashboard-html-templates.md](dashboard-html-templates.md) · JSON: [dashboard-json-widgets.md](dashboard-json-widgets.md)
+**Full per-function signatures** (args, returns, examples): [Analysis API](dashboard-analysis-api.md). This chapter is the tutorial / cheat sheet.
+
+Hub: [Dashboards](html-dashboards.md) · HTML tags: [dashboard-html-templates.md](dashboard-html-templates.md) · JSON: [dashboard-json-widgets.md](dashboard-json-widgets.md) · Hooks: [dashboard-js-hooks.md](dashboard-js-hooks.md)
 
 
-Expressions are JavaScript evaluated with a fixed sandbox context. Used by **HTML** `expr`/`value` attributes and **JSON** `value` / `annotations` fields. The dashboard’s `x` field binds event detectors to that column (else row index).
+Expressions are JavaScript evaluated with a fixed sandbox context. Used by **HTML** `expr`/`value` attributes and **JSON** `value` / `annotations` fields. The dashboard’s `x` field binds event detectors to that column (else row index). **`events`** widgets can override with widget / attribute `x`.
 
 ### Context
 
@@ -24,7 +26,7 @@ Scalars and detectors are available both as top-level names and under `stats.*` 
 
 ### Scalars
 
-`min`, `max`, `mean`, `median`, `std`, `stdSample`, `variance`, `sum`, `count`, `percentile`, `quantiles`, `histogram`, `corr`, `rolling`, `cumsum`, `linfit`, `decimate` / `resample`, `numeric`, `delta`, `pct` — each takes a series from `col(…)` (except `corr(a,b)`, `linfit(y)` / `linfit(x,y)`, and `delta`/`pct` which take scalars).
+`min`, `max`, `mean`, `median`, `std`, `stdSample`, `variance`, `sum`, `count`, `percentile`, `quantiles`, `histogram`, `corr`, `rolling`, `cumsum`, `linfit`, `decimate` / `resample`, `numeric`, `delta`, `pct` — each takes a series from `col(…)` (except `corr(a,b)`, `linfit(y)` / `linfit(x,y)`, and `delta`/`pct` which take scalars). See [Analysis API — scalars](dashboard-analysis-api.md#scalars--series-helpers-apistats) for full signatures (`linfit` → `{ slope, intercept, r2 }`, `histogram` → bins, `rolling` window/`stat`, …).
 
 ```html
 <vsp-stat label="Mean Pressure" expr="mean(col('Pressure'))" format="2"></vsp-stat>
@@ -58,6 +60,8 @@ See [Cookbook Recipe H](dashboard-cookbook.md#recipe-h--market-comparison-aggreg
 
 ### Event detectors
 
+Detectors are Y-first: X comes from the dashboard `x` column (or sample index). On an `events` widget, optional `x` / `x="Col"` overrides that for the widget’s expression only.
+
 | Helper | Returns | Typical use |
 |---|---|---|
 | `crossings(series, level, dir?)` | points | Threshold crossings; `dir` = `'rising'` \| `'falling'` \| `'both'` |
@@ -74,9 +78,13 @@ See [Cookbook Recipe H](dashboard-cookbook.md#recipe-h--market-comparison-aggreg
 | `maxDwell(series, value)` / `maxRegionWidth(series, pred)` | number | Longest contiguous episode width (no `minDwell` — use `Math.min(...regions(…).map(r => r.width))` for shortest) |
 | `timeUntil(series, from, to)` | number or `null` | Elapsed from leaving `from` to entering `to` |
 | `statePath(series)` / `matchesSequence(series, seq)` | path / boolean | Contiguous state-path subsequence match |
-| `uniformStep(series, step, opts?)` / `stepViolations(...)` | boolean / points | Constant forward step (`opts.modulus` for uint wrap) |
+| `forwardDelta(prev, next, modulus?)` | number | Forward step with optional uint wrap (building block for step gates) |
+| `uniformStep(series, step, opts?)` / `stepViolations(...)` | boolean / points | Constant forward step (`opts.modulus` / `opts.tol`) |
 | `isMonotonic(series, opts?)` / `monotonicViolations(...)` | boolean / points | Monotonicity (`direction`, optional `modulus`) |
 | `implies(n, ante, cons)` / `violationCount` / `violations` | boolean / number / points | Per-sample “if A then B” |
+| `withColor(events, color)` | points | Shallow-copy events with a canvas CSS `color` for plot annotations |
+
+Option objects (`PeakOptions`, `StepOptions`, `MonoOptions`) and every return shape: [Analysis API](dashboard-analysis-api.md).
 
 ```html
 <!-- Snippets -->
@@ -85,6 +93,9 @@ See [Cookbook Recipe H](dashboard-cookbook.md#recipe-h--market-comparison-aggreg
 <vsp-stat label="In RUN" expr="countWhere(col('State'), v => v === 'RUN')"></vsp-stat>
 <vsp-stat label="Hot episodes" expr="regions(col('Temp'), v => v > 100).length"></vsp-stat>
 <vsp-stat label="Enter RUN (t)" expr="timeWhen(col('State'), v => v === 'RUN')" format="1"></vsp-stat>
+<vsp-plot x="Time" y="Temp"
+  annotations="withColor(violations(data.rowCount, i => col('State')[i] === 'RUN', i => col('Temp')[i] <= 120), 'rgba(241,76,76,0.85)')"
+  title="RUN ⇒ Temp ≤ 120 (red markers)"></vsp-plot>
 ```
 
 ### Cross-file `src(basename)`
@@ -134,8 +145,8 @@ In **`mode: "composite"`**, all matched files are prefetched so expressions can 
 |---|---|
 | Amplitude band / peak | Declarative `limits` (+ `limits-warn-*`) |
 | Boot / dwell / sequence / leave→enter | Declarative `timing-*` or temporal helpers |
-| Counter +N / monotonic (optional uint wrap) | `uniformStep` / `isMonotonic` (+ violation annotations) |
-| If state/condition A then property B (per sample) | `implies` / `violationCount` |
+| Counter +N / monotonic (optional uint wrap) | `uniformStep` / `isMonotonic` (+ violation annotations; tint with `withColor`) |
+| If state/condition A then property B (per sample) | `implies` / `violationCount` / `violations` (+ `withColor` on plot annotations) |
 | Aggregate metric while in a state (esp. cross-file) | Declarative `when-*` |
 | Multi-file boolean compound | `src('…')` in expr |
 | Soft vs hard fail | `warn*` thresholds / `severity="warn"` / expr `'warn'` |

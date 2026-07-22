@@ -37,13 +37,19 @@ Use `widgets: […]` when you want a fast grid layout without writing HTML. The 
 |---|---|---|
 | `markdown` | `text`, `span?`, `source?` | Headings/paragraphs; supports `{{file.*}}` / `{{data.*}}` tokens. |
 | `stat` | `label`, `value`, `format?`, `span?`, `source?` | Scalar expression; `format` is a decimal count. |
-| `check` | `label`, `value?`, `limits?`, `timing?`, `when?`, `severity?`, `detail?`, `format?`, `span?`, `source?` | Freeform `value` and/or declarative `limits` / `timing` / `when` → **PASS** / **WARN** / **FAIL** (precedence: when > timing > limits > value). |
-| `events` | `title`, `value`, `span?`, `source?` | Expression returning event points, rendered as a table. (`title` is required in JSON.) |
+| `check` | `label`, `value?`, `limits?`, `timing?`, `when?`, `severity?`, `detail?`, `detailPass?`, `detailFail?`, `detailWarn?`, `format?`, `span?`, `source?` | Freeform `value` and/or declarative `limits` / `timing` / `when` → **PASS** / **WARN** / **FAIL** (precedence: when > timing > limits > value). Opt-in `detailPass` / `detailFail` / `detailWarn` pick a detail expression by outcome; string `detail` still applies to every outcome (fallback). |
+| `events` | `title`, `value`, `x?`, `span?`, `source?` | Expression returning event points, rendered as a table. (`title` is required in JSON.) Optional `x` overrides the dashboard X column for detectors in `value` (else dashboard `x`, then sample index). |
 | `plot` | `x?`, `y?`, `annotations?`, `sigmaBounds?`, `referenceLines?`, `limits?`, `subplots?`, `subplotGroups?`, `overlayAlignMode?`, `span?`, `source?`, plus plot fields (`opts`, `xColumnType`, …) | Chart; `annotations` overlay events; `subplots` is `vertical` \| `horizontal` \| `grid` \| `none`; `subplotGroups` is `string[][]`; `overlayAlignMode` is `interpolate` \| `index`; `sigmaBounds` is `{ column?, k?, scale?, mode? }` (`mode`: `control` \| `series`); `referenceLines` is `{ column?, stat?, value?, scale?, label?, color? }` or an array; `limits` is `{ column?, min?, max?, warnMin?, warnMax?, label?, scale? }` or an array (spec corridor + fail regions). Multi-file overlay in JSON is `mode: "aggregate"` on the dashboard (HTML may also set `overlay-sources` on one plot). |
 | `compare` | `columns`, `title?`, `limits?`, `span?` | **Aggregate/both only.** Per-file table of exprs with optional baseline deltas (JSON-only; see below). |
-| `grid` | `title?`, `gridOptions?`, `userOptions?`, `span?`, `source?` | Embedded AG Grid. `gridOptions` / `userOptions` merge on top of workspace `vsplotter.gridOptions.*` / `vsplotter.gridUserOptions.*` (auto-config file presets are skipped for embedded grids). |
+| `grid` | `title?`, `gridOptions?`, `userOptions?`, `span?`, `source?` | Embedded AG Grid. `gridOptions` / `userOptions` merge on top of workspace `vsplotter.gridOptions.*` / `vsplotter.gridUserOptions.*` (auto-config file presets are skipped for embedded grids). String `columnDefs[].cellClassRules` / `defaultColDef.cellClassRules` compile like standalone grids (`value` + `params`); `userOptions.styles` inject as CSS. |
 
 All widgets accept optional **`span`** (integer 1–4) for grid layout. `markdown` / `stat` / `check` / `events` / `plot` / `grid` also accept optional **`source`** (basename / path suffix / absolute path of a matched CSV). `compare` does not use `source` — it always walks every matched file. Use `layout` / `columns` on the dashboard def to control the overall grid.
+
+### Includes
+
+To reuse widget lists across **JSON** dashboards, set `include` on the def (registered `__dashboards__` names and/or JSON fragment paths). Includes expand into the same effective `widgets` list before open/export — see [Configuration — Includes](dashboard-configuration.md#includes) and [Cookbook Recipe J](dashboard-cookbook.md#recipe-j--include-composition).
+
+To mount those packs inside an **HTML** shell (section headings, CSS), use [`<vsp-include>`](dashboard-html-templates.md#vsp-include--mount-json-widget-packs) — not top-level `"html"` + `"include"`.
 
 JSON declarative gate examples:
 
@@ -70,6 +76,11 @@ JSON declarative gate examples:
     "measure": { "source": "telemetry.csv", "column": "Temp", "agg": "max", "max": 125 }
   },
   "format": "1" }
+
+{ "type": "check", "label": "Peak ≤ 125°",
+  "limits": { "column": "Temp", "max": 125 }, "format": "1",
+  "detailPass": "'peak ' + max(col('Temp')).toFixed(1) + '° — within limit'",
+  "detailFail": "'peak ' + max(col('Temp')).toFixed(1) + '° — over 125°'" }
 ```
 
 `when` requires `mode: "composite"` (both CSVs in the matched set). HTML attribute forms are in [`<vsp-check>`](dashboard-html-templates.md#vsp-check--pass--warn--fail-gate).
@@ -112,7 +123,7 @@ Worked recipe: [Cookbook Recipe H](dashboard-cookbook.md#recipe-h--market-compar
 | `<vsp-check limits-column="Temp" limits-max="125">` | `"limits": { "column": "Temp", "max": 125 }` | declarative gate; optional `warnMax` / `limits-warn-max` |
 | `<vsp-check timing-column="State" timing-enter="RUN" timing-within="50">` | `"timing": { "column": "State", "enter": "RUN", "within": 50 }` | TimingSpec |
 | `<vsp-check when-window-source="…" …>` | `"when": { "window": {…}, "measure": {…} }` | WindowMeasureSpec |
-| `<vsp-events>` | `{ "type": "events", … }` | same |
+| `<vsp-events>` | `{ "type": "events", … }` | optional `x` / `x="…"` overrides dashboard X for detectors |
 | `<vsp-plot y="A,B">` | `{ "type": "plot", "y": ["A","B"] }` | HTML uses comma-separated `y`; JSON uses an array |
 | `<vsp-plot subplots="grid">` | `"subplots": "grid"` | Also `subplot-groups="A\|B"` → `subplotGroups` |
 | `<vsp-plot overlay-sources="a.csv,b.csv">` | Plot in `mode: "aggregate"`, or HTML-only `overlay-sources` on a single plot | Files must already be in the dashboard’s matched set / `files` list (`overlayFiles` is for Saved Plots / `__overlays__`, not dashboard widgets) |

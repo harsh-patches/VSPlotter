@@ -2,7 +2,9 @@
 """Generate the bundled sample CSVs used by the VSPlotter dashboard examples.
 
 1. Peer runs (``media/data/dashboards/runs/``) — each CSV is a full run with
-   schema ``Time,Temp,Pressure,State``.
+   schema ``Time,Temp,Pressure,State``. Runs 1–2 are top-level ``run_001.csv`` /
+   ``run_002.csv``; runs 3–4 are ``run_003/data.csv`` / ``run_004/data.csv``
+   (shared basename) so dashboard File labels exercise path disambiguation.
 2. Split run (``media/data/dashboards/split/``) — one logical run whose columns
    are spread across two CSVs sharing ``Time``:
      * ``telemetry.csv`` — ``Time,Temp,Pressure``
@@ -24,12 +26,14 @@ SPLIT_DIR = os.path.join(os.path.dirname(__file__), "..", "media", "data", "dash
 WORKSPACE_RUNS = os.path.join(os.path.dirname(__file__), "..", "data", "runs")
 WORKSPACE_SPLIT = os.path.join(os.path.dirname(__file__), "..", "data", "split")
 
-# (filename, number of Temp threshold crossings target, warmup/run/cooldown split)
+# (relative path under runs/, Temp threshold crossings target, warmup/run/cooldown split)
+# run_003 / run_004 share basename data.csv so aggregate/per-file labels exercise path
+# disambiguation (run_003/data.csv vs run_004/data.csv).
 RUNS = [
     ("run_001.csv", 1.5, (10, 40, 90)),
     ("run_002.csv", 2.5, (8, 35, 95)),
-    ("run_003.csv", 3.5, (12, 50, 100)),
-    ("run_004.csv", 4.5, (6, 30, 85)),
+    ("run_003/data.csv", 3.5, (12, 50, 100)),
+    ("run_004/data.csv", 4.5, (6, 30, 85)),
 ]
 
 N = 121          # samples per run (Time 0..120)
@@ -75,6 +79,7 @@ def write_runs(out_dir):
     for name, cycles, splits in RUNS:
         rows = generate_run(cycles, splits)
         path = os.path.join(out_dir, name)
+        os.makedirs(os.path.dirname(path) or out_dir, exist_ok=True)
         with open(path, "w", newline="") as fh:
             writer = csv.writer(fh)
             writer.writerow(["Time", "Temp", "Pressure", "State"])

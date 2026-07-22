@@ -26,12 +26,53 @@ Before hydration, value-only tokens are interpolated into the markup:
 | `{{file.dir}}` | Parent directory |
 | `{{data.rowCount}}` | Number of rows |
 | `{{data.headers}}` | Comma-separated header list |
+| `{{params.name}}` | Toolbar parameter value (e.g. `{{params.tempLimit}}`) — also usable inside `limits-*` numeric bounds |
 
 ```html
 <span class="sub">{{file.basename}} · {{data.rowCount}} rows</span>
 ```
 
 Tokens are for **static text**. Computed values belong in `expr` attributes on widgets.
+
+### `<vsp-include>` — mount JSON widget packs
+
+Use a top-level HTML shell for section chrome (headings, borders, TOC) and pull in reusable JSON packs:
+
+```html
+<section class="report-block">
+  <h2>Thermal KPIs</h2>
+  <vsp-include src="fragments/runs-kpis.json" layout="grid" columns="4"></vsp-include>
+</section>
+<section class="report-block">
+  <h2>Charts</h2>
+  <vsp-include dashboard="Runs (charts pack)" layout="grid" columns="4"></vsp-include>
+</section>
+```
+
+| Attribute | Required | Description |
+|---|---|---|
+| `src` | one of | JSON fragment path (`{ "widgets": […] }`, optional nested JSON `include`), resolved under the usual dashboard asset roots |
+| `dashboard` | one of | `__dashboards__` map key whose **widgets** (after JSON `include` expansion) are mounted |
+| `layout` | no | Island layout: `grid` (default), `rows`, or `columns` |
+| `columns` | no | Column count when `layout="grid"` |
+
+The host resolves packs before the webview runs (IDE + CLI). Direction is **HTML → JSON packs only**.
+
+#### Restrictions (v1)
+
+| Allowed | Forbidden / unsupported |
+|---|---|
+| `src="….json"` fragment packs | Including `.html` / `.js` via `src` |
+| `dashboard="Registered JSON name"` | Including html/hook-only dashboards (no widgets) |
+| Nested **JSON** `include` inside the resolved pack | `<vsp-include>` inside another HTML file / SSI-style HTML partials |
+| Modes where the HTML body renders: `per-file`, `sections`, `composite`, per-file half of `both` | Driving the **aggregate** surface via includes (`mode: aggregate` ignores HTML; aggregate half of `both` does not fold packs into the summary table) |
+| Widget types `markdown` / `stat` / `check` / `events` / `plot` / `grid` | `compare` inside an HTML-mounted pack (shows an island error stub) |
+| Multiple `<vsp-include>` tags + plain HTML section delimiters | Top-level `"html"` + `"include"` on the same `__dashboards__` entry (still a validation error — use the tag instead) |
+| | JS hooks (hook replaces the HTML path; tags never run) |
+
+**CLI note:** `vsplotter dash` resolves `src=` fragments only (no `__dashboards__` catalog). Prefer `src=` in templates meant for offline emit.
+
+Try **Show Sample Dashboard → Runs (HTML include shell)**. JSON-only composition (no HTML shell) remains [`include` on `__dashboards__`](dashboard-configuration.md#includes).
 
 ### Custom CSS
 
@@ -106,7 +147,8 @@ At least one gate among `expr` / `limits-*` / `timing-*` / `when-*` is required.
 | `when-measure-source` / `when-measure-column` / `when-measure-agg` | with when | Measure file + column + `min`/`max`/`mean` |
 | `when-measure-min` / `when-measure-max` / `when-measure-warn-min` / `when-measure-warn-max` | with when | Aggregate bounds (at least one hard bound) |
 | `severity` | no | `error` (default) or `warn` — soft-fail for boolean `expr` only |
-| `detail` | no | Expression shown as supporting text; when omitted with limits/timing/when, measured metrics are shown |
+| `detail` | no | Expression shown as supporting text for every outcome; when omitted with limits/timing/when, measured metrics are shown |
+| `detail-pass` / `detail-fail` / `detail-warn` | no | Opt-in per-outcome detail expressions (JSON: `detailPass` / `detailFail` / `detailWarn`); fall back to `detail` |
 | `format` | no | Decimal places when `detail` (or gate metrics) resolves to a number |
 | `source` | no | Bind to a matched CSV (default table for `expr` / `limits` / `timing`) |
 | `link` | no | Drill-down target: slug of a plot's `id`/title (HTML plots expose `data-widget-id` from their `id` attr or title) — adds a **Show on plot** button that scrolls to and flashes the chart |
@@ -143,6 +185,15 @@ At least one gate among `expr` / `limits-*` / `timing-*` / `when-*` is required.
   label="Ends in COOLDOWN"
   expr="col('State')[data.rowCount - 1] === 'COOLDOWN'"
   detail="'final state: ' + col('State')[data.rowCount - 1]"></vsp-check>
+
+<!-- Opt-in pass vs fail detail (detail still works as a shared fallback) -->
+<vsp-check
+  label="Peak temp ≤ 125°"
+  limits-column="Temp"
+  limits-max="125"
+  format="1"
+  detail-pass="'peak ' + max(col('Temp')).toFixed(1) + '° — within limit'"
+  detail-fail="'peak ' + max(col('Temp')).toFixed(1) + '° — over 125°'"></vsp-check>
 ```
 
 #### `<vsp-plot>` — interactive chart
@@ -152,6 +203,7 @@ At least one gate among `expr` / `limits-*` / `timing-*` / `when-*` is required.
 | `x` | recommended | X column name |
 | `y` | yes | Comma-separated Y columns (`"Temp,Pressure"`) |
 | `title` | no | Chart title |
+| `id` | no | Stable slug for check `link` drill-down (`data-widget-id`); falls back to a slug of `title` when omitted |
 | `subplots` | no | `vertical` / `horizontal` / `grid` / `none` — split Y into linked panels (cursor + X-zoom sync) |
 | `subplot-groups` | no | Panel grouping: `Temp\|Pressure` or `Temp,Pressure\|State` (`\|` between panels, commas within) |
 | `overlay-sources` | no | Comma-separated matched file basenames/paths to overlay (same metric across peer CSVs) |
@@ -226,7 +278,7 @@ At least one gate among `expr` / `limits-*` / `timing-*` / `when-*` is required.
 <vsp-plot
   x="Time"
   y="Temp"
-  overlay-sources="run_001.csv,run_002.csv,run_003.csv"
+  overlay-sources="run_001.csv,run_002.csv,run_003/data.csv"
   overlay-align-mode="interpolate"
   title="Temp overlay"></vsp-plot>
 
@@ -264,10 +316,12 @@ Point events draw as vertical lines; interval events (`pulses`, `plateaus`, `reg
 |---|---|---|
 | `title` | no | Table heading (default `Events`) |
 | `expr` / `value` | yes | Expression returning an array of event points |
+| `x` | no | X column for detectors (falls back to dashboard `x`, then sample index) |
 | `source` | no | Bind to a matched CSV |
 
 ```html
 <vsp-events title="State transitions" expr="transitions(col('State'))"></vsp-events>
+<vsp-events title="State @ timestamp" x="timestamp" expr="transitions(col('State'))"></vsp-events>
 <vsp-events source="process.csv" title="State transitions" expr="transitions(col('State'))"></vsp-events>
 ```
 
@@ -312,14 +366,26 @@ Omit `visible` to show all columns. Pagination and page size follow **`vsplotter
 | `text` | no | Markdown source (or put text as the element’s content) |
 | `source` | no | Bind `{{file.*}}` / `{{data.*}}` tokens to a matched CSV |
 
-Supports headings (`#` / `##` / `###`), paragraphs, and `` `code` ``. Tokens like `{{file.basename}}` are interpolated.
+Supports headings (`#` / `##` / `###`), paragraphs, and `` `code` `` only — **not** bold, italics, lists, or tables. Tokens like `{{file.basename}}` are interpolated.
 
 ```html
 <vsp-markdown text="# Run report — `{{file.basename}}`
-**Rows:** {{data.rowCount}}"></vsp-markdown>
+Rows: {{data.rowCount}}"></vsp-markdown>
 ```
 
 For richer typography, prefer ordinary HTML (`<h2>`, `<p class="lead">`) around widgets — that is what [`report.html`](../media/data/dashboards/report.html) does.
+
+### Fold controls (`data-folds`)
+
+The host wires expand/collapse for collapsible sections used by the Feature Showcase:
+
+| Attribute | Where | Meaning |
+|---|---|---|
+| `data-folds="expand"` / `"collapse"` | Button / control | Expand or collapse all fold targets under the nearest `data-folds-root` ancestor (or document) |
+| `data-folds-root` | Ancestor element | Scopes which folds a control affects |
+| `details.showcase-fold` or `details[data-fold]` | Fold targets | Native `<details>` sections the controls toggle |
+
+See the Feature Showcase template and [Cookbook](dashboard-cookbook.md) for a working TOC + Expand all / Collapse all pattern.
 
 ### Layout patterns
 

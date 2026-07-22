@@ -6,14 +6,15 @@ This hub covers orientation and a minimal first dashboard. Detailed chapters:
 
 | Chapter | Contents |
 |---|---|
-| [Cookbook](dashboard-cookbook.md) | Decision tree, sample schemas, Recipes A–I (including Market Comparison) |
-| [Configuration](dashboard-configuration.md) | `__dashboards__`, modes, manifests, params, baseline, export, samples |
-| [HTML templates](dashboard-html-templates.md) | `<vsp-*>` tags, CSS layout patterns |
-| [JSON widgets](dashboard-json-widgets.md) | Widget reference, aggregate/composite, `compare` |
-| [JS hooks](dashboard-js-hooks.md) | Hook contract, `api` / `ui` |
+| [Cookbook](dashboard-cookbook.md) | Decision tree, sample schemas, Recipes A–K (Market Comparison, JSON `include`, HTML `<vsp-include>`) |
+| [Configuration](dashboard-configuration.md) | `__dashboards__`, modes, includes, manifests, params, baseline, export, samples |
+| [HTML templates](dashboard-html-templates.md) | `<vsp-*>` tags, `<vsp-include>`, CSS layout patterns |
+| [JSON widgets](dashboard-json-widgets.md) | Widget reference, aggregate/composite, `compare`, `include` |
+| [JS hooks](dashboard-js-hooks.md) | Hook contract, curated stdlib (`Math`, …), `api` / `ui` |
 | [Expression language](dashboard-expressions.md) | Scalars, detectors, `src()`, baseline / `delta` / `pct` |
+| [Analysis API](dashboard-analysis-api.md) | **Full** per-function signatures (expressions + hooks) |
 
-> **Try it first:** run **VSPlotter: Show Sample Dashboard** and pick **Feature Showcase** (full `<vsp-*>` gallery), **Runs (HTML report)** (per-file report), **Split run (HTML)** (one pane from `telemetry.csv` + `process.csv` via `source`), **Market Comparison (aggregate)** (fictional tickers with risk gates), or **Live Refresh Dashboard** (a writable workspace CSV you can edit while the panel is open). Bundled files live under [`media/data/dashboards/`](../media/data/dashboards/). The same picker also has JSON, sections, and JS hook examples, plus every bundled HTML template (Gate Card, Parameterized Rolling Checks, Run Report, Split Run, Finance Dashboard) except the Blank starter.
+> **Try it first:** run **VSPlotter: Show Sample Dashboard** (grouped JSON → JS hooks → HTML). Pick **Feature Showcase** (full `<vsp-*>` gallery), **Runs (HTML report)** (per-file report), **Runs (HTML include shell)** (HTML sections + JSON packs via `<vsp-include>`), **Runs (include pack)** (composed JSON via `include`), **Split run (HTML)** (one pane from `telemetry.csv` + `process.csv` via `source`), **Market Comparison (aggregate)** (fictional tickers with risk gates), or **Live Refresh Dashboard** (a writable workspace CSV you can edit while the panel is open). Bundled files live under [`media/data/dashboards/`](../media/data/dashboards/). The same picker also lists JSON/sections/hook examples plus remaining bundled HTML templates (Gate Card, Parameterized Rolling Checks, Run Report, Finance Dashboard) except the Blank starter.
 
 ### Contents
 
@@ -25,7 +26,8 @@ This hub covers orientation and a minimal first dashboard. Detailed chapters:
 6. [JSON widgets](dashboard-json-widgets.md)
 7. [JS hooks](dashboard-js-hooks.md)
 8. [Expression language](dashboard-expressions.md)
-9. [Tips & troubleshooting](#tips--troubleshooting)
+9. [Analysis API](dashboard-analysis-api.md)
+10. [Tips & troubleshooting](#tips--troubleshooting)
 
 ---
 
@@ -35,7 +37,7 @@ This hub covers orientation and a minimal first dashboard. Detailed chapters:
 | Layer | Config field | Best for |
 |---|---|---|
 | **HTML template** | `html: "…"` | Document-style reports, custom layout/branding, CSS-driven cards; multi-CSV with `source` on tags |
-| **JSON widgets** | `widgets: […]` | Quick grid layouts without custom CSS; strongest **aggregate** / **sections** / **composite** modes |
+| **JSON widgets** | `widgets: […]` and/or `include: […]` | Quick grid layouts without custom CSS; strongest **aggregate** / **sections** / **composite** modes; compose packs with `include` |
 | **JS hook** | `hook: "…"` | Programmatic multi-file loops and custom logic |
 
 **Precedence** when more than one is set: **`hook` > `html` > `widgets`**.
@@ -44,7 +46,7 @@ Use **HTML** when you want the dashboard to **read like a deliverable** — numb
 
 ```mermaid
 flowchart LR
-  config[".vscode/vsplotter.json<br/>__dashboards__"] --> tree["Plots tree · Dashboards"]
+  config[".vscode/vsplotter.json<br/>__dashboards__"] --> tree["Plots tree · Dashboards + File Explorer"]
   config --> open["Open Dashboard"]
   tree --> host["Host loads CSVs + template/hook"]
   open --> host
@@ -111,10 +113,14 @@ Save a file next to your workspace (paths are resolved from the **workspace root
 ### 3. Open it
 
 - Click a dashboard under the **Dashboards** section in the **VSPlotter Plots** tree, or
+- Click a dashboard nested under a matching file in **File Explorer** (opens bound to that file only), or
 - **VSPlotter: Open Dashboard** (`Ctrl+Alt+B` / `⌃⌥B`), or
 - Plots view title-bar dashboard button, or
-- Right-click a folder → **Open Dashboard** (scopes `match`/`glob` to that folder), or
+- Right-click a folder in the VS Code Explorer → **Open Dashboard** (scopes `match`/`glob`/`files` to that folder), or
+- Right-click (or use the inline dashboard action on) a folder in the Plots **File Explorer** tree → **Open Dashboard** (same folder scope), or
 - Right-click the `.html` template → **Open as Dashboard** (see below)
+
+Dashboards with `files` / `match` / `glob` that hit File Explorer paths appear under those files by default. Set `"fileExplorer": false` in the `__dashboards__` entry or the HTML embedded manifest to keep them catalog-only.
 
 Use the toolbar **File** switcher in `per-file` mode, the stacked sections in `sections` mode, or `source`-bound widgets in `composite` mode. **Open in Grid** opens the full table; live refresh honors `vsplotter.liveRefresh.enabled` when source CSVs change.
 
@@ -128,6 +134,7 @@ Next: [Open as Dashboard / embedded manifests / templates / export](dashboard-co
 | Symptom | Likely cause |
 |---|---|
 | Dashboard missing from tree | Invalid `__dashboards__` entry — check the Problems panel on `.vscode/vsplotter.json` for the reason |
+| Missing under a file in File Explorer | No `files`/`match`/`glob` hit, path not in the explorer scan, or `"fileExplorer": false` |
 | Blank / “template not found” | `html` / `hook` path wrong relative to workspace root — check spelling and folders |
 | Stats show `err: …` | Typo in column name inside `col('…')`, or bad expression syntax |
 | “Workspace is untrusted” | Expressions/hooks are restricted until the workspace is trusted |
@@ -184,6 +191,7 @@ Older bookmarks to sections of this file now live in focused chapters:
 | JSON widgets | [dashboard-json-widgets.md](dashboard-json-widgets.md) |
 | JS hooks | [dashboard-js-hooks.md](dashboard-js-hooks.md) |
 | Expression language | [dashboard-expressions.md](dashboard-expressions.md) |
+| Analysis API | [dashboard-analysis-api.md](dashboard-analysis-api.md) |
 
 ### Cookbook: produce these dashboards
 

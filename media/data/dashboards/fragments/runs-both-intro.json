@@ -1,0 +1,9 @@
+{
+  "widgets": [
+    {
+      "type": "markdown",
+      "span": 4,
+      "text": "# Runs — combined view\nAggregate section on top, per-file details below (use the File selector)."
+    }
+  ]
+}

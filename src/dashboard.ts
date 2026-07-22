@@ -7,6 +7,8 @@
  * expressions in its sandbox.
  */
 
+import * as fs from 'fs';
+import * as path from 'path';
 import {
     maxDwell,
     matchesSequence,
@@ -62,6 +64,11 @@ export interface EventsWidget {
     title: string;
     /** Sandboxed expression returning an EventPoint[] (evaluated in the webview). */
     value: string;
+    /**
+     * X column for detectors in `value` (falls back to dashboard `x`, then sample index).
+     * Same meaning as plot widget `x`.
+     */
+    x?: string;
     span?: number;
     /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
     source?: WidgetSource;
@@ -273,9 +280,18 @@ export interface CheckWidget {
      * Ignored when the expression returns an explicit `'pass'|'warn'|'fail'` string.
      */
     severity?: 'error' | 'warn';
-    /** Optional expression rendered as supporting detail (e.g. the measured value). */
+    /**
+     * Optional expression rendered as supporting detail for every outcome
+     * (e.g. the measured value). Used when no state-specific detail applies.
+     */
     detail?: string;
-    /** Optional number format applied to `detail` when it resolves to a number. */
+    /** Opt-in detail expression when the check is PASS (falls back to {@link detail}). */
+    detailPass?: string;
+    /** Opt-in detail expression when the check is FAIL (falls back to {@link detail}). */
+    detailFail?: string;
+    /** Opt-in detail expression when the check is WARN (falls back to {@link detail}). */
+    detailWarn?: string;
+    /** Optional number format applied to detail expressions when they resolve to a number. */
     format?: string;
     /**
      * Drill-down target: the `title`/`id` of another widget to scroll to and flash
@@ -285,6 +301,47 @@ export interface CheckWidget {
     span?: number;
     /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
     source?: WidgetSource;
+}
+
+/**
+ * Pick the detail expression for a check outcome.
+ * State-specific fields (`detailPass` / `detailFail` / `detailWarn`) win; otherwise `detail`.
+ */
+export function resolveCheckDetailExpr(
+    widget: {
+        detail?: string;
+        detailPass?: string;
+        detailFail?: string;
+        detailWarn?: string;
+    },
+    state: 'pass' | 'warn' | 'fail' | 'err'
+): string | undefined {
+    if (state === 'pass' && typeof widget.detailPass === 'string' && widget.detailPass.length) {
+        return widget.detailPass;
+    }
+    if (state === 'fail' && typeof widget.detailFail === 'string' && widget.detailFail.length) {
+        return widget.detailFail;
+    }
+    if (state === 'warn' && typeof widget.detailWarn === 'string' && widget.detailWarn.length) {
+        return widget.detailWarn;
+    }
+    if (typeof widget.detail === 'string' && widget.detail.length) {
+        return widget.detail;
+    }
+    return undefined;
+}
+
+/** True when the author supplied any custom detail expression (state-specific or shared). */
+export function checkHasCustomDetail(widget: {
+    detail?: string;
+    detailPass?: string;
+    detailFail?: string;
+    detailWarn?: string;
+}): boolean {
+    return (typeof widget.detail === 'string' && widget.detail.length > 0)
+        || (typeof widget.detailPass === 'string' && widget.detailPass.length > 0)
+        || (typeof widget.detailFail === 'string' && widget.detailFail.length > 0)
+        || (typeof widget.detailWarn === 'string' && widget.detailWarn.length > 0);
 }
 
 /** One declared column in a {@link CompareWidget}. */
@@ -348,6 +405,11 @@ export interface DashboardDef {
      * When present after merge, bypasses `match`/`glob`.
      */
     files?: string[];
+    /**
+     * When false, do not show under File Explorer matching files.
+     * When true or omitted, show under each explorer file matched by `files` / `match` / `glob`.
+     */
+    fileExplorer?: boolean;
     mode?: DashboardMode;
     layout?: DashboardLayout;
     columns?: number;
@@ -364,11 +426,42 @@ export interface DashboardDef {
      * Declarative toolbar parameters available as `params.name` in expressions.
      */
     params?: DashboardParamDef[];
+    /**
+     * Compose widgets from other registered dashboards (by map key) and/or JSON
+     * fragment files (relative/absolute paths). Expanded at parse/load time into
+     * {@link widgets}; parent owns match/mode/layout/params.
+     */
+    include?: string[];
+    /**
+     * JSON widget list (Layer 1). After {@link parseDashboardsWithErrors} expands
+     * `include`, this holds the effective (merged) widgets used at open/export.
+     */
     widgets?: DashboardWidget[];
+    /**
+     * Authoring-time local widgets before include expansion. Set only when
+     * `include` was present so {@link dashboardDefToConfigValue} can round-trip
+     * without duplicating included widgets into the config file.
+     */
+    localWidgets?: DashboardWidget[];
     /** Bundled/relative HTML template path (Layer 2). Overrides `widgets` for layout. */
     html?: string;
     /** Relative JS hook module path (Layer 3). Overrides `widgets`. */
     hook?: string;
+}
+
+/**
+ * JSON fragment file shape for dashboard `include` paths.
+ * Fragments are not registered under `__dashboards__` and stay out of the tree.
+ */
+export interface DashboardFragment {
+    widgets?: DashboardWidget[];
+    include?: string[];
+}
+
+/** Options for {@link parseDashboardsWithErrors} / {@link parseDashboards}. */
+export interface ParseDashboardsOptions {
+    /** Search roots for fragment file includes (see {@link dashboardAssetSearchRoots}). */
+    searchRoots?: readonly string[];
 }
 
 /** Declarative dashboard parameter control. */
@@ -390,7 +483,7 @@ export interface DashboardParamDef {
 export type EmbeddedDashboardConfig = Pick<
     DashboardDef,
     'title' | 'mode' | 'x' | 'match' | 'glob' | 'layout' | 'columns' | 'files' |
-    'report' | 'baseline' | 'params'
+    'fileExplorer' | 'report' | 'baseline' | 'params'
 >;
 
 /** Entry under `__templates__` in `.vscode/vsplotter.json`. */
@@ -410,6 +503,127 @@ export interface BundledTemplateCatalogEntry {
     description: string;
     file: string;
     category: string;
+}
+
+/** Quick-pick row for {@link buildShowSampleDashboardPicks} (no vscode dependency). */
+export interface SampleDashboardPickItem {
+    /** Separator label when `separator` is true; otherwise the pick label. */
+    label: string;
+    separator?: boolean;
+    description?: string;
+    detail?: string;
+    def?: DashboardDef;
+}
+
+const LATE_HTML_SAMPLE_NAMES = new Set([
+    'live refresh dashboard',
+    'feature showcase'
+]);
+
+/**
+ * Authoring layer for Show Sample Dashboard grouping.
+ * Hook wins over html when both are set (same precedence as open/export).
+ */
+export function sampleDashboardAuthoringKind(d: DashboardDef): 'json' | 'hook' | 'html' {
+    if (d.hook) {
+        return 'hook';
+    }
+    if (d.html) {
+        return 'html';
+    }
+    return 'json';
+}
+
+/**
+ * Build Show Sample Dashboard quick-pick rows grouped by authoring layer:
+ * JSON samples → JS hooks → HTML samples (example-json HTML first, then remaining
+ * bundled templates). Live Refresh and Feature Showcase stay last within HTML.
+ * Skips catalog templates already referenced by `html` path or shadowed by name.
+ */
+export function buildShowSampleDashboardPicks(
+    defs: DashboardDef[],
+    catalog: BundledTemplateCatalogEntry[],
+    options?: { liveRefreshName?: string }
+): SampleDashboardPickItem[] {
+    const liveName = options?.liveRefreshName || 'Live Refresh Dashboard';
+    const referencedHtml = new Set(
+        defs.map(d => d.html).filter((h): h is string => typeof h === 'string' && h.length > 0)
+    );
+    const sampleNames = new Set(defs.map(d => d.name.toLowerCase()));
+
+    const jsonDefs = defs.filter(d => sampleDashboardAuthoringKind(d) === 'json');
+    const hookDefs = defs.filter(d => sampleDashboardAuthoringKind(d) === 'hook');
+    const htmlFromExample = defs.filter(d => sampleDashboardAuthoringKind(d) === 'html');
+
+    const catalogHtml: SampleDashboardPickItem[] = [];
+    for (const t of catalog) {
+        if (t.id === 'blank') {
+            continue;
+        }
+        const html = `templates/${t.file}`;
+        if (referencedHtml.has(html) || sampleNames.has(t.label.toLowerCase())) {
+            continue;
+        }
+        catalogHtml.push({
+            label: t.label,
+            description: t.category,
+            detail: t.description,
+            def: { name: t.label, title: t.label, html }
+        });
+    }
+
+    const describeExample = (d: DashboardDef): string => {
+        if (d.name === liveName) {
+            return 'live demo · creates a writable workspace CSV';
+        }
+        const kind = sampleDashboardAuthoringKind(d);
+        if (kind === 'html') {
+            return `${d.mode || 'per-file'} · html`;
+        }
+        if (kind === 'hook') {
+            return `${d.mode || 'per-file'} · hook`;
+        }
+        return d.mode || 'per-file';
+    };
+
+    const toPick = (d: DashboardDef): SampleDashboardPickItem => ({
+        label: d.name,
+        description: describeExample(d),
+        def: d
+    });
+
+    const lateHtml: DashboardDef[] = [];
+    const earlyHtml: DashboardDef[] = [];
+    for (const d of htmlFromExample) {
+        if (LATE_HTML_SAMPLE_NAMES.has(d.name.toLowerCase())) {
+            lateHtml.push(d);
+        } else {
+            earlyHtml.push(d);
+        }
+    }
+    // Stable late order: Live Refresh then Feature Showcase when both present.
+    lateHtml.sort((a, b) => {
+        const ai = a.name.toLowerCase() === 'live refresh dashboard' ? 0 : 1;
+        const bi = b.name.toLowerCase() === 'live refresh dashboard' ? 0 : 1;
+        return ai - bi;
+    });
+
+    const items: SampleDashboardPickItem[] = [];
+    if (jsonDefs.length > 0) {
+        items.push({ label: 'JSON samples', separator: true });
+        items.push(...jsonDefs.map(toPick));
+    }
+    if (hookDefs.length > 0) {
+        items.push({ label: 'JS hooks', separator: true });
+        items.push(...hookDefs.map(toPick));
+    }
+    if (earlyHtml.length > 0 || catalogHtml.length > 0 || lateHtml.length > 0) {
+        items.push({ label: 'HTML samples', separator: true });
+        items.push(...earlyHtml.map(toPick));
+        items.push(...catalogHtml);
+        items.push(...lateHtml.map(toPick));
+    }
+    return items;
 }
 
 const WIDGET_TYPES = new Set(['markdown', 'stat', 'events', 'plot', 'grid', 'check', 'compare']);
@@ -1025,6 +1239,9 @@ export function isValidWidget(w: unknown): w is DashboardWidget {
         case 'stat':
             return typeof w.label === 'string' && typeof w.value === 'string';
         case 'events':
+            if (w.x !== undefined && (typeof w.x !== 'string' || !w.x.length)) {
+                return false;
+            }
             return typeof w.title === 'string' && typeof w.value === 'string';
         case 'plot': {
             if (w.y !== undefined && !Array.isArray(w.y)) {
@@ -1061,6 +1278,18 @@ export function isValidWidget(w: unknown): w is DashboardWidget {
                 return false;
             }
             if (w.link !== undefined && typeof w.link !== 'string') {
+                return false;
+            }
+            if (w.detail !== undefined && typeof w.detail !== 'string') {
+                return false;
+            }
+            if (w.detailPass !== undefined && typeof w.detailPass !== 'string') {
+                return false;
+            }
+            if (w.detailFail !== undefined && typeof w.detailFail !== 'string') {
+                return false;
+            }
+            if (w.detailWarn !== undefined && typeof w.detailWarn !== 'string') {
                 return false;
             }
             return hasValue || hasLimits || hasTiming || hasWhen;
@@ -1209,6 +1438,9 @@ export function dashboardValidationError(obj: unknown): string | null {
     if (obj.files !== undefined && !isValidFilesArray(obj.files)) {
         return '"files" must be a non-empty array of non-empty strings';
     }
+    if (obj.fileExplorer !== undefined && typeof obj.fileExplorer !== 'boolean') {
+        return '"fileExplorer" must be a boolean';
+    }
     if (obj.mode !== undefined && !VALID_MODES.has(obj.mode as string)) {
         return `"mode" must be one of: ${[...VALID_MODES].join(', ')}`;
     }
@@ -1230,6 +1462,12 @@ export function dashboardValidationError(obj: unknown): string | null {
     if (obj.params !== undefined && !isValidParamDefs(obj.params)) {
         return '"params" must be an array of unique, valid parameter definitions';
     }
+    if (obj.include !== undefined) {
+        const includeErr = includeArrayValidationError(obj.include);
+        if (includeErr) {
+            return includeErr;
+        }
+    }
     if (obj.widgets !== undefined) {
         if (!Array.isArray(obj.widgets)) {
             return '"widgets" must be an array';
@@ -1241,11 +1479,75 @@ export function dashboardValidationError(obj: unknown): string | null {
             }
         }
     }
-    // A dashboard must declare at least one of: widgets, html, hook.
-    if (obj.widgets === undefined && obj.html === undefined && obj.hook === undefined) {
-        return 'must declare at least one of "widgets", "html", or "hook"';
+    // include is JSON-widget composition only — not with html/hook layers.
+    if (obj.include !== undefined && (obj.html !== undefined || obj.hook !== undefined)) {
+        return '"include" cannot be combined with "html" or "hook"';
+    }
+    // A dashboard must declare at least one of: widgets, html, hook, include.
+    if (
+        obj.widgets === undefined &&
+        obj.html === undefined &&
+        obj.hook === undefined &&
+        obj.include === undefined
+    ) {
+        return 'must declare at least one of "widgets", "html", "hook", or "include"';
     }
     return null;
+}
+
+/** Validate an `include` string array. */
+function includeArrayValidationError(include: unknown): string | null {
+    if (!Array.isArray(include) || include.length === 0) {
+        return '"include" must be a non-empty array of non-empty strings';
+    }
+    for (let i = 0; i < include.length; i++) {
+        if (typeof include[i] !== 'string' || !(include[i] as string).length) {
+            return `"include[${i}]" must be a non-empty string`;
+        }
+    }
+    return null;
+}
+
+/**
+ * Validate a dashboard fragment file object (`widgets` and/or nested `include`).
+ * Returns an error string, or null when valid.
+ */
+export function dashboardFragmentValidationError(obj: unknown): string | null {
+    if (!isPlainObject(obj)) {
+        return 'fragment must be an object';
+    }
+    if (obj.include !== undefined) {
+        const includeErr = includeArrayValidationError(obj.include);
+        if (includeErr) {
+            return includeErr;
+        }
+    }
+    if (obj.widgets !== undefined) {
+        if (!Array.isArray(obj.widgets)) {
+            return '"widgets" must be an array';
+        }
+        for (let i = 0; i < obj.widgets.length; i++) {
+            if (!isValidWidget(obj.widgets[i])) {
+                const t = isPlainObject(obj.widgets[i]) ? (obj.widgets[i] as { type?: unknown }).type : undefined;
+                return `widget #${i + 1}${typeof t === 'string' ? ` (type "${t}")` : ''} is invalid`;
+            }
+        }
+    }
+    if (obj.widgets === undefined && obj.include === undefined) {
+        return 'fragment must declare at least one of "widgets" or "include"';
+    }
+    // Reject dashboard chrome keys that belong on a full def, not a fragment.
+    for (const key of Object.keys(obj)) {
+        if (key !== 'widgets' && key !== 'include') {
+            return `fragment must not declare "${key}" (only "widgets" and "include" are allowed)`;
+        }
+    }
+    return null;
+}
+
+/** Whether `obj` is a valid dashboard fragment. */
+export function isValidDashboardFragment(obj: unknown): boolean {
+    return dashboardFragmentValidationError(obj) === null;
 }
 
 /** Validate a dashboard definition (name is supplied separately by {@link parseDashboards}). */
@@ -1264,23 +1566,56 @@ export interface DashboardParseError {
 /**
  * Parse the `__dashboards__` config value (a map of name -> definition), returning both the
  * valid definitions (with `name` filled in) and structured errors for the invalid ones.
+ * When a def has `include`, widgets are expanded (includes first, then local widgets).
  */
 export function parseDashboardsWithErrors(
     raw: unknown,
-    configPath?: string
+    configPath?: string,
+    options?: ParseDashboardsOptions
 ): { dashboards: DashboardDef[]; errors: DashboardParseError[] } {
     if (!isPlainObject(raw)) {
         return { dashboards: [], errors: [] };
     }
+    const searchRoots = options?.searchRoots ?? [];
     const dashboards: DashboardDef[] = [];
     const errors: DashboardParseError[] = [];
+    const catalog = new Map<string, DashboardDef>();
+
+    // Pass 1: structural validate and build catalog (unexpanded).
     for (const [name, def] of Object.entries(raw)) {
         const reason = dashboardValidationError(def);
         if (reason === null) {
-            dashboards.push({ ...(def as object), name } as DashboardDef);
+            const entry = { ...(def as object), name } as DashboardDef;
+            catalog.set(name, entry);
         } else {
             errors.push(configPath ? { name, reason, path: configPath } : { name, reason });
         }
+    }
+
+    // Pass 2: expand includes into effective widgets.
+    for (const [name, entry] of catalog) {
+        if (!entry.include?.length) {
+            dashboards.push(entry);
+            continue;
+        }
+        const localWidgets = entry.widgets
+            ? (JSON.parse(JSON.stringify(entry.widgets)) as DashboardWidget[])
+            : [];
+        const expanded = expandDashboardIncludes(entry, catalog, searchRoots);
+        if (expanded.error) {
+            errors.push(
+                configPath
+                    ? { name, reason: expanded.error, path: configPath }
+                    : { name, reason: expanded.error }
+            );
+            continue;
+        }
+        dashboards.push({
+            ...entry,
+            localWidgets,
+            widgets: expanded.widgets,
+            include: entry.include
+        });
     }
     return { dashboards, errors };
 }
@@ -1289,12 +1624,224 @@ export function parseDashboardsWithErrors(
  * Parse the `__dashboards__` config value (a map of name -> definition) into an array
  * with `name` filled in. Invalid definitions are skipped (with the name recorded via console).
  */
-export function parseDashboards(raw: unknown): DashboardDef[] {
-    const { dashboards, errors } = parseDashboardsWithErrors(raw);
+export function parseDashboards(
+    raw: unknown,
+    options?: ParseDashboardsOptions
+): DashboardDef[] {
+    const { dashboards, errors } = parseDashboardsWithErrors(raw, undefined, options);
     for (const e of errors) {
         console.warn(`Skipping invalid dashboard definition "${e.name}": ${e.reason}`);
     }
     return dashboards;
+}
+
+/**
+ * Depth-first expand of `include` refs (registered dashboard names, then fragment files)
+ * followed by the def's own local `widgets`.
+ */
+export function expandDashboardIncludes(
+    def: Pick<DashboardDef, 'name' | 'include' | 'widgets' | 'html' | 'hook'>,
+    catalog: ReadonlyMap<string, DashboardDef>,
+    searchRoots: readonly string[],
+    stack: string[] = []
+): { widgets: DashboardWidget[]; error?: string } {
+    const label = def.name || '<anonymous>';
+    if (stack.includes(label)) {
+        return {
+            widgets: [],
+            error: `include cycle detected: ${[...stack, label].join(' → ')}`
+        };
+    }
+
+    const nextStack = [...stack, label];
+    const out: DashboardWidget[] = [];
+
+    if (def.include?.length) {
+        for (const ref of def.include) {
+            const resolved = resolveIncludeRef(ref, catalog, searchRoots, nextStack);
+            if (resolved.error) {
+                return { widgets: [], error: resolved.error };
+            }
+            out.push(...resolved.widgets);
+        }
+    }
+
+    if (def.widgets?.length) {
+        out.push(...cloneWidgets(def.widgets));
+    }
+
+    return { widgets: out };
+}
+
+function cloneWidgets(widgets: DashboardWidget[]): DashboardWidget[] {
+    return JSON.parse(JSON.stringify(widgets)) as DashboardWidget[];
+}
+
+/**
+ * Resolve one include entry: `__dashboards__` map key first, else fragment JSON path.
+ */
+function resolveIncludeRef(
+    ref: string,
+    catalog: ReadonlyMap<string, DashboardDef>,
+    searchRoots: readonly string[],
+    stack: string[]
+): { widgets: DashboardWidget[]; error?: string } {
+    const named = catalog.get(ref);
+    if (named) {
+        const hasCompose =
+            (named.include?.length ?? 0) > 0 ||
+            (named.localWidgets?.length ?? 0) > 0 ||
+            // Unexpanded (or no-include) entries keep authoring widgets on `widgets`.
+            (named.localWidgets === undefined && (named.widgets?.length ?? 0) > 0);
+        if (!hasCompose) {
+            return {
+                widgets: [],
+                error: `include "${ref}" has no widgets to compose` +
+                    (named.html !== undefined || named.hook !== undefined
+                        ? ' (html/hook-only dashboard)'
+                        : '')
+            };
+        }
+        // Prefer authoring-local widgets when the entry was already expanded.
+        const local =
+            named.localWidgets !== undefined ? named.localWidgets : named.widgets;
+        return expandDashboardIncludes(
+            {
+                name: named.name,
+                include: named.include,
+                widgets: local
+            },
+            catalog,
+            searchRoots,
+            stack
+        );
+    }
+
+    const abs = resolveDashboardAssetPath(ref, searchRoots);
+    if (!abs) {
+        return {
+            widgets: [],
+            error: `include "${ref}" not found (no dashboard named "${ref}" and no fragment file under search roots)`
+        };
+    }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(fs.readFileSync(abs, 'utf-8'));
+    } catch (err) {
+        return {
+            widgets: [],
+            error: `include "${ref}" failed to read/parse ${abs}: ${
+                err instanceof Error ? err.message : String(err)
+            }`
+        };
+    }
+    const fragErr = dashboardFragmentValidationError(parsed);
+    if (fragErr) {
+        return { widgets: [], error: `include "${ref}" fragment invalid: ${fragErr}` };
+    }
+    const frag = parsed as DashboardFragment;
+    // Use the file path as the stack label so cycles through files are detectable.
+    return expandDashboardIncludes(
+        {
+            name: `file:${abs}`,
+            include: frag.include,
+            widgets: frag.widgets
+        },
+        catalog,
+        searchRoots,
+        stack
+    );
+}
+
+/** Attribute stamped on resolved `<vsp-include>` tags for webview island lookup. */
+export const VSP_INCLUDE_ID_ATTR = 'data-vsp-include-id';
+
+/**
+ * Scan an HTML dashboard body for `<vsp-include src|dashboard="…">`, resolve each
+ * pack to widgets (same rules as JSON {@link expandDashboardIncludes}), and stamp
+ * the tags with {@link VSP_INCLUDE_ID_ATTR} so the webview can mount islands without
+ * filesystem access.
+ *
+ * Direction is HTML → JSON packs only. Does not allow including `.html` / `.js` via `src`.
+ */
+export function extractAndResolveHtmlIncludes(
+    htmlBody: string,
+    catalog: ReadonlyMap<string, DashboardDef>,
+    searchRoots: readonly string[]
+): {
+    body: string;
+    htmlIncludes: Record<string, DashboardWidget[]>;
+    errors: string[];
+} {
+    const htmlIncludes: Record<string, DashboardWidget[]> = {};
+    const errors: string[] = [];
+    let slot = 0;
+
+    // Only match real include tags (must declare src= or dashboard=). Avoids
+    // false hits on prose/comments that mention "<vsp-include>".
+    const tagRe =
+        /<vsp-include\b(?=[^>]*\b(?:src|dashboard)\s*=)([^>]*)(?:\s*\/>|>([\s\S]*?)<\/\s*vsp-include\s*>)/gi;
+
+    const body = htmlBody.replace(tagRe, (_full, attrChunk: string) => {
+        const attrs = parseHtmlTagAttributes(attrChunk || '');
+        const src = attrs.src?.trim() || '';
+        const dashboard = attrs.dashboard?.trim() || '';
+        const slotId = `inc-${slot++}`;
+
+        if ((src && dashboard) || (!src && !dashboard)) {
+            errors.push(
+                `<vsp-include> #${slot} must set exactly one of src="…" or dashboard="…"`
+            );
+            return includeErrorStub(slotId, 'set exactly one of src or dashboard');
+        }
+
+        if (src && /\.(html?|js)$/i.test(src)) {
+            errors.push(
+                `<vsp-include src="${src}"> cannot include HTML/JS files (JSON packs only)`
+            );
+            return includeErrorStub(slotId, 'HTML/JS includes are not supported');
+        }
+
+        const ref = dashboard || src;
+        const resolved = expandDashboardIncludes(
+            { name: `vsp-include:${slotId}`, include: [ref] },
+            catalog,
+            searchRoots
+        );
+        if (resolved.error) {
+            errors.push(`<vsp-include> #${slot} (${ref}): ${resolved.error}`);
+            return includeErrorStub(slotId, resolved.error);
+        }
+
+        htmlIncludes[slotId] = resolved.widgets;
+        const layout = attrs.layout ? ` layout="${escapeHtmlAttr(attrs.layout)}"` : '';
+        const columns = attrs.columns ? ` columns="${escapeHtmlAttr(attrs.columns)}"` : '';
+        return `<vsp-include ${VSP_INCLUDE_ID_ATTR}="${slotId}"${layout}${columns}></vsp-include>`;
+    });
+
+    return { body, htmlIncludes, errors };
+}
+
+function includeErrorStub(slotId: string, message: string): string {
+    return (
+        `<vsp-include ${VSP_INCLUDE_ID_ATTR}="${slotId}" ` +
+        `data-vsp-include-error="${escapeHtmlAttr(message)}"></vsp-include>`
+    );
+}
+
+function escapeHtmlAttr(s: string): string {
+    return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
+
+/** Parse `name="value"` / `name='value'` attributes from a raw HTML tag attribute chunk. */
+export function parseHtmlTagAttributes(attrChunk: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    const re = /([A-Za-z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(attrChunk)) !== null) {
+        out[m[1].toLowerCase()] = m[2] ?? m[3] ?? m[4] ?? '';
+    }
+    return out;
 }
 
 /** Whether the config object contains a dashboards section. */
@@ -1337,6 +1884,9 @@ export function dashboardDefToConfigValue(def: DashboardDef): Record<string, unk
     if (def.files !== undefined) {
         out.files = JSON.parse(JSON.stringify(def.files));
     }
+    if (def.fileExplorer !== undefined) {
+        out.fileExplorer = def.fileExplorer;
+    }
     if (def.mode !== undefined) {
         out.mode = def.mode;
     }
@@ -1358,7 +1908,14 @@ export function dashboardDefToConfigValue(def: DashboardDef): Record<string, unk
     if (def.params !== undefined) {
         out.params = JSON.parse(JSON.stringify(def.params));
     }
-    if (def.widgets !== undefined) {
+    if (def.include !== undefined) {
+        out.include = [...def.include];
+        // Round-trip authoring widgets only — not the expanded merge.
+        const local = def.localWidgets ?? [];
+        if (local.length > 0) {
+            out.widgets = JSON.parse(JSON.stringify(local));
+        }
+    } else if (def.widgets !== undefined) {
         out.widgets = JSON.parse(JSON.stringify(def.widgets));
     }
     if (def.html !== undefined) {
@@ -1458,6 +2015,9 @@ export function isValidEmbeddedDashboardConfig(obj: unknown): obj is EmbeddedDas
     if (obj.files !== undefined && !isValidFilesArray(obj.files)) {
         return false;
     }
+    if (obj.fileExplorer !== undefined && typeof obj.fileExplorer !== 'boolean') {
+        return false;
+    }
     if (obj.report !== undefined && !isValidReportMeta(obj.report)) {
         return false;
     }
@@ -1521,6 +2081,9 @@ export function parseEmbeddedDashboardManifest(html: string): {
     }
     if (parsed.files !== undefined) {
         config.files = parsed.files;
+    }
+    if (parsed.fileExplorer !== undefined) {
+        config.fileExplorer = parsed.fileExplorer;
     }
     if (parsed.report !== undefined) {
         config.report = parsed.report;
@@ -1934,6 +2497,10 @@ export function mergeDashboardDef(
     if (files !== undefined) {
         out.files = files;
     }
+    const fileExplorer = pick('fileExplorer');
+    if (fileExplorer !== undefined) {
+        out.fileExplorer = fileExplorer;
+    }
     const report = pick('report');
     if (report !== undefined) {
         out.report = report;
@@ -1963,6 +2530,143 @@ export function substituteExtensionPaths(files: string[], extensionPath: string)
 }
 
 /**
+ * Search roots for relative dashboard `html` / `hook` paths when opening from the Plots tree
+ * (workspace root is the usual baseDir; sample defs use paths relative to media/data/dashboards).
+ */
+export function dashboardAssetSearchRoots(
+    workspaceRoot?: string,
+    extensionPath?: string
+): string[] {
+    const roots: string[] = [];
+    if (workspaceRoot) {
+        roots.push(workspaceRoot);
+        roots.push(path.join(workspaceRoot, '.vscode', 'dashboards'));
+    }
+    if (extensionPath) {
+        roots.push(path.join(extensionPath, 'media', 'data', 'dashboards'));
+    }
+    return roots;
+}
+
+/**
+ * Resolve a dashboard html/hook path to an existing file.
+ * Absolute paths are used as-is when present; relative paths are tried under each search root.
+ */
+export function resolveDashboardAssetPath(
+    relOrAbs: string,
+    searchRoots: readonly string[]
+): string | undefined {
+    const tryFile = (p: string): string | undefined => {
+        try {
+            if (fs.existsSync(p) && fs.statSync(p).isFile()) {
+                return path.normalize(p);
+            }
+        } catch {
+            // ignore missing / inaccessible
+        }
+        return undefined;
+    };
+
+    if (path.isAbsolute(relOrAbs)) {
+        return tryFile(relOrAbs);
+    }
+    for (const root of searchRoots) {
+        if (!root) {
+            continue;
+        }
+        const hit = tryFile(path.join(root, relOrAbs));
+        if (hit) {
+            return hit;
+        }
+    }
+    return undefined;
+}
+
+/** True unless the author opted out with `fileExplorer: false`. */
+export function shouldShowDashboardInFileExplorer(def: DashboardDef): boolean {
+    return def.fileExplorer !== false;
+}
+
+/**
+ * Paths from an explorer file map that this dashboard should nest under.
+ * Uses `files` (with `{{EXTENSION}}`) → else `match` against known paths.
+ * `glob` is not resolved here — callers that support async `findFiles` should
+ * handle it and pass results via {@link intersectDashboardGlobWithExplorer}.
+ */
+export function listDashboardExplorerMatches(
+    def: DashboardDef,
+    explorerPaths: Iterable<string>,
+    extensionPath: string
+): string[] {
+    const mapByNorm = new Map<string, string>();
+    for (const p of explorerPaths) {
+        mapByNorm.set(normalizeExplorerPathKey(p), p);
+    }
+    if (mapByNorm.size === 0) {
+        return [];
+    }
+
+    if (def.files && def.files.length > 0) {
+        const expanded = substituteExtensionPaths(def.files, extensionPath);
+        const out: string[] = [];
+        const seen = new Set<string>();
+        for (const f of expanded) {
+            const key = normalizeExplorerPathKey(f);
+            const hit = mapByNorm.get(key);
+            if (hit && !seen.has(key)) {
+                seen.add(key);
+                out.push(hit);
+            }
+        }
+        return out.sort();
+    }
+
+    if (def.match) {
+        let re: RegExp;
+        try {
+            re = new RegExp(def.match);
+        } catch {
+            return [];
+        }
+        const out: string[] = [];
+        for (const [key, original] of mapByNorm) {
+            if (re.test(key)) {
+                out.push(original);
+            }
+        }
+        return out.sort();
+    }
+
+    return [];
+}
+
+/** Intersect `findFiles` (or similar) glob hits with explorer paths. */
+export function intersectDashboardGlobWithExplorer(
+    globHits: Iterable<string>,
+    explorerPaths: Iterable<string>
+): string[] {
+    const mapByNorm = new Map<string, string>();
+    for (const p of explorerPaths) {
+        mapByNorm.set(normalizeExplorerPathKey(p), p);
+    }
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const f of globHits) {
+        const key = normalizeExplorerPathKey(f);
+        const hit = mapByNorm.get(key);
+        if (hit && !seen.has(key)) {
+            seen.add(key);
+            out.push(hit);
+        }
+    }
+    return out.sort();
+}
+
+function normalizeExplorerPathKey(p: string): string {
+    return normalizePathSeparators(p).replace(/\/+$/, '');
+}
+
+/**
  * Default `{{EXTENSION}}` sample files for a bundled template slug.
  * Blank (and unknown) slugs return undefined — those use workspace `match` instead.
  */
@@ -1982,8 +2686,8 @@ export function defaultBundledTemplateFiles(slug: string): string[] | undefined 
         return [
             `${ext}/media/data/dashboards/runs/run_001.csv`,
             `${ext}/media/data/dashboards/runs/run_002.csv`,
-            `${ext}/media/data/dashboards/runs/run_003.csv`,
-            `${ext}/media/data/dashboards/runs/run_004.csv`,
+            `${ext}/media/data/dashboards/runs/run_003/data.csv`,
+            `${ext}/media/data/dashboards/runs/run_004/data.csv`,
             `${ext}/media/data/dashboards/split/telemetry.csv`,
             `${ext}/media/data/dashboards/split/process.csv`,
             `${ext}/media/data/sampledata.csv`
@@ -1999,9 +2703,12 @@ export function defaultBundledTemplateFiles(slug: string): string[] | undefined 
         return [`${ext}/media/data/finance/GOOG.csv`];
     }
     if (/run/i.test(slug) || /report/i.test(slug)) {
-        return [1, 2, 3, 4].map(
-            n => `${ext}/media/data/dashboards/runs/run_00${n}.csv`
-        );
+        return [
+            `${ext}/media/data/dashboards/runs/run_001.csv`,
+            `${ext}/media/data/dashboards/runs/run_002.csv`,
+            `${ext}/media/data/dashboards/runs/run_003/data.csv`,
+            `${ext}/media/data/dashboards/runs/run_004/data.csv`
+        ];
     }
     return undefined;
 }
@@ -2059,6 +2766,7 @@ export function prepareManifestForWorkspace(html: string, slug: string): string 
 
     if (isBlank) {
         delete next.files;
+        next.fileExplorer = false;
         if (!next.match && !next.glob) {
             next.match = '.*\\.(csv|tsv)$';
         }

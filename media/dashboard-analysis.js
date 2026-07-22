@@ -907,6 +907,22 @@
         return out;
     }
 
+    function withColor(events, color) {
+        if (!Array.isArray(events)) {
+            return [];
+        }
+        const apply = typeof color === 'string' && color.length > 0;
+        return events.map(ev => {
+            if (!ev || typeof ev !== 'object') {
+                return ev;
+            }
+            if (!apply) {
+                return Object.assign({}, ev);
+            }
+            return Object.assign({}, ev, { color: color });
+        });
+    }
+
     window.VSPlotterAnalysis = {
         crossings,
         firstCross,
@@ -934,6 +950,7 @@
         implies,
         violationCount,
         violations,
+        withColor,
         numeric,
         count,
         sum,

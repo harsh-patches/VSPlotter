@@ -38,6 +38,7 @@ Put optional metadata in the template itself (stripped before the fragment is in
 | `title`, `mode`, `x`, `layout`, `columns` | Same meaning as JSON `__dashboards__` |
 | `match` / `glob` | Workspace file binding |
 | `files` | Explicit absolute paths; when present after merge, bypasses `match`/`glob`. Use `{{EXTENSION}}` for paths under the extension install dir (bundled demos) |
+| `fileExplorer` | When `false`, keep catalog-only in the Plots tree. When omitted/`true`, nest under matching File Explorer files |
 | `report`, `baseline`, `params` | Same meaning as JSON `__dashboards__` — report metadata header, baseline run designation, and declarative toolbar parameters, all self-contained in the template (see the Feature Showcase template) |
 
 **JSON deferral:** register the HTML under `__dashboards__` with only `html` (and optional `title`) — omit `match` / `mode` / `x` so the embedded manifest owns file binding and defaults. Override any field in JSON when the same template needs different bindings:
@@ -75,7 +76,7 @@ Use the **copy** icon on a dashboard leaf to **Duplicate Dashboard** — clones 
 | **Blank** | Workspace `match` for any CSV/TSV — minimal shell + commented `<vsp-*>` examples (no bundled samples) |
 | **Gate Card** | Bundled `runs/run_001.csv` via `{{EXTENSION}}` — copy-paste check↔plot recipe cards (limits / warn / fail demos) |
 | **Parameterized Rolling Checks** | Bundled `runs/run_001.csv` via `{{EXTENSION}}` — compact toolbar-parameter example with raw and rolling-window checks, plus a plot `annotations` expression shading the intervals where the rolling mean exceeds the limit (bands move with both sliders) |
-| **Run Report** | Bundled `runs/run_001…004.csv` via `{{EXTENSION}}` (`Time`, `Temp`, `Pressure`, `State`) |
+| **Run Report** | Bundled `runs/run_001.csv`, `run_002.csv`, `run_003/data.csv`, `run_004/data.csv` via `{{EXTENSION}}` (`Time`, `Temp`, `Pressure`, `State`) |
 | **Split Run** | Bundled `telemetry.csv` + `process.csv` via `{{EXTENSION}}` (composite `source`) |
 | **Finance Dashboard** | Bundled [`media/data/finance/GOOG.csv`](../media/data/finance/GOOG.csv) via `{{EXTENSION}}` |
 | **Feature Showcase** | Bundled runs / split / `sampledata.csv` via `{{EXTENSION}}` — statistics helpers (`percentile` / `rolling` / `corr` / `linfit`), toolbar params (Temp sensitivity), intentional Pressure fail demo, baseline `delta`/`pct`, report header + verdict, limits/warn, timing, multi-Y / subplots / EnumTest grid, series gates, implies, `src()` / `when` |
@@ -185,11 +186,13 @@ Every **live** dashboard — HTML, JSON, or JS — lives under the reserved **`_
 
 | Field | Required | Notes |
 |---|---|---|
-| `html` \| `widgets` \| `hook` | **one of** | Authoring layer. Prefer a single layer per dashboard. |
+| `html` \| `widgets` \| `hook` \| `include` | **one of** | Authoring layer. Prefer a single layer per dashboard. `include` composes JSON widgets from other defs / fragment files (cannot combine with `html` / `hook`). |
+| `include` | optional | Non-empty string array: `__dashboards__` map keys and/or JSON fragment paths. Expanded before local `widgets`. See [Includes](#includes). |
 | `x` | recommended | Default X series for event detectors (`crossings`, `transitions`, …). Falls back to row index. |
 | `match` | optional | Regex against workspace paths (`/` separators). Omit to defer to an HTML embedded manifest. |
 | `glob` | optional | VS Code file-search glob (alternative to `match`). |
 | `files` | optional | Explicit absolute paths (optional `{{EXTENSION}}` placeholder). When set, bypasses `match`/`glob`. |
+| `fileExplorer` | optional | When `false`, do not nest under File Explorer. When `true` or omitted, nest under each explorer file matched by `files` / `match` / `glob`. Opening a nested leaf binds to that one file; the **Dashboards** catalog entry still resolves the full file set. |
 | `mode` | optional | `per-file` (default), `aggregate`, `both`, `sections`, or `composite`. |
 | `layout` | optional | `grid` (default), `rows`, or `columns` — mainly affects JSON widget layout. |
 | `columns` | optional | Column count for `layout: "grid"` (JSON); integer ≥ 1. |
@@ -198,18 +201,62 @@ Every **live** dashboard — HTML, JSON, or JS — lives under the reserved **`_
 | `report` | optional | Header/export metadata: `{ runId, subtitle, fields, logo }`. |
 | `baseline` | optional | Basename or path fragment of a golden file; enables `baseline` / `delta` / `pct` and `compare` deltas. |
 
-If neither `files` nor `match`/`glob` finds files, VSPlotter opens a multi-select QuickPick of workspace data files (same checkbox UI as plot/grid pickers). Empty workspaces (or **Browse folder…**) use a folder picker, then the same multi-select over files found under that folder. Right-clicking a folder restricts a `match`/`glob` dashboard to files under that folder.
+If neither `files` nor `match`/`glob` finds files, VSPlotter opens a multi-select QuickPick of workspace data files (same checkbox UI as plot/grid pickers). Empty workspaces (or **Browse folder…**) use a folder picker, then the same multi-select over files found under that folder. Right-clicking a folder in the VS Code Explorer — or a folder / workspace-folder node in the Plots **File Explorer** tree — restricts resolved `files` / `match` / `glob` to paths under that folder.
+
+Matching dashboards also appear under **File Explorer** file nodes in the Plots tree (same `files` / `match` / `glob` rules, intersected with scanned explorer paths). Set `"fileExplorer": false` in JSON or the HTML embedded manifest to opt out. Unbound dashboards (no `files`/`match`/`glob`) stay under **Dashboards** only.
 
 **Path tip:** put templates and hooks under `.vscode/dashboards/` and reference them as `.vscode/dashboards/report.html` so they travel with the project.
+
+### Includes
+
+Compose JSON widget lists without copy-pasting. Declare `include` on a dashboard (optionally with local `widgets`):
+
+```json
+{
+  "__dashboards__": {
+    "Runs (charts pack)": {
+      "fileExplorer": false,
+      "x": "Time",
+      "widgets": [
+        { "type": "plot", "span": 4, "x": "Time", "y": ["Temp", "Pressure"] }
+      ]
+    },
+    "Runs (include pack)": {
+      "match": ".*runs/run_.*\\.csv$",
+      "mode": "both",
+      "x": "Time",
+      "include": [
+        "fragments/runs-kpis.json",
+        "Runs (charts pack)"
+      ],
+      "widgets": [
+        { "type": "markdown", "span": 4, "text": "# Combined view" }
+      ]
+    }
+  }
+}
+```
+
+| Rule | Behavior |
+|---|---|
+| Resolution | Each entry is a `__dashboards__` **map key** first; otherwise a **JSON fragment path** via the usual asset roots (workspace, `.vscode/dashboards/`, bundled `media/data/dashboards/`). |
+| Order | Depth-first: included widgets (already expanded) in `include` order, then the parent's own `widgets`. |
+| Parent owns | `match` / `glob` / `files` / `mode` / `layout` / `columns` / `x` / `params` / `baseline` / `report` / `title`. Included defs contribute **widgets only**. |
+| Fragments | Plain JSON `{ "widgets"?: [...], "include"?: [...] }` — not registered under `__dashboards__`, so they stay out of the Plots tree. Bundled examples: [`media/data/dashboards/fragments/`](../media/data/dashboards/fragments/). |
+| Limits | Cannot combine `include` with `html` or `hook`. Cycles and missing refs are reported as `__dashboards__` parse errors. |
+
+See **Show Sample Dashboard → Runs (include pack)** and [Cookbook Recipe J](dashboard-cookbook.md#recipe-j--include-composition).
+
+For an **HTML shell** that mounts those same JSON packs with pretty section chrome, use [`<vsp-include>`](dashboard-html-templates.md#vsp-include--mount-json-widget-packs) (not top-level `"html"` + `"include"`).
 
 ### Folder modes (`mode`)
 
 | Mode | Behavior |
 |---|---|
-| **`per-file`** (default) | One section at a time with a **File** switcher in the toolbar. HTML templates shine here. |
-| **`aggregate`** | `plot` widgets overlay all files; `stat` / `events` / `check` collapse into a one-row-per-file **summary table**. Strongest with JSON widgets. Peer runs with a **shared schema**. |
+| **`per-file`** (default) | One section at a time with a **File** switcher in the toolbar. Switcher labels use the shortest unique path suffix; hover the select for the full path. HTML templates shine here. |
+| **`aggregate`** | `plot` widgets overlay all files; `stat` / `events` / `check` collapse into a one-row-per-file **summary table**. File labels use the shortest unique path suffix (full path in the tooltip) so peer runs like `run1/data.csv` and `run2/data.csv` stay distinguishable. Strongest with JSON widgets. Peer runs with a **shared schema**. |
 | **`both`** | Aggregate section on top, plus the per-file switcher below. |
-| **`sections`** | Every matched file renders as its own stacked section (same widgets/HTML) on a **single pane** — no switcher. Peer runs you want to scan together. |
+| **`sections`** | Every matched file renders as its own stacked section (same widgets/HTML) on a **single pane** — no switcher. Each section heading shows the full file path. Peer runs you want to scan together. |
 | **`composite`** | One pane; each widget/tag binds to a CSV via optional **`source`**. A **single logical run** split across files with different columns — **no join required**. |
 
 Joining / merging rows across CSVs is **not required** and is not provided by these modes. Summarize each file with its own widgets (or stack sections); optionally bind widgets to different files with `source`.
@@ -230,8 +277,10 @@ Joining / merging rows across CSVs is **not required** and is not provided by th
 | Sample | Layer |
 |---|---|
 | Signal Summary | JSON (single file; includes Sin+Cos\|EnumTest grid) |
-| Runs (per file / aggregate / both / sections) | JSON |
+| Runs (per file / aggregate / both / sections) | JSON (shared KPI fragments via `include`) |
+| Runs (include pack) | JSON composed from fragments + named **Runs (charts pack)** |
 | Runs (HTML report) | HTML → [`report.html`](../media/data/dashboards/report.html) |
+| Runs (HTML include shell) | HTML → [`runs-include-shell.html`](../media/data/dashboards/runs-include-shell.html) (`<vsp-include>` → JSON packs) |
 | Runs (JS hook) | JS → [`summary.vsplotter.js`](../media/data/dashboards/summary.vsplotter.js) |
 | Split run (composite) | JSON with per-widget `source` over `split/*.csv` |
 | Split run (HTML) | HTML → [`split-report.html`](../media/data/dashboards/split-report.html) |
@@ -239,7 +288,7 @@ Joining / merging rows across CSVs is **not required** and is not provided by th
 | Live Refresh Dashboard | HTML + writable workspace CSV |
 | Feature Showcase | HTML → [`templates/feature-showcase.html`](../media/data/dashboards/templates/feature-showcase.html) (embedded `{{EXTENSION}}` `files`) |
 
-The picker also lists every bundled HTML template from [`templates/index.json`](../media/data/dashboards/templates/index.json) except the Blank starter — Gate Card, Parameterized Rolling Checks, Run Report, Split Run (composite), Finance Dashboard, and Feature Showcase — each opened against its embedded `{{EXTENSION}}` sample `files`.
+The picker groups by authoring layer — **JSON samples**, **JS hooks**, then **HTML samples** (example-json HTML first, then remaining bundled templates from [`templates/index.json`](../media/data/dashboards/templates/index.json) except Blank). **Live Refresh Dashboard** and **Feature Showcase** stay last under HTML. Catalog entries already referenced by `html` path or shadowed by name (e.g. Feature Showcase, Split Run) are not duplicated.
 
 ---
 

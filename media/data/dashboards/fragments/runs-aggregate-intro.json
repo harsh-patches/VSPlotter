@@ -1,0 +1,9 @@
+{
+  "widgets": [
+    {
+      "type": "markdown",
+      "span": 4,
+      "text": "# Runs — folder summary\nOverlaid temperature across all runs plus a one-row-per-file summary."
+    }
+  ]
+}

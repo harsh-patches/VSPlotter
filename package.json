@@ -2,7 +2,7 @@
   "name": "vsplotter",
   "displayName": "VS Plotter",
   "description": "Lightweight, high-performance plots, grids, and multi-file dashboards for CSV/JSON and convertible formats in Visual Studio Code",
-  "version": "1.10.1",
+  "version": "1.10.2",
   "publisher": "RafaelArvelo",
   "engines": {
     "vscode": "^1.60.0",
@@ -350,6 +350,16 @@
           "command": "vsplotter.openDashboard",
           "when": "view == vsplotterPlots && (viewItem == dashboard || viewItem == dashboardJson)",
           "group": "inline"
+        },
+        {
+          "command": "vsplotter.openDashboard",
+          "when": "view == vsplotterPlots && (viewItem == folder || viewItem == workspace-folder)",
+          "group": "inline"
+        },
+        {
+          "command": "vsplotter.openDashboard",
+          "when": "view == vsplotterPlots && (viewItem == folder || viewItem == workspace-folder)",
+          "group": "context"
         },
         {
           "command": "vsplotter.duplicateDashboard",
@@ -818,6 +828,11 @@
           "default": false,
           "description": "Disable virtual rows"
         },
+        "vsplotter.gridAutoApplyFilePatternPresets": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, grid presets under a file-path regex in .vscode/vsplotter.json are merged automatically when you open a matching file (Create Grid Table, etc.). When false (default), file-pattern presets apply only when you click them in the Plots tree — same as global \"\" Saved Grid Settings. Workspace vsplotter.gridUserOptions / gridOptions still apply either way. Explicitly opened saved grid entries always apply."
+        },
         "vsplotter.gridUserOptions.enableColumnQuickFilter": {
           "type": "boolean",
           "default": false,
@@ -874,7 +889,7 @@
         "vsplotter.gridUserOptions.columnTypes": {
           "type": "object",
           "default": null,
-          "description": "Default column type overrides for grids (workspace-wide). Keys are exact column names or regex patterns (when not an exact header). Values are \"number\" or \"text\". Also supported in .vscode/vsplotter.json grid presets: use a file-path pattern for auto-apply on open, or the global \"\" key for Saved Grid Settings presets that apply only when clicked (not silently merged).",
+          "description": "Default column type overrides for grids (workspace-wide). Keys are exact column names or regex patterns (when not an exact header). Values are \"number\" or \"text\". Also supported in .vscode/vsplotter.json grid presets: use a file-path pattern (auto-applied on open only when vsplotter.gridAutoApplyFilePatternPresets is true), or the global \"\" key for Saved Grid Settings presets that apply only when clicked.",
           "additionalProperties": {
             "type": "string",
             "enum": [
