@@ -243,6 +243,26 @@ async function exportRenderedDashboard(
     return html;
 }
 
+/** Open self-contained export HTML in a webview so `shot()` can capture cell colors. */
+async function previewExportedHtmlInWebview(
+    html: string,
+    title: string
+): Promise<vscode.WebviewPanel> {
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors').then(
+        () => undefined, () => undefined
+    );
+    await sleep(600);
+    await dismissNotifications();
+    const panel = vscode.window.createWebviewPanel(
+        'vsplotterGuiExportPreview',
+        title,
+        vscode.ViewColumn.One,
+        { enableScripts: true, retainContextWhenHidden: true }
+    );
+    panel.webview.html = html;
+    return panel;
+}
+
 /** Parse the interactive export widget payload (plots/grids) out of an exported HTML doc. */
 function parseInteractiveExportPayload(html: string): {
     plots: Array<{
@@ -1155,14 +1175,55 @@ suite('GUI regression screenshots', function () {
         await closePanels();
         await dismissNotifications();
 
-        // Embedded dashboard grids must compile string cellClassRules (same as plot-standalone).
-        await exportRenderedDashboard(
+        // Embedded dashboard grids must compile string cellClassRules (same as plot-standalone)
+        // and carry those colors into static HTML export tables.
+        const cellRulesHtml = await exportRenderedDashboard(
             'Grid cellClassRules',
             'grid-cell-class-rules.html',
             ['X with cellClassRules', 'Dashboard grid cellClassRules']
         );
+        assert.ok(
+            /class="[^"]*\bcell-info\b/.test(cellRulesHtml),
+            'static export must apply cellClassRules classes (cell-info)'
+        );
+        assert.ok(
+            /class="[^"]*\bcell-ok\b/.test(cellRulesHtml) ||
+                /class="[^"]*\bcell-warning\b/.test(cellRulesHtml),
+            'static export must apply cellClassRules classes (cell-ok or cell-warning)'
+        );
+        assert.ok(
+            cellRulesHtml.includes('background-color') || cellRulesHtml.includes('backgroundColor'),
+            'static export must embed grid cell styles'
+        );
+        // Live panel (AG Grid) — colored X bands.
         await sleep(2000);
+        await dismissNotifications();
         shot('08h-dashboard-grid-cell-class-rules');
+
+        // Static export preview — same bands on <td class="cell-*"> (export regression).
+        const exportPreview = await previewExportedHtmlInWebview(
+            cellRulesHtml,
+            'Export: Grid cellClassRules'
+        );
+        await sleep(2500);
+        await dismissNotifications();
+        shot('08k-dashboard-grid-cell-class-rules-export');
+        exportPreview.dispose();
+
+        const cellRulesInteractive = await exportRenderedDashboard(
+            'Grid cellClassRules',
+            'grid-cell-class-rules-interactive.html',
+            ['X with cellClassRules'],
+            'interactive'
+        );
+        const cellPayload = parseInteractiveExportPayload(cellRulesInteractive);
+        assert.ok(Array.isArray(cellPayload.grids) && cellPayload.grids.length >= 1);
+        const g0 = cellPayload.grids[0] as {
+            columnClassRules?: Record<string, Record<string, string>>;
+            styles?: Record<string, unknown>;
+        };
+        assert.ok(g0.columnClassRules && g0.columnClassRules.X, 'interactive payload keeps X cellClassRules');
+        assert.ok(g0.styles && g0.styles['cell-info'], 'interactive payload keeps cell styles');
         await closePanels();
         await dismissNotifications();
     });

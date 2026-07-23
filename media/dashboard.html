@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="{{MEDIA_URI}}/lib/uPlot.min.css">
     <link rel="stylesheet" href="{{MEDIA_URI}}/darktheme.css">
     <link rel="stylesheet" href="{{MEDIA_URI}}/lib/codicon.css">
+    <link rel="stylesheet" href="{{MEDIA_URI}}/dashboard-print.css">
     <style>
         html, body { height: 100%; }
         body {
@@ -267,15 +268,7 @@
             border-radius: 6px;
             animation: widget-flash-kf 1.2s ease-out;
         }
-        @media print {
-            #dashboard-toolbar, #dashboard-fileinfo, #params-bar { display: none !important; }
-            body { background: #fff; color: #111; }
-            .export-header { border-bottom: 1px solid #ccc; margin-bottom: 16px; padding-bottom: 8px; }
-            .dash-section, .dash-widget, .export-page { page-break-inside: avoid; }
-            .export-page { page-break-after: always; }
-            .export-page:last-child { page-break-after: auto; }
-            .widget-actions { display: none !important; }
-        }
+        /* Print / PDF: media/dashboard-print.css (linked above). */
         /* CLI offline folders: host-only chrome (Open in Grid / Export / Refresh / Live). */
         body.vsplotter-cli #dashboard-toolbar {
             display: none !important;

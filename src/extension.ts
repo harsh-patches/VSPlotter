@@ -51,6 +51,7 @@ import {
     assembleInteractiveExportHtml,
     formatExportByteSize,
     INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES,
+    DASHBOARD_PRINT_CSS_FILENAME,
     sanitizeHtmlForUntrusted,
     isPathUnderRoot,
     findDashboardDefsForHtmlPath,
@@ -2006,11 +2007,12 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
             const mediaRoot = path.join(context.extensionPath, 'media');
-            const [uPlotJs, uPlotCss, runtimeJs, decorJs] = await Promise.all([
+            const [uPlotJs, uPlotCss, runtimeJs, decorJs, printCss] = await Promise.all([
                 fs.promises.readFile(path.join(mediaRoot, 'lib', 'uPlot.iife.min.js'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, 'lib', 'uPlot.min.css'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, 'export-runtime.js'), 'utf8'),
-                fs.promises.readFile(path.join(mediaRoot, 'plot-decor.js'), 'utf8')
+                fs.promises.readFile(path.join(mediaRoot, 'plot-decor.js'), 'utf8'),
+                fs.promises.readFile(path.join(mediaRoot, DASHBOARD_PRINT_CSS_FILENAME), 'utf8')
             ]);
             const manifestDef = message.manifest?.def as any;
             const trusted = vscode.workspace.isTrusted;
@@ -2053,6 +2055,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 uPlotCss,
                 runtimeJs,
                 decorJs,
+                printCss,
                 metaLine: message.metaLine,
                 reportMetaHtml,
                 verdictHtml

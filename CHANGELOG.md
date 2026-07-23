@@ -4,6 +4,12 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.10.4] - 2026-07-22
+
+### Fixed
+- **HTML export Print → PDF legibility**: Dark on-screen chrome (`.export-doc`, widget titles, stats, tables) no longer leaves gray-on-white text when printing. Shared light print theme in `media/dashboard-print.css` is linked in the live dashboard shell, inlined last into static/interactive exports, and copied for CLI offline dash folders.
+- **HTML export grid `cellClassRules`**: Static and interactive exports now evaluate string `cellClassRules`, emit class names on table cells, and embed `userOptions.styles` so colored bands (e.g. `cell-info` / `cell-ok` / `cell-warning`) survive Export and Print → PDF. GUI shots `08h` (live) and `08k` (static export preview).
+
 ## [1.10.3] - 2026-07-22
 
 ### Fixed

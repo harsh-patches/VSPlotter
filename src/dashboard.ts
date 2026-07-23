@@ -2250,14 +2250,21 @@ export type InteractiveExportAssembleOptions = {
     runtimeJs: string;
     /** Shared decoration plugin module (plot-decor.js) so exported plots keep overlays. */
     decorJs?: string;
+    /** Contents of media/dashboard-print.css (appended last so print beats dark chrome). */
+    printCss?: string;
     /** Optional stamp / sources line for the header meta. */
     metaLine?: string;
     verdictHtml?: string;
     reportMetaHtml?: string;
 };
 
+/** Filename under `media/` for the shared light print / PDF stylesheet. */
+export const DASHBOARD_PRINT_CSS_FILENAME = 'dashboard-print.css';
+
 /**
  * Build a self-contained interactive export HTML document (offline, single file).
+ * Pass `printCss` from `media/dashboard-print.css` so Print → PDF stays legible
+ * (dark screen chrome must not win over print).
  */
 export function assembleInteractiveExportHtml(opts: InteractiveExportAssembleOptions): string {
     const title = opts.title || 'Dashboard';
@@ -2267,15 +2274,7 @@ export function assembleInteractiveExportHtml(opts: InteractiveExportAssembleOpt
         mode: opts.manifest.mode || 'interactive'
     };
     const payloadJson = escapeJsonForScriptTag(opts.payloadJson);
-    const printCss =
-        '@media print{' +
-        'body{background:#fff;color:#111;}' +
-        '.export-toolbar,.export-tip{display:none!important;}' +
-        '.export-header{border-bottom:1px solid #ccc;margin-bottom:16px;padding-bottom:8px;}' +
-        '.dash-section,.dash-widget,.export-page,[data-vsp-plot],[data-vsp-grid]{page-break-inside:avoid;}' +
-        '.export-page{page-break-after:always;}' +
-        '.export-page:last-child{page-break-after:auto;}' +
-        '}';
+    const printCss = opts.printCss || '';
     const chromeCss =
         '.export-doc{margin:0;padding:16px;font-family:system-ui,Segoe UI,sans-serif;' +
         'background:#1e1e1e;color:#ccc;}' +

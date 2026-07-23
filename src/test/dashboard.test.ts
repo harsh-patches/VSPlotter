@@ -53,6 +53,7 @@ import {
     assembleInteractiveExportHtml,
     formatExportByteSize,
     INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES,
+    DASHBOARD_PRINT_CSS_FILENAME,
     EXPORT_MANIFEST_MARKER,
     EXPORT_PAYLOAD_MARKER,
     sanitizeHtmlForUntrusted,
@@ -1499,10 +1500,14 @@ suite('dashboard: report, params, baseline, compare', () => {
             x: 'Time',
             widgets: [{ type: 'stat' as const, label: 'N', value: '1' }]
         };
+        const printCssPath = path.join(__dirname, '..', '..', 'media', DASHBOARD_PRINT_CSS_FILENAME);
+        const printCss = fs.readFileSync(printCssPath, 'utf8');
+        assert.ok(printCss.includes('.export-doc'));
+        assert.ok(printCss.includes('background: #fff'));
         const html = assembleInteractiveExportHtml({
             title: 'Gate Card',
             bodyHtml: '<div data-vsp-plot="0"></div><div data-vsp-grid="0"></div>',
-            css: '.dash-widget{margin:0;}',
+            css: '.dash-widget{margin:0;}.export-doc{background:#1e1e1e;color:#ccc;}',
             payloadJson: JSON.stringify({
                 plots: [{ id: 0, data: [[0, 1], [1, 2]], opts: { title: 'T' } }],
                 grids: [{ id: 0, headers: ['A'], rows: [{ A: 1 }] }]
@@ -1513,10 +1518,11 @@ suite('dashboard: report, params, baseline, compare', () => {
                 def: { ...dashboardDefToConfigValue(def), name: def.name } as any,
                 files: ['/a.csv']
             },
-            uPlotJs: '/*uplot*/',
             uPlotCss: '.uplot{}',
+            uPlotJs: '/*uplot*/',
             runtimeJs: '/*runtime*/',
             decorJs: '/*decor*/',
+            printCss,
             metaLine: 'Exported test'
         });
         assert.ok(html.includes('id="vsp-export-print"'));
@@ -1528,6 +1534,12 @@ suite('dashboard: report, params, baseline, compare', () => {
         // Decoration module must load before the runtime so exported plots keep overlays.
         assert.ok(html.includes('/*decor*/'));
         assert.ok(html.indexOf('/*decor*/') < html.indexOf('/*runtime*/'));
+        // Light print theme must follow dark .export-doc chrome so Print→PDF stays legible.
+        assert.ok(html.includes('@media print'));
+        assert.ok(html.includes('background: #fff'));
+        const printAt = html.lastIndexOf('@media print');
+        const exportDocDarkAt = html.indexOf('.export-doc{margin:0');
+        assert.ok(printAt > exportDocDarkAt, 'print CSS should come after dark export-doc chrome');
         const parsed = parseExportedDashboardManifest(html);
         assert.ok(parsed);
         assert.strictEqual(parsed!.version, 2);

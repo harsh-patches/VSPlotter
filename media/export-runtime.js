@@ -65,6 +65,103 @@
         return sa.localeCompare(sb, undefined, { numeric: true, sensitivity: 'base' });
     }
 
+    function toKebabCase(str) {
+        return String(str).replace(/([a-z])([A-Z])/g, '$1-$2').replace(/_/g, '-').toLowerCase();
+    }
+
+    function stylesObjectToCss(styles) {
+        if (!styles || typeof styles !== 'object') {
+            return '';
+        }
+        return Object.keys(styles)
+            .map(function (className) {
+                const styleObj = styles[className] || {};
+                const rules = Object.keys(styleObj)
+                    .map(function (k) {
+                        return toKebabCase(k) + ': ' + styleObj[k] + ';';
+                    })
+                    .join(' ');
+                return '.' + className + ' { ' + rules + ' }';
+            })
+            .join('\n');
+    }
+
+    function buildCellClassRules(rulesObj) {
+        if (!rulesObj || typeof rulesObj === 'function') {
+            return rulesObj;
+        }
+        const result = {};
+        const entries = Object.entries(rulesObj);
+        for (let i = 0; i < entries.length; i++) {
+            const className = entries[i][0];
+            const expr = entries[i][1];
+            let compiledFn = null;
+            if (typeof expr === 'string') {
+                try {
+                    // eslint-disable-next-line no-new-func
+                    compiledFn = new Function('params', 'value', 'return ' + expr);
+                } catch (e) {
+                    compiledFn = null;
+                }
+            }
+            result[className] = (function (fn) {
+                return function (params) {
+                    if (!fn) {
+                        return false;
+                    }
+                    try {
+                        return !!fn(params, params.value);
+                    } catch (e) {
+                        return false;
+                    }
+                };
+            })(compiledFn);
+        }
+        return result;
+    }
+
+    function evalCellClassNames(value, row, field, columnClassRules, defaultClassRules) {
+        const rules =
+            (columnClassRules && field && columnClassRules[field]) ||
+            defaultClassRules ||
+            null;
+        if (!rules) {
+            return '';
+        }
+        const compiled = buildCellClassRules(rules);
+        const params = { value: value, data: row, colDef: { field: field } };
+        const classes = [];
+        const entries = Object.entries(compiled);
+        for (let i = 0; i < entries.length; i++) {
+            const className = entries[i][0];
+            const pred = entries[i][1];
+            if (typeof pred === 'function') {
+                try {
+                    if (pred(params)) {
+                        classes.push(className);
+                    }
+                } catch (e) { /* ignore */ }
+            }
+        }
+        return classes.join(' ');
+    }
+
+    function injectExportGridStyles(styles) {
+        const css = stylesObjectToCss(styles);
+        if (!css) {
+            return;
+        }
+        const id = 'vsplotter-export-grid-styles';
+        let styleTag = document.getElementById(id);
+        if (!styleTag) {
+            styleTag = document.createElement('style');
+            styleTag.id = id;
+            document.head.appendChild(styleTag);
+        }
+        // Merge: last export grid wins on duplicate selectors (same as live dashboards).
+        styleTag.textContent = (styleTag.textContent ? styleTag.textContent + '\n' : '') + css;
+    }
+
     function mountGrid(grid) {
         const host = document.querySelector('[data-vsp-grid="' + grid.id + '"]');
         if (!host) {
@@ -72,6 +169,9 @@
         }
         const headers = grid.headers || [];
         const allRows = (grid.rows || []).slice();
+        const columnClassRules = grid.columnClassRules || {};
+        const defaultClassRules = grid.defaultClassRules;
+        injectExportGridStyles(grid.styles);
         let sortCol = -1;
         let sortDir = 1;
         let filter = '';
@@ -138,8 +238,19 @@
                 const tr = document.createElement('tr');
                 for (let c = 0; c < headers.length; c++) {
                     const td = document.createElement('td');
-                    const v = rows[r][headers[c]];
+                    const field = headers[c];
+                    const v = rows[r][field];
                     td.textContent = v == null ? '' : String(v);
+                    const cls = evalCellClassNames(
+                        v,
+                        rows[r],
+                        field,
+                        columnClassRules,
+                        defaultClassRules
+                    );
+                    if (cls) {
+                        td.className = cls;
+                    }
                     tr.appendChild(td);
                 }
                 tbody.appendChild(tr);

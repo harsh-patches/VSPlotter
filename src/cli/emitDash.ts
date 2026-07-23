@@ -22,6 +22,7 @@ export type EmitDashOptions = {
 
 const DASH_MEDIA_ROOT = [
     'darktheme.css',
+    'dashboard-print.css',
     'dashboard.js',
     'dashboard-analysis.js',
     'dashboard-hook-realm.js',

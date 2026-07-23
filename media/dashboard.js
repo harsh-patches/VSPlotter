@@ -2121,6 +2121,85 @@
         return result;
     }
 
+    /** True when every rule value is a string (JSON-serializable for HTML export). */
+    function isStringCellClassRules(rules) {
+        if (!rules || typeof rules !== 'object' || typeof rules === 'function') {
+            return false;
+        }
+        const vals = Object.values(rules);
+        if (!vals.length) {
+            return false;
+        }
+        for (let i = 0; i < vals.length; i++) {
+            if (typeof vals[i] !== 'string') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Snapshot string cellClassRules per field (+ defaultColDef) for HTML export tables. */
+    function extractExportCellClassRules(gridInfo) {
+        const columnClassRules = {};
+        const defs = gridInfo.gridOptions && gridInfo.gridOptions.columnDefs;
+        if (defs && defs.length) {
+            for (let i = 0; i < defs.length; i++) {
+                const d = defs[i];
+                if (d && d.field && isStringCellClassRules(d.cellClassRules)) {
+                    columnClassRules[d.field] = Object.assign({}, d.cellClassRules);
+                }
+            }
+        }
+        const defRules =
+            gridInfo.gridOptions &&
+            gridInfo.gridOptions.defaultColDef &&
+            gridInfo.gridOptions.defaultColDef.cellClassRules;
+        const defaultClassRules = isStringCellClassRules(defRules)
+            ? Object.assign({}, defRules)
+            : undefined;
+        return { columnClassRules: columnClassRules, defaultClassRules: defaultClassRules };
+    }
+
+    function stylesObjectToCss(styles) {
+        if (!styles || typeof styles !== 'object') {
+            return '';
+        }
+        return Object.keys(styles).map(function (className) {
+            const styleObj = styles[className] || {};
+            const rules = Object.keys(styleObj).map(function (k) {
+                return toKebabCase(k) + ': ' + styleObj[k] + ';';
+            }).join(' ');
+            return '.' + className + ' { ' + rules + ' }';
+        }).join('\n');
+    }
+
+    /** Class names that match cellClassRules for one cell (same language as AG Grid). */
+    function evalCellClassNames(value, row, field, columnClassRules, defaultClassRules) {
+        const rules =
+            (columnClassRules && field && columnClassRules[field]) ||
+            defaultClassRules ||
+            null;
+        if (!rules) {
+            return '';
+        }
+        const compiled = buildCellClassRules(rules);
+        const params = { value: value, data: row, colDef: { field: field } };
+        const classes = [];
+        const entries = Object.entries(compiled);
+        for (let i = 0; i < entries.length; i++) {
+            const className = entries[i][0];
+            const pred = entries[i][1];
+            if (typeof pred === 'function') {
+                try {
+                    if (pred(params)) {
+                        classes.push(className);
+                    }
+                } catch (_) { /* ignore */ }
+            }
+        }
+        return classes.join(' ');
+    }
+
     function toKebabCase(str) {
         return String(str).replace(/([a-z])([A-Z])/g, '$1-$2').replace(/_/g, '-').toLowerCase();
     }
@@ -2137,14 +2216,7 @@
             styleTag.id = id;
             document.head.appendChild(styleTag);
         }
-        const cssText = Object.keys(styles).map(className => {
-            const styleObj = styles[className] || {};
-            const rules = Object.keys(styleObj).map(k =>
-                toKebabCase(k) + ': ' + styleObj[k] + ';'
-            ).join(' ');
-            return '.' + className + ' { ' + rules + ' }';
-        }).join('\n');
-        styleTag.textContent = cssText;
+        styleTag.textContent = stylesObjectToCss(styles);
     }
 
     // Match media/plot-standalone.js DEFAULT_USER_GRID_OPTIONS / src DEFAULT_GRID_OPTIONS.
@@ -2180,8 +2252,16 @@
         const rowData = (gridInfo.data && gridInfo.data.rowData) || [];
         const vis = gridInfo.userOptions && gridInfo.userOptions.visibleColumns;
         const exportHeaders = vis && vis.length ? vis.slice() : headers.slice();
-        host._vsExportGrid = { headers: exportHeaders, rows: rowData };
-        injectGridUserStyles(gridInfo.userOptions && gridInfo.userOptions.styles);
+        const ruleSnap = extractExportCellClassRules(gridInfo);
+        const styles = gridInfo.userOptions && gridInfo.userOptions.styles;
+        host._vsExportGrid = {
+            headers: exportHeaders,
+            rows: rowData,
+            columnClassRules: ruleSnap.columnClassRules,
+            defaultClassRules: ruleSnap.defaultClassRules,
+            styles: styles && typeof styles === 'object' ? styles : undefined
+        };
+        injectGridUserStyles(styles);
         const defaultColDef = Object.assign(
             {},
             DASH_GRID_DEFAULTS.defaultColDef,
@@ -3732,38 +3812,79 @@
         }
     }
 
+    /** Fallback if dashboard-print.css cannot be read from the live document (CORS). */
+    var EXPORT_PRINT_CSS_FALLBACK =
+        '@media print{' +
+        '#dashboard-toolbar,#dashboard-fileinfo,#params-bar,.export-toolbar,.export-tip,' +
+        '.widget-actions,.report-toc,.back-top{display:none!important;}' +
+        'html,body,.export-doc,#dashboard-root,.dash-widget,.report-hero,.export-header,' +
+        '.markdown-body code,table.dash-table th,.vsp-export-table th,.uplot,.uplot .uplot-legend{' +
+        'background:#fff!important;color:#111!important;}' +
+        '.widget-title,.stat-label,.check-label,.check-detail,.export-meta,.section-heading,' +
+        '.dash-section>.section-heading,.lead,.hero-sub,.hero-eyebrow,.report-subtitle,' +
+        '.report-runid{color:#333!important;}' +
+        '.stat-value,.section-heading,.dash-section>.section-heading,.hero-eyebrow,' +
+        '.report-runid,table.dash-table th,.vsp-export-table th{color:#0a5a8a!important;}' +
+        '.stat-value.error,.dash-error{color:#a40000!important;}' +
+        '.dash-widget,.report-hero,.export-header,table.dash-table th,table.dash-table td,' +
+        '.vsp-export-table th,.vsp-export-table td{border-color:#ccc!important;}' +
+        'table.dash-table th,table.dash-table td:not([class*="cell-"]),' +
+        '.vsp-export-table th,.vsp-export-table td:not([class*="cell-"]){' +
+        'background:#fff!important;}' +
+        'table.dash-table td[class*="cell-"],.vsp-export-table td[class*="cell-"]{' +
+        '-webkit-print-color-adjust:exact;print-color-adjust:exact;}' +
+        '.vsp-export-filter{background:#fff!important;color:#111!important;border-color:#ccc!important;}' +
+        '.export-header{border-bottom:1px solid #ccc;margin-bottom:16px;padding-bottom:8px;}' +
+        '.events-scroll,.dash-grid-host,.export-grid,[data-vsp-grid]{' +
+        'max-height:none!important;height:auto!important;overflow:visible!important;}' +
+        'table.dash-table.export-grid td,table.dash-table.export-grid th,' +
+        '.vsp-export-table td,.vsp-export-table th{font-size:11px!important;}' +
+        '.export-plot-img{background:#fff!important;max-width:100%;height:auto;}' +
+        '.badge-pass,.badge-warn,.badge-fail,.badge-err,.dash-verdict{' +
+        '-webkit-print-color-adjust:exact;print-color-adjust:exact;}' +
+        '.dash-section,.dash-widget,.export-page,.report-hero,[data-vsp-plot],[data-vsp-grid]{' +
+        'page-break-inside:avoid;break-inside:avoid;}' +
+        '.export-page{page-break-after:always;break-after:page;}' +
+        '.export-page:last-child{page-break-after:auto;break-after:auto;}' +
+        '}';
+
     function collectExportCss() {
         let css = '';
+        let printCss = '';
         document.querySelectorAll('style').forEach(s => {
             css += s.textContent || '';
         });
         try {
             for (let i = 0; i < document.styleSheets.length; i++) {
                 const sheet = document.styleSheets[i];
-                if (
-                    sheet.href &&
-                    (sheet.href.indexOf('uPlot') >= 0 || sheet.href.indexOf('darktheme') >= 0)
-                ) {
-                    try {
-                        const rules = sheet.cssRules || sheet.rules;
-                        if (rules) {
-                            for (let j = 0; j < rules.length; j++) {
-                                css += rules[j].cssText || '';
-                            }
-                        }
-                    } catch (_) { /* CORS */ }
+                if (!sheet.href) {
+                    continue;
                 }
+                const isPrint = sheet.href.indexOf('dashboard-print') >= 0;
+                const isPlotTheme =
+                    sheet.href.indexOf('uPlot') >= 0 || sheet.href.indexOf('darktheme') >= 0;
+                if (!isPrint && !isPlotTheme) {
+                    continue;
+                }
+                try {
+                    const rules = sheet.cssRules || sheet.rules;
+                    if (!rules) {
+                        continue;
+                    }
+                    let block = '';
+                    for (let j = 0; j < rules.length; j++) {
+                        block += rules[j].cssText || '';
+                    }
+                    if (isPrint) {
+                        printCss += block;
+                    } else {
+                        css += block;
+                    }
+                } catch (_) { /* CORS */ }
             }
         } catch (_) { /* ignore */ }
+        // Screen chrome for exported docs (dark). Print overrides must come after.
         css +=
-            '@media print{' +
-            'body{background:#fff;color:#111;}' +
-            '.export-header{border-bottom:1px solid #ccc;margin-bottom:16px;padding-bottom:8px;}' +
-            '.dash-section,.dash-widget,.export-page{page-break-inside:avoid;}' +
-            '.export-page{page-break-after:always;}' +
-            '.export-page:last-child{page-break-after:auto;}' +
-            '.widget-actions,#dashboard-toolbar,#dashboard-fileinfo{display:none!important;}' +
-            '}' +
             '.export-doc{margin:0;padding:16px;font-family:system-ui,Segoe UI,sans-serif;' +
             'background:#1e1e1e;color:#ccc;}' +
             '.export-header{margin-bottom:16px;}' +
@@ -3772,15 +3893,25 @@
             '.export-page{margin-bottom:24px;}' +
             '.export-plot-img{display:block;max-width:100%;height:auto;background:#1e1e1e;}' +
             '.export-grid{max-height:none!important;overflow:visible!important;}' +
-            'table.dash-table.export-grid td,table.dash-table.export-grid th{font-size:10px;}' +
+            'table.dash-table.export-grid td,table.dash-table.export-grid th{font-size:11px;}' +
             '.widget-actions{display:none!important;}';
+        css += printCss || EXPORT_PRINT_CSS_FALLBACK;
         return css;
     }
 
     function buildStaticGridHtml(info) {
         const headers = (info && info.headers) || [];
         const rows = (info && info.rows) || [];
-        let html = '<div class="events-scroll export-grid"><table class="dash-table export-grid"><thead><tr>';
+        const columnClassRules = (info && info.columnClassRules) || {};
+        const defaultClassRules = info && info.defaultClassRules;
+        const stylesCss = stylesObjectToCss(info && info.styles);
+        // Single root so flattenAndSerialize can replaceChild(firstChild) without
+        // dropping the table when a <style> precedes it.
+        let html = '<div class="export-grid-root">';
+        if (stylesCss) {
+            html += '<style>' + stylesCss + '</style>';
+        }
+        html += '<div class="events-scroll export-grid"><table class="dash-table export-grid"><thead><tr>';
         for (let i = 0; i < headers.length; i++) {
             html += '<th>' + escapeHtml(headers[i]) + '</th>';
         }
@@ -3788,12 +3919,25 @@
         for (let r = 0; r < rows.length; r++) {
             html += '<tr>';
             for (let c = 0; c < headers.length; c++) {
-                const v = rows[r][headers[c]];
-                html += '<td>' + escapeHtml(v == null ? '' : v) + '</td>';
+                const field = headers[c];
+                const v = rows[r][field];
+                const cls = evalCellClassNames(
+                    v,
+                    rows[r],
+                    field,
+                    columnClassRules,
+                    defaultClassRules
+                );
+                html +=
+                    '<td' +
+                    (cls ? ' class="' + escapeHtml(cls) + '"' : '') +
+                    '>' +
+                    escapeHtml(v == null ? '' : v) +
+                    '</td>';
             }
             html += '</tr>';
         }
-        html += '</tbody></table></div>';
+        html += '</tbody></table></div></div>';
         return html;
     }
 
@@ -3889,6 +4033,12 @@
             }
             if (!info) {
                 info = liveHost._vsExportGrid;
+            } else if (liveHost._vsExportGrid) {
+                // Keep string cellClassRules / styles from the render-time snapshot.
+                info = Object.assign({}, liveHost._vsExportGrid, {
+                    headers: info.headers,
+                    rows: info.rows
+                });
             }
             const wrapper = document.createElement('div');
             wrapper.innerHTML = info
@@ -4221,8 +4371,14 @@
                 info = null;
             }
         }
+        const snap = liveHost._vsExportGrid || null;
         if (!info) {
-            info = liveHost._vsExportGrid || null;
+            info = snap;
+        } else if (snap) {
+            info = Object.assign({}, snap, {
+                headers: info.headers,
+                rows: info.rows
+            });
         }
         return info;
     }
@@ -4292,11 +4448,21 @@
             const placeholder = document.createElement('div');
             placeholder.setAttribute('data-vsp-grid', String(id));
             if (info) {
-                acc.grids.push({
+                const gridPayload = {
                     id: id,
                     headers: info.headers || [],
                     rows: info.rows || []
-                });
+                };
+                if (info.columnClassRules && Object.keys(info.columnClassRules).length) {
+                    gridPayload.columnClassRules = info.columnClassRules;
+                }
+                if (info.defaultClassRules) {
+                    gridPayload.defaultClassRules = info.defaultClassRules;
+                }
+                if (info.styles) {
+                    gridPayload.styles = info.styles;
+                }
+                acc.grids.push(gridPayload);
             } else {
                 acc.grids.push({ id: id, headers: [], rows: [] });
             }

@@ -1,0 +1,171 @@
+/**
+ * Light print / PDF theme for dashboard webviews and HTML exports.
+ * Keep in sync with usages in dashboard.html, collectExportCss, and assembleInteractiveExportHtml.
+ * Browsers often omit backgrounds when printing, so dark-UI text (#ccc/#999) must be forced light.
+ */
+@media print {
+    #dashboard-toolbar,
+    #dashboard-fileinfo,
+    #params-bar,
+    .export-toolbar,
+    .export-tip,
+    .widget-actions,
+    .report-toc,
+    .back-top {
+        display: none !important;
+    }
+
+    html,
+    body,
+    .export-doc,
+    #dashboard-root,
+    #dashboard-toolbar,
+    #dashboard-fileinfo,
+    #params-bar,
+    .dash-load-banner,
+    .dash-widget,
+    .report-hero,
+    .report-toc,
+    .kpi-band .dash-widget,
+    .export-header,
+    .markdown-body code,
+    table.dash-table th,
+    .vsp-export-table th,
+    .uplot,
+    .uplot .uplot-legend {
+        background: #fff !important;
+        color: #111 !important;
+    }
+
+    .widget-title,
+    .stat-label,
+    .check-label,
+    .check-detail,
+    .export-meta,
+    .section-heading,
+    .dash-section > .section-heading,
+    .lead,
+    .hero-sub,
+    .hero-eyebrow,
+    .report-subtitle,
+    .report-runid,
+    .params-bar label,
+    .params-bar .param-range-value,
+    #dashboard-toolbar .info,
+    #dashboard-fileinfo,
+    .dash-widget-pending,
+    .dash-load-banner,
+    .uplot .uplot-title,
+    .uplot .uplot-legend,
+    .uplot .uplot-legend th,
+    .uplot .uplot-legend td,
+    .uplot .uplot-legend .series,
+    .uplot .uplot-axis-label {
+        color: #333 !important;
+    }
+
+    .stat-value,
+    .section-heading,
+    .dash-section > .section-heading,
+    .hero-eyebrow,
+    .report-runid,
+    table.dash-table th,
+    .vsp-export-table th,
+    #dashboard-fileinfo .file-path-label {
+        color: #0a5a8a !important;
+    }
+
+    .stat-value.error,
+    .dash-error {
+        color: #a40000 !important;
+    }
+
+    .dash-widget,
+    .report-hero,
+    .export-header,
+    table.dash-table th,
+    table.dash-table td,
+    .vsp-export-table th,
+    .vsp-export-table td {
+        border-color: #ccc !important;
+    }
+
+    table.dash-table th,
+    table.dash-table td:not([class*="cell-"]),
+    .vsp-export-table th,
+    .vsp-export-table td:not([class*="cell-"]) {
+        background: #fff !important;
+    }
+
+    table.dash-table td[class*="cell-"],
+    .vsp-export-table td[class*="cell-"] {
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+    }
+
+    .vsp-export-filter {
+        background: #fff !important;
+        color: #111 !important;
+        border-color: #ccc !important;
+    }
+
+    .export-header {
+        border-bottom: 1px solid #ccc;
+        margin-bottom: 16px;
+        padding-bottom: 8px;
+    }
+
+    .events-scroll,
+    .dash-grid-host,
+    .export-grid,
+    [data-vsp-grid] {
+        max-height: none !important;
+        height: auto !important;
+        overflow: visible !important;
+    }
+
+    table.dash-table.export-grid td,
+    table.dash-table.export-grid th,
+    .vsp-export-table td,
+    .vsp-export-table th {
+        font-size: 11px !important;
+    }
+
+    .export-plot-img {
+        background: #fff !important;
+        max-width: 100%;
+        height: auto;
+    }
+
+    .badge-pass,
+    .badge-warn,
+    .badge-fail,
+    .badge-err,
+    .dash-verdict,
+    .dash-verdict.dash-verdict-pass,
+    .dash-verdict.dash-verdict-warn,
+    .dash-verdict.dash-verdict-fail {
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+    }
+
+    .dash-section,
+    .dash-widget,
+    .export-page,
+    .report-hero,
+    [data-vsp-plot],
+    [data-vsp-grid] {
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }
+
+    .export-page {
+        page-break-after: always;
+        break-after: page;
+    }
+
+    .export-page:last-child {
+        page-break-after: auto;
+        break-after: auto;
+    }
+}
