@@ -11,6 +11,7 @@ import {
     dwell,
     countWhere,
     regions,
+    where,
     firstWhere,
     timeWhen,
     maxDwell,
@@ -318,13 +319,25 @@ suite('analysis: temporal helpers', () => {
     const x = [0, 1, 2, 3, 4, 5, 6, 7, 8];
     const y = ['IDLE', 'IDLE', 'RUN', 'RUN', 'X', 'COOLDOWN', 'COOLDOWN', 'IDLE', 'IDLE'];
 
-    test('firstWhere / timeWhen find first matching sample', () => {
+    test('where lists every matching sample; firstWhere / timeWhen take the first', () => {
+        const all = where(x, y, v => v === 'IDLE');
+        assert.strictEqual(all.length, 4);
+        assert.deepStrictEqual(all.map(e => e.index), [0, 1, 7, 8]);
+        assert.ok(all.every(e => e.kind === 'where'));
+
+        const hot = where([0, 1, 2, 3, 4], [90, 105, 112, 99, 120], v => (v as number) > 110);
+        assert.strictEqual(hot.length, 2);
+        assert.strictEqual(hot[0].index, 2);
+        assert.strictEqual(hot[0].y, 112);
+        assert.strictEqual(hot[1].y, 120);
+
         const ev = firstWhere(x, y, v => v === 'RUN');
         assert.ok(ev);
         assert.strictEqual(ev!.index, 2);
         assert.strictEqual(ev!.x, 2);
         assert.strictEqual(timeWhen(x, y, v => v === 'RUN'), 2);
         assert.strictEqual(timeWhen(x, y, v => v === 'MISSING'), null);
+        assert.deepStrictEqual(where(x, y, v => v === 'MISSING'), []);
     });
 
     test('maxDwell / maxRegionWidth use region widths', () => {

@@ -208,7 +208,7 @@ At least one gate among `expr` / `limits-*` / `timing-*` / `when-*` is required.
 | `subplot-groups` | no | Panel grouping: `Temp\|Pressure` or `Temp,Pressure\|State` (`\|` between panels, commas within) |
 | `overlay-sources` | no | Comma-separated matched file basenames/paths to overlay (same metric across peer CSVs) |
 | `overlay-align-mode` | no | Overlay X alignment: `interpolate` (default) or `index` — same as JSON `overlayAlignMode` |
-| `annotations` | no | Expression returning event points (vertical markers / shaded bands) |
+| `annotations` | no | Expression returning event points (vertical markers / shaded bands); X follows plot `x` (else dashboard `x` on this `source` table) |
 | `sigma` | no | Shade a ± *k*·σ band (`"2"` → ±2σ) |
 | `sigma-column` | no | Column for the band (defaults to first Y) |
 | `sigma-mode` | no | `control` (default): horizontal μ±kσ; `series`: tube following y±kσ |
@@ -273,6 +273,7 @@ At least one gate among `expr` / `limits-*` / `timing-*` / `when-*` is required.
   subplot-groups="Sin(x),Cos(x)|EnumTest"
   annotations="crossings(col('Sin(x)'), 0)"
   title="Sin+Cos | EnumTest (enum tick labels)"></vsp-plot>
+<!-- In composite dashboards whose default x is Time, plot x="X" also binds annotation detectors. -->
 
 <!-- Multi-file overlay (files must be in the dashboard manifest) -->
 <vsp-plot
@@ -316,7 +317,7 @@ Point events draw as vertical lines; interval events (`pulses`, `plateaus`, `reg
 |---|---|---|
 | `title` | no | Table heading (default `Events`) |
 | `expr` / `value` | yes | Expression returning an array of event points |
-| `x` | no | X column for detectors (falls back to dashboard `x`, then sample index) |
+| `x` | no | X column for detectors (falls back to dashboard `x` on this `source` table, then sample index) |
 | `source` | no | Bind to a matched CSV |
 
 ```html

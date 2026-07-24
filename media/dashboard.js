@@ -714,8 +714,23 @@
     }
 
     /**
+     * X column for a plot widget: explicit widget.x, else dashboard payload.x when that
+     * column exists on *this* table (composite-safe — never borrow another file's series).
+     */
+    function effectivePlotX(widget, table) {
+        if (widget && widget.x && String(widget.x).length) {
+            return widget.x;
+        }
+        if (payload.x && table && table.cols[payload.x]) {
+            return payload.x;
+        }
+        return undefined;
+    }
+
+    /**
      * Expression context for a table. Optional `xOverride` (column name) binds detectors
-     * for events widgets; otherwise uses dashboard payload.x, then sample index.
+     * (events widgets and plot annotations); otherwise uses dashboard payload.x looked up
+     * on this table only, then sample index.
      */
     function buildCtx(table, xOverride) {
         const defaultXName = (xOverride && String(xOverride)) || payload.x;
@@ -1697,7 +1712,7 @@
                         }
                         return false;
                     };
-                    // ctx.regions binds the dashboard default X (same as annotations helpers).
+                    // ctx.regions binds the widget/dashboard X (same as annotations helpers).
                     const regions = (ctx.regions ? ctx.regions(vals, outOfSpec) : []) || [];
                     for (const ev of regions) {
                         failEvents.push({
@@ -1924,10 +1939,14 @@
         const w = widgetShell(widget, widget.title || null);
         try {
             let resolved;
+            const xTable = (!aggregate && ctx && ctx.file && tableCache[ctx.file.path])
+                || (files && files[0] && tableCache[files[0]])
+                || null;
+            const plotWidget = sanitizePlotWidget(widget, xTable);
             if (aggregate) {
-                resolved = await request('overlayPlot', { files: files, widget: sanitizePlotWidget(widget) });
+                resolved = await request('overlayPlot', { files: files, widget: plotWidget });
             } else {
-                resolved = await request('plot', { file: ctx.file.path, widget: sanitizePlotWidget(widget) });
+                resolved = await request('plot', { file: ctx.file.path, widget: plotWidget });
             }
             let annotations = [];
             let annotationError = null;
@@ -2037,9 +2056,10 @@
         return lines;
     }
 
-    function sanitizePlotWidget(widget) {
+    function sanitizePlotWidget(widget, table) {
         return {
-            x: widget.x,
+            // Prefer widget.x; else dashboard x only if present on this file (CLI parity).
+            x: effectivePlotX(widget, table),
             y: widget.y,
             opts: widget.opts,
             subplots: widget.subplots,
@@ -2348,7 +2368,8 @@
                 return;
             }
             const tbl = resolved.table;
-            const ctx = buildCtx(tbl, widget.type === 'events' ? widget.x : undefined);
+            // Plot + events may set widget.x; look it up on *this* source table only.
+            const ctx = buildCtx(tbl, widget.x);
             let node;
             if (widget.type === 'markdown') {
                 node = widgetShell(widget);
@@ -3064,7 +3085,7 @@
             }
             const rendered = await renderPlot(
                 widget,
-                aggregate ? null : buildCtx(resolved.table),
+                aggregate ? null : buildCtx(resolved.table, widget.x),
                 plotFiles,
                 aggregate
             );
@@ -3176,7 +3197,12 @@
             plot: async (widget) => {
                 const file = (widget && widget.file) || hookState.currentFile;
                 const table = await getTable(file);
-                const node = await renderPlot(widget || {}, buildCtx(table), [file], false);
+                const node = await renderPlot(
+                    widget || {},
+                    buildCtx(table, widget && widget.x),
+                    [file],
+                    false
+                );
                 layout.appendChild(node);
             },
             grid: async (widget) => {

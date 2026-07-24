@@ -138,7 +138,7 @@ Next: [Open as Dashboard / embedded manifests / templates / export](dashboard-co
 | Blank / “template not found” | `html` / `hook` path wrong relative to workspace root — check spelling and folders |
 | Stats show `err: …` | Typo in column name inside `col('…')`, or bad expression syntax |
 | “Workspace is untrusted” | Expressions/hooks are restricted until the workspace is trusted |
-| Crossings at wrong X | Set dashboard `"x": "Time"` (or your time column) so detectors bind to it |
+| Crossings at wrong X | Set dashboard `"x": "Time"` (or your time column), or plot/events `x` when it differs. In **composite**, set `source` on the widget so a shared column name is read from the intended file — detectors never borrow X from a sibling CSV. |
 | Plot empty | HTML `y` must be comma-separated **exact** headers; JSON `y` must be a string array |
 | Checks always FAIL | `expr`/`value` must be boolean — use `<=`, `===`, `&&`, not a bare number |
 | Tokens left as `{{file.basename}}` | Only the listed keys are substituted; typos leave the placeholder |

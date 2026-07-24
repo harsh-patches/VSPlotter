@@ -12,7 +12,7 @@ Pure functions: no VS Code or DOM. Numeric detectors skip non-finite values (`nu
 
 | Surface | How X is supplied | Example |
 |---|---|---|
-| **HTML / JSON expressions** | X pre-bound from the dashboard `"x"` column (else row index). **`events`** widgets may override with `"x"` / `x="…"`. Detectors are **Y-first**. | `crossings(col('Temp'), 100)` |
+| **HTML / JSON expressions** | X pre-bound from the widget `"x"` override (plot / events), else the dashboard `"x"` column on **that widget’s bound table** (else row index). Detectors are **Y-first**. | `crossings(col('Temp'), 100)` |
 | **`api.exprEvents`** | Same as expressions, after the last `api.load` (uses dashboard `"x"` on that table). | `api.exprEvents.crossings(t.col('Temp'), 100)` |
 | **`api.events` / `api.analysis`** | Full library arity — pass **`(x, y, …)`** when the function takes X. | `api.events.crossings(t.col('Time'), t.col('Temp'), 100)` |
 | **`api.stats`** | Scalars / series helpers — usually `(y, …)` only; `linfit` is `(x?, y)`. | `api.stats.mean(t.col('Temp'))` |
