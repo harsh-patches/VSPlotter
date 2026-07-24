@@ -144,15 +144,25 @@
         return out;
     }
 
+    function effectivePlotX(widget, table) {
+        if (widget && widget.x && String(widget.x).length) {
+            return widget.x;
+        }
+        var dashX =
+            window.__VSPLOTTER_CLI_PAYLOAD__ && window.__VSPLOTTER_CLI_PAYLOAD__.x;
+        // Composite-safe: never borrow dashboard x unless it exists on *this* table.
+        if (dashX && table && table.cols && table.cols[dashX]) {
+            return dashX;
+        }
+        return null;
+    }
+
     function buildPlot(file, widget) {
         var table = lookupTable(file);
         if (!table) {
             throw new Error('No embedded table for ' + file);
         }
-        var x =
-            (widget && widget.x) ||
-            (window.__VSPLOTTER_CLI_PAYLOAD__ && window.__VSPLOTTER_CLI_PAYLOAD__.x) ||
-            table.headers[0];
+        var x = effectivePlotX(widget, table) || table.headers[0];
         var y = (widget && widget.y) || [];
         if (!Array.isArray(y)) {
             y = [y];

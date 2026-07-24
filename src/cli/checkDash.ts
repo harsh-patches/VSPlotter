@@ -303,14 +303,23 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
         if (byBasename.has(source)) {
             return byBasename.get(source);
         }
+        // Path-suffix match only with a separator so `run_001.csv` cannot bind
+        // `not_run_001.csv` via bare endsWith.
         for (const f of files) {
-            if (f.endsWith('/' + source) || f.endsWith('\\' + source) || f.endsWith(source)) {
+            const norm = f.replace(/\\/g, '/');
+            if (norm.endsWith('/' + source.replace(/\\/g, '/'))) {
                 return f;
             }
         }
         const abs = path.resolve(source);
         if (fs.existsSync(abs)) {
             return abs;
+        }
+        // Exact basename among files (even if duplicates — first wins with warning path).
+        for (const f of files) {
+            if (path.basename(f) === source) {
+                return f;
+            }
         }
         return files[0];
     };

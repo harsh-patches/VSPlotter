@@ -6,7 +6,7 @@ import { checkDashboard, checkExitCode, parseJsonChecks } from '../cli/checkDash
 import { emitPlot } from '../cli/emitPlot';
 import { emitGrid } from '../cli/emitGrid';
 import { resolveExtensionRoot, resolveDashboardTemplate } from '../cli/paths';
-import { resolveCliDashboard, loadDashboardsCatalog } from '../cli/resolveDash';
+import { resolveCliDashboard, loadDashboardsCatalog, resolveCliDashboardFiles } from '../cli/resolveDash';
 import { emitDashboard } from '../cli/emitDash';
 import { initCliFormats, parseCliFormatParams, loadFormatsConfigFile } from '../cli/initFormats';
 import { printDashboardPdf, printHtmlPdf, resolveChromeExecutable } from '../cli/printPdf';
@@ -204,6 +204,83 @@ suite('VSPlotter CLI', () => {
         );
         assert.ok(result.parseCache instanceof Map);
         assert.notStrictEqual(result.verdict, 'FAIL');
+    });
+
+    test('checkDashboard source does not false-match path suffixes', async function () {
+        this.timeout(30000);
+        const dir = path.join(tmpRoot, 'source-suffix');
+        fs.mkdirSync(dir, { recursive: true });
+        // Shared headers; distinct Temp peaks so the bound file is observable.
+        const goodCsv = path.join(dir, 'run_001.csv');
+        const decoyCsv = path.join(dir, 'not_run_001.csv');
+        fs.writeFileSync(
+            goodCsv,
+            'Time,Temp\n0,10\n1,20\n'
+        );
+        fs.writeFileSync(
+            decoyCsv,
+            'Time,Temp\n0,999\n1,999\n'
+        );
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: path.join(root, 'examples/cli/ci-gate-pass.json')
+        });
+        // Override widgets via a tiny single-def that checks Temp max=50 on source run_001.csv
+        const shell = path.join(dir, 'gate.json');
+        fs.writeFileSync(
+            shell,
+            JSON.stringify({
+                title: 'Suffix gate',
+                mode: 'per-file',
+                x: 'Time',
+                files: [decoyCsv, goodCsv],
+                widgets: [
+                    {
+                        type: 'check',
+                        label: 'Temp band',
+                        source: 'run_001.csv',
+                        limits: { column: 'Temp', max: 50 }
+                    }
+                ]
+            })
+        );
+        const r = resolveCliDashboard({ extensionRoot: root, ref: shell });
+        const result = await checkDashboard({ extensionRoot: root, resolved: r });
+        const check = result.checks.find(c => c.label === 'Temp band');
+        assert.ok(check);
+        assert.strictEqual(
+            check!.status,
+            'pass',
+            'must bind run_001.csv (peak 20), not not_run_001.csv (peak 999)'
+        );
+    });
+
+    test('resolveCliDashboardFiles match scan includes parquet when formats enabled', async function () {
+        this.timeout(30000);
+        const ws = path.join(tmpRoot, 'match-parquet-ws');
+        fs.mkdirSync(path.join(ws, 'data'), { recursive: true });
+        const parquetSrc = path.join(root, 'media/data/format-demo/run.parquet');
+        const parquetCopy = path.join(ws, 'data', 'run.parquet');
+        fs.copyFileSync(parquetSrc, parquetCopy);
+        initCliFormats({ extensionRoot: root, workspaceRoot: ws });
+        const prev = process.cwd();
+        try {
+            process.chdir(ws);
+            const files = resolveCliDashboardFiles(
+                {
+                    name: 'Parquet match',
+                    mode: 'per-file',
+                    match: '.*run\\.parquet$'
+                } as never,
+                root
+            );
+            assert.ok(
+                files.some((f: string) => f.endsWith('run.parquet')),
+                `expected parquet in match scan, got: ${files.join(',')}`
+            );
+        } finally {
+            process.chdir(prev);
+        }
     });
 
     test('resolveChromeExecutable honors VSPLOTTER_CHROME', () => {

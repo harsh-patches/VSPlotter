@@ -12,6 +12,7 @@ import {
     type DashboardDef,
     type EmbeddedDashboardConfig
 } from '../dashboard';
+import { getEffectiveFileExtensions } from '../vsplotter';
 
 /** Unified dashboard handle for CLI emit / check. */
 export type ResolvedCliDashboard = {
@@ -475,6 +476,22 @@ const SKIP_DIRS = new Set([
     'dist'
 ]);
 
+function isCliDashboardMatchCandidate(fileName: string): boolean {
+    const ext = path.extname(fileName).toLowerCase();
+    if (!ext) {
+        return false;
+    }
+    // Include registered format converters (Parquet, workspace __formats__, …)
+    // plus core tabular types even if settings somehow omit them.
+    const allowed = new Set(
+        getEffectiveFileExtensions().map(e => e.toLowerCase())
+    );
+    allowed.add('.csv');
+    allowed.add('.tsv');
+    allowed.add('.json');
+    return allowed.has(ext);
+}
+
 function walkDataFiles(dir: string, out: string[], depth = 0): void {
     if (depth > 12) {
         return;
@@ -492,11 +509,8 @@ function walkDataFiles(dir: string, out: string[], depth = 0): void {
         const p = path.join(dir, ent.name);
         if (ent.isDirectory()) {
             walkDataFiles(p, out, depth + 1);
-        } else if (ent.isFile()) {
-            const ext = path.extname(ent.name).toLowerCase();
-            if (ext === '.csv' || ext === '.tsv' || ext === '.json') {
-                out.push(p);
-            }
+        } else if (ent.isFile() && isCliDashboardMatchCandidate(ent.name)) {
+            out.push(p);
         }
     }
 }
