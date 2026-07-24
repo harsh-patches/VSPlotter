@@ -162,16 +162,34 @@
         if (!table) {
             throw new Error('No embedded table for ' + file);
         }
-        var x = effectivePlotX(widget, table) || table.headers[0];
+        var xCol = effectivePlotX(widget, table);
         var y = (widget && widget.y) || [];
         if (!Array.isArray(y)) {
             y = [y];
         }
         if (!y.length && table.headers.length > 1) {
-            y = [table.headers[1]];
+            // Prefer first non-x header when using a real X column; else headers[0].
+            y = [table.headers[xCol ? (table.headers[0] === xCol ? 1 : 0) : 0] || table.headers[0]];
         }
-        var xArr = colSeries(table, x);
-        var series = [{ label: x }];
+        var xLabel;
+        var xArr;
+        if (xCol) {
+            xLabel = xCol;
+            xArr = colSeries(table, xCol);
+        } else {
+            // Match IDE createPlotInfo / buildCtx: when dashboard x is absent on this
+            // table, use sample index so plot series and annotation overlays share a scale.
+            xLabel = '<Row>';
+            var n = table.rowCount != null ? table.rowCount : 0;
+            if (!n && table.cols && table.headers[0] && table.cols[table.headers[0]]) {
+                n = table.cols[table.headers[0]].length;
+            }
+            xArr = new Array(n);
+            for (var ri = 0; ri < n; ri++) {
+                xArr[ri] = ri;
+            }
+        }
+        var series = [{ label: xLabel }];
         var data = [xArr];
         var colors = ['#4FC1FF', '#CE9178', '#B5CEA8', '#DCDCAA', '#C586C0', '#9CDCFE'];
         for (var i = 0; i < y.length; i++) {
@@ -183,7 +201,7 @@
             });
         }
         var opts = {
-            title: (widget && widget.title) || y.join(', ') + ' vs ' + x,
+            title: (widget && widget.title) || y.join(', ') + ' vs ' + xLabel,
             series: series,
             axes: [{}, { stroke: '#ccc' }],
             scales: { x: {}, y: {} }
