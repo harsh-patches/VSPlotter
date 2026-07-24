@@ -315,11 +315,17 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
         if (fs.existsSync(abs)) {
             return abs;
         }
-        // Exact basename among files (even if duplicates — first wins with warning path).
-        for (const f of files) {
-            if (path.basename(f) === source) {
-                return f;
-            }
+        // Exact basename among files — refuse ambiguous duplicates (emit also omits aliases).
+        const basenameHits = files.filter(f => path.basename(f) === source);
+        if (basenameHits.length === 1) {
+            return basenameHits[0];
+        }
+        if (basenameHits.length > 1) {
+            console.warn(
+                `[vsplotter] Warning: ambiguous check source "${source}" matches ` +
+                    `${basenameHits.length} files; using ${basenameHits[0]}`
+            );
+            return basenameHits[0];
         }
         return files[0];
     };

@@ -565,7 +565,11 @@ function connectCdpNet(wsUrl: string): Promise<CdpClient> {
                 }
                 if (opcode === 0x9) {
                     // ping → masked pong (RFC 6455: client frames must be masked)
-                    socket.write(encodeWsFrame(0xa, payload));
+                    try {
+                        socket.write(encodeWsFrame(0xa, payload));
+                    } catch {
+                        /* ignore broken socket during pong */
+                    }
                     continue;
                 }
                 if (opcode === 0x1) {
@@ -786,10 +790,18 @@ async function printViaCdp(opts: {
             }
         };
 
+        let timedOut = false;
         await Promise.race([
-            run(),
+            run().catch(err => {
+                // If we already timed out and killed Chrome, swallow late I/O errors.
+                if (timedOut) {
+                    return;
+                }
+                throw err;
+            }),
             new Promise<never>((_, rej) => {
                 setTimeout(() => {
+                    timedOut = true;
                     rej(new Error(`CDP PDF print timed out after ${opts.timeoutMs}ms`));
                 }, opts.timeoutMs + 30_000);
             })
