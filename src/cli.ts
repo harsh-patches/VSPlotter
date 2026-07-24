@@ -155,6 +155,11 @@ async function main(): Promise<number> {
             const allowWarn = flagBool(parsed.flags, 'allow-warn');
             const strict = flagBool(parsed.flags, 'strict');
             const asJson = flagBool(parsed.flags, 'json');
+            const pdfFlag = parsed.flags.pdf;
+            if (pdfFlag === true) {
+                throw new Error('dash --pdf requires a path (e.g. --pdf out/report.pdf)\n');
+            }
+            const pdfPath = flagString(parsed.flags, 'pdf');
             const stem = resolved.def.name.replace(/[^\w.-]+/g, '-') || 'dashboard';
             const outDir =
                 flagString(parsed.flags, 'out') || defaultOutDir('dash', stem);
@@ -179,9 +184,9 @@ async function main(): Promise<number> {
                 }
             }
 
-            // Emit HTML when not check-only, or when --out was set with --check.
+            // Emit HTML when not check-only, when --out was set with --check, or for --pdf.
             const outExplicit = flagString(parsed.flags, 'out') !== undefined;
-            const shouldEmit = !doCheck || outExplicit;
+            const shouldEmit = !doCheck || outExplicit || !!pdfPath;
             if (shouldEmit) {
                 const indexPath = await emitDashboard({
                     extensionRoot,
@@ -191,6 +196,15 @@ async function main(): Promise<number> {
                     title: flagString(parsed.flags, 'title')
                 });
                 console.log(`Wrote dashboard → ${indexPath}`);
+            }
+
+            if (pdfPath) {
+                const { printDashboardPdf } = await import('./cli/printPdf.js');
+                const written = await printDashboardPdf({
+                    htmlDir: outDir,
+                    pdfPath
+                });
+                console.log(`Wrote PDF → ${written}`);
             }
 
             if (doCheck && checkResult) {

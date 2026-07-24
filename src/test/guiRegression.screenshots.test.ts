@@ -177,7 +177,8 @@ async function waitForStableExportFile(
     output: string,
     label: string,
     minBytes = 5000,
-    timeoutMs = 30000
+    // Heavy composite dashboards (Feature Showcase) can exceed 30s under Xvfb.
+    timeoutMs = 90000
 ): Promise<string> {
     const deadline = Date.now() + timeoutMs;
     while (!fs.existsSync(output) && Date.now() < deadline) {
@@ -969,11 +970,13 @@ suite('GUI regression screenshots', function () {
         shot('06d-explorer-folder-open-dashboard');
 
         // Reuse the open panel: Sources must be runs/* only (not sampledata / split).
+        // Prefer static export here — interactive Feature Showcase payloads are large and
+        // have hung / crashed the headless renderer under Xvfb.
         const scopedHtml = await exportRenderedDashboard(
             'Feature Showcase',
             'feature-showcase-folder-scoped.html',
             ['Feature Showcase', 'Sources:'],
-            'interactive'
+            'static'
         );
         const sourcesLine = scopedHtml.match(/Sources:\s*([^<\n]+)/);
         assert.ok(sourcesLine, 'folder-scoped export must include Sources meta line');
@@ -1250,7 +1253,7 @@ suite('GUI regression screenshots', function () {
         // clear editors/notifications before opening a fresh plot webview.
         await closePanels();
         await dismissNotifications();
-        await sleep(1500);
+        await sleep(2500);
         installDemoHandlers();
 
         assert.ok(getFormatRegistry()?.resolveHandler(PARQUET_FILE), 'parquet handler must be registered');
@@ -1276,6 +1279,8 @@ suite('GUI regression screenshots', function () {
         });
         // createChart resolves to undefined on success — race a done flag so we can
         // detect a true hang separately from the normal void return.
+        await closePanels();
+        await dismissNotifications();
         let chartDone = false;
         const chartP = Promise.resolve(
             vscode.commands.executeCommand(
@@ -1284,12 +1289,21 @@ suite('GUI regression screenshots', function () {
         ).finally(() => { chartDone = true; });
         await withTimeout(chartP, 25000, 'createChart(parquet)');
         assert.ok(chartDone, 'createChart(parquet) timed out before completing');
+        // Keep the plot webview as the only editor so the root-window shot is not a
+        // blank text tab left over from opening .parquet in the explorer.
+        await vscode.commands.executeCommand('workbench.action.closeOtherEditors').then(
+            () => undefined, () => undefined
+        );
+        await sleep(800);
         await shotUntilPainted('09-plot-from-parquet', {
             maxMean: 0.32,
-            attempts: 6,
+            attempts: 8,
             settleMs: 2500
         });
 
+        await closePanels();
+        await dismissNotifications();
+        await sleep(1000);
         let gridDone = false;
         const gridP = Promise.resolve(
             vscode.commands.executeCommand(
@@ -1298,10 +1312,14 @@ suite('GUI regression screenshots', function () {
         ).finally(() => { gridDone = true; });
         await withTimeout(gridP, 20000, 'createAGGrid(parquet)');
         assert.ok(gridDone, 'createAGGrid(parquet) timed out before completing');
+        await vscode.commands.executeCommand('workbench.action.closeOtherEditors').then(
+            () => undefined, () => undefined
+        );
+        await sleep(800);
         await shotUntilPainted('10-grid-from-parquet', {
             maxMean: 0.32,
-            attempts: 4,
-            settleMs: 2000
+            attempts: 6,
+            settleMs: 2500
         });
     });
 

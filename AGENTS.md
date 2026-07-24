@@ -22,6 +22,7 @@ This is a VS Code extension (VSPlotter) — a single-package TypeScript project,
 - The first test run downloads VS Code (~168 MB) into `.vscode-test/`; subsequent runs reuse it.
 - DBus errors in test output (e.g. `Failed to connect to the bus`) are harmless noise from the headless environment and do not affect test results.
 - The `pretest` script runs both `compile` and `lint` automatically before tests.
+- Containers often give Electron only **64 MB of `/dev/shm`**. `.vscode-test.mjs` passes `--disable-dev-shm-usage` and points `--user-data-dir` at `/tmp/vsplotter-vscode-user-data` (Unix sockets on the workspace bind-mount can fail with `ENOTSUP`). If a run dies early with `No space left on device` in `font_data`, clear orphan Chromium shm holders (`gsettings` processes with deleted `/dev/shm/.org.chromium.*` fds) and retry.
 
 ### Visual regression handoff
 

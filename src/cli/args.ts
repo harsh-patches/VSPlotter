@@ -164,7 +164,7 @@ Usage:
 Commands:
   plot   Build an offline HTML chart folder from CSV/JSON/Parquet/custom formats
   grid   Build an offline HTML grid folder from CSV/JSON/Parquet/custom formats
-  dash   Build an offline HTML dashboard folder, and/or run headless checks
+  dash   Build an offline HTML dashboard folder, Print → PDF, and/or run headless checks
 
 Common options:
   --out <dir>              Output directory (default: out/<name>)
@@ -189,6 +189,7 @@ dash options:
   --settings <file.json>   .vscode/vsplotter.json or __dashboards__ catalog (name lookup)
   --name <Name>            Dashboard map key when the positional arg is a .json catalog
   --files <csv...>         Override / supply source CSVs
+  --pdf <file.pdf>         Print offline dashboard to PDF (requires Chrome/Chromium/Edge)
   --check                  Evaluate limits/timing gates (HTML <vsp-check> + JSON check widgets)
   --allow-warn             Exit 0 when verdict is WARN
   --strict                 Treat SKIP checks as failure
@@ -200,6 +201,7 @@ Examples:
   vsplotter plot media/data/format-demo/run.vspexample --formats media/data/format-demo/vsplotter.formats.example.json --x time --y temp --out out/vspex-plot
   vsplotter grid media/data/sampledata.csv --out out/sample-grid
   vsplotter dash gate-card --out out/gate-card
+  vsplotter dash gate-card --pdf out/gate-card.pdf
   vsplotter dash gate-card --check
   vsplotter dash path/to/my.html --files a.csv b.csv --out out/report --check --allow-warn
   vsplotter dash "Runs (per file)" --settings media/data/dashboards/vsplotter.dashboards.example.json --check --files media/data/dashboards/runs/run_001.csv

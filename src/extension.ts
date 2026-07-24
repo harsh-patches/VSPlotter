@@ -1731,7 +1731,10 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
             if (message.command === 'exportDashboardHtml') {
-                const outputPath = entry.pendingExportOutputPath;
+                const outputPath =
+                    typeof message.outputPath === 'string'
+                        ? message.outputPath
+                        : entry.pendingExportOutputPath;
                 entry.pendingExportOutputPath = undefined;
                 await saveExportedDashboardHtml(message, outputPath);
                 return;
@@ -1749,12 +1752,14 @@ export async function activate(context: vscode.ExtensionContext) {
                 if (entry.pendingExportScope !== undefined) {
                     const scope = entry.pendingExportScope;
                     const format = entry.pendingExportFormat;
+                    const outputPath = entry.pendingExportOutputPath;
                     entry.pendingExportScope = undefined;
                     entry.pendingExportFormat = undefined;
                     entry.panel.webview.postMessage({
                         command: 'exportDashboard',
                         scope,
-                        format
+                        format,
+                        outputPath
                     });
                 }
                 return;
@@ -2522,7 +2527,10 @@ export async function activate(context: vscode.ExtensionContext) {
                     existing.panel.webview.postMessage({
                         command: 'exportDashboard',
                         scope,
-                        format
+                        format,
+                        // Also stamp on the message so the webview can attach outputPath
+                        // even if pendingExportOutputPath is cleared by a racing handler.
+                        outputPath: output
                     });
                     return;
                 }

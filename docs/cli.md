@@ -31,6 +31,7 @@ node /path/to/vsplotter/out/cli.js plot data.csv --x Time --y Temp --out out/p
 | `plot` | Folder with `index.html` + uPlot assets + prebuilt `PlotInfo` (from `createPlotInfo` / `createOverlayPlotInfo`) |
 | `grid` | Folder with `index.html` + AG Grid assets + prebuilt grid payload |
 | `dash` | Folder with `index.html` + dashboard runtime + embedded CSV tables |
+| `dash --pdf` | Same emit, then Print → PDF via system Chrome/Chromium/Edge |
 | `dash --check` | Exit code + PASS/WARN/FAIL for declarative HTML `<vsp-check>` **and** JSON `check` widgets (no browser required) |
 
 Open `index.html` in a browser (`file://` or any static file server). CLI **plots** hide IDE-only toolbar actions (Settings / Refresh / Live); **Copy** and **Save as PNG** use browser APIs. CLI **dashboards** hide the IDE toolbar. CLI **grids** support in-browser Plot with enum/string axis labels (same path as `plot-standalone` — may open a popup window).
@@ -82,7 +83,7 @@ vsplotter grid media/data/dashboards/runs/run_001.csv --settings examples/cli/gr
 ```bash
 vsplotter dash <template-id|path.html|path.json|name> \
   [--settings catalog.json] [--name Name] [--out dir] [--files csv...] \
-  [--check] [--allow-warn] [--strict] [--json]
+  [--pdf file.pdf] [--check] [--allow-warn] [--strict] [--json]
 ```
 
 **What `<ref>` can be**
@@ -100,14 +101,26 @@ vsplotter dash <template-id|path.html|path.json|name> \
 - Without `--files`: uses `files` on the def, else scans cwd + extension `media/data` for paths matching `match` (CLI does not resolve `glob` — pass `--files` instead)
 - `--check` evaluates declarative **limits** / **timing** from HTML `<vsp-check>` **and** JSON `{ "type": "check", "limits"|"timing": … }` widgets (same `evalLimitGate` / `evalTimingGate` as the IDE)
 - `expr` / `when` checks are **SKIP** in the CLI (browser sandbox); use `--strict` to fail on SKIP
-- With `--check` alone, HTML is not written (CI-friendly). Pass `--out` with `--check` to do both
+- With `--check` alone, HTML is not written (CI-friendly). Pass `--out` or `--pdf` with `--check` to emit as well
 - Offline **emit** supports HTML templates and JSON widget dashboards; hook-only defs need the IDE
+
+**PDF export (`--pdf`)**
+
+- `--pdf <file.pdf>` emits the offline dashboard folder (same as without `--check`-only), serves it on localhost, and prints to PDF with a **system** Chrome / Chromium / Edge binary
+- Requires a browser on the machine (or in the CI image). Override discovery with `VSPLOTTER_CHROME` or `CHROME_PATH` pointing at the executable. Discovery also checks PATH, common install locations, and a local Playwright Chromium cache when present
+- Uses the **offline CLI dashboard HTML** (not the IDE interactive/static Export HTML). Charts hydrate in the browser before print (`--virtual-time-budget`)
+- Headless Chrome is launched with `--no-sandbox` / `--disable-dev-shm-usage` so Print → PDF works in containers running as root
+- Implies emit even when combined with `--check` and no `--out` (default `out/<stem>-dash`)
 
 Examples:
 
 ```bash
 # Offline dashboard from bundled Gate Card template
 vsplotter dash gate-card --out out/gate-card
+
+# Print → PDF (needs Chrome/Chromium/Edge)
+vsplotter dash gate-card --pdf out/gate-card.pdf
+vsplotter dash gate-card --out out/gate-card --pdf out/gate-card.pdf --check
 
 # Feature Showcase (composite gallery; intentional FAIL on tight Pressure gate)
 vsplotter dash feature-showcase --out out/feature-showcase

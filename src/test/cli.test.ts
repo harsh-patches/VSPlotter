@@ -9,6 +9,7 @@ import { resolveExtensionRoot, resolveDashboardTemplate } from '../cli/paths';
 import { resolveCliDashboard, loadDashboardsCatalog } from '../cli/resolveDash';
 import { emitDashboard } from '../cli/emitDash';
 import { initCliFormats, parseCliFormatParams, loadFormatsConfigFile } from '../cli/initFormats';
+import { printDashboardPdf, resolveChromeExecutable } from '../cli/printPdf';
 import { getFormatRegistry, getFormatConversionHost } from '../formats';
 import { parseFile } from '../vsplotter';
 
@@ -44,6 +45,49 @@ suite('VSPlotter CLI', () => {
         assert.strictEqual(p.command, 'dash');
         assert.ok(flagBool(p.flags, 'check'));
         assert.ok(flagBool(p.flags, 'allow-warn'));
+    });
+
+    test('parseArgs dash --pdf path', () => {
+        const p = parseArgs(['dash', 'gate-card', '--pdf', 'out/gate.pdf']);
+        assert.strictEqual(p.command, 'dash');
+        assert.strictEqual(p.flags.pdf, 'out/gate.pdf');
+    });
+
+    test('resolveChromeExecutable honors VSPLOTTER_CHROME', () => {
+        const fake = path.join(tmpRoot, 'fake-chrome');
+        fs.writeFileSync(fake, '#!/bin/sh\nexit 0\n');
+        fs.chmodSync(fake, 0o755);
+        const found = resolveChromeExecutable({ VSPLOTTER_CHROME: fake });
+        assert.strictEqual(found, path.resolve(fake));
+        assert.strictEqual(
+            resolveChromeExecutable({ VSPLOTTER_CHROME: path.join(tmpRoot, 'missing-chrome-xyz') }),
+            undefined
+        );
+    });
+
+    test('printDashboardPdf gate-card when Chrome is available', async function () {
+        this.timeout(120000);
+        const chrome = resolveChromeExecutable();
+        if (!chrome) {
+            this.skip();
+        }
+        const outDir = path.join(tmpRoot, 'pdf-gate-card');
+        const pdfPath = path.join(tmpRoot, 'pdf-gate-card.pdf');
+        const resolved = resolveCliDashboard({ extensionRoot: root, ref: 'gate-card' });
+        await emitDashboard({
+            extensionRoot: root,
+            resolved,
+            outDir
+        });
+        const written = await printDashboardPdf({
+            htmlDir: outDir,
+            pdfPath,
+            chromePath: chrome,
+            virtualTimeBudgetMs: 10000
+        });
+        assert.strictEqual(written, path.resolve(pdfPath));
+        assert.ok(fs.existsSync(pdfPath));
+        assert.ok(fs.statSync(pdfPath).size > 1024, 'PDF should be non-trivial');
     });
 
     test('resolveDashboardTemplate gate-card', () => {
