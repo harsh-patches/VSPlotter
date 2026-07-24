@@ -29,7 +29,8 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **CSV parse CPU**: Row materialization avoids `Object.fromEntries` / per-column `indexOf` in hot paths; incremental parse precomputes header index maps.
 - **Dashboard table cache**: Webview prefers columnar `cols`, caches numeric X series, and accepts host/CLI columnar payloads without forcing an immediate row materialization.
 - **CLI composite plot X**: Offline `buildPlot` only inherits dashboard `x` when that column exists on the bound table; otherwise uses sample index (`<Row>`) so series and annotation overlays share a scale.
-- **CLI check `source` matching**: Basename / path-suffix resolution no longer false-matches via bare `endsWith` (e.g. `run_001.csv` vs `not_run_001.csv`).
+- **CLI check `source` matching**: Basename / path-suffix resolution no longer false-matches via bare `endsWith` (e.g. `run_001.csv` vs `not_run_001.csv`). Bare basenames skip path-suffix matching and warn when duplicates exist.
+- **CLI check / embed row cap parity**: `--check` evaluates limits/timing on the same `dashboard.maxTableRows` prefix that offline emit embeds (with a warning when truncated).
 - **CLI `match` scan**: Dashboard file discovery includes registered format extensions (Parquet / `__formats__`), not only `.csv`/`.tsv`/`.json`.
 
 ## [1.10.3] - 2026-07-22
