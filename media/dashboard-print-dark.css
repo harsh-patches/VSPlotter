@@ -1,0 +1,175 @@
+/**
+ * Dark print / PDF theme for dashboard webviews and CLI --pdf-theme dark.
+ * Preserves on-screen dark chrome; forces background ink via print-color-adjust.
+ * Keep in sync with dashboard-print.css structure (selectors / page-break rules).
+ */
+@media print {
+    #dashboard-toolbar,
+    #dashboard-fileinfo,
+    #params-bar,
+    .export-toolbar,
+    .export-tip,
+    .widget-actions,
+    .report-toc,
+    .back-top {
+        display: none !important;
+    }
+
+    html,
+    body,
+    .export-doc,
+    #dashboard-root,
+    #dashboard-toolbar,
+    #dashboard-fileinfo,
+    #params-bar,
+    .dash-load-banner,
+    .dash-widget,
+    .report-hero,
+    .report-toc,
+    .kpi-band .dash-widget,
+    .export-header,
+    .markdown-body code,
+    table.dash-table th,
+    .vsp-export-table th,
+    .uplot,
+    .uplot .uplot-legend {
+        background: #1e1e1e !important;
+        color: #d4d4d4 !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+    }
+
+    .widget-title,
+    .stat-label,
+    .check-label,
+    .check-detail,
+    .export-meta,
+    .section-heading,
+    .dash-section > .section-heading,
+    .lead,
+    .hero-sub,
+    .hero-eyebrow,
+    .report-subtitle,
+    .report-runid,
+    .params-bar label,
+    .params-bar .param-range-value,
+    #dashboard-toolbar .info,
+    #dashboard-fileinfo,
+    .dash-widget-pending,
+    .dash-load-banner,
+    .uplot .uplot-title,
+    .uplot .uplot-legend,
+    .uplot .uplot-legend th,
+    .uplot .uplot-legend td,
+    .uplot .uplot-legend .series,
+    .uplot .uplot-axis-label {
+        color: #cccccc !important;
+    }
+
+    .stat-value,
+    .section-heading,
+    .dash-section > .section-heading,
+    .hero-eyebrow,
+    .report-runid,
+    table.dash-table th,
+    .vsp-export-table th,
+    #dashboard-fileinfo .file-path-label {
+        color: #4fc1ff !important;
+    }
+
+    .stat-value.error,
+    .dash-error {
+        color: #f14c4c !important;
+    }
+
+    .dash-widget,
+    .report-hero,
+    .export-header,
+    table.dash-table th,
+    table.dash-table td,
+    .vsp-export-table th,
+    .vsp-export-table td {
+        border-color: #3e3e3e !important;
+    }
+
+    table.dash-table th,
+    table.dash-table td:not([class*="cell-"]),
+    .vsp-export-table th,
+    .vsp-export-table td:not([class*="cell-"]) {
+        background: #1e1e1e !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+    }
+
+    table.dash-table td[class*="cell-"],
+    .vsp-export-table td[class*="cell-"] {
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+    }
+
+    .vsp-export-filter {
+        background: #2b2b2b !important;
+        color: #d4d4d4 !important;
+        border-color: #3e3e3e !important;
+    }
+
+    .export-header {
+        border-bottom: 1px solid #3e3e3e;
+        margin-bottom: 16px;
+        padding-bottom: 8px;
+    }
+
+    .events-scroll,
+    .dash-grid-host,
+    .export-grid,
+    [data-vsp-grid] {
+        max-height: none !important;
+        height: auto !important;
+        overflow: visible !important;
+    }
+
+    table.dash-table.export-grid td,
+    table.dash-table.export-grid th,
+    .vsp-export-table td,
+    .vsp-export-table th {
+        font-size: 11px !important;
+    }
+
+    .export-plot-img {
+        background: #1e1e1e !important;
+        max-width: 100%;
+        height: auto;
+    }
+
+    .badge-pass,
+    .badge-warn,
+    .badge-fail,
+    .badge-err,
+    .dash-verdict,
+    .dash-verdict.dash-verdict-pass,
+    .dash-verdict.dash-verdict-warn,
+    .dash-verdict.dash-verdict-fail {
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+    }
+
+    .dash-section,
+    .dash-widget,
+    .export-page,
+    .report-hero,
+    [data-vsp-plot],
+    [data-vsp-grid] {
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }
+
+    .export-page {
+        page-break-after: always;
+        break-after: page;
+    }
+
+    .export-page:last-child {
+        page-break-after: auto;
+        break-after: auto;
+    }
+}

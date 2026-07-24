@@ -1,9 +1,168 @@
 /**
  * VSPlotter CLI webview boot — stub acquireVsCodeApi for offline HTML folders.
  * Used by `vsplotter plot|grid|dash` emitters. Loads before chart/grid/dashboard scripts.
+ *
+ * Also handles Print → PDF query params:
+ *   ?vsp-pdf=1&vsp-pdf-theme=dark|light&vsp-pdf-mode=live|static
+ * and sets window.__VSPLOTTER_PDF_READY__ when the view is printable.
  */
 (function () {
     'use strict';
+
+    function pdfQuery() {
+        try {
+            var q = new URLSearchParams(window.location.search || '');
+            return {
+                pdf: q.get('vsp-pdf') === '1',
+                theme: q.get('vsp-pdf-theme') === 'dark' ? 'dark' : 'light',
+                mode: q.get('vsp-pdf-mode') === 'static' ? 'static' : 'live'
+            };
+        } catch (_) {
+            return { pdf: false, theme: 'light', mode: 'live' };
+        }
+    }
+
+    var pdfOpts = pdfQuery();
+    window.__VSPLOTTER_PDF_OPTS__ = pdfOpts;
+    window.__VSPLOTTER_PDF_READY__ = false;
+
+    function signalPdfReady() {
+        window.__VSPLOTTER_PDF_READY__ = true;
+        try {
+            document.documentElement.setAttribute('data-vsp-pdf-ready', '1');
+        } catch (_) { /* ignore */ }
+    }
+
+    function applyPdfChrome() {
+        if (!pdfOpts.pdf) {
+            return;
+        }
+        try {
+            document.documentElement.classList.add('vsp-pdf');
+            document.documentElement.classList.add(
+                pdfOpts.theme === 'dark' ? 'vsp-pdf-theme-dark' : 'vsp-pdf-theme-light'
+            );
+            if (document.body) {
+                document.body.classList.add('vsp-pdf');
+                document.body.classList.add(
+                    pdfOpts.theme === 'dark' ? 'vsp-pdf-theme-dark' : 'vsp-pdf-theme-light'
+                );
+            }
+            // Disable light print stylesheet when dark theme requested.
+            if (pdfOpts.theme === 'dark') {
+                var sheets = document.querySelectorAll('link[rel="stylesheet"]');
+                for (var i = 0; i < sheets.length; i++) {
+                    var href = sheets[i].getAttribute('href') || '';
+                    if (href.indexOf('dashboard-print.css') >= 0 && href.indexOf('dark') < 0) {
+                        sheets[i].disabled = true;
+                    }
+                }
+                // Ensure dark print CSS is present.
+                var hasDark = false;
+                for (var j = 0; j < sheets.length; j++) {
+                    var h2 = sheets[j].getAttribute('href') || '';
+                    if (h2.indexOf('dashboard-print-dark') >= 0) {
+                        hasDark = true;
+                        sheets[j].disabled = false;
+                    }
+                }
+                if (!hasDark) {
+                    var link = document.createElement('link');
+                    link.rel = 'stylesheet';
+                    link.href = './dashboard-print-dark.css';
+                    document.head.appendChild(link);
+                } else {
+                    for (var k = 0; k < sheets.length; k++) {
+                        var h3 = sheets[k].getAttribute('href') || '';
+                        if (h3.indexOf('dashboard-print-dark') >= 0) {
+                            sheets[k].disabled = false;
+                            sheets[k].media = 'all';
+                        }
+                    }
+                }
+            }
+        } catch (_) { /* ignore */ }
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', applyPdfChrome);
+    } else {
+        applyPdfChrome();
+    }
+
+    function waitForSelector(sel, timeoutMs) {
+        return new Promise(function (resolve) {
+            var start = Date.now();
+            function tick() {
+                if (document.querySelector(sel)) {
+                    resolve(true);
+                    return;
+                }
+                if (Date.now() - start > timeoutMs) {
+                    resolve(false);
+                    return;
+                }
+                requestAnimationFrame(tick);
+            }
+            tick();
+        });
+    }
+
+    /**
+     * For dashboards in static PDF mode: flatten uPlot canvases to <img> before ready.
+     */
+    function flattenPlotsForStaticPdf() {
+        try {
+            var hosts = document.querySelectorAll('.dash-plot, [data-vsp-plot]');
+            for (var i = 0; i < hosts.length; i++) {
+                var host = hosts[i];
+                var canvas = host.querySelector('canvas');
+                if (!canvas || typeof canvas.toDataURL !== 'function') {
+                    continue;
+                }
+                try {
+                    var url = canvas.toDataURL('image/png');
+                    var img = document.createElement('img');
+                    img.className = 'export-plot-img';
+                    img.src = url;
+                    img.alt = 'plot';
+                    host.innerHTML = '';
+                    host.appendChild(img);
+                } catch (_) { /* tainted canvas / empty */ }
+            }
+        } catch (_) { /* ignore */ }
+    }
+
+    function afterDashboardRenderComplete() {
+        if (!pdfOpts.pdf) {
+            return;
+        }
+        var finish = function () {
+            if (pdfOpts.mode === 'static') {
+                flattenPlotsForStaticPdf();
+                // Allow images to decode
+                setTimeout(signalPdfReady, 100);
+            } else {
+                signalPdfReady();
+            }
+        };
+        // One more frame so AG Grid / uPlot layout settle.
+        requestAnimationFrame(function () {
+            setTimeout(finish, 50);
+        });
+    }
+
+    function armPlotOrGridReady(kind) {
+        if (!pdfOpts.pdf) {
+            return;
+        }
+        var sel = kind === 'grid' ? '.ag-root, .ag-root-wrapper' : '.uplot';
+        waitForSelector(sel, 60000).then(function () {
+            requestAnimationFrame(function () {
+                setTimeout(signalPdfReady, 150);
+            });
+        });
+    }
 
     if (typeof window.acquireVsCodeApi === 'function') {
         return;
@@ -35,11 +194,18 @@
                     var payload = window.__VSPLOTTER_CLI_PAYLOAD__;
                     if (kind === 'plot' && payload) {
                         deliver({ command: 'createPlot', data: payload });
+                        armPlotOrGridReady('plot');
                     } else if (kind === 'grid' && payload) {
                         deliver({ command: 'createGrid', data: payload });
+                        armPlotOrGridReady('grid');
                     } else if (kind === 'dashboard' && payload) {
                         deliver({ command: 'createDashboard', data: payload });
+                        // Ready signaled on renderComplete below.
                     }
+                    return;
+                }
+                if (msg.command === 'renderComplete') {
+                    afterDashboardRenderComplete();
                     return;
                 }
                 if (msg.command === 'dashRequest') {
@@ -77,6 +243,13 @@
         };
     };
 
-    // chart.html listens via window.addEventListener('message'); keep that path.
-    // Some hosts also stash a direct listener list — not required for CLI.
+    // Safety: if nothing signals ready within 90s while in PDF mode, force ready
+    // so CDP print can proceed (partial content better than hang).
+    if (pdfOpts.pdf) {
+        setTimeout(function () {
+            if (!window.__VSPLOTTER_PDF_READY__) {
+                signalPdfReady();
+            }
+        }, 90000);
+    }
 })();

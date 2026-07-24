@@ -8,10 +8,16 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ### Added
 - **CLI `dash --pdf`**: `vsplotter dash … --pdf out/report.pdf` emits the offline dashboard folder, serves it locally, and prints to PDF with a discovered system Chrome/Chromium/Edge binary (`VSPLOTTER_CHROME` / `CHROME_PATH` override). No new npm dependency. Docs: [`docs/cli.md`](docs/cli.md).
+- **CLI PDF for `plot` / `grid`**: `--pdf` works on all three commands. Shared options: `--pdf-theme light|dark`, `--pdf-mode live|static` (dashboards; static flattens charts to images), `--pdf-landscape`, `--pdf-paper-width/height`, `--pdf-margin`. CDP print waits for `window.__VSPLOTTER_PDF_READY__` (falls back to `--print-to-pdf`).
+- **CLI dark PDF theme**: `--pdf-theme dark` uses `media/dashboard-print-dark.css` so Print → PDF keeps on-screen dark chrome (`print-color-adjust: exact`).
 - **Dashboard `where(series, pred)`**: Event detector that returns every matching sample as `EventPoint[]` (`kind: 'where'`) for `events` widgets / annotations — e.g. `where(col('Temp'), v => v > 110)` or `where(col('Temp'), (v, i) => col('State')[i] === 'RUN')`. Wired through expressions, `api.events` / `api.exprEvents`, and the webview analysis mirror. Docs + sample dashboards (Signal Summary, Runs, report / Feature Showcase) updated.
 - **CLI JSON / `__dashboards__`**: `vsplotter dash` accepts a dashboard **name**, a `__dashboards__` / single-def `.json` file, or HTML as before. `--settings` points at `.vscode/vsplotter.json` (or the bundled example catalog); `--name` picks an entry from a multi-dashboard JSON. `--check` evaluates JSON `check` widgets’ `limits` / `timing` (same as HTML `<vsp-check>`). Samples: [`examples/cli/ci-gate-pass.json`](examples/cli/ci-gate-pass.json), [`ci-gates.json`](examples/cli/ci-gates.json). Docs: [`docs/cli.md`](docs/cli.md).
 - **CLI format converters**: `vsplotter plot` / `grid` / `dash` run the same `ensureConvertedFile` pipeline as the IDE. Built-in Parquet is on by default; `__formats__` loads from `.vscode/vsplotter.json`, `--formats`, or `--settings`. Flags: `--workspace`, `--format-param`, `--no-formats`. Docs: [`docs/cli.md`](docs/cli.md#format-converters), [`docs/custom-formats.md`](docs/custom-formats.md#cli).
 - **CLI HTML `<vsp-include dashboard="…">`**: Opening an HTML shell (path or id such as `runs-include-shell`) loads peer `__dashboards__` catalogs so named JSON packs resolve offline the same as in the IDE. Sample: `vsplotter dash runs-include-shell --files …/run_001.csv --out …`.
+
+### Changed
+- **CLI dashboard table embed**: Offline HTML embeds each table **once** as columnar `{ payloads, aliases }` (no triple-key JSON duplication). Source CSV copy under `out/data/` is opt-in via `--copy-source`. Embed honors `dashboard.maxTableRows` (truncation flagged). Basename aliases are omitted when ambiguous.
+- **CLI `--check` + emit**: Shared `parseFile` cache when combining `--check` with `--out` / `--pdf`. `--check` expands `<vsp-include>` packs so JSON checks inside includes are evaluated.
 
 ### Fixed
 - **Composite dashboard X binding**: Plot annotations / detectors now use the plot’s own `x` (looked up on that widget’s `source` table), not only the dashboard-level `x`. IDE plots also inherit dashboard `x` when the widget omits `x` **and** that column exists on the bound file — so a shared name like `Time` is never taken from a sibling CSV. Feature Showcase sampledata events set `x="X"`.
@@ -19,6 +25,8 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **HTML export grid `cellClassRules`**: Static and interactive exports now evaluate string `cellClassRules`, emit class names on table cells, and embed `userOptions.styles` so colored bands (e.g. `cell-info` / `cell-ok` / `cell-warning`) survive Export and Print → PDF. GUI shots `08h` (live) and `08k` (static export preview).
 - **Dashboard grid `columnFilters`**: Embedded dashboard grids now apply `userOptions.columnFilters` on mount (`setFilterModel`), matching standalone grids. Hook `ui.grid` also forwards `userOptions` (including filters) through the grid RPC. `renderComplete` is deferred one tick so pending exports see the filtered row model.
 - **Headless GUI regression harness**: `.vscode-test.mjs` passes `--disable-dev-shm-usage` and uses `/tmp/vsplotter-vscode-user-data` so Electron survives 64 MB `/dev/shm` containers and workspace bind-mount socket limits. Folder-scoped Feature Showcase export in the GUI suite uses static HTML (interactive payloads were crashing the renderer). Export wait timeout raised to 90s.
+- **CSV parse CPU**: Row materialization avoids `Object.fromEntries` / per-column `indexOf` in hot paths; incremental parse precomputes header index maps.
+- **Dashboard table cache**: Webview prefers columnar `cols`, caches numeric X series, and accepts host/CLI columnar payloads without forcing an immediate row materialization.
 
 ## [1.10.3] - 2026-07-22
 

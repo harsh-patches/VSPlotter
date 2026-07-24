@@ -31,7 +31,7 @@ node /path/to/vsplotter/out/cli.js plot data.csv --x Time --y Temp --out out/p
 | `plot` | Folder with `index.html` + uPlot assets + prebuilt `PlotInfo` (from `createPlotInfo` / `createOverlayPlotInfo`) |
 | `grid` | Folder with `index.html` + AG Grid assets + prebuilt grid payload |
 | `dash` | Folder with `index.html` + dashboard runtime + embedded CSV tables |
-| `dash --pdf` | Same emit, then Print → PDF via system Chrome/Chromium/Edge |
+| `plot` / `grid` / `dash --pdf` | Same emit, then Print → PDF via system Chrome/Chromium/Edge |
 | `dash --check` | Exit code + PASS/WARN/FAIL for declarative HTML `<vsp-check>` **and** JSON `check` widgets (no browser required) |
 
 Open `index.html` in a browser (`file://` or any static file server). CLI **plots** hide IDE-only toolbar actions (Settings / Refresh / Live); **Copy** and **Save as PNG** use browser APIs. CLI **dashboards** hide the IDE toolbar. CLI **grids** support in-browser Plot with enum/string axis labels (same path as `plot-standalone` — may open a popup window).
@@ -41,7 +41,7 @@ Open `index.html` in a browser (`file://` or any static file server). CLI **plot
 ### `vsplotter plot`
 
 ```bash
-vsplotter plot <file> [file...] --x <col> --y <col> [col...] [--out dir] [--title text] [--settings plot.json]
+vsplotter plot <file> [file...] --x <col> --y <col> [col...] [--out dir] [--title text] [--settings plot.json] [--pdf file.pdf]
 ```
 
 - One file → single plot via `createPlotInfo`
@@ -68,7 +68,7 @@ vsplotter plot media/data/sampledata.csv --settings examples/cli/plot-settings.j
 ### `vsplotter grid`
 
 ```bash
-vsplotter grid <file> [--out dir] [--settings grid.json] [--title text]
+vsplotter grid <file> [--out dir] [--settings grid.json] [--title text] [--pdf file.pdf]
 ```
 
 Examples:
@@ -83,7 +83,9 @@ vsplotter grid media/data/dashboards/runs/run_001.csv --settings examples/cli/gr
 ```bash
 vsplotter dash <template-id|path.html|path.json|name> \
   [--settings catalog.json] [--name Name] [--out dir] [--files csv...] \
-  [--pdf file.pdf] [--check] [--allow-warn] [--strict] [--json]
+  [--pdf file.pdf] [--pdf-theme light|dark] [--pdf-mode live|static] \
+  [--pdf-landscape] [--pdf-paper-width in] [--pdf-paper-height in] [--pdf-margin in] \
+  [--copy-source] [--check] [--allow-warn] [--strict] [--json]
 ```
 
 **What `<ref>` can be**
@@ -106,11 +108,17 @@ vsplotter dash <template-id|path.html|path.json|name> \
 
 **PDF export (`--pdf`)**
 
-- `--pdf <file.pdf>` emits the offline dashboard folder (same as without `--check`-only), serves it on localhost, and prints to PDF with a **system** Chrome / Chromium / Edge binary
+- `--pdf <file.pdf>` works on **`plot`**, **`grid`**, and **`dash`**: emits the offline HTML folder, serves it on localhost, and prints to PDF with a **system** Chrome / Chromium / Edge binary
 - Requires a browser on the machine (or in the CI image). Override discovery with `VSPLOTTER_CHROME` or `CHROME_PATH` pointing at the executable. Discovery also checks PATH, common install locations, and a local Playwright Chromium cache when present
-- Uses the **offline CLI dashboard HTML** (not the IDE interactive/static Export HTML). Charts hydrate in the browser before print (`--virtual-time-budget`)
+- Prefers **Chrome DevTools Protocol** print: waits for `window.__VSPLOTTER_PDF_READY__` (set after dashboard `renderComplete` / plot·grid paint), then `Page.printToPDF`. Falls back to `--print-to-pdf` + `--virtual-time-budget` when CDP is unavailable
+- **Theme**: `--pdf-theme light` (default) uses the light print stylesheet so dark UI text stays legible; `--pdf-theme dark` keeps on-screen dark chrome via `media/dashboard-print-dark.css` (`print-color-adjust: exact`)
+- **Mode** (dashboards): `--pdf-mode live` (default) hydrates uPlot/AG Grid then prints; `--pdf-mode static` flattens chart canvases to PNG images first (closer to IDE static export)
+- **Page**: `--pdf-landscape`, `--pdf-paper-width` / `--pdf-paper-height` (inches, default letter 8.5×11), `--pdf-margin` (inches, default 0.4)
+- Dashboards use the **offline CLI dashboard HTML** (not the IDE interactive/static Export HTML)
 - Headless Chrome is launched with `--no-sandbox` / `--disable-dev-shm-usage` so Print → PDF works in containers running as root
-- Implies emit even when combined with `--check` and no `--out` (default `out/<stem>-dash`)
+- For `dash`, implies emit even when combined with `--check` and no `--out` (default `out/<stem>-dash`)
+- Offline table embed is columnar + single-copy (`payloads` / `aliases`); pass `--copy-source` if you also want raw CSVs under `out/data/`
+- Combined `--check --pdf` / `--out` shares one `parseFile` cache; `--check` expands `<vsp-include>` packs so included JSON checks run
 
 Examples:
 
@@ -120,6 +128,10 @@ vsplotter dash gate-card --out out/gate-card
 
 # Print → PDF (needs Chrome/Chromium/Edge)
 vsplotter dash gate-card --pdf out/gate-card.pdf
+vsplotter dash gate-card --pdf out/gate-card-dark.pdf --pdf-theme dark
+vsplotter dash gate-card --pdf out/gate-static.pdf --pdf-mode static
+vsplotter plot media/data/sampledata.csv --x X --y "Sin(x)" --pdf out/sample-plot.pdf
+vsplotter grid media/data/sampledata.csv --pdf out/sample-grid.pdf
 vsplotter dash gate-card --out out/gate-card --pdf out/gate-card.pdf --check
 
 # Feature Showcase (composite gallery; intentional FAIL on tight Pressure gate)
