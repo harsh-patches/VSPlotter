@@ -73,6 +73,7 @@ Detectors are Y-first: X comes from the dashboard `x` column (or sample index). 
 | `outliers(series, kSigma?)` | points | σ outliers (default 3) |
 | `dwell(series, value)` | number | **Total x-duration** where `y === value` (sum of forward Δx intervals) |
 | `countWhere(series, predicate)` | number | Arbitrary sample counts |
+| `where(series, predicate)` | points | Every matching sample (`kind: 'where'`); use in `events` tables |
 | `regions(series, predicate)` | intervals | Contiguous episodes; `.length` = episode count |
 | `firstWhere(series, pred)` / `timeWhen(series, pred)` | point / x | First sample matching a predicate |
 | `maxDwell(series, value)` / `maxRegionWidth(series, pred)` | number | Longest contiguous episode width (no `minDwell` — use `Math.min(...regions(…).map(r => r.width))` for shortest) |
@@ -91,6 +92,8 @@ Option objects (`PeakOptions`, `StepOptions`, `MonoOptions`) and every return sh
 <vsp-stat label="First 100° (t)" expr="firstCross(col('Temp'), 100)?.x" format="1"></vsp-stat>
 <vsp-stat label="Rising only" expr="crossings(col('Temp'), 100, 'rising').length"></vsp-stat>
 <vsp-stat label="In RUN" expr="countWhere(col('State'), v => v === 'RUN')"></vsp-stat>
+<vsp-events title="Temp above 110°" expr="where(col('Temp'), v => v > 110)"></vsp-events>
+<vsp-events title="Temp during RUN" expr="where(col('Temp'), (v, i) => col('State')[i] === 'RUN')"></vsp-events>
 <vsp-stat label="Hot episodes" expr="regions(col('Temp'), v => v > 100).length"></vsp-stat>
 <vsp-stat label="Enter RUN (t)" expr="timeWhen(col('State'), v => v === 'RUN')" format="1"></vsp-stat>
 <vsp-plot x="Time" y="Temp"

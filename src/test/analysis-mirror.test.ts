@@ -74,5 +74,7 @@ suite('analysis mirror parity', () => {
         assertSame(mirror.pulses(x, series, 1), tsAnalysis.pulses(x, series, 1), 'pulses');
         assertSame(mirror.peaks(x, series), tsAnalysis.peaks(x, series), 'peaks');
         assertSame(mirror.regions(x, series, (v: any) => v === 5), tsAnalysis.regions(x, series, v => v === 5), 'regions');
+        assertSame(mirror.where(x, series, (v: any) => (v as number) >= 2), tsAnalysis.where(x, series, v => (v as number) >= 2), 'where');
+        assertSame(mirror.firstWhere(x, series, (v: any) => v === 5), tsAnalysis.firstWhere(x, series, v => v === 5), 'firstWhere');
     });
 });

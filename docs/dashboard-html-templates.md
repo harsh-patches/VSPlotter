@@ -321,6 +321,7 @@ Point events draw as vertical lines; interval events (`pulses`, `plateaus`, `reg
 
 ```html
 <vsp-events title="State transitions" expr="transitions(col('State'))"></vsp-events>
+<vsp-events title="Temp above 110°" expr="where(col('Temp'), v => v > 110)"></vsp-events>
 <vsp-events title="State @ timestamp" x="timestamp" expr="transitions(col('State'))"></vsp-events>
 <vsp-events source="process.csv" title="State transitions" expr="transitions(col('State'))"></vsp-events>
 ```
@@ -357,7 +358,7 @@ Transition events show `# / x / from / to`. Other kinds show `# / x / kind / y`.
           user-options='{"visibleColumns":["Time","Temp"]}'></vsp-grid>
 ```
 
-Omit `visible` to show all columns. Pagination and page size follow **`vsplotter.gridOptions.*`** workspace settings unless you set them on the widget (`grid-options` / `pagination` / `page-size`). File-pattern auto-config presets do **not** apply to embedded dashboard grids (they still apply when you use **Open in Grid**). For a full-window AG Grid, use the toolbar **Open in Grid** button instead.
+Omit `visible` to show all columns. Pagination and page size follow **`vsplotter.gridOptions.*`** workspace settings unless you set them on the widget (`grid-options` / `pagination` / `page-size`). Pass pre-applied AG Grid filters via `user-options` → `columnFilters` (same filter-model shape as standalone grids / `vsplotter.gridUserOptions.columnFilters`). File-pattern auto-config presets do **not** apply to embedded dashboard grids (they still apply when you use **Open in Grid**). For a full-window AG Grid, use the toolbar **Open in Grid** button instead.
 
 #### `<vsp-markdown>` — markdown block
 

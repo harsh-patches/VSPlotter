@@ -6,9 +6,13 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [1.10.4] - 2026-07-22
 
+### Added
+- **Dashboard `where(series, pred)`**: Event detector that returns every matching sample as `EventPoint[]` (`kind: 'where'`) for `events` widgets / annotations — e.g. `where(col('Temp'), v => v > 110)` or `where(col('Temp'), (v, i) => col('State')[i] === 'RUN')`. Wired through expressions, `api.events` / `api.exprEvents`, and the webview analysis mirror. Docs + sample dashboards (Signal Summary, Runs, report / Feature Showcase) updated.
+
 ### Fixed
 - **HTML export Print → PDF legibility**: Dark on-screen chrome (`.export-doc`, widget titles, stats, tables) no longer leaves gray-on-white text when printing. Shared light print theme in `media/dashboard-print.css` is linked in the live dashboard shell, inlined last into static/interactive exports, and copied for CLI offline dash folders.
 - **HTML export grid `cellClassRules`**: Static and interactive exports now evaluate string `cellClassRules`, emit class names on table cells, and embed `userOptions.styles` so colored bands (e.g. `cell-info` / `cell-ok` / `cell-warning`) survive Export and Print → PDF. GUI shots `08h` (live) and `08k` (static export preview).
+- **Dashboard grid `columnFilters`**: Embedded dashboard grids now apply `userOptions.columnFilters` on mount (`setFilterModel`), matching standalone grids. Hook `ui.grid` also forwards `userOptions` (including filters) through the grid RPC. `renderComplete` is deferred one tick so pending exports see the filtered row model.
 
 ## [1.10.3] - 2026-07-22
 

@@ -593,7 +593,15 @@ suite('GUI regression screenshots', function () {
                             },
                             userOptions: {
                                 visibleColumns: ['X', 'Sin(x)', 'Cos(x)', 'EnumTest'],
-                                enableAutofitOnLoad: true
+                                enableAutofitOnLoad: true,
+                                // Regression: embedded grids must apply columnFilters via setFilterModel.
+                                columnFilters: {
+                                    X: {
+                                        filterType: 'number',
+                                        type: 'lessThan',
+                                        filter: 12
+                                    }
+                                }
                             }
                         }
                     ]
@@ -1194,6 +1202,14 @@ suite('GUI regression screenshots', function () {
         assert.ok(
             cellRulesHtml.includes('background-color') || cellRulesHtml.includes('backgroundColor'),
             'static export must embed grid cell styles'
+        );
+        // columnFilters (X < 12) → 30 sampledata rows; unfiltered would be 111.
+        const tbodyMatch = cellRulesHtml.match(/<tbody>([\s\S]*?)<\/tbody>/);
+        assert.ok(tbodyMatch, 'static export must include a grid tbody');
+        const filteredRows = (tbodyMatch![1].match(/<tr\b/g) || []).length;
+        assert.ok(
+            filteredRows >= 25 && filteredRows <= 35,
+            `columnFilters must reduce export rows (got ${filteredRows}, expected ~30 for X < 12)`
         );
         // Live panel (AG Grid) — colored X bands.
         await sleep(2000);

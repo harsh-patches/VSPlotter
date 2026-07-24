@@ -664,6 +664,7 @@
             dwell: (y, value) => A.dwell(defaultX, y, value),
             countWhere: (y, pred) => A.countWhere(y, pred),
             regions: (y, pred) => A.regions(defaultX, y, pred),
+            where: (y, pred) => A.where(defaultX, y, pred),
             firstWhere: (y, pred) => A.firstWhere(defaultX, y, pred),
             timeWhen: (y, pred) => A.timeWhen(defaultX, y, pred),
             maxDwell: (y, value) => A.maxDwell(defaultX, y, value),
@@ -2250,16 +2251,22 @@
         const fromHost = gridInfo.gridOptions || {};
         const headers = (gridInfo.data && gridInfo.data.headers) || [];
         const rowData = (gridInfo.data && gridInfo.data.rowData) || [];
-        const vis = gridInfo.userOptions && gridInfo.userOptions.visibleColumns;
+        const userOpts = gridInfo.userOptions || {};
+        const vis = userOpts.visibleColumns;
         const exportHeaders = vis && vis.length ? vis.slice() : headers.slice();
         const ruleSnap = extractExportCellClassRules(gridInfo);
-        const styles = gridInfo.userOptions && gridInfo.userOptions.styles;
+        const styles = userOpts.styles;
+        const columnFilters =
+            userOpts.columnFilters && typeof userOpts.columnFilters === 'object'
+                ? userOpts.columnFilters
+                : null;
         host._vsExportGrid = {
             headers: exportHeaders,
             rows: rowData,
             columnClassRules: ruleSnap.columnClassRules,
             defaultClassRules: ruleSnap.defaultClassRules,
-            styles: styles && typeof styles === 'object' ? styles : undefined
+            styles: styles && typeof styles === 'object' ? styles : undefined,
+            columnFilters: columnFilters || undefined
         };
         injectGridUserStyles(styles);
         const defaultColDef = Object.assign(
@@ -2270,10 +2277,29 @@
         if (defaultColDef.cellClassRules) {
             defaultColDef.cellClassRules = buildCellClassRules(defaultColDef.cellClassRules);
         }
+        // Ensure column filters can run when a filter model is configured.
+        if (columnFilters && Object.keys(columnFilters).length > 0 && defaultColDef.filter === false) {
+            defaultColDef.filter = true;
+        }
+        const prevOnGridReady = fromHost.onGridReady;
         const options = Object.assign({}, DASH_GRID_DEFAULTS, fromHost, {
             columnDefs: compileColumnDefs(gridInfo),
             rowData: rowData,
-            defaultColDef: defaultColDef
+            defaultColDef: defaultColDef,
+            onGridReady: function (params) {
+                if (typeof prevOnGridReady === 'function') {
+                    try {
+                        prevOnGridReady(params);
+                    } catch (_) { /* ignore author handler errors */ }
+                }
+                if (columnFilters && Object.keys(columnFilters).length > 0 && params && params.api) {
+                    try {
+                        params.api.setFilterModel(columnFilters);
+                    } catch (e) {
+                        console.warn('Dashboard grid columnFilters failed:', e);
+                    }
+                }
+            }
         });
         const tracked = { host: host, api: null, timer: null, options: options };
         gridInstances.push(tracked);
@@ -3159,11 +3185,19 @@
                 const columns = (widget && (widget.columns ||
                     (widget.userOptions && widget.userOptions.visibleColumns))) || undefined;
                 const options = (widget && (widget.options || widget.gridOptions)) || undefined;
+                const userOptions = Object.assign(
+                    {},
+                    (widget && widget.userOptions) || {},
+                    columns ? { visibleColumns: columns } : {}
+                );
                 try {
                     const gridInfo = await request('grid', {
                         file: file,
-                        columns: columns,
-                        options: options
+                        widget: {
+                            gridOptions: options,
+                            userOptions: userOptions,
+                            title: widget && widget.title
+                        }
                     });
                     const node = renderGrid(widget || {}, gridInfo);
                     layout.appendChild(node);
@@ -3265,7 +3299,7 @@
                 crossings: A.crossings, firstCross: A.firstCross, lastCross: A.lastCross,
                 transitions: A.transitions, pulses: A.pulses, peaks: A.peaks,
                 plateaus: A.plateaus, outliers: A.outliers, dwell: A.dwell,
-                countWhere: A.countWhere, regions: A.regions,
+                countWhere: A.countWhere, regions: A.regions, where: A.where,
                 firstWhere: A.firstWhere, timeWhen: A.timeWhen,
                 maxDwell: A.maxDwell, maxRegionWidth: A.maxRegionWidth,
                 timeUntil: A.timeUntil, statePath: A.statePath,
@@ -3640,11 +3674,15 @@
         hideDashStatus();
         restoreInfoText();
         updateVerdictBanner();
-        try {
-            if (vscode) {
-                vscode.postMessage({ command: 'renderComplete' });
-            }
-        } catch (_) { /* ignore */ }
+        // Defer renderComplete one tick so scheduleGridInit / onGridReady can apply
+        // userOptions.columnFilters before the host kicks off a pending export.
+        setTimeout(function () {
+            try {
+                if (vscode) {
+                    vscode.postMessage({ command: 'renderComplete' });
+                }
+            } catch (_) { /* ignore */ }
+        }, 0);
     }
 
     async function renderDashboard(keepCache) {

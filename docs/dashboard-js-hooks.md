@@ -202,12 +202,13 @@ const n = api.events.crossings(t.col('Time'), t.col('Temp'), 100).length;
 const n2 = api.exprEvents.crossings(t.col('Temp'), 100).length; // same when dashboard x is Time
 ```
 
-Detectors include: `crossings`, `firstCross`, `lastCross`, `transitions`, `pulses`, `peaks`, `plateaus`, `outliers`, `dwell`, `countWhere`, `regions`, `firstWhere`, `timeWhen`, `maxDwell`, `maxRegionWidth`, `timeUntil`, `statePath`, `matchesSequence`, `forwardDelta`, `uniformStep`, `stepViolations`, `isMonotonic`, `monotonicViolations`, `implies`, `violationCount`, `violations`, `withColor`.
+Detectors include: `crossings`, `firstCross`, `lastCross`, `transitions`, `pulses`, `peaks`, `plateaus`, `outliers`, `dwell`, `countWhere`, `where`, `regions`, `firstWhere`, `timeWhen`, `maxDwell`, `maxRegionWidth`, `timeUntil`, `statePath`, `matchesSequence`, `forwardDelta`, `uniformStep`, `stepViolations`, `isMonotonic`, `monotonicViolations`, `implies`, `violationCount`, `violations`, `withColor`.
 
 Full signatures: [Analysis API](dashboard-analysis-api.md).
 
 ```js
 api.events.countWhere(t.col('Temp'), v => v > 110);
+ui.events('Temp above 110°', api.exprEvents.where(t.col('Temp'), v => v > 110));
 api.events.regions(t.col('Time'), t.col('Temp'), v => v > 100);
 api.events.timeWhen(t.col('Time'), t.col('State'), v => v === 'RUN');
 ```

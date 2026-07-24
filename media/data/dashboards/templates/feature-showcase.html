@@ -59,7 +59,7 @@
   (freeform + limits + timing + when), warn severity, temporal helpers, series-shape,
   implies, src()/when, vsp-plot (multi-Y, linked subplots + cursor/zoom sync, multi-file
   overlay-sources, sample-style grid with EnumTest enum labels, annotations / refline /
-  sigma / limits), vsp-events, composite source bindings, countWhere / regions, vsp-grid,
+  sigma / limits), vsp-events, composite source bindings, countWhere / where / regions, vsp-grid,
   vsp-markdown.
 
   Manifest-driven host chrome (new): report metadata header (report.runId/subtitle/fields),
@@ -1062,10 +1062,18 @@
 
   <section class="report-section tone-plots" id="sec-events">
     <h2>Events &amp; state changes</h2>
-    <p class="lead">Event table from categorical transitions.</p>
+    <p class="lead">Event tables from categorical transitions and from <code>where</code> (every sample matching a predicate).</p>
     <div class="report-block">
       <vsp-events source="run_001.csv" title="State transitions" x="Time"
         expr="transitions(col('State'))"></vsp-events>
+    </div>
+    <div class="report-block">
+      <vsp-events source="run_001.csv" title="Temp above 110°" x="Time"
+        expr="where(col('Temp'), v => v > 110)"></vsp-events>
+    </div>
+    <div class="report-block">
+      <vsp-events source="run_001.csv" title="Temp during RUN" x="Time"
+        expr="where(col('Temp'), (v, i) => col('State')[i] === 'RUN')"></vsp-events>
     </div>
     <a class="back-top" href="#report-top">↑ Back to top</a>
   </section>
@@ -1177,7 +1185,7 @@
 
   <section class="report-section tone-multi" id="sec-signal">
     <h2>Signal analysis <span class="source-tag">sampledata.csv</span></h2>
-    <p class="lead"><code>countWhere</code> counts samples; <code>regions</code> counts contiguous episodes. Amplitude band on <code>Sin(x)</code> uses the same <code>limits-*</code> corridor pattern. The grid plot mirrors <strong>Show Sample Plot</strong>: numeric series share a panel; <code>EnumTest</code> gets its own panel with enumerated string tick labels.</p>
+    <p class="lead"><code>countWhere</code> counts samples; <code>where</code> lists them in an events table; <code>regions</code> counts contiguous episodes. Amplitude band on <code>Sin(x)</code> uses the same <code>limits-*</code> corridor pattern. The grid plot mirrors <strong>Show Sample Plot</strong>: numeric series share a panel; <code>EnumTest</code> gets its own panel with enumerated string tick labels.</p>
     <div class="stat-row">
       <vsp-stat source="sampledata.csv" label="Max Sin(x)" expr="max(col('Sin(x)'))" format="3"></vsp-stat>
       <vsp-stat source="sampledata.csv" label="Sin ≥ 0.5" expr="countWhere(col('Sin(x)'), v => v >= 0.5)"></vsp-stat>
@@ -1201,6 +1209,10 @@
         subplot-groups="Sin(x),Cos(x)|EnumTest"
         annotations="crossings(col('Sin(x)'), 0)"
         title="Sample-style grid — Sin+Cos | EnumTest (enum labels)"></vsp-plot>
+    </div>
+    <div class="report-block">
+      <vsp-events source="sampledata.csv" title="Sin(x) ≥ 0.5"
+        expr="where(col('Sin(x)'), v => v >= 0.5)"></vsp-events>
     </div>
     <details class="showcase-fold" open>
       <summary>Shared-axis multi-Y (no subplots) <span class="fold-hint">Sin / Cos only</span></summary>

@@ -10,10 +10,17 @@
     },
     {
       "type": "events",
-      "span": 4,
+      "span": 2,
       "title": "State transitions",
       "x": "Time",
       "value": "transitions(col('State'))"
+    },
+    {
+      "type": "events",
+      "span": 2,
+      "title": "Temp above 110°",
+      "x": "Time",
+      "value": "where(col('Temp'), v => v > 110)"
     }
   ]
 }

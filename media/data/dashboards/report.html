@@ -229,9 +229,16 @@
 
   <section class="report-section" id="sec-events">
     <h2>State event log</h2>
-    <p class="lead">Every transition of the categorical <code>State</code> signal.</p>
+    <p class="lead">Every transition of the categorical <code>State</code> signal, plus sample values that match a predicate via <code>where</code>.</p>
     <div class="report-block">
       <vsp-events title="State transitions" expr="transitions(col('State'))"></vsp-events>
+    </div>
+    <div class="report-block">
+      <vsp-events title="Temp above 110°" expr="where(col('Temp'), v => v > 110)"></vsp-events>
+    </div>
+    <div class="report-block">
+      <vsp-events title="Temp during RUN"
+        expr="where(col('Temp'), (v, i) => col('State')[i] === 'RUN')"></vsp-events>
     </div>
     <a class="back-top" href="#report-top">↑ Back to top</a>
   </section>

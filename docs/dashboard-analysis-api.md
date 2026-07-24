@@ -627,7 +627,34 @@ const n = api.events.countWhere(t.col('Temp'), v => v > 110);
 ```
 
 **Suggested usage:** Flexible sample filters (`v > 10 && v < 15`, …).  
-**See also:** [`regions`](#regions), [`firstWhere`](#firstwhere)
+**See also:** [`where`](#where), [`regions`](#regions), [`firstWhere`](#firstwhere)
+
+---
+
+### `where`
+
+Every sample where `pred(y[i], i)` is truthy (one `EventPoint` per match). Intended for **`events`** widgets / plot annotations when you want the matching values, not just a count or the first hit.
+
+| | |
+|---|---|
+| **Expr** | `where(y, pred)` |
+| **Hook** | `api.events.where(x, y, pred)` |
+| **Args** | `x?: NumericSeries`, `y: AnySeries`, `pred: SeriesPredicate` |
+| **Returns** | `EventPoint[]` (`kind: 'where'`) — numeric `y` stored on each point; categoricals leave `y` undefined |
+
+```html
+<vsp-events title="Temp above 110°" expr="where(col('Temp'), v => v > 110)"></vsp-events>
+<vsp-events title="Temp during RUN"
+  expr="where(col('Temp'), (v, i) => col('State')[i] === 'RUN')"></vsp-events>
+```
+
+```js
+const hot = api.events.where(t.col('Time'), t.col('Temp'), v => v > 110);
+const duringRun = api.exprEvents.where(t.col('Temp'), (v, i) => t.col('State')[i] === 'RUN');
+```
+
+**Suggested usage:** List column values under a condition; use the index form to predicate on another column. Prefer [`countWhere`](#countwhere) for counts, [`firstWhere`](#firstwhere) for the first hit, and a `grid` + `columnFilters` for multi-column row browsing.  
+**See also:** [`countWhere`](#countwhere), [`firstWhere`](#firstwhere), [`regions`](#regions)
 
 ---
 
@@ -651,7 +678,7 @@ const eps = api.events.regions(t.col('Time'), t.col('Temp'), v => v > 100);
 ```
 
 **Suggested usage:** Episode counts and widths for conditional stretches.  
-**See also:** [`maxRegionWidth`](#maxregionwidth), [`pulses`](#pulses)
+**See also:** [`maxRegionWidth`](#maxregionwidth), [`pulses`](#pulses), [`where`](#where)
 
 ---
 
@@ -677,7 +704,7 @@ const ev = api.events.firstWhere(t.col('Time'), t.col('State'), v => v === 'RUN'
 ```
 
 **Suggested usage:** Locate the first matching sample.  
-**See also:** [`timeWhen`](#timewhen)
+**See also:** [`where`](#where), [`timeWhen`](#timewhen)
 
 ---
 
@@ -1108,7 +1135,7 @@ ui.plot({ x: 'Time', y: ['Temp'], annotations: marked });
 |---|---|---|
 | Scalars / series | `numeric`, `count`, `sum`, `min`, `max`, `mean`, `median`, `std`, `stdSample`, `variance`, `percentile`, `quantiles`, `histogram`, `corr`, `rolling`, `cumsum`, `linfit`, `decimate`, `resample` | `api.stats` |
 | Baseline | `delta`, `pct` | `api.stats` |
-| Detectors | `crossings`, `firstCross`, `lastCross`, `transitions`, `pulses`, `peaks`, `plateaus`, `outliers`, `dwell`, `countWhere`, `regions` | `api.events` / `api.exprEvents` |
+| Detectors | `crossings`, `firstCross`, `lastCross`, `transitions`, `pulses`, `peaks`, `plateaus`, `outliers`, `dwell`, `countWhere`, `where`, `regions` | `api.events` / `api.exprEvents` |
 | Temporal / state | `firstWhere`, `timeWhen`, `maxDwell`, `maxRegionWidth`, `timeUntil`, `statePath`, `matchesSequence` | `api.events` / `api.exprEvents` |
 | Series shape | `forwardDelta`, `uniformStep`, `stepViolations`, `isMonotonic`, `monotonicViolations` | `api.events` / `api.exprEvents` |
 | Implication | `implies`, `violationCount`, `violations` | `api.events` / `api.exprEvents` |

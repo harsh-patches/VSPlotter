@@ -41,7 +41,7 @@ Use `widgets: […]` when you want a fast grid layout without writing HTML. The 
 | `events` | `title`, `value`, `x?`, `span?`, `source?` | Expression returning event points, rendered as a table. (`title` is required in JSON.) Optional `x` overrides the dashboard X column for detectors in `value` (else dashboard `x`, then sample index). |
 | `plot` | `x?`, `y?`, `annotations?`, `sigmaBounds?`, `referenceLines?`, `limits?`, `subplots?`, `subplotGroups?`, `overlayAlignMode?`, `span?`, `source?`, plus plot fields (`opts`, `xColumnType`, …) | Chart; `annotations` overlay events; `subplots` is `vertical` \| `horizontal` \| `grid` \| `none`; `subplotGroups` is `string[][]`; `overlayAlignMode` is `interpolate` \| `index`; `sigmaBounds` is `{ column?, k?, scale?, mode? }` (`mode`: `control` \| `series`); `referenceLines` is `{ column?, stat?, value?, scale?, label?, color? }` or an array; `limits` is `{ column?, min?, max?, warnMin?, warnMax?, label?, scale? }` or an array (spec corridor + fail regions). Multi-file overlay in JSON is `mode: "aggregate"` on the dashboard (HTML may also set `overlay-sources` on one plot). |
 | `compare` | `columns`, `title?`, `limits?`, `span?` | **Aggregate/both only.** Per-file table of exprs with optional baseline deltas (JSON-only; see below). |
-| `grid` | `title?`, `gridOptions?`, `userOptions?`, `span?`, `source?` | Embedded AG Grid. `gridOptions` / `userOptions` merge on top of workspace `vsplotter.gridOptions.*` / `vsplotter.gridUserOptions.*` (auto-config file presets are skipped for embedded grids). String `columnDefs[].cellClassRules` / `defaultColDef.cellClassRules` compile like standalone grids (`value` + `params`); `userOptions.styles` inject as CSS. HTML **Export** (static + interactive) re-applies the same string rules onto table cells and embeds the styles. |
+| `grid` | `title?`, `gridOptions?`, `userOptions?`, `span?`, `source?` | Embedded AG Grid. `gridOptions` / `userOptions` merge on top of workspace `vsplotter.gridOptions.*` / `vsplotter.gridUserOptions.*` (auto-config file presets are skipped for embedded grids). String `columnDefs[].cellClassRules` / `defaultColDef.cellClassRules` compile like standalone grids (`value` + `params`); `userOptions.styles` inject as CSS; **`userOptions.columnFilters`** (AG Grid filter model) apply on mount via `setFilterModel`. HTML **Export** (static + interactive) re-applies string `cellClassRules` onto table cells, embeds styles, and respects the active filter/sort. |
 
 All widgets accept optional **`span`** (integer 1–4) for grid layout. `markdown` / `stat` / `check` / `events` / `plot` / `grid` also accept optional **`source`** (basename / path suffix / absolute path of a matched CSV). `compare` does not use `source` — it always walks every matched file. Use `layout` / `columns` on the dashboard def to control the overall grid.
 
@@ -157,7 +157,8 @@ In `mode: "aggregate"`, plot widgets overlay all matched files; stats/checks/eve
       "x": "Time", "y": ["Temp"], "overlayAlignMode": "interpolate" },
     { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
     { "type": "check", "label": "Peak ≤ 125°", "value": "max(col('Temp')) <= 125" },
-    { "type": "events", "title": "100° crossings", "value": "crossings(col('Temp'), 100)" }
+    { "type": "events", "title": "100° crossings", "value": "crossings(col('Temp'), 100)" },
+    { "type": "events", "title": "Temp above 110°", "value": "where(col('Temp'), v => v > 110)" }
   ]
 }
 ```
