@@ -281,24 +281,24 @@ async function httpGetJson<T>(url: string): Promise<T> {
     });
 }
 
-/** Encode a masked client→server WebSocket text frame (CDP uses JSON text). */
-function encodeWsTextFrame(payload: string): Buffer {
-    const data = Buffer.from(payload, 'utf8');
+/** Encode a masked client→server WebSocket frame (CDP text + pongs must be masked). */
+function encodeWsFrame(opcode: number, payload: Buffer | string = ''): Buffer {
+    const data = typeof payload === 'string' ? Buffer.from(payload, 'utf8') : payload;
     const len = data.length;
     const mask = crypto.randomBytes(4);
     let header: Buffer;
     if (len < 126) {
         header = Buffer.alloc(2);
-        header[0] = 0x81; // FIN + text
+        header[0] = 0x80 | (opcode & 0x0f); // FIN + opcode
         header[1] = 0x80 | len; // MASK + len
     } else if (len < 65536) {
         header = Buffer.alloc(4);
-        header[0] = 0x81;
+        header[0] = 0x80 | (opcode & 0x0f);
         header[1] = 0x80 | 126;
         header.writeUInt16BE(len, 2);
     } else {
         header = Buffer.alloc(10);
-        header[0] = 0x81;
+        header[0] = 0x80 | (opcode & 0x0f);
         header[1] = 0x80 | 127;
         header.writeUInt32BE(0, 2);
         header.writeUInt32BE(len, 6);
@@ -310,16 +310,22 @@ function encodeWsTextFrame(payload: string): Buffer {
     return Buffer.concat([header, mask, masked]);
 }
 
+function encodeWsTextFrame(payload: string): Buffer {
+    return encodeWsFrame(0x1, payload);
+}
+
 /**
- * Dependency-free CDP WebSocket client (text frames). Works on Node 18+ without
- * global WebSocket, so Print → PDF readiness waits are not skipped on older runtimes.
+ * CDP WebSocket client. Prefers a dependency-free net implementation (Node 18+
+ * without global WebSocket); falls back to global WebSocket when available.
  */
 function connectCdp(wsUrl: string): Promise<CdpClient> {
-    const globalWs = (globalThis as { WebSocket?: typeof WebSocket }).WebSocket;
-    if (globalWs) {
+    return connectCdpNet(wsUrl).catch(netErr => {
+        const globalWs = (globalThis as { WebSocket?: typeof WebSocket }).WebSocket;
+        if (!globalWs) {
+            return Promise.reject(netErr);
+        }
         return connectCdpGlobal(globalWs, wsUrl);
-    }
-    return connectCdpNet(wsUrl);
+    });
 }
 
 function connectCdpGlobal(
@@ -334,6 +340,13 @@ function connectCdpGlobal(
             { resolve: (v: unknown) => void; reject: (e: Error) => void }
         >();
         let opened = false;
+
+        const rejectPending = (err: Error) => {
+            for (const [, p] of pending) {
+                p.reject(err);
+            }
+            pending.clear();
+        };
 
         const timer = setTimeout(() => {
             if (!opened) {
@@ -354,7 +367,12 @@ function connectCdpGlobal(
                     const id = nextId++;
                     return new Promise((res, rej) => {
                         pending.set(id, { resolve: res, reject: rej });
-                        ws.send(JSON.stringify({ id, method, params: params || {} }));
+                        try {
+                            ws.send(JSON.stringify({ id, method, params: params || {} }));
+                        } catch (err) {
+                            pending.delete(id);
+                            rej(err instanceof Error ? err : new Error(String(err)));
+                        }
                     });
                 },
                 close() {
@@ -391,10 +409,15 @@ function connectCdpGlobal(
             }
         });
         ws.addEventListener('error', () => {
+            const e = new Error('CDP WebSocket error');
+            rejectPending(e);
             if (!opened) {
                 clearTimeout(timer);
-                reject(new Error('CDP WebSocket error'));
+                reject(e);
             }
+        });
+        ws.addEventListener('close', () => {
+            rejectPending(new Error('CDP WebSocket closed'));
         });
     });
 }
@@ -433,6 +456,13 @@ function connectCdpNet(wsUrl: string): Promise<CdpClient> {
             { resolve: (v: unknown) => void; reject: (e: Error) => void }
         >();
 
+        const rejectPending = (err: Error) => {
+            for (const [, p] of pending) {
+                p.reject(err);
+            }
+            pending.clear();
+        };
+
         const timer = setTimeout(() => {
             socket.destroy();
             fail(new Error('CDP WebSocket connect timed out'));
@@ -440,7 +470,16 @@ function connectCdpNet(wsUrl: string): Promise<CdpClient> {
 
         socket.on('error', err => {
             clearTimeout(timer);
-            fail(err instanceof Error ? err : new Error(String(err)));
+            const e = err instanceof Error ? err : new Error(String(err));
+            rejectPending(e);
+            fail(e);
+        });
+
+        socket.on('close', () => {
+            clearTimeout(timer);
+            const e = new Error('CDP WebSocket closed');
+            rejectPending(e);
+            fail(e);
         });
 
         socket.on('connect', () => {
@@ -519,18 +558,14 @@ function connectCdpNet(wsUrl: string): Promise<CdpClient> {
 
                 if (opcode === 0x8) {
                     // close
+                    const e = new Error('CDP WebSocket received close');
+                    rejectPending(e);
                     socket.end();
                     return;
                 }
                 if (opcode === 0x9) {
-                    // ping → pong (payload usually empty for CDP)
-                    const pong =
-                        payload.length < 126
-                            ? Buffer.concat([Buffer.from([0x8a, payload.length]), payload])
-                            : encodeWsTextFrame(''); // unused path; keep simple
-                    if (payload.length < 126) {
-                        socket.write(pong);
-                    }
+                    // ping → masked pong (RFC 6455: client frames must be masked)
+                    socket.write(encodeWsFrame(0xa, payload));
                     continue;
                 }
                 if (opcode === 0x1) {
@@ -564,11 +599,20 @@ function connectCdpNet(wsUrl: string): Promise<CdpClient> {
                             const id = nextId++;
                             return new Promise((res, rej) => {
                                 pending.set(id, { resolve: res, reject: rej });
-                                socket.write(
-                                    encodeWsTextFrame(
-                                        JSON.stringify({ id, method, params: params || {} })
-                                    )
-                                );
+                                try {
+                                    socket.write(
+                                        encodeWsTextFrame(
+                                            JSON.stringify({
+                                                id,
+                                                method,
+                                                params: params || {}
+                                            })
+                                        )
+                                    );
+                                } catch (err) {
+                                    pending.delete(id);
+                                    rej(err instanceof Error ? err : new Error(String(err)));
+                                }
                             });
                         },
                         close() {
@@ -669,73 +713,87 @@ async function printViaCdp(opts: {
     };
 
     try {
-        await waitForDebugPort(port, 20000);
-        const targets = await httpGetJson<Array<{ webSocketDebuggerUrl?: string; type?: string }>>(
-            `http://127.0.0.1:${port}/json/list`
-        );
-        const page =
-            targets.find(t => t.type === 'page' && t.webSocketDebuggerUrl) ||
-            targets.find(t => t.webSocketDebuggerUrl);
-        if (!page?.webSocketDebuggerUrl) {
-            throw new Error('No CDP page target available');
-        }
-        const cdp = await connectCdp(page.webSocketDebuggerUrl);
-        try {
-            await cdp.send('Page.enable');
-            await cdp.send('Runtime.enable');
-            await cdp.send('Page.navigate', { url: opts.url });
-            await cdp.send('Page.setLifecycleEventsEnabled', { enabled: true });
+        const run = async () => {
+            await waitForDebugPort(port, 20000);
+            const targets = await httpGetJson<
+                Array<{ webSocketDebuggerUrl?: string; type?: string }>
+            >(`http://127.0.0.1:${port}/json/list`);
+            const page =
+                targets.find(t => t.type === 'page' && t.webSocketDebuggerUrl) ||
+                targets.find(t => t.webSocketDebuggerUrl);
+            if (!page?.webSocketDebuggerUrl) {
+                throw new Error('No CDP page target available');
+            }
+            const cdp = await connectCdp(page.webSocketDebuggerUrl);
+            try {
+                await cdp.send('Page.enable');
+                await cdp.send('Runtime.enable');
+                await cdp.send('Page.navigate', { url: opts.url });
+                await cdp.send('Page.setLifecycleEventsEnabled', { enabled: true });
 
-            // Prefer print media so theme stylesheets apply; dark theme CSS is print-scoped.
-            await cdp.send('Emulation.setEmulatedMedia', {
-                media: 'print',
-                features: [{ name: 'prefers-color-scheme', value: opts.theme === 'dark' ? 'dark' : 'light' }]
-            });
+                // Prefer print media so theme stylesheets apply; dark theme CSS is print-scoped.
+                await cdp.send('Emulation.setEmulatedMedia', {
+                    media: 'print',
+                    features: [
+                        {
+                            name: 'prefers-color-scheme',
+                            value: opts.theme === 'dark' ? 'dark' : 'light'
+                        }
+                    ]
+                });
 
-            const deadline = Date.now() + opts.timeoutMs;
-            let ready = false;
-            while (Date.now() < deadline) {
-                const ev = (await cdp.send('Runtime.evaluate', {
-                    expression:
-                        '!!(window.__VSPLOTTER_PDF_READY__ === true || window.__VSPLOTTER_PDF_READY__ === "1")',
-                    returnByValue: true
-                })) as { result?: { value?: boolean } };
-                if (ev?.result?.value) {
-                    ready = true;
-                    break;
+                const deadline = Date.now() + opts.timeoutMs;
+                let ready = false;
+                while (Date.now() < deadline) {
+                    const ev = (await cdp.send('Runtime.evaluate', {
+                        expression:
+                            '!!(window.__VSPLOTTER_PDF_READY__ === true || window.__VSPLOTTER_PDF_READY__ === "1")',
+                        returnByValue: true
+                    })) as { result?: { value?: boolean } };
+                    if (ev?.result?.value) {
+                        ready = true;
+                        break;
+                    }
+                    await new Promise(r => setTimeout(r, 150));
                 }
-                await new Promise(r => setTimeout(r, 150));
-            }
-            if (!ready) {
-                // Soft-fail: still attempt print (virtual-time fallback path may have been better)
-                // but surface a note in stderr for debugging.
-                stderr += '\n[vsplotter] PDF ready signal timed out; printing anyway\n';
-            }
+                if (!ready) {
+                    stderr += '\n[vsplotter] PDF ready signal timed out; printing anyway\n';
+                }
 
-            // Extra settle for fonts / layout after ready.
-            await new Promise(r => setTimeout(r, 250));
+                // Extra settle for fonts / layout after ready.
+                await new Promise(r => setTimeout(r, 250));
 
-            const m = String(opts.marginIn);
-            const result = (await cdp.send('Page.printToPDF', {
-                landscape: opts.landscape,
-                displayHeaderFooter: false,
-                printBackground: true,
-                paperWidth: opts.paperWidthIn,
-                paperHeight: opts.paperHeightIn,
-                marginTop: m,
-                marginBottom: m,
-                marginLeft: m,
-                marginRight: m,
-                preferCSSPageSize: false
-            })) as { data?: string };
+                const m = String(opts.marginIn);
+                const result = (await cdp.send('Page.printToPDF', {
+                    landscape: opts.landscape,
+                    displayHeaderFooter: false,
+                    printBackground: true,
+                    paperWidth: opts.paperWidthIn,
+                    paperHeight: opts.paperHeightIn,
+                    marginTop: m,
+                    marginBottom: m,
+                    marginLeft: m,
+                    marginRight: m,
+                    preferCSSPageSize: false
+                })) as { data?: string };
 
-            if (!result?.data) {
-                throw new Error('Page.printToPDF returned no data');
+                if (!result?.data) {
+                    throw new Error('Page.printToPDF returned no data');
+                }
+                fs.writeFileSync(opts.pdfAbs, Buffer.from(result.data, 'base64'));
+            } finally {
+                cdp.close();
             }
-            fs.writeFileSync(opts.pdfAbs, Buffer.from(result.data, 'base64'));
-        } finally {
-            cdp.close();
-        }
+        };
+
+        await Promise.race([
+            run(),
+            new Promise<never>((_, rej) => {
+                setTimeout(() => {
+                    rej(new Error(`CDP PDF print timed out after ${opts.timeoutMs}ms`));
+                }, opts.timeoutMs + 30_000);
+            })
+        ]);
     } catch (err) {
         const detail = stderr.trim();
         const msg = err instanceof Error ? err.message : String(err);
