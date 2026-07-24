@@ -25,7 +25,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - ✅ **Summary Statistics**: View min/max/mean/median/std dev per column in grids
 - ✅ **Custom Delimiters**: Auto-detect or manually select CSV delimiters (comma, tab, semicolon, pipe)
 - ✅ Seamless integration with VS Code's interface
-- ✅ **CLI** (`vsplotter`): Create offline HTML plots, grids, and dashboards from files/args without opening VS Code; headless `dash --check` for CI; `dash --pdf` Print → PDF via system Chrome/Chromium/Edge — see [CLI](#cli) and [`docs/cli.md`](docs/cli.md)
+- ✅ **CLI** (`vsplotter`): Create offline HTML plots, grids, and dashboards from files/args without opening VS Code; headless `dash --check` for CI; `plot` / `grid` / `dash --pdf` Print → PDF via system Chrome/Chromium/Edge (`--pdf-theme dark` optional) — see [CLI](#cli) and [`docs/cli.md`](docs/cli.md)
 
 ## Quick Start
 
