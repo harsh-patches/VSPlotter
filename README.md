@@ -104,6 +104,8 @@ node out/cli.js plot media/data/sampledata.csv --x X --y "Sin(x)" "Cos(x)" --out
 node out/cli.js grid media/data/sampledata.csv --out out/sample-grid
 node out/cli.js dash gate-card --out out/gate-card
 node out/cli.js dash gate-card --pdf out/gate-card.pdf
+node out/cli.js dash gate-card --pdf out/gate-dark.pdf --pdf-theme dark
+node out/cli.js plot media/data/sampledata.csv --x X --y "Sin(x)" --pdf out/sample-plot.pdf
 node out/cli.js dash feature-showcase --out out/feature-showcase
 
 # Parquet / custom formats (same converters as the IDE)
