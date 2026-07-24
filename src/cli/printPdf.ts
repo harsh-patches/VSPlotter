@@ -1,8 +1,11 @@
 import { spawn, type ChildProcess } from 'child_process';
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as http from 'http';
+import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
+import { URL } from 'url';
 import { serveStaticDir } from './localStaticServer';
 
 const PATH_CANDIDATES = [
@@ -278,13 +281,52 @@ async function httpGetJson<T>(url: string): Promise<T> {
     });
 }
 
+/** Encode a masked client→server WebSocket text frame (CDP uses JSON text). */
+function encodeWsTextFrame(payload: string): Buffer {
+    const data = Buffer.from(payload, 'utf8');
+    const len = data.length;
+    const mask = crypto.randomBytes(4);
+    let header: Buffer;
+    if (len < 126) {
+        header = Buffer.alloc(2);
+        header[0] = 0x81; // FIN + text
+        header[1] = 0x80 | len; // MASK + len
+    } else if (len < 65536) {
+        header = Buffer.alloc(4);
+        header[0] = 0x81;
+        header[1] = 0x80 | 126;
+        header.writeUInt16BE(len, 2);
+    } else {
+        header = Buffer.alloc(10);
+        header[0] = 0x81;
+        header[1] = 0x80 | 127;
+        header.writeUInt32BE(0, 2);
+        header.writeUInt32BE(len, 6);
+    }
+    const masked = Buffer.alloc(len);
+    for (let i = 0; i < len; i++) {
+        masked[i] = data[i] ^ mask[i % 4];
+    }
+    return Buffer.concat([header, mask, masked]);
+}
+
+/**
+ * Dependency-free CDP WebSocket client (text frames). Works on Node 18+ without
+ * global WebSocket, so Print → PDF readiness waits are not skipped on older runtimes.
+ */
 function connectCdp(wsUrl: string): Promise<CdpClient> {
+    const globalWs = (globalThis as { WebSocket?: typeof WebSocket }).WebSocket;
+    if (globalWs) {
+        return connectCdpGlobal(globalWs, wsUrl);
+    }
+    return connectCdpNet(wsUrl);
+}
+
+function connectCdpGlobal(
+    WS: typeof WebSocket,
+    wsUrl: string
+): Promise<CdpClient> {
     return new Promise((resolve, reject) => {
-        const WS = (globalThis as { WebSocket?: typeof WebSocket }).WebSocket;
-        if (!WS) {
-            reject(new Error('WebSocket is not available in this Node runtime'));
-            return;
-        }
         const ws = new WS(wsUrl);
         let nextId = 1;
         const pending = new Map<
@@ -352,6 +394,195 @@ function connectCdp(wsUrl: string): Promise<CdpClient> {
             if (!opened) {
                 clearTimeout(timer);
                 reject(new Error('CDP WebSocket error'));
+            }
+        });
+    });
+}
+
+function connectCdpNet(wsUrl: string): Promise<CdpClient> {
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const fail = (err: Error) => {
+            if (!settled) {
+                settled = true;
+                reject(err);
+            }
+        };
+
+        let u: URL;
+        try {
+            u = new URL(wsUrl);
+        } catch (err) {
+            reject(err instanceof Error ? err : new Error(String(err)));
+            return;
+        }
+        if (u.protocol !== 'ws:' && u.protocol !== 'http:') {
+            // CDP debug URLs are ws://127.0.0.1 — reject others without TLS support here.
+            reject(new Error(`Unsupported CDP WebSocket URL: ${wsUrl}`));
+            return;
+        }
+
+        const key = crypto.randomBytes(16).toString('base64');
+        const port = Number(u.port) || 80;
+        const socket = net.connect({ host: u.hostname, port });
+        let buf = Buffer.alloc(0);
+        let upgraded = false;
+        let nextId = 1;
+        const pending = new Map<
+            number,
+            { resolve: (v: unknown) => void; reject: (e: Error) => void }
+        >();
+
+        const timer = setTimeout(() => {
+            socket.destroy();
+            fail(new Error('CDP WebSocket connect timed out'));
+        }, 15000);
+
+        socket.on('error', err => {
+            clearTimeout(timer);
+            fail(err instanceof Error ? err : new Error(String(err)));
+        });
+
+        socket.on('connect', () => {
+            const pathAndQuery = `${u.pathname}${u.search || ''}`;
+            const req =
+                `GET ${pathAndQuery} HTTP/1.1\r\n` +
+                `Host: ${u.hostname}:${port}\r\n` +
+                `Upgrade: websocket\r\n` +
+                `Connection: Upgrade\r\n` +
+                `Sec-WebSocket-Key: ${key}\r\n` +
+                `Sec-WebSocket-Version: 13\r\n` +
+                `\r\n`;
+            socket.write(req);
+        });
+
+        const handleMessages = (text: string) => {
+            try {
+                const msg = JSON.parse(text) as {
+                    id?: number;
+                    result?: unknown;
+                    error?: { message?: string };
+                };
+                if (msg.id === undefined || msg.id === null) {
+                    return;
+                }
+                const p = pending.get(msg.id);
+                if (!p) {
+                    return;
+                }
+                pending.delete(msg.id);
+                if (msg.error) {
+                    p.reject(new Error(msg.error.message || 'CDP error'));
+                } else {
+                    p.resolve(msg.result);
+                }
+            } catch {
+                /* ignore */
+            }
+        };
+
+        const consumeFrames = () => {
+            while (buf.length >= 2) {
+                const b0 = buf[0];
+                const b1 = buf[1];
+                const opcode = b0 & 0x0f;
+                const masked = (b1 & 0x80) !== 0;
+                let len = b1 & 0x7f;
+                let offset = 2;
+                if (len === 126) {
+                    if (buf.length < 4) {
+                        return;
+                    }
+                    len = buf.readUInt16BE(2);
+                    offset = 4;
+                } else if (len === 127) {
+                    if (buf.length < 10) {
+                        return;
+                    }
+                    len = Number(buf.readBigUInt64BE(2));
+                    offset = 10;
+                }
+                const maskLen = masked ? 4 : 0;
+                if (buf.length < offset + maskLen + len) {
+                    return;
+                }
+                let payload = buf.subarray(offset + maskLen, offset + maskLen + len);
+                if (masked) {
+                    const mask = buf.subarray(offset, offset + 4);
+                    const decoded = Buffer.alloc(len);
+                    for (let i = 0; i < len; i++) {
+                        decoded[i] = payload[i] ^ mask[i % 4];
+                    }
+                    payload = decoded;
+                }
+                buf = buf.subarray(offset + maskLen + len);
+
+                if (opcode === 0x8) {
+                    // close
+                    socket.end();
+                    return;
+                }
+                if (opcode === 0x9) {
+                    // ping → pong (payload usually empty for CDP)
+                    const pong =
+                        payload.length < 126
+                            ? Buffer.concat([Buffer.from([0x8a, payload.length]), payload])
+                            : encodeWsTextFrame(''); // unused path; keep simple
+                    if (payload.length < 126) {
+                        socket.write(pong);
+                    }
+                    continue;
+                }
+                if (opcode === 0x1) {
+                    handleMessages(payload.toString('utf8'));
+                }
+                // ignore binary / continuation for CDP
+            }
+        };
+
+        socket.on('data', (chunk: Buffer) => {
+            buf = Buffer.concat([buf, chunk]);
+            if (!upgraded) {
+                const idx = buf.indexOf('\r\n\r\n');
+                if (idx < 0) {
+                    return;
+                }
+                const header = buf.subarray(0, idx).toString('utf8');
+                buf = buf.subarray(idx + 4);
+                if (!/^HTTP\/1\.1 101/i.test(header)) {
+                    clearTimeout(timer);
+                    socket.destroy();
+                    fail(new Error(`CDP WebSocket upgrade failed: ${header.split('\r\n')[0]}`));
+                    return;
+                }
+                upgraded = true;
+                clearTimeout(timer);
+                if (!settled) {
+                    settled = true;
+                    resolve({
+                        send(method, params) {
+                            const id = nextId++;
+                            return new Promise((res, rej) => {
+                                pending.set(id, { resolve: res, reject: rej });
+                                socket.write(
+                                    encodeWsTextFrame(
+                                        JSON.stringify({ id, method, params: params || {} })
+                                    )
+                                );
+                            });
+                        },
+                        close() {
+                            try {
+                                socket.end();
+                            } catch {
+                                /* ignore */
+                            }
+                        }
+                    });
+                }
+            }
+            if (upgraded) {
+                consumeFrames();
             }
         });
     });
@@ -539,7 +770,8 @@ export async function printHtmlPdf(opts: PrintHtmlPdfOptions): Promise<string> {
     }
 
     const timeoutMs = opts.timeoutMs ?? 120_000;
-    const virtualTimeBudgetMs = opts.virtualTimeBudgetMs ?? 15_000;
+    // Fallback --print-to-pdf cannot poll readiness; keep budget high so hydration can finish.
+    const virtualTimeBudgetMs = opts.virtualTimeBudgetMs ?? Math.min(timeoutMs, 60_000);
     const theme: PdfTheme = opts.theme === 'dark' ? 'dark' : 'light';
     const mode: PdfMode = opts.mode === 'static' ? 'static' : 'live';
     const landscape = !!opts.landscape;

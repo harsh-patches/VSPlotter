@@ -18,6 +18,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ### Changed
 - **CLI dashboard table embed**: Offline HTML embeds each table **once** as columnar `{ payloads, aliases }` (no triple-key JSON duplication). Source CSV copy under `out/data/` is opt-in via `--copy-source`. Embed honors `dashboard.maxTableRows` (truncation flagged). Basename aliases are omitted when ambiguous.
 - **CLI `--check` + emit**: Shared `parseFile` cache when combining `--check` with `--out` / `--pdf`. `--check` expands `<vsp-include>` packs so JSON checks inside includes are evaluated.
+- **CLI PDF readiness on Node 18+**: CDP Print → PDF uses a dependency-free WebSocket client when global `WebSocket` is unavailable, so readiness waits are not skipped. `--print-to-pdf` fallback uses a longer virtual-time budget (up to 60s).
 
 ### Fixed
 - **Composite dashboard X binding**: Plot annotations / detectors now use the plot’s own `x` (looked up on that widget’s `source` table), not only the dashboard-level `x`. IDE plots also inherit dashboard `x` when the widget omits `x` **and** that column exists on the bound file — so a shared name like `Time` is never taken from a sibling CSV. Feature Showcase sampledata events set `x="X"`.
@@ -27,6 +28,9 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **Headless GUI regression harness**: `.vscode-test.mjs` passes `--disable-dev-shm-usage` and uses `/tmp/vsplotter-vscode-user-data` so Electron survives 64 MB `/dev/shm` containers and workspace bind-mount socket limits. Folder-scoped Feature Showcase export in the GUI suite uses static HTML (interactive payloads were crashing the renderer). Export wait timeout raised to 90s.
 - **CSV parse CPU**: Row materialization avoids `Object.fromEntries` / per-column `indexOf` in hot paths; incremental parse precomputes header index maps.
 - **Dashboard table cache**: Webview prefers columnar `cols`, caches numeric X series, and accepts host/CLI columnar payloads without forcing an immediate row materialization.
+- **CLI composite plot X**: Offline `buildPlot` only inherits dashboard `x` when that column exists on the bound table; otherwise uses sample index (`<Row>`) so series and annotation overlays share a scale.
+- **CLI check `source` matching**: Basename / path-suffix resolution no longer false-matches via bare `endsWith` (e.g. `run_001.csv` vs `not_run_001.csv`).
+- **CLI `match` scan**: Dashboard file discovery includes registered format extensions (Parquet / `__formats__`), not only `.csv`/`.tsv`/`.json`.
 
 ## [1.10.3] - 2026-07-22
 
