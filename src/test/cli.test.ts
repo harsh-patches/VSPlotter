@@ -2,10 +2,15 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as path from 'path';
 import { parseArgs, flagStrings, flagBool } from '../cli/args';
-import { checkDashboard, checkExitCode } from '../cli/checkDash';
+import { checkDashboard, checkExitCode, parseJsonChecks } from '../cli/checkDash';
 import { emitPlot } from '../cli/emitPlot';
 import { emitGrid } from '../cli/emitGrid';
 import { resolveExtensionRoot, resolveDashboardTemplate } from '../cli/paths';
+import { resolveCliDashboard, loadDashboardsCatalog } from '../cli/resolveDash';
+import { emitDashboard } from '../cli/emitDash';
+import { initCliFormats, parseCliFormatParams, loadFormatsConfigFile } from '../cli/initFormats';
+import { getFormatRegistry, getFormatConversionHost } from '../formats';
+import { parseFile } from '../vsplotter';
 
 suite('VSPlotter CLI', () => {
     const root = resolveExtensionRoot();
@@ -48,10 +53,10 @@ suite('VSPlotter CLI', () => {
     });
 
     test('checkDashboard gate-card intentional FAIL', async () => {
-        const templatePath = resolveDashboardTemplate(root, 'gate-card');
+        const resolved = resolveCliDashboard({ extensionRoot: root, ref: 'gate-card' });
         const result = await checkDashboard({
             extensionRoot: root,
-            templatePath
+            resolved
         });
         assert.strictEqual(result.verdict, 'FAIL');
         assert.ok(result.checks.some(c => c.status === 'pass'));
@@ -59,6 +64,131 @@ suite('VSPlotter CLI', () => {
         assert.strictEqual(checkExitCode(result, false), 1);
         // Skeleton comment checks must not appear
         assert.ok(!result.checks.some(c => c.label === 'Value within band'));
+    });
+
+    test('resolveCliDashboard single-def JSON file', () => {
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: path.join(root, 'examples/cli/ci-gate-pass.json')
+        });
+        assert.ok(resolved.def.widgets?.some(w => w.type === 'check'));
+        assert.ok(!resolved.htmlPath);
+    });
+
+    test('resolveCliDashboard catalog by --name', () => {
+        const catalogPath = path.join(root, 'examples/cli/ci-gates.json');
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: catalogPath,
+            name: 'CI Gate FAIL'
+        });
+        assert.strictEqual(resolved.def.name, 'CI Gate FAIL');
+    });
+
+    test('resolveCliDashboard name via --settings', () => {
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: 'CI Gate WARN',
+            settingsPath: path.join(root, 'examples/cli/ci-gates.json')
+        });
+        assert.strictEqual(resolved.def.name, 'CI Gate WARN');
+    });
+
+    test('loadDashboardsCatalog example file expands includes', () => {
+        const example = path.join(root, 'media/data/dashboards/vsplotter.dashboards.example.json');
+        const loaded = loadDashboardsCatalog(example, root);
+        assert.ok(loaded.catalog.has('Runs (per file)'));
+        const def = loaded.catalog.get('Runs (per file)')!;
+        assert.ok((def.widgets?.length || 0) > 4, 'include packs expand into widgets');
+    });
+
+    test('resolveCliDashboard HTML shell loads peer catalog for dashboard= includes', () => {
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: 'runs-include-shell'
+        });
+        assert.ok(resolved.htmlPath?.endsWith('runs-include-shell.html'));
+        assert.ok(
+            resolved.catalog.has('Runs (charts pack)'),
+            'peer catalog must expose named JSON packs for <vsp-include dashboard="…">'
+        );
+    });
+
+    test('emitDashboard HTML shell resolves src + dashboard= includes', async function () {
+        this.timeout(30000);
+        const outDir = path.join(tmpRoot, 'include-shell');
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: path.join(root, 'media/data/dashboards/runs-include-shell.html')
+        });
+        const indexPath = await emitDashboard({
+            extensionRoot: root,
+            resolved,
+            fileOverrides: [path.join(root, 'media/data/dashboards/runs/run_001.csv')],
+            outDir
+        });
+        assert.ok(fs.existsSync(indexPath));
+        const payload = JSON.parse(
+            fs.readFileSync(path.join(outDir, 'dashboard-payload.json'), 'utf8')
+        );
+        assert.ok(payload.htmlIncludes, 'htmlIncludes stamped for offline hydrate');
+        const slots = Object.keys(payload.htmlIncludes);
+        assert.ok(slots.length >= 2, `expected ≥2 include slots, got ${slots.join(',')}`);
+        const allWidgets = slots.flatMap((id: string) => payload.htmlIncludes[id] || []);
+        assert.ok(allWidgets.some((w: { label?: string }) => w.label === 'Peak Temp'));
+        assert.ok(allWidgets.some((w: { type?: string }) => w.type === 'plot'));
+    });
+
+    test('parseJsonChecks reads limits and skips expr', () => {
+        const parsed = parseJsonChecks([
+            { type: 'check', label: 'Peak', limits: { column: 'Temp', max: 125 } },
+            { type: 'check', label: 'Expr', value: 'max(col("Temp")) <= 125' },
+            { type: 'stat', label: 'x', value: '1' } as never
+        ]);
+        assert.strictEqual(parsed.length, 2);
+        assert.ok(parsed[0].limits);
+        assert.strictEqual(parsed[1].skipKind, 'expr');
+    });
+
+    test('checkDashboard JSON single-def PASS', async () => {
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: path.join(root, 'examples/cli/ci-gate-pass.json')
+        });
+        const result = await checkDashboard({ extensionRoot: root, resolved });
+        assert.strictEqual(result.verdict, 'PASS');
+        assert.ok(result.checks.some(c => c.kind === 'limits' && c.status === 'pass'));
+        assert.strictEqual(checkExitCode(result, false), 0);
+    });
+
+    test('checkDashboard JSON catalog name FAIL', async () => {
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: 'CI Gate FAIL',
+            settingsPath: path.join(root, 'examples/cli/ci-gates.json')
+        });
+        const result = await checkDashboard({ extensionRoot: root, resolved });
+        assert.strictEqual(result.verdict, 'FAIL');
+        assert.strictEqual(checkExitCode(result, true), 1);
+    });
+
+    test('checkDashboard named example with --files', async () => {
+        const example = path.join(root, 'media/data/dashboards/vsplotter.dashboards.example.json');
+        const run001 = path.join(root, 'media/data/dashboards/runs/run_001.csv');
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: 'Runs (per file)',
+            settingsPath: example
+        });
+        const result = await checkDashboard({
+            extensionRoot: root,
+            resolved,
+            fileOverrides: [run001]
+        });
+        // Declarative limits should PASS; expr checks SKIP
+        assert.ok(result.checks.some(c => c.kind === 'limits' && c.status === 'pass'));
+        assert.ok(result.checks.some(c => c.kind === 'expr' && c.status === 'skip'));
+        assert.notStrictEqual(result.verdict, 'FAIL');
     });
 
     test('emitPlot writes index.html', async function () {
@@ -92,5 +222,63 @@ suite('VSPlotter CLI', () => {
         const html = fs.readFileSync(indexPath, 'utf8');
         assert.ok(html.includes('__VSPLOTTER_CLI_KIND__'));
         assert.ok(fs.existsSync(path.join(outDir, 'grid-info.json')));
+    });
+
+    test('parseCliFormatParams parses key=value', () => {
+        assert.deepStrictEqual(parseCliFormatParams(['dataset=/a/b', 'x=1']), {
+            dataset: '/a/b',
+            x: '1'
+        });
+        assert.throws(() => parseCliFormatParams(['novalue']));
+    });
+
+    test('loadFormatsConfigFile reads demo catalog', () => {
+        const cfg = loadFormatsConfigFile(
+            path.join(root, 'media/data/format-demo/vsplotter.formats.example.json')
+        );
+        assert.ok(cfg.__formats__);
+        assert.ok((cfg.__formats__ as Record<string, unknown>).vspexample);
+    });
+
+    test('initCliFormats registers built-in Parquet and parses run.parquet', async function () {
+        this.timeout(30000);
+        const ws = path.join(tmpRoot, 'formats-ws');
+        fs.mkdirSync(ws, { recursive: true });
+        const { handlers } = initCliFormats({
+            extensionRoot: root,
+            workspaceRoot: ws
+        });
+        assert.ok(getFormatConversionHost(), 'host installed');
+        assert.ok(handlers.some(h => h.fromBuiltin && h.extensions.includes('.parquet')));
+        assert.ok(getFormatRegistry()?.resolveHandler('x.parquet'));
+
+        const parquet = path.join(root, 'media/data/format-demo/run.parquet');
+        const data = await parseFile(parquet, { allowPrompt: false });
+        assert.ok(data.headers.includes('time'));
+        assert.ok(data.headers.includes('temp'));
+        assert.ok(data.rowData.length > 0);
+        assert.ok(fs.existsSync(path.join(ws, '.vsplotter', 'converted', 'run.csv')));
+    });
+
+    test('initCliFormats --formats loads vspexample handler', async function () {
+        this.timeout(30000);
+        const ws = path.join(tmpRoot, 'formats-vspex-ws');
+        fs.mkdirSync(ws, { recursive: true });
+        initCliFormats({
+            extensionRoot: root,
+            workspaceRoot: ws,
+            formatsFiles: [path.join(root, 'media/data/format-demo/vsplotter.formats.example.json')]
+        });
+        assert.ok(getFormatRegistry()?.resolveHandler('x.vspexample'));
+        const src = path.join(root, 'media/data/format-demo/run.vspexample');
+        const data = await parseFile(src, { allowPrompt: false });
+        assert.ok(data.headers.includes('time'));
+        assert.ok(data.rowData.length > 0);
+    });
+
+    test('initCliFormats --no-formats clears handlers', () => {
+        initCliFormats({ extensionRoot: root, disabled: true });
+        assert.strictEqual(getFormatConversionHost(), undefined);
+        assert.strictEqual(getFormatRegistry()?.resolveHandler('x.parquet'), undefined);
     });
 });

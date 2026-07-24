@@ -70,7 +70,7 @@ The host resolves packs before the webview runs (IDE + CLI). Direction is **HTML
 | Multiple `<vsp-include>` tags + plain HTML section delimiters | Top-level `"html"` + `"include"` on the same `__dashboards__` entry (still a validation error — use the tag instead) |
 | | JS hooks (hook replaces the HTML path; tags never run) |
 
-**CLI note:** `vsplotter dash` resolves `src=` fragments only (no `__dashboards__` catalog). Prefer `src=` in templates meant for offline emit.
+**CLI note:** `vsplotter dash` on an HTML path/id loads peer `__dashboards__` catalogs (bundled example, `.vscode/vsplotter.json`, or `--settings`) so both `src=` fragments and `dashboard="Name"` packs resolve offline. Example: `vsplotter dash runs-include-shell --files …/run_001.csv --out …`.
 
 Try **Show Sample Dashboard → Runs (HTML include shell)**. JSON-only composition (no HTML shell) remains [`include` on `__dashboards__`](dashboard-configuration.md#includes).
 

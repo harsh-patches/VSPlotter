@@ -66,7 +66,8 @@ export function parseArgs(argv: string[]): ParsedArgs {
             'allow-warn',
             'strict',
             'help',
-            'json'
+            'json',
+            'no-formats'
         ]);
         if (booleanFlags.has(key)) {
             flags[key] = true;
@@ -80,9 +81,16 @@ export function parseArgs(argv: string[]): ParsedArgs {
             i++;
             continue;
         }
-        if (key === 'y' || key === 'files' || key === 'file') {
-            const expanded = values.flatMap(v => v.split(',').map(s => s.trim()).filter(Boolean));
-            setFlag(flags, key === 'file' ? 'files' : key, expanded);
+        if (key === 'y' || key === 'files' || key === 'file' || key === 'formats' || key === 'format-param') {
+            const expanded =
+                key === 'format-param'
+                    ? values
+                    : values.flatMap(v => v.split(',').map(s => s.trim()).filter(Boolean));
+            setFlag(
+                flags,
+                key === 'file' ? 'files' : key,
+                expanded
+            );
         } else if (values.length === 1) {
             setFlag(flags, key, values[0]);
         } else {
@@ -149,21 +157,25 @@ export const HELP_TEXT = `vsplotter — lightweight CLI for plots, grids, and da
 Usage:
   vsplotter plot  <file> [file...] --x <col> --y <col>[,col...] [options]
   vsplotter grid  <file> [options]
-  vsplotter dash  <template-id|path.html> [options]
+  vsplotter dash  <template-id|path.html|path.json|name> [options]
   vsplotter --help
   vsplotter --version
 
 Commands:
-  plot   Build an offline HTML chart folder from CSV/JSON (reuses createPlotInfo)
-  grid   Build an offline HTML grid folder from CSV/JSON
+  plot   Build an offline HTML chart folder from CSV/JSON/Parquet/custom formats
+  grid   Build an offline HTML grid folder from CSV/JSON/Parquet/custom formats
   dash   Build an offline HTML dashboard folder, and/or run headless checks
 
 Common options:
   --out <dir>              Output directory (default: out/<name>)
   --title <text>           Document title
-  --settings <file.json>   PlotSettings or grid settings JSON
+  --settings <file.json>   Plot/grid settings, or dashboards/formats catalog
   --extension-root <dir>   VSPlotter install/repo root (auto-detected)
   --config <file.json>     Flat overrides for vsplotter.* settings (CLI stub)
+  --workspace <dir>        Workspace root for \${workspaceFolder} / .vsplotter/converted
+  --formats <file.json>    Load __formats__ converters (repeatable)
+  --format-param k=v       Param for converters that require one (e.g. HDF5 dataset)
+  --no-formats             Disable built-in Parquet and all custom converters
 
 plot options:
   --x <column>             X column (required unless --settings)
@@ -174,22 +186,31 @@ grid options:
   --settings <file.json>   Optional gridOptions / userOptions JSON
 
 dash options:
+  --settings <file.json>   .vscode/vsplotter.json or __dashboards__ catalog (name lookup)
+  --name <Name>            Dashboard map key when the positional arg is a .json catalog
   --files <csv...>         Override / supply source CSVs
-  --check                  Evaluate <vsp-check> limits/timing gates; set exit code
+  --check                  Evaluate limits/timing gates (HTML <vsp-check> + JSON check widgets)
   --allow-warn             Exit 0 when verdict is WARN
   --strict                 Treat SKIP checks as failure
   --json                   Print check results as JSON
 
 Examples:
   vsplotter plot media/data/sampledata.csv --x X --y "Sin(x)" "Cos(x)" --out out/sample-plot
+  vsplotter plot media/data/format-demo/run.parquet --x time --y temp pressure --out out/parquet-plot
+  vsplotter plot media/data/format-demo/run.vspexample --formats media/data/format-demo/vsplotter.formats.example.json --x time --y temp --out out/vspex-plot
   vsplotter grid media/data/sampledata.csv --out out/sample-grid
   vsplotter dash gate-card --out out/gate-card
   vsplotter dash gate-card --check
   vsplotter dash path/to/my.html --files a.csv b.csv --out out/report --check --allow-warn
+  vsplotter dash "Runs (per file)" --settings media/data/dashboards/vsplotter.dashboards.example.json --check --files media/data/dashboards/runs/run_001.csv
+  vsplotter dash media/data/dashboards/vsplotter.dashboards.example.json --name "Runs (per file)" --check --files media/data/dashboards/runs/run_001.csv
+  vsplotter dash examples/cli/ci-gate-pass.json --check --json
 
 Open the generated folder's index.html in a browser (file:// or a static server).
 CLI plots: Save as PNG downloads in the browser; Settings/Refresh/Live are hidden.
 CLI dashboards: IDE toolbar is hidden. Grid Plot supports enum axis labels.
+Format converters: built-in Parquet is on by default; workspace __formats__ loads from
+.vscode/vsplotter.json (or --formats / --settings). Outputs land under .vsplotter/converted/.
 
 Docs: docs/cli.md (repo) · examples/cli/
 `;

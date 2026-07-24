@@ -105,9 +105,18 @@ node out/cli.js grid media/data/sampledata.csv --out out/sample-grid
 node out/cli.js dash gate-card --out out/gate-card
 node out/cli.js dash feature-showcase --out out/feature-showcase
 
+# Parquet / custom formats (same converters as the IDE)
+node out/cli.js plot media/data/format-demo/run.parquet --x time --y temp pressure --out out/parquet-plot
+node out/cli.js plot media/data/format-demo/run.vspexample \
+  --formats media/data/format-demo/vsplotter.formats.example.json \
+  --x time --y temp --out out/vspex-plot
+
 # Headless checks for CI (PASS / WARN / FAIL exit codes; --allow-warn for WARN→0)
 ./examples/cli/dash-check.sh
 node out/cli.js dash examples/cli/ci-gate-warn.html --check --allow-warn --json
+# Same gates from JSON / __dashboards__ (your .vscode/vsplotter.json defs)
+node out/cli.js dash examples/cli/ci-gate-pass.json --check --json
+node out/cli.js dash "CI Gate FAIL" --settings examples/cli/ci-gates.json --check --json
 ```
 
 After `npm link` (or installing the package / VSIX), the `vsplotter` command is available (`out/cli.js` next to the extension). Copy-paste scripts and JSON samples: [`examples/cli/`](examples/cli/). Full reference: [`docs/cli.md`](docs/cli.md).

@@ -6,11 +6,16 @@ import {
     isValidLimitSpec,
     isValidTimingSpec,
     parseEmbeddedDashboardManifest,
-    substituteExtensionPaths,
+    type CheckWidget,
+    type DashboardWidget,
     type LimitSpec,
     type TimingSpec
 } from '../dashboard';
 import { parseFile, type PlotFileData } from '../vsplotter';
+import {
+    resolveCliDashboardFiles,
+    type ResolvedCliDashboard
+} from './resolveDash';
 
 export type CheckItemResult = {
     label: string;
@@ -20,6 +25,7 @@ export type CheckItemResult = {
 };
 
 export type CheckDashResult = {
+    /** HTML path, catalog#name, or source label. */
     templatePath: string;
     files: string[];
     checks: CheckItemResult[];
@@ -28,7 +34,7 @@ export type CheckDashResult = {
 
 export type CheckDashOptions = {
     extensionRoot: string;
-    templatePath: string;
+    resolved: ResolvedCliDashboard;
     fileOverrides?: string[];
     allowWarn?: boolean;
     /** When true, SKIP checks count as failure. */
@@ -50,8 +56,8 @@ function stripHtmlComments(html: string): string {
 }
 
 /** Very small HTML attribute reader for <vsp-check …> tags (no full DOM). */
-function parseVspChecks(html: string): ParsedCheck[] {
-    const body = stripHtmlComments(parseEmbeddedDashboardManifest(html).body);
+function parseVspChecks(htmlBody: string): ParsedCheck[] {
+    const body = stripHtmlComments(htmlBody);
     const re = /<vsp-check\b([^>]*)>(?:<\/vsp-check>)?/gi;
     const checks: ParsedCheck[] = [];
     let m: RegExpExecArray | null;
@@ -62,6 +68,7 @@ function parseVspChecks(html: string): ParsedCheck[] {
         const hasExpr = attrs.expr !== undefined && String(attrs.expr).trim().length > 0;
         const hasWhen =
             attrs['when-column'] !== undefined ||
+            attrs['when-window-source'] !== undefined ||
             attrs['when-measure-column'] !== undefined ||
             attrs['when-equals'] !== undefined ||
             attrs['when-measure-agg'] !== undefined;
@@ -130,6 +137,42 @@ function parseVspChecks(html: string): ParsedCheck[] {
     return checks;
 }
 
+/** Collect declarative checks from JSON `widgets` (includes already expanded). */
+export function parseJsonChecks(widgets: DashboardWidget[] | undefined): ParsedCheck[] {
+    if (!widgets || !widgets.length) {
+        return [];
+    }
+    const checks: ParsedCheck[] = [];
+    for (const w of widgets) {
+        if (!w || w.type !== 'check') {
+            continue;
+        }
+        const cw = w as CheckWidget;
+        const label = cw.label || 'check';
+        const source = typeof cw.source === 'string' ? cw.source : undefined;
+
+        // Precedence matches the webview: when > timing > limits > value
+        if (cw.when) {
+            checks.push({ label, source, skipKind: 'when' });
+            continue;
+        }
+        if (cw.timing && isValidTimingSpec(cw.timing)) {
+            checks.push({ label, source, timing: cw.timing });
+            continue;
+        }
+        if (cw.limits && isValidLimitSpec(cw.limits, true)) {
+            checks.push({ label, source, limits: cw.limits });
+            continue;
+        }
+        if (typeof cw.value === 'string' && cw.value.trim().length > 0) {
+            checks.push({ label, source, skipKind: 'expr' });
+            continue;
+        }
+        checks.push({ label, source });
+    }
+    return checks;
+}
+
 function parseAttrs(raw: string): Record<string, string> {
     const out: Record<string, string> = {};
     const re = /([:@A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
@@ -178,19 +221,28 @@ function worst(
     return rank[bs] > rank[a] ? bs : a;
 }
 
-export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashResult> {
-    const html = fs.readFileSync(opts.templatePath, 'utf8');
-    const { config } = parseEmbeddedDashboardManifest(html);
-    const xCol = config?.x;
-
-    let files: string[] = [];
-    if (opts.fileOverrides && opts.fileOverrides.length > 0) {
-        files = opts.fileOverrides.map(f => path.resolve(f));
-    } else if (config?.files && config.files.length > 0) {
-        files = substituteExtensionPaths([...config.files], opts.extensionRoot).map(f =>
-            path.resolve(f)
-        );
+function collectChecks(resolved: ResolvedCliDashboard): ParsedCheck[] {
+    const fromJson = parseJsonChecks(resolved.def.widgets);
+    // HTML Layer 2 overrides JSON layout in the IDE; still evaluate both so a
+    // JSON pack + HTML shell does not drop declarative JSON checks.
+    let fromHtml: ParsedCheck[] = [];
+    if (resolved.htmlBody) {
+        fromHtml = parseVspChecks(resolved.htmlBody);
+    } else if (resolved.htmlPath && fs.existsSync(resolved.htmlPath)) {
+        const { body } = parseEmbeddedDashboardManifest(fs.readFileSync(resolved.htmlPath, 'utf8'));
+        fromHtml = parseVspChecks(body);
     }
+    return fromHtml.concat(fromJson);
+}
+
+export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashResult> {
+    const { resolved } = opts;
+    const xCol = resolved.def.x;
+    const files = resolveCliDashboardFiles(
+        resolved.def,
+        opts.extensionRoot,
+        opts.fileOverrides
+    );
 
     const tableCache = new Map<string, PlotFileData>();
     const loadTable = async (filePath: string): Promise<PlotFileData> => {
@@ -215,6 +267,11 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
         if (byBasename.has(source)) {
             return byBasename.get(source);
         }
+        for (const f of files) {
+            if (f.endsWith('/' + source) || f.endsWith('\\' + source) || f.endsWith(source)) {
+                return f;
+            }
+        }
         const abs = path.resolve(source);
         if (fs.existsSync(abs)) {
             return abs;
@@ -222,7 +279,7 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
         return files[0];
     };
 
-    const parsed = parseVspChecks(html);
+    const parsed = collectChecks(resolved);
     const checks: CheckItemResult[] = [];
     let verdict: CheckDashResult['verdict'] = parsed.length ? 'PASS' : 'SKIP';
 
@@ -271,7 +328,6 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
         if (c.timing) {
             const series = seriesFromTable(data, c.timing.column);
             const xs = xSeries(data, xCol);
-            // evalTimingGate(spec, xSeries, ySeries)
             const r = evalTimingGate(c.timing, xs, series);
             checks.push({
                 label: c.label,
@@ -287,7 +343,7 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
             label: c.label,
             status: 'skip',
             kind: 'unknown',
-            detail: 'no declarative limits/timing attributes'
+            detail: 'no declarative limits/timing'
         });
         verdict = worst(verdict, 'skip');
     }
@@ -297,7 +353,7 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
     }
 
     return {
-        templatePath: opts.templatePath,
+        templatePath: resolved.sourceLabel,
         files,
         checks,
         verdict

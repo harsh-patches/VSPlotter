@@ -31,7 +31,7 @@ node /path/to/vsplotter/out/cli.js plot data.csv --x Time --y Temp --out out/p
 | `plot` | Folder with `index.html` + uPlot assets + prebuilt `PlotInfo` (from `createPlotInfo` / `createOverlayPlotInfo`) |
 | `grid` | Folder with `index.html` + AG Grid assets + prebuilt grid payload |
 | `dash` | Folder with `index.html` + dashboard runtime + embedded CSV tables |
-| `dash --check` | Exit code + PASS/WARN/FAIL for declarative `<vsp-check>` gates (no HTML required) |
+| `dash --check` | Exit code + PASS/WARN/FAIL for declarative HTML `<vsp-check>` **and** JSON `check` widgets (no browser required) |
 
 Open `index.html` in a browser (`file://` or any static file server). CLI **plots** hide IDE-only toolbar actions (Settings / Refresh / Live); **Copy** and **Save as PNG** use browser APIs. CLI **dashboards** hide the IDE toolbar. CLI **grids** support in-browser Plot with enum/string axis labels (same path as `plot-standalone` — may open a popup window).
 
@@ -80,15 +80,28 @@ vsplotter grid media/data/dashboards/runs/run_001.csv --settings examples/cli/gr
 ### `vsplotter dash`
 
 ```bash
-vsplotter dash <template-id|path.html> [--out dir] [--files csv...] [--check] [--allow-warn] [--strict] [--json]
+vsplotter dash <template-id|path.html|path.json|name> \
+  [--settings catalog.json] [--name Name] [--out dir] [--files csv...] \
+  [--check] [--allow-warn] [--strict] [--json]
 ```
 
-- Template **id** resolves under `media/data/dashboards/templates/<id>.html` (e.g. `gate-card`)
-- Or pass a path to any HTML dashboard with an embedded manifest
-- `--files` overrides manifest `files` / `{{EXTENSION}}` samples
-- `--check` evaluates declarative `<vsp-check>` **limits-*** and **timing-*** gates with the real TypeScript evaluators (`evalLimitGate` / `evalTimingGate`) and CSV parse from `parseFile`
+**What `<ref>` can be**
+
+| Ref | Meaning |
+|---|---|
+| Template **id** | Bundled `media/data/dashboards/templates/<id>.html` (e.g. `gate-card`), or a sample shell next to the catalog (e.g. `runs-include-shell`) |
+| `path.html` | Any HTML dashboard with an embedded manifest. `<vsp-include src="…">` / `dashboard="Name">` resolve against peer `__dashboards__` catalogs (bundled example or `--settings`) |
+| `path.json` | A `__dashboards__` catalog, bare name→def map, or **single** dashboard object (file stem becomes the name). Multi-entry catalogs need `--name` |
+| Dashboard **name** | Looked up in `--settings`, else `.vscode/vsplotter.json`, `vsplotter.json`, or the bundled example catalog under `media/data/dashboards/` |
+
+**Checks & files**
+
+- `--files` overrides `files` / `{{EXTENSION}}` / `match` resolution
+- Without `--files`: uses `files` on the def, else scans cwd + extension `media/data` for paths matching `match` (CLI does not resolve `glob` — pass `--files` instead)
+- `--check` evaluates declarative **limits** / **timing** from HTML `<vsp-check>` **and** JSON `{ "type": "check", "limits"|"timing": … }` widgets (same `evalLimitGate` / `evalTimingGate` as the IDE)
 - `expr` / `when` checks are **SKIP** in the CLI (browser sandbox); use `--strict` to fail on SKIP
 - With `--check` alone, HTML is not written (CI-friendly). Pass `--out` with `--check` to do both
+- Offline **emit** supports HTML templates and JSON widget dashboards; hook-only defs need the IDE
 
 Examples:
 
@@ -111,7 +124,24 @@ echo $?   # 1
 vsplotter dash gate-card --check --json
 vsplotter dash gate-card --check --allow-warn   # still fails on FAIL; WARN alone would exit 0
 
-# Minimal PASS / WARN / FAIL templates (examples/cli) — good CI smoke:
+# JSON / __dashboards__ (same gates users author in .vscode/vsplotter.json)
+vsplotter dash examples/cli/ci-gate-pass.json --check --json
+vsplotter dash examples/cli/ci-gates.json --name "CI Gate FAIL" --check --json
+vsplotter dash "CI Gate WARN" --settings examples/cli/ci-gates.json --check --allow-warn --json
+
+# Named dashboard from the bundled example catalog + explicit CSV
+vsplotter dash "Runs (per file)" \
+  --settings media/data/dashboards/vsplotter.dashboards.example.json \
+  --files media/data/dashboards/runs/run_001.csv \
+  --check --json
+
+# HTML shell with <vsp-include src=…> + dashboard="Runs (charts pack)"
+# Peer catalog loads named JSON packs so includes work without opening via --name
+vsplotter dash runs-include-shell \
+  --files media/data/dashboards/runs/run_001.csv \
+  --out out/cli-include-html-direct
+
+# Minimal PASS / WARN / FAIL HTML templates (examples/cli) — good CI smoke:
 #   PASS           → exit 0
 #   WARN           → exit 1  (default)
 #   WARN+--allow-warn → exit 0
@@ -138,11 +168,39 @@ vsplotter dash examples/cli/ci-gate-fail.html --check --json; echo $?
 
 These feed the CLI `vscode` stub used by `UserSettings` inside `createPlotInfo` / grid builders.
 
+## Format converters
+
+The CLI uses the same conversion pipeline as the IDE (`ensureConvertedFile` → CSV/JSON → `parseFile`).
+
+| Source | How it loads |
+|---|---|
+| **Built-in Parquet** | On by default (`vsplotter.builtinFormats.parquet`) |
+| **Workspace `__formats__`** | Auto from `--workspace` / cwd: `.vscode/vsplotter.json`, `vsplotter.json` |
+| **`--formats file.json`** | Explicit `__formats__` (or bare handler map); repeatable |
+| **`--settings file.json`** | Also harvests `__formats__` when present (same file as dashboards) |
+| **`--config`** | `formatHandlers` / `builtinFormats.parquet` / `formats.deleteOutputAfterLoad` |
+| **`--no-formats`** | Disables all converters (escape hatch) |
+
+Outputs write under `${workspaceFolder}/.vsplotter/converted/` (override root with `--workspace`). Freshness sidecars persist in `.vsplotter/cli-sidecars.json`. Workspace converters are **auto-allowed** (no IDE consent modal). Handlers that require `params` need `--format-param key=value`.
+
+```bash
+# Built-in Parquet
+vsplotter plot media/data/format-demo/run.parquet --x time --y temp pressure --out out/parquet-plot
+
+# Custom JS converter from the format demo catalog
+vsplotter plot media/data/format-demo/run.vspexample \
+  --formats media/data/format-demo/vsplotter.formats.example.json \
+  --x time --y temp --out out/vspex-plot
+```
+
+Full converter authoring: [`docs/custom-formats.md`](custom-formats.md).
+
 ## Architecture (reuse)
 
 ```
 argv → out/cli.js
          → vscode stub (no extension host)
+         → initCliFormats (host + syncFormatRegistry)
          → createPlotInfo / parseFile / dashboard.ts gates
          → copy media/* shells + embed JSON payload
          → out/<name>/index.html
@@ -172,4 +230,5 @@ Shell scripts and sample JSON live under [`examples/cli/`](../examples/cli/).
 
 - Plan notes: [`docs/cli-plan.md`](cli-plan.md) (direction / non-goals)
 - Dashboard authoring: [`docs/html-dashboards.md`](html-dashboards.md)
+- Custom formats: [`docs/custom-formats.md`](custom-formats.md)
 - Extension README: [`README.md`](../README.md)

@@ -1,0 +1,36 @@
+{
+  "__dashboards__": {
+    "CI Gate WARN": {
+      "title": "CI Gate WARN (JSON catalog)",
+      "mode": "per-file",
+      "x": "Time",
+      "files": [
+        "{{EXTENSION}}/media/data/dashboards/runs/run_001.csv"
+      ],
+      "widgets": [
+        {
+          "type": "check",
+          "label": "Peak temp ≤ 125° (warn at 120°)",
+          "limits": { "column": "Temp", "max": 125, "warnMax": 120 },
+          "format": "1"
+        }
+      ]
+    },
+    "CI Gate FAIL": {
+      "title": "CI Gate FAIL (JSON catalog)",
+      "mode": "per-file",
+      "x": "Time",
+      "files": [
+        "{{EXTENSION}}/media/data/dashboards/runs/run_001.csv"
+      ],
+      "widgets": [
+        {
+          "type": "check",
+          "label": "Peak temp ≤ 120° (intentional fail)",
+          "limits": { "column": "Temp", "max": 120 },
+          "format": "1"
+        }
+      ]
+    }
+  }
+}

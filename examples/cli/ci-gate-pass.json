@@ -1,0 +1,21 @@
+{
+  "title": "CI Gate PASS (JSON)",
+  "mode": "per-file",
+  "x": "Time",
+  "files": [
+    "{{EXTENSION}}/media/data/dashboards/runs/run_001.csv"
+  ],
+  "widgets": [
+    {
+      "type": "markdown",
+      "span": 4,
+      "text": "CLI smoke — JSON `__dashboards__` / single-def file with declarative limits."
+    },
+    {
+      "type": "check",
+      "label": "Peak temp ≤ 125°",
+      "limits": { "column": "Temp", "max": 125 },
+      "format": "1"
+    }
+  ]
+}

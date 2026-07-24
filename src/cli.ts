@@ -39,7 +39,8 @@ async function main(): Promise<number> {
         HELP_TEXT,
         parseArgs
     } = await import('./cli/args.js');
-    const { resolveDashboardTemplate, resolveExtensionRoot } = await import('./cli/paths.js');
+    const { resolveExtensionRoot } = await import('./cli/paths.js');
+    const { resolveCliDashboard } = await import('./cli/resolveDash.js');
 
     let parsed;
     try {
@@ -74,6 +75,17 @@ async function main(): Promise<number> {
     const { emitGrid } = await import('./cli/emitGrid.js');
     const { emitDashboard } = await import('./cli/emitDash.js');
     const { checkDashboard, checkExitCode } = await import('./cli/checkDash.js');
+    const { initCliFormats, parseCliFormatParams } = await import('./cli/initFormats.js');
+
+    // Format converters (built-in Parquet + workspace __formats__) before any parseFile.
+    initCliFormats({
+        extensionRoot,
+        workspaceRoot: flagString(parsed.flags, 'workspace'),
+        formatsFiles: flagStrings(parsed.flags, 'formats'),
+        settingsPath: flagString(parsed.flags, 'settings'),
+        formatParams: parseCliFormatParams(flagStrings(parsed.flags, 'format-param')),
+        disabled: flagBool(parsed.flags, 'no-formats')
+    });
 
     try {
         if (parsed.command === 'plot') {
@@ -128,15 +140,22 @@ async function main(): Promise<number> {
         if (parsed.command === 'dash') {
             const idOrPath = parsed.positionals[0];
             if (!idOrPath) {
-                throw new Error('dash requires a template id or HTML path\n');
+                throw new Error(
+                    'dash requires a template id, HTML/JSON path, or dashboard name\n'
+                );
             }
-            const templatePath = resolveDashboardTemplate(extensionRoot, idOrPath);
+            const resolved = resolveCliDashboard({
+                extensionRoot,
+                ref: idOrPath,
+                name: flagString(parsed.flags, 'name'),
+                settingsPath: flagString(parsed.flags, 'settings')
+            });
             const fileOverrides = flagStrings(parsed.flags, 'files');
             const doCheck = flagBool(parsed.flags, 'check');
             const allowWarn = flagBool(parsed.flags, 'allow-warn');
             const strict = flagBool(parsed.flags, 'strict');
             const asJson = flagBool(parsed.flags, 'json');
-            const stem = path.basename(templatePath, path.extname(templatePath));
+            const stem = resolved.def.name.replace(/[^\w.-]+/g, '-') || 'dashboard';
             const outDir =
                 flagString(parsed.flags, 'out') || defaultOutDir('dash', stem);
 
@@ -144,7 +163,7 @@ async function main(): Promise<number> {
             if (doCheck) {
                 checkResult = await checkDashboard({
                     extensionRoot,
-                    templatePath,
+                    resolved,
                     fileOverrides: fileOverrides.length ? fileOverrides : undefined,
                     allowWarn,
                     strict
@@ -166,7 +185,7 @@ async function main(): Promise<number> {
             if (shouldEmit) {
                 const indexPath = await emitDashboard({
                     extensionRoot,
-                    templatePath,
+                    resolved,
                     outDir,
                     fileOverrides: fileOverrides.length ? fileOverrides : undefined,
                     title: flagString(parsed.flags, 'title')

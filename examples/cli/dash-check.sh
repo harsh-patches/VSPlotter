@@ -98,4 +98,40 @@ if [[ "$fail_aw_code" -ne 1 ]]; then
 fi
 echo "OK: FAIL + --allow-warn → exit 1"
 echo
+
+echo "== JSON single-def PASS (examples/cli/ci-gate-pass.json) =="
+set +e
+json_pass="$(node out/cli.js dash "$ROOT/examples/cli/ci-gate-pass.json" --check --json)"
+json_pass_code=$?
+set -e
+echo "$json_pass"
+echo "exit=$json_pass_code (expect 0)"
+if [[ "$json_pass_code" -ne 0 ]]; then
+  echo "Expected JSON PASS exit 0" >&2
+  exit 1
+fi
+echo "$json_pass" | grep -q '"verdict": "PASS"' || {
+  echo "Expected JSON verdict PASS" >&2
+  exit 1
+}
+echo "OK: JSON single-def PASS → exit 0"
+echo
+
+echo "== JSON catalog name FAIL (ci-gates.json#CI Gate FAIL) =="
+set +e
+json_fail="$(node out/cli.js dash "CI Gate FAIL" --settings "$ROOT/examples/cli/ci-gates.json" --check --json)"
+json_fail_code=$?
+set -e
+echo "$json_fail"
+echo "exit=$json_fail_code (expect 1)"
+if [[ "$json_fail_code" -ne 1 ]]; then
+  echo "Expected JSON FAIL exit 1" >&2
+  exit 1
+fi
+echo "$json_fail" | grep -q '"verdict": "FAIL"' || {
+  echo "Expected JSON verdict FAIL" >&2
+  exit 1
+}
+echo "OK: JSON catalog FAIL → exit 1"
+echo
 echo "All check verdicts OK"

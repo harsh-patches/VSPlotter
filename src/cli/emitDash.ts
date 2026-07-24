@@ -1,20 +1,20 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import {
-    buildAdHocDashboardDef,
-    paramDefaults,
-    parseEmbeddedDashboardManifest,
-    substituteExtensionPaths,
     extractAndResolveHtmlIncludes,
-    dashboardAssetSearchRoots
+    paramDefaults
 } from '../dashboard';
 import { parseFile } from '../vsplotter';
 import { copyDirContents, copyFile, ensureDir, mediaDir } from './paths';
+import {
+    resolveCliDashboardFiles,
+    type ResolvedCliDashboard
+} from './resolveDash';
 import { escapeJsonForScript } from './serialize';
 
 export type EmitDashOptions = {
     extensionRoot: string;
-    templatePath: string;
+    resolved: ResolvedCliDashboard;
     outDir: string;
     fileOverrides?: string[];
     title?: string;
@@ -42,24 +42,24 @@ const DASH_MEDIA_LIB = [
 
 /**
  * Emit an offline dashboard folder: dashboard shell + embedded CSV tables + local RPC provider.
- * Plot/grid fidelity uses the browser local builder (same idea as standalone); tables come from
- * Node `parseFile` so CSV parsing matches the extension.
+ * Supports HTML templates and JSON `__dashboards__` widget defs.
  */
 export async function emitDashboard(opts: EmitDashOptions): Promise<string> {
-    const htmlRaw = fs.readFileSync(opts.templatePath, 'utf8');
-    const { config, body } = parseEmbeddedDashboardManifest(htmlRaw);
+    const { resolved } = opts;
+    const def = resolved.def;
 
-    let files: string[] = [];
-    if (opts.fileOverrides && opts.fileOverrides.length > 0) {
-        files = opts.fileOverrides.map(f => path.resolve(f));
-    } else if (config?.files && config.files.length > 0) {
-        files = substituteExtensionPaths([...config.files], opts.extensionRoot).map(f =>
-            path.resolve(f)
+    if (def.hook && !def.html && !(def.widgets && def.widgets.length)) {
+        throw new Error(
+            `Dashboard "${def.name}" is hook-only; CLI offline emit supports HTML and JSON widgets. ` +
+                `Open it in VS Code, or add widgets/html for CLI export.`
         );
     }
+
+    const files = resolveCliDashboardFiles(def, opts.extensionRoot, opts.fileOverrides);
     if (files.length === 0) {
         throw new Error(
-            'Dashboard has no files to embed. Pass --files a.csv b.csv or set files in the template manifest.'
+            'Dashboard has no files to embed. Pass --files a.csv b.csv, set files in the def, ' +
+                'or use a match pattern that hits CSVs under the cwd / extension media/data.'
         );
     }
     for (const f of files) {
@@ -68,17 +68,11 @@ export async function emitDashboard(opts: EmitDashOptions): Promise<string> {
         }
     }
 
-    const embedded = config
-        ? {
-              ...config,
-              title: opts.title || config.title
-          }
-        : opts.title
-          ? { title: opts.title }
-          : undefined;
-    const def = buildAdHocDashboardDef(opts.templatePath, embedded);
-    // Prefer resolved absolute files for the offline payload (override manifest placeholders).
-    const defWithFiles = { ...def, files };
+    const defWithFiles = {
+        ...def,
+        title: opts.title || def.title,
+        files
+    };
 
     const tables: Record<string, { headers: string[]; rows: Record<string, unknown>[]; rowCount: number }> =
         {};
@@ -97,23 +91,17 @@ export async function emitDashboard(opts: EmitDashOptions): Promise<string> {
     const title = opts.title || defWithFiles.title || defWithFiles.name;
     const paramValues = paramDefaults(defWithFiles.params);
 
-    let htmlBody = body;
+    let htmlBody = resolved.htmlBody || '';
     let htmlIncludes: Record<string, unknown[]> | undefined;
-    if (/<vsp-include\b/i.test(body)) {
-        // CLI has no __dashboards__ catalog — prefer src= fragment paths.
-        const roots = dashboardAssetSearchRoots(
-            path.dirname(opts.templatePath),
-            opts.extensionRoot
+    if (htmlBody && /<vsp-include\b/i.test(htmlBody)) {
+        const extracted = extractAndResolveHtmlIncludes(
+            htmlBody,
+            resolved.catalog,
+            resolved.searchRoots
         );
-        // Also search the bundled dashboards dir (fragments live there).
-        const dashData = path.join(opts.extensionRoot, 'media', 'data', 'dashboards');
-        const searchRoots = roots.includes(dashData) ? roots : [...roots, dashData];
-        const extracted = extractAndResolveHtmlIncludes(body, new Map(), searchRoots);
         if (extracted.errors.length > 0) {
             throw new Error(
-                'Dashboard HTML include failed (CLI resolves src= fragments only; ' +
-                    'dashboard= names need the IDE catalog):\n' +
-                    extracted.errors.join('\n')
+                'Dashboard HTML include failed:\n' + extracted.errors.join('\n')
             );
         }
         htmlBody = extracted.body;
@@ -129,8 +117,8 @@ export async function emitDashboard(opts: EmitDashOptions): Promise<string> {
         x: defWithFiles.x,
         files,
         widgets: defWithFiles.widgets,
-        html: htmlBody,
-        htmlPath: opts.templatePath,
+        html: htmlBody || undefined,
+        htmlPath: resolved.htmlPath,
         htmlIncludes,
         hook: undefined,
         hookPath: undefined,
@@ -152,7 +140,6 @@ export async function emitDashboard(opts: EmitDashOptions): Promise<string> {
     copyDirContents(media, outDir, DASH_MEDIA_ROOT);
     copyDirContents(path.join(media, 'lib'), path.join(outDir, 'lib'), DASH_MEDIA_LIB);
 
-    // Copy CSVs for inspection / re-open
     const dataDir = path.join(outDir, 'data');
     ensureDir(dataDir);
     for (const f of files) {
@@ -161,9 +148,7 @@ export async function emitDashboard(opts: EmitDashOptions): Promise<string> {
 
     let shell = fs.readFileSync(path.join(media, 'dashboard.html'), 'utf8');
     shell = shell.replace(/\{\{MEDIA_URI\}\}/g, '.');
-    // Mark offline CLI shell so dashboard.html can hide the IDE toolbar.
     shell = shell.replace(/<body(\s[^>]*)?>/i, '<body class="vsplotter-cli"$1>');
-    // Relax CSP for file:// / local static servers
     shell = shell.replace(
         /<meta http-equiv="Content-Security-Policy"[^>]*>/i,
         '<meta http-equiv="Content-Security-Policy" content="default-src \'self\' \'unsafe-inline\' \'unsafe-eval\' data: blob:;">'
