@@ -12,7 +12,7 @@ import {
     type LimitSpec,
     type TimingSpec
 } from '../dashboard';
-import { parseFile, type PlotFileData } from '../vsplotter';
+import { parseFile, UserSettings, type PlotFileData } from '../vsplotter';
 import {
     resolveCliDashboardFiles,
     type ResolvedCliDashboard
@@ -273,12 +273,31 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
     );
 
     const tableCache = opts.parseCache || new Map<string, PlotFileData>();
+    const maxTableRows = new UserSettings().dashboardMaxTableRows ?? 100000;
+    const truncatedForCheck = new Set<string>();
     const loadTable = async (filePath: string): Promise<PlotFileData> => {
         const abs = path.resolve(filePath);
         let t = tableCache.get(abs);
         if (!t) {
             t = await parseFile(abs, { convertNumericColumns: true, allowPrompt: false });
             tableCache.set(abs, t);
+        }
+        // Match CLI embed / IDE dashboard table RPC: evaluate gates on the same
+        // truncated prefix that offline HTML/PDF widgets will see.
+        if (maxTableRows > 0 && t.rowData.length > maxTableRows) {
+            if (!truncatedForCheck.has(abs)) {
+                truncatedForCheck.add(abs);
+                console.warn(
+                    `[vsplotter] Warning: check uses first ${maxTableRows} of ` +
+                        `${t.rowData.length} rows for ${path.basename(abs)} ` +
+                        `(dashboard.maxTableRows); matches CLI embed truncation.`
+                );
+            }
+            return {
+                headers: t.headers,
+                rowData: t.rowData.slice(0, maxTableRows),
+                columnTypes: t.columnTypes
+            };
         }
         return t;
     };
@@ -303,19 +322,22 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
         if (byBasename.has(source)) {
             return byBasename.get(source);
         }
-        // Path-suffix match only with a separator so `run_001.csv` cannot bind
-        // `not_run_001.csv` via bare endsWith.
-        for (const f of files) {
-            const norm = f.replace(/\\/g, '/');
-            if (norm.endsWith('/' + source.replace(/\\/g, '/'))) {
-                return f;
+        // Path-qualified sources only: require a separator so bare basenames
+        // (e.g. run_001.csv) go through the ambiguous-basename branch below.
+        const hasSep = source.includes('/') || source.includes('\\');
+        if (hasSep) {
+            for (const f of files) {
+                const norm = f.replace(/\\/g, '/');
+                if (norm.endsWith('/' + source.replace(/\\/g, '/'))) {
+                    return f;
+                }
             }
         }
         const abs = path.resolve(source);
         if (fs.existsSync(abs)) {
             return abs;
         }
-        // Exact basename among files — refuse ambiguous duplicates (emit also omits aliases).
+        // Exact basename among files — refuse silent ambiguity.
         const basenameHits = files.filter(f => path.basename(f) === source);
         if (basenameHits.length === 1) {
             return basenameHits[0];
