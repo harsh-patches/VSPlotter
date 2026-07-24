@@ -170,19 +170,40 @@ suite('VSPlotter CLI', () => {
 
     test('checkDashboard expands vsp-include packs', async function () {
         this.timeout(30000);
+        const dir = path.join(tmpRoot, 'include-check');
+        fs.mkdirSync(dir, { recursive: true });
+        const pack = {
+            widgets: [
+                {
+                    type: 'check',
+                    label: 'Include Peak Temp',
+                    limits: { column: 'Temp', max: 200 }
+                }
+            ]
+        };
+        fs.writeFileSync(path.join(dir, 'pack.json'), JSON.stringify(pack));
+        const html = `<script type="application/vnd.vsplotter+json">
+{"title":"Include check shell","mode":"per-file","x":"Time"}
+</script>
+<div><vsp-include src="pack.json"></vsp-include></div>`;
+        const htmlPath = path.join(dir, 'shell.html');
+        fs.writeFileSync(htmlPath, html);
+        const csv = path.join(root, 'media/data/dashboards/runs/run_001.csv');
         const resolved = resolveCliDashboard({
             extensionRoot: root,
-            ref: 'runs-include-shell'
+            ref: htmlPath
         });
-        const run001 = path.join(root, 'media/data/dashboards/runs/run_001.csv');
         const result = await checkDashboard({
             extensionRoot: root,
             resolved,
-            fileOverrides: [run001]
+            fileOverrides: [csv]
         });
-        // Include packs contribute JSON check widgets beyond raw HTML <vsp-check>
-        assert.ok(result.checks.length >= 1, 'expected checks from includes or HTML');
+        assert.ok(
+            result.checks.some(c => c.label === 'Include Peak Temp' && c.kind === 'limits'),
+            'expected check from included JSON pack'
+        );
         assert.ok(result.parseCache instanceof Map);
+        assert.notStrictEqual(result.verdict, 'FAIL');
     });
 
     test('resolveChromeExecutable honors VSPLOTTER_CHROME', () => {
