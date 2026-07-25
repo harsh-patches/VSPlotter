@@ -38,6 +38,10 @@ Navigation index for authoring guides and contributor docs. Product overview and
 - [cli-plan.md](cli-plan.md) — direction and deferred items
 - Examples: [`examples/cli/`](../examples/cli/)
 
+## Design notes
+
+- [Telemetry engine architecture](telemetry-engine-architecture.md) — daemon-centric gateway design (plugins, IPC, gRPC/WS); not a shipped VSPlotter feature
+
 ## Contributor / release
 
 - [AGENTS.md](../AGENTS.md) — Cursor Cloud commands and conventions
