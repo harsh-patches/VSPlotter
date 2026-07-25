@@ -38,9 +38,9 @@ Navigation index for authoring guides and contributor docs. Product overview and
 - [cli-plan.md](cli-plan.md) — direction and deferred items
 - Examples: [`examples/cli/`](../examples/cli/)
 
-## Design notes
+## Related products
 
-- [Telemetry engine architecture](telemetry-engine-architecture.md) — daemon-centric gateway design (plugins, IPC, gRPC/WS); not a shipped VSPlotter feature
+- [Telemetry (separate repo)](https://gitlab.com/rafyarvelo/telemetry) — device gateway / `telemetryd` (see pointer: [telemetry-engine-architecture.md](telemetry-engine-architecture.md))
 
 ## Contributor / release
 
