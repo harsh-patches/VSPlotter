@@ -1,0 +1,20 @@
+# Keep the package lean for npm / npx while `files` in package.json whitelists runtime assets.
+src/
+docs/
+scripts/
+examples/
+.devcontainer/
+.vscode/
+.vscode-test/
+.vsplotter/
+out/test/
+**/*.map
+**/*.ts
+**/*.vsix
+media/gifs/gui-regression-shots/
+media/gifs/format-demo-shots/
+AGENTS.md
+.gitlab-ci.yml
+.vscode-test.mjs
+tsconfig.json
+.eslintrc.json

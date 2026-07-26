@@ -6,22 +6,56 @@ Lightweight **Node.js** command-line tool that reuses the extension’s TypeScri
 
 ## Install / run
 
-From a clone of this repo:
+### From a clone (development)
 
 ```bash
 npm install
 npm run compile
 node out/cli.js --help
 
-# optional: expose the `vsplotter` command on your PATH while developing
+# expose `vsplotter` on PATH (works from any cwd — root is the linked package)
 npm link
 vsplotter --help
+vsplotter doctor
 ```
 
-After installing the published extension VSIX, the compiled CLI still lives next to the extension as `out/cli.js` (same package). Point `--extension-root` at the extension install directory if you are not running from the repo.
+### From the VS Code / Cursor extension
+
+After installing the Marketplace/VSIX build, the same CLI lives next to the extension as `out/cli.js`. Discovery finds the newest `rafaelarvelo.vsplotter-*` folder under common extension directories (VS Code, Insiders, Cursor), so you usually do **not** need `--extension-root` when invoking that `out/cli.js`.
 
 ```bash
-node /path/to/vsplotter/out/cli.js plot data.csv --x Time --y Temp --out out/p
+# typical user install locations (version folder varies)
+node ~/.vscode/extensions/rafaelarvelo.vsplotter-*/out/cli.js doctor
+node ~/.cursor/extensions/rafaelarvelo.vsplotter-*/out/cli.js doctor
+
+# optional: put a stable wrapper on PATH
+printf '%s\n' '#!/usr/bin/env bash' \
+  'exec node "$(ls -d "$HOME"/.vscode/extensions/rafaelarvelo.vsplotter-* 2>/dev/null | sort -V | tail -1)/out/cli.js" "$@"' \
+  > ~/bin/vsplotter && chmod +x ~/bin/vsplotter
+```
+
+### Root discovery order
+
+The CLI resolves its install root (directory with `media/chart.html` + `package.json`) in this order:
+
+1. `--extension-root <dir>`
+2. `VSPLOTTER_ROOT` or `VSPLOTTER_EXTENSION_ROOT`
+3. Package root of this CLI binary (`out/cli.js` → install root) — covers `npm link`, a local clone, and the VSIX layout
+4. Walk upward from cwd for a `vsplotter` package or `node_modules/vsplotter`
+5. Newest matching install under VS Code / Cursor extension folders
+
+```bash
+export VSPLOTTER_ROOT=/path/to/vsplotter   # optional override
+vsplotter doctor                           # print what was resolved
+```
+
+### npm package / `npx` (same package)
+
+`package.json` whitelists runtime `out/`, `media/`, and schemas for publish. After `npm run compile`, `npm pack` / `npm publish` (when you choose to publish) ships a runnable `vsplotter` bin. Prefer `npm link` from a clone until a registry release is available.
+
+```bash
+npm pack          # inspect the tarball contents after compile
+# future: npx vsplotter doctor
 ```
 
 ## What it generates
@@ -34,6 +68,7 @@ node /path/to/vsplotter/out/cli.js plot data.csv --x Time --y Temp --out out/p
 | `plot` / `grid` / `dash --pdf` | Same emit, then Print → PDF via system Chrome/Chromium/Edge |
 | `dash --check` | Exit code + PASS/WARN/FAIL for `when` / `timing` / `limits` / `expr` gates (HTML `<vsp-check>` **and** JSON `check` widgets; no browser required) |
 | `list` | Discover dashboards, format converters, and HTML templates |
+| `doctor` | Diagnose install root, Node, Chrome (PDF), catalogs, and formats |
 
 Open `index.html` in a browser (`file://` or any static file server). CLI **plots** hide IDE-only toolbar actions (Settings / Refresh / Live); **Copy** and **Save as PNG** use browser APIs. CLI **dashboards** hide the IDE toolbar. CLI **grids** support in-browser Plot with enum/string axis labels (same path as `plot-standalone` — may open a popup window).
 
@@ -120,6 +155,14 @@ vsplotter list [dashboards|formats|templates|all] [--settings catalog.json] [--j
 - **formats** — registered converters (builtin Parquet + workspace / `--formats` / `--settings`)
 - **templates** — bundled HTML template ids from `media/data/dashboards/templates/index.json`, plus workspace `__templates__`
 - Default kind is **`all`**. `--json` prints a machine-readable object
+
+### `vsplotter doctor`
+
+```bash
+vsplotter doctor [--extension-root dir] [--json]
+```
+
+Prints install / environment diagnostics: Node version, resolved root (+ how it was found), package version, `out/cli.js`, Chrome/Chromium/Edge for `--pdf`, dashboard catalog candidates, and registered format handlers. Exit **0** when healthy, **1** when the root is missing or a required check fails. Use this first when the CLI cannot find `media/` from an arbitrary cwd.
 
 **PDF export (`--pdf`)**
 

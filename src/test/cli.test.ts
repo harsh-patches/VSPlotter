@@ -1,5 +1,6 @@
 import * as assert from 'assert';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { parseArgs, flagStrings, flagBool } from '../cli/args';
 import { checkDashboard, checkExitCode, parseJsonChecks } from '../cli/checkDash';
@@ -7,7 +8,14 @@ import { listCatalog, parseListKind, formatListCatalogText } from '../cli/listCa
 import { evalDashExpr, buildDashExprCtx, plotFileDataToExprTable } from '../cli/evalDashExpr';
 import { emitPlot } from '../cli/emitPlot';
 import { emitGrid } from '../cli/emitGrid';
-import { resolveExtensionRoot, resolveDashboardTemplate } from '../cli/paths';
+import {
+    resolveExtensionRoot,
+    resolveDashboardTemplate,
+    discoverExtensionRoot,
+    pickNewestExtensionInstall,
+    looksLikeVsplotterRoot
+} from '../cli/paths';
+import { runDoctor, formatDoctorText } from '../cli/doctor';
 import {
     resolveCliDashboard,
     loadDashboardsCatalog,
@@ -655,6 +663,100 @@ suite('VSPlotter CLI', () => {
         assert.strictEqual(p.command, 'list');
         assert.deepStrictEqual(p.positionals, ['templates']);
         assert.strictEqual(p.flags.json, true);
+    });
+
+    test('parseArgs doctor command', () => {
+        const p = parseArgs(['doctor', '--json']);
+        assert.strictEqual(p.command, 'doctor');
+        assert.strictEqual(p.flags.json, true);
+    });
+
+    test('discoverExtensionRoot prefers VSPLOTTER_ROOT over cwd decoys', () => {
+        const foreign = path.join(tmpRoot, 'doctor-foreign-cwd');
+        fs.mkdirSync(foreign, { recursive: true });
+        const found = discoverExtensionRoot({
+            cwd: foreign,
+            env: { ...process.env, VSPLOTTER_ROOT: root },
+            cliPackageRoot: path.join(foreign, 'not-a-package')
+        });
+        assert.strictEqual(found.via, 'env');
+        assert.strictEqual(path.resolve(found.root), path.resolve(root));
+    });
+
+    test('discoverExtensionRoot finds node_modules/vsplotter from cwd', () => {
+        const project = path.join(tmpRoot, 'nm-project');
+        const nm = path.join(project, 'node_modules', 'vsplotter');
+        fs.mkdirSync(path.join(nm, 'media'), { recursive: true });
+        fs.writeFileSync(path.join(nm, 'package.json'), JSON.stringify({ name: 'vsplotter', version: '0.0.0' }));
+        fs.writeFileSync(path.join(nm, 'media', 'chart.html'), '<html></html>');
+        const found = discoverExtensionRoot({
+            cwd: project,
+            env: {},
+            cliPackageRoot: path.join(project, 'missing-cli-root'),
+            homedir: path.join(tmpRoot, 'empty-home')
+        });
+        assert.strictEqual(found.via, 'node_modules');
+        assert.strictEqual(path.resolve(found.root), path.resolve(nm));
+    });
+
+    test('pickNewestExtensionInstall prefers highest semver', () => {
+        const extRoot = path.join(tmpRoot, 'fake-ext');
+        const older = path.join(extRoot, 'rafaelarvelo.vsplotter-1.9.0');
+        const newer = path.join(extRoot, 'rafaelarvelo.vsplotter-1.10.4');
+        for (const d of [older, newer]) {
+            fs.mkdirSync(path.join(d, 'media'), { recursive: true });
+            fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ name: 'vsplotter' }));
+            fs.writeFileSync(path.join(d, 'media', 'chart.html'), '<html></html>');
+        }
+        assert.strictEqual(pickNewestExtensionInstall(extRoot), newer);
+    });
+
+    test('discoverExtensionRoot finds cursor extension folder', () => {
+        // Isolate outside the repo so cwd walk cannot hit /workspace.
+        const island = fs.mkdtempSync(path.join(os.tmpdir(), 'vsp-discover-'));
+        const home = path.join(island, 'fake-home');
+        const ext = path.join(home, '.cursor', 'extensions', 'rafaelarvelo.vsplotter-1.10.4');
+        fs.mkdirSync(path.join(ext, 'media'), { recursive: true });
+        fs.writeFileSync(path.join(ext, 'package.json'), JSON.stringify({ name: 'vsplotter' }));
+        fs.writeFileSync(path.join(ext, 'media', 'chart.html'), '<html></html>');
+        const found = discoverExtensionRoot({
+            cwd: path.join(island, 'nowhere'),
+            env: {},
+            cliPackageRoot: path.join(island, 'missing-cli'),
+            homedir: home
+        });
+        assert.strictEqual(found.via, 'cursor-extension');
+        assert.strictEqual(path.resolve(found.root), path.resolve(ext));
+    });
+
+    test('runDoctor reports healthy install', () => {
+        initCliFormats({ extensionRoot: root });
+        const report = runDoctor({
+            explicit: root,
+            cwd: tmpRoot
+        });
+        assert.ok(report.ok, formatDoctorText(report));
+        assert.strictEqual(report.rootVia, 'flag');
+        assert.ok(report.checks.some(c => c.id === 'root' && c.ok));
+        assert.ok(looksLikeVsplotterRoot(report.root!));
+        const text = formatDoctorText(report);
+        assert.ok(text.includes('OK'));
+    });
+
+    test('runDoctor fails when root missing', () => {
+        const island = fs.mkdtempSync(path.join(os.tmpdir(), 'vsp-doctor-miss-'));
+        const report = runDoctor({
+            cwd: path.join(island, 'empty'),
+            env: {},
+            cliPackageRoot: path.join(island, 'missing'),
+            homedir: path.join(island, 'no-home')
+        });
+        assert.strictEqual(report.ok, false, formatDoctorText(report));
+        assert.ok(report.rootError);
+    });
+
+    test('resolveExtensionRoot still works', () => {
+        assert.ok(looksLikeVsplotterRoot(resolveExtensionRoot(root)));
     });
 
     test('emitPlot writes index.html', async function () {

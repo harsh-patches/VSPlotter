@@ -183,4 +183,25 @@ echo "$list_json" | grep -q '"templates"' || {
 }
 echo "OK: list --json"
 echo
+
+echo "== doctor =="
+set +e
+doctor_json="$(node out/cli.js doctor --json)"
+doctor_code=$?
+set -e
+echo "$doctor_json" | grep -q '"ok": true' || {
+  echo "Expected doctor ok=true" >&2
+  echo "$doctor_json" >&2
+  exit 1
+}
+if [[ "$doctor_code" -ne 0 ]]; then
+  echo "Expected doctor exit 0" >&2
+  exit 1
+fi
+echo "$doctor_json" | grep -q '"rootVia"' || {
+  echo "Expected doctor rootVia" >&2
+  exit 1
+}
+echo "OK: doctor"
+echo
 echo "All check verdicts OK"

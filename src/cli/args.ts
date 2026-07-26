@@ -1,4 +1,4 @@
-export type CliCommand = 'plot' | 'grid' | 'dash' | 'list' | 'help' | 'version';
+export type CliCommand = 'plot' | 'grid' | 'dash' | 'list' | 'doctor' | 'help' | 'version';
 
 export type ParsedArgs = {
     command: CliCommand;
@@ -35,7 +35,8 @@ export function parseArgs(argv: string[]): ParsedArgs {
         command !== 'plot' &&
         command !== 'grid' &&
         command !== 'dash' &&
-        command !== 'list'
+        command !== 'list' &&
+        command !== 'doctor'
     ) {
         throw new Error(`Unknown command: ${commandRaw}\nRun: vsplotter --help`);
     }
@@ -210,6 +211,7 @@ Usage:
   vsplotter grid  <file> [options]
   vsplotter dash  <template-id|path.html|path.json|name> [options]
   vsplotter list  [dashboards|formats|templates|all] [options]
+  vsplotter doctor [options]
   vsplotter --help
   vsplotter --version
 
@@ -218,18 +220,20 @@ Commands:
   grid   Build an offline HTML grid folder from CSV/JSON/Parquet/custom formats
   dash   Build an offline HTML dashboard folder, Print → PDF, and/or run headless checks
   list   List discoverable dashboards, format converters, and HTML templates
+  doctor Diagnose install root, Node, Chrome (PDF), catalogs, and formats
 
 Common options:
   --out <dir>              Output directory (default: out/<name>)
   --title <text>           Document title
   --settings <file.json>   Plot/grid settings, or dashboards/formats catalog
-  --extension-root <dir>   VSPlotter install/repo root (auto-detected)
+  --extension-root <dir>   VSPlotter install/repo root (auto-detected; see doctor)
   --config <file.json>     Flat overrides for vsplotter.* settings (CLI stub)
   --workspace <dir>        Workspace root for \${workspaceFolder} / .vsplotter/converted
   --formats <file.json>    Load __formats__ converters (repeatable)
   --format-param k=v       Param for converters that require one (e.g. HDF5 dataset)
   --no-formats             Disable built-in Parquet and all custom converters
   --pdf <file.pdf>         Print offline HTML to PDF (requires Chrome/Chromium/Edge)
+  Env: VSPLOTTER_ROOT (install dir), VSPLOTTER_CHROME / CHROME_PATH (PDF browser)
   --pdf-theme light|dark   PDF theme (default light; dark keeps on-screen chrome)
   --pdf-mode live|static   live=hydrate then print; static=flatten charts to images (dash)
   --pdf-landscape          Landscape page orientation
@@ -259,6 +263,9 @@ list options:
   --settings <file.json>   Include dashboards / __templates__ from this catalog
   --json                   Machine-readable listing
 
+doctor options:
+  --json                   Machine-readable diagnostics (exit 1 when unhealthy)
+
 Examples:
   vsplotter plot media/data/sampledata.csv --x X --y "Sin(x)" "Cos(x)" --out out/sample-plot
   vsplotter plot media/data/sampledata.csv --x X --y "Sin(x)" --pdf out/sample-plot.pdf
@@ -277,6 +284,8 @@ Examples:
   vsplotter list dashboards --json
   vsplotter list formats
   vsplotter list templates
+  vsplotter doctor
+  vsplotter doctor --json
 
 Open the generated folder's index.html in a browser (file:// or a static server).
 CLI plots: Save as PNG downloads in the browser; Settings/Refresh/Live are hidden.

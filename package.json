@@ -16,6 +16,19 @@
   "bin": {
     "vsplotter": "./out/cli.js"
   },
+  "files": [
+    "out/**/*.js",
+    "!out/test/**",
+    "media/**",
+    "!media/gifs/gui-regression-shots/**",
+    "!media/gifs/format-demo-shots/**",
+    "schemas/**",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE*",
+    "vsplotter-icon.png"
+  ],
+  "preferGlobal": false,
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
@@ -1099,6 +1112,7 @@
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",
+    "prepublishOnly": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "pretest": "npm run compile && npm run lint",

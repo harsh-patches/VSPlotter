@@ -25,7 +25,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - ✅ **Summary Statistics**: View min/max/mean/median/std dev per column in grids
 - ✅ **Custom Delimiters**: Auto-detect or manually select CSV delimiters (comma, tab, semicolon, pipe)
 - ✅ Seamless integration with VS Code's interface
-- ✅ **CLI** (`vsplotter`): Create offline HTML plots, grids, and dashboards from files/args without opening VS Code; headless `dash --check` for CI (`when` / `timing` / `limits` / `expr`); `list` to discover dashboards/formats/templates; `plot` / `grid` / `dash --pdf` Print → PDF via system Chrome/Chromium/Edge (`--pdf-theme dark` optional) — see [CLI](#cli) and [`docs/cli.md`](docs/cli.md)
+- ✅ **CLI** (`vsplotter`): Create offline HTML plots, grids, and dashboards from files/args without opening VS Code; headless `dash --check` for CI (`when` / `timing` / `limits` / `expr`); `list` / `doctor` for discovery and install diagnostics; `plot` / `grid` / `dash --pdf` Print → PDF via system Chrome/Chromium/Edge (`--pdf-theme dark` optional) — see [CLI](#cli) and [`docs/cli.md`](docs/cli.md)
 
 ## Quick Start
 
@@ -126,9 +126,12 @@ node out/cli.js dash "CI Gate FAIL" --settings examples/cli/ci-gates.json --chec
 # Discover dashboards / formats / templates
 node out/cli.js list
 node out/cli.js list dashboards --json
+
+# Install diagnostics (root / Chrome / catalogs)
+node out/cli.js doctor
 ```
 
-After `npm link` (or installing the package / VSIX), the `vsplotter` command is available (`out/cli.js` next to the extension). Copy-paste scripts and JSON samples: [`examples/cli/`](examples/cli/). Full reference: [`docs/cli.md`](docs/cli.md).
+After `npm link` (or installing the package / VSIX), the `vsplotter` command is available (`out/cli.js` next to the extension). Root auto-discovery uses `VSPLOTTER_ROOT`, the CLI package location, `node_modules/vsplotter`, and VS Code/Cursor extension folders — see [`docs/cli.md`](docs/cli.md#install--run). Copy-paste scripts and JSON samples: [`examples/cli/`](examples/cli/).
 
 ## Usage Examples
 

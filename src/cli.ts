@@ -42,7 +42,7 @@ async function main(): Promise<number> {
         parsePdfNumber,
         parsePdfTheme
     } = await import('./cli/args.js');
-    const { resolveExtensionRoot } = await import('./cli/paths.js');
+    const { discoverExtensionRoot } = await import('./cli/paths.js');
     const { resolveCliDashboard } = await import('./cli/resolveDash.js');
 
     let parsed;
@@ -58,9 +58,46 @@ async function main(): Promise<number> {
         return 0;
     }
 
+    // doctor soft-resolves the root so diagnostics still print when discovery fails.
+    if (parsed.command === 'doctor') {
+        loadConfigFlag(flagString(parsed.flags, 'config'));
+        const { initCliFormats, parseCliFormatParams } = await import('./cli/initFormats.js');
+        const { runDoctor, formatDoctorText } = await import('./cli/doctor.js');
+        let softRoot: string | undefined;
+        try {
+            softRoot = discoverExtensionRoot({
+                explicit: flagString(parsed.flags, 'extension-root')
+            }).root;
+        } catch {
+            softRoot = undefined;
+        }
+        if (softRoot) {
+            initCliFormats({
+                extensionRoot: softRoot,
+                workspaceRoot: flagString(parsed.flags, 'workspace'),
+                formatsFiles: flagStrings(parsed.flags, 'formats'),
+                settingsPath: flagString(parsed.flags, 'settings'),
+                formatParams: parseCliFormatParams(flagStrings(parsed.flags, 'format-param')),
+                disabled: flagBool(parsed.flags, 'no-formats')
+            });
+        }
+        const report = runDoctor({
+            explicit: flagString(parsed.flags, 'extension-root'),
+            settingsPath: flagString(parsed.flags, 'settings')
+        });
+        if (flagBool(parsed.flags, 'json')) {
+            console.log(JSON.stringify(report, null, 2));
+        } else {
+            process.stdout.write(formatDoctorText(report));
+        }
+        return report.ok ? 0 : 1;
+    }
+
     let extensionRoot: string;
     try {
-        extensionRoot = resolveExtensionRoot(flagString(parsed.flags, 'extension-root'));
+        extensionRoot = discoverExtensionRoot({
+            explicit: flagString(parsed.flags, 'extension-root')
+        }).root;
     } catch (err) {
         console.error(err instanceof Error ? err.message : String(err));
         return 1;
