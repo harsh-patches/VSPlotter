@@ -3989,7 +3989,12 @@
                 if (!sheet.href) {
                     continue;
                 }
-                const isPrint = sheet.href.indexOf('dashboard-print') >= 0;
+                // Light print sheet only — never inline dashboard-print-dark.css
+                // (linked with media="not all") or static Export Print → PDF stays dark.
+                const href = sheet.href;
+                const isPrint =
+                    href.indexOf('dashboard-print.css') >= 0 &&
+                    href.indexOf('dashboard-print-dark') < 0;
                 const isPlotTheme =
                     sheet.href.indexOf('uPlot') >= 0 || sheet.href.indexOf('darktheme') >= 0;
                 if (!isPrint && !isPlotTheme) {

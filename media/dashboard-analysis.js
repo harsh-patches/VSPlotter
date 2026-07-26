@@ -682,8 +682,18 @@
     }
 
     function firstWhere(x, y, pred) {
-        const all = where(x, y, pred);
-        return all.length ? all[0] : null;
+        for (let i = 0; i < y.length; i++) {
+            if (pred(y[i], i)) {
+                const yi = y[i];
+                return {
+                    index: i,
+                    x: xAt(x, i),
+                    y: isFiniteNum(yi) ? yi : undefined,
+                    kind: 'where'
+                };
+            }
+        }
+        return null;
     }
 
     function timeWhen(x, y, pred) {

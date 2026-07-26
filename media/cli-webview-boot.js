@@ -12,13 +12,28 @@
     function pdfQuery() {
         try {
             var q = new URLSearchParams(window.location.search || '');
+            var w = parseFloat(q.get('vsp-pdf-paper-w') || '');
+            var h = parseFloat(q.get('vsp-pdf-paper-h') || '');
+            var m = parseFloat(q.get('vsp-pdf-margin') || '');
             return {
                 pdf: q.get('vsp-pdf') === '1',
                 theme: q.get('vsp-pdf-theme') === 'dark' ? 'dark' : 'light',
-                mode: q.get('vsp-pdf-mode') === 'static' ? 'static' : 'live'
+                mode: q.get('vsp-pdf-mode') === 'static' ? 'static' : 'live',
+                landscape: q.get('vsp-pdf-landscape') === '1',
+                paperWidthIn: isFinite(w) && w > 0 ? w : 8.5,
+                paperHeightIn: isFinite(h) && h > 0 ? h : 11,
+                marginIn: isFinite(m) && m >= 0 ? m : 0.4
             };
         } catch (_) {
-            return { pdf: false, theme: 'light', mode: 'live' };
+            return {
+                pdf: false,
+                theme: 'light',
+                mode: 'live',
+                landscape: false,
+                paperWidthIn: 8.5,
+                paperHeightIn: 11,
+                marginIn: 0.4
+            };
         }
     }
 
@@ -48,6 +63,26 @@
                     pdfOpts.theme === 'dark' ? 'vsp-pdf-theme-dark' : 'vsp-pdf-theme-light'
                 );
             }
+            // @page geometry for --print-to-pdf fallback (CDP uses Page.printToPDF).
+            try {
+                var pageW = pdfOpts.landscape ? pdfOpts.paperHeightIn : pdfOpts.paperWidthIn;
+                var pageH = pdfOpts.landscape ? pdfOpts.paperWidthIn : pdfOpts.paperHeightIn;
+                var pageCss =
+                    '@media print{@page{size:' +
+                    pageW +
+                    'in ' +
+                    pageH +
+                    'in;margin:' +
+                    pdfOpts.marginIn +
+                    'in;}}';
+                var style = document.getElementById('vsp-pdf-page-geometry');
+                if (!style) {
+                    style = document.createElement('style');
+                    style.id = 'vsp-pdf-page-geometry';
+                    document.head.appendChild(style);
+                }
+                style.textContent = pageCss;
+            } catch (_) { /* ignore */ }
             // Disable light print stylesheet when dark theme requested.
             if (pdfOpts.theme === 'dark') {
                 var sheets = document.querySelectorAll('link[rel="stylesheet"]');

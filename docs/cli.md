@@ -95,7 +95,7 @@ vsplotter dash <template-id|path.html|path.json|name> \
 | Template **id** | Bundled `media/data/dashboards/templates/<id>.html` (e.g. `gate-card`), or a sample shell next to the catalog (e.g. `runs-include-shell`) |
 | `path.html` | Any HTML dashboard with an embedded manifest. `<vsp-include src="…">` / `dashboard="Name">` resolve against peer `__dashboards__` catalogs (bundled example or `--settings`) |
 | `path.json` | A `__dashboards__` catalog, bare name→def map, or **single** dashboard object (file stem becomes the name). Multi-entry catalogs need `--name` |
-| Dashboard **name** | Looked up in `--settings`, else `.vscode/vsplotter.json`, `vsplotter.json`, or the bundled example catalog under `media/data/dashboards/` |
+| Dashboard **name** | Looked up in `--settings`, else `.vscode/vsplotter.json`, `vsplotter.json`, or the **bundled** example catalog shipped with the install (`<extensionRoot>/media/data/dashboards/vsplotter.dashboards.example.json`) |
 
 **Checks & files**
 
@@ -113,7 +113,7 @@ vsplotter dash <template-id|path.html|path.json|name> \
 - Prefers **Chrome DevTools Protocol** print: waits for `window.__VSPLOTTER_PDF_READY__` (set after dashboard `renderComplete` / plot·grid paint), then `Page.printToPDF`. Falls back to `--print-to-pdf` + `--virtual-time-budget` when CDP is unavailable
 - **Theme**: `--pdf-theme light` (default) uses the light print stylesheet so dark UI text stays legible; `--pdf-theme dark` keeps on-screen dark chrome via `media/dashboard-print-dark.css` (`print-color-adjust: exact`)
 - **Mode** (dashboards): `--pdf-mode live` (default) hydrates uPlot/AG Grid then prints; `--pdf-mode static` flattens chart canvases to PNG images first (closer to IDE static export)
-- **Page**: `--pdf-landscape`, `--pdf-paper-width` / `--pdf-paper-height` (inches, default letter 8.5×11), `--pdf-margin` (inches, default 0.4)
+- **Page**: `--pdf-landscape`, `--pdf-paper-width` / `--pdf-paper-height` (inches, default letter 8.5×11), `--pdf-margin` (inches, default 0.4). Applied via CDP `Page.printToPDF`; the `--print-to-pdf` fallback injects matching `@page` CSS (best-effort — Chromium headless may still use letter sheet size)
 - Dashboards use the **offline CLI dashboard HTML** (not the IDE interactive/static Export HTML)
 - Headless Chrome is launched with `--no-sandbox` / `--disable-dev-shm-usage` so Print → PDF works in containers running as root
 - For `dash`, implies emit even when combined with `--check` and no `--out` (default `out/<stem>-dash`)

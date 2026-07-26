@@ -4,7 +4,7 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
-## [1.10.4] - 2026-07-22
+## [1.10.4] - 2026-07-26
 
 ### Added
 - **CLI `dash --pdf`**: `vsplotter dash … --pdf out/report.pdf` emits the offline dashboard folder, serves it locally, and prints to PDF with a discovered system Chrome/Chromium/Edge binary (`VSPLOTTER_CHROME` / `CHROME_PATH` override). No new npm dependency. Docs: [`docs/cli.md`](docs/cli.md).
@@ -18,9 +18,11 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ### Changed
 - **CLI dashboard table embed**: Offline HTML embeds each table **once** as columnar `{ payloads, aliases }` (no triple-key JSON duplication). Source CSV copy under `out/data/` is opt-in via `--copy-source`. Embed honors `dashboard.maxTableRows` (truncation flagged). Basename aliases are omitted when ambiguous.
 - **CLI `--check` + emit**: Shared `parseFile` cache when combining `--check` with `--out` / `--pdf`. `--check` expands `<vsp-include>` packs so JSON checks inside includes are evaluated.
-- **CLI PDF readiness on Node 18+**: CDP Print → PDF uses a dependency-free WebSocket client when global `WebSocket` is unavailable, so readiness waits are not skipped. `--print-to-pdf` fallback uses a longer virtual-time budget (up to 60s).
+- **CLI PDF readiness on Node 18+**: CDP Print → PDF uses a dependency-free WebSocket client when global `WebSocket` is unavailable, so readiness waits are not skipped. `--print-to-pdf` fallback uses a longer virtual-time budget (up to 60s) and injects `@page` geometry from `--pdf-landscape` / paper / margin flags.
 
 ### Fixed
+- **CLI bundled dashboard catalog**: Named dashboards and HTML `dashboard="…"` includes resolve the shipped example catalog from the package/`extensionRoot`, not only `cwd/media/…` — so installed CLI usage works outside the repo checkout.
+- **Static HTML export print CSS**: Export inlining skips `dashboard-print-dark.css` so Print → PDF keeps the light legibility theme unless a dark theme was intentionally selected.
 - **Composite dashboard X binding**: Plot annotations / detectors now use the plot’s own `x` (looked up on that widget’s `source` table), not only the dashboard-level `x`. IDE plots also inherit dashboard `x` when the widget omits `x` **and** that column exists on the bound file — so a shared name like `Time` is never taken from a sibling CSV. Feature Showcase sampledata events set `x="X"`.
 - **HTML export Print → PDF legibility**: Dark on-screen chrome (`.export-doc`, widget titles, stats, tables) no longer leaves gray-on-white text when printing. Shared light print theme in `media/dashboard-print.css` is linked in the live dashboard shell, inlined last into static/interactive exports, and copied for CLI offline dash folders.
 - **HTML export grid `cellClassRules`**: Static and interactive exports now evaluate string `cellClassRules`, emit class names on table cells, and embed `userOptions.styles` so colored bands (e.g. `cell-info` / `cell-ok` / `cell-warning`) survive Export and Print → PDF. GUI shots `08h` (live) and `08k` (static export preview).

@@ -45,13 +45,39 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
     return !!v && typeof v === 'object' && !Array.isArray(v);
 }
 
-/** Default catalog candidates relative to cwd. */
-export function defaultDashboardCatalogPaths(cwd: string = process.cwd()): string[] {
-    return [
+/**
+ * Default catalog candidates: workspace settings, then the bundled example catalog
+ * under `extensionRoot` (install / package root). Also accepts a cwd-relative copy
+ * when developing from the repo checkout.
+ */
+export function defaultDashboardCatalogPaths(
+    cwd: string = process.cwd(),
+    extensionRoot?: string
+): string[] {
+    const bundledRel = path.join(
+        'media',
+        'data',
+        'dashboards',
+        'vsplotter.dashboards.example.json'
+    );
+    const out = [
         path.join(cwd, '.vscode', 'vsplotter.json'),
-        path.join(cwd, 'vsplotter.json'),
-        path.join(cwd, 'media', 'data', 'dashboards', 'vsplotter.dashboards.example.json')
+        path.join(cwd, 'vsplotter.json')
     ];
+    const seen = new Set<string>();
+    const pushUnique = (p: string) => {
+        const abs = path.resolve(p);
+        if (seen.has(abs)) {
+            return;
+        }
+        seen.add(abs);
+        out.push(p);
+    };
+    if (extensionRoot) {
+        pushUnique(path.join(extensionRoot, bundledRel));
+    }
+    pushUnique(path.join(cwd, bundledRel));
+    return out;
 }
 
 /**
@@ -225,8 +251,8 @@ export function loadPeerDashboardCatalog(
     let baseDir = cwd;
     let gotFirst = false;
     const candidates = settingsPath
-        ? [path.resolve(cwd, settingsPath), ...defaultDashboardCatalogPaths(cwd)]
-        : defaultDashboardCatalogPaths(cwd);
+        ? [path.resolve(cwd, settingsPath), ...defaultDashboardCatalogPaths(cwd, extensionRoot)]
+        : defaultDashboardCatalogPaths(cwd, extensionRoot);
     const seen = new Set<string>();
     for (const cand of candidates) {
         const abs = path.resolve(cand);
@@ -361,7 +387,7 @@ export function resolveCliDashboard(opts: ResolveCliDashboardOptions): ResolvedC
     const tried: string[] = [];
     const candidates = opts.settingsPath
         ? [path.resolve(process.cwd(), opts.settingsPath)]
-        : defaultDashboardCatalogPaths();
+        : defaultDashboardCatalogPaths(process.cwd(), opts.extensionRoot);
 
     for (const cand of candidates) {
         tried.push(cand);

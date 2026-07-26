@@ -44,12 +44,17 @@ async function main() {
                 emitDir,
                 rel === '/' ? 'index.html' : rel.replace(/^\//, '')
             );
-            if (!filePath.startsWith(emitDir) || !fs.existsSync(filePath)) {
+            const root = path.resolve(emitDir);
+            const resolved = path.resolve(filePath);
+            const relToRoot = path.relative(root, resolved);
+            const inside =
+                relToRoot === '' || (!relToRoot.startsWith('..') && !path.isAbsolute(relToRoot));
+            if (!inside || !fs.existsSync(resolved)) {
                 res.writeHead(404);
                 res.end('missing');
                 return;
             }
-            const ext = path.extname(filePath);
+            const ext = path.extname(resolved);
             const types = {
                 '.html': 'text/html',
                 '.js': 'text/javascript',
@@ -59,7 +64,7 @@ async function main() {
                 '.csv': 'text/csv'
             };
             res.writeHead(200, { 'Content-Type': types[ext] || 'application/octet-stream' });
-            fs.createReadStream(filePath).pipe(res);
+            fs.createReadStream(resolved).pipe(res);
         });
         server.listen(0, '127.0.0.1', () => {
             const addr = server.address();

@@ -138,7 +138,7 @@ export function resolveChromeExecutable(
     const override = env.VSPLOTTER_CHROME || env.CHROME_PATH;
     if (override && override.trim()) {
         const abs = path.resolve(override.trim());
-        if (fs.existsSync(abs)) {
+        if (isExecutableFile(abs)) {
             return abs;
         }
         return undefined;
@@ -199,6 +199,17 @@ function buildPrintUrl(baseUrl: string, opts: PrintHtmlPdfOptions): string {
     u.searchParams.set('vsp-pdf', '1');
     u.searchParams.set('vsp-pdf-theme', opts.theme || 'light');
     u.searchParams.set('vsp-pdf-mode', opts.mode || 'live');
+    // Geometry for --print-to-pdf fallback (@page CSS). CDP uses Page.printToPDF params.
+    const landscape = !!opts.landscape;
+    const paperWidthIn = opts.paperWidthIn ?? 8.5;
+    const paperHeightIn = opts.paperHeightIn ?? 11;
+    const marginIn = opts.marginIn ?? 0.4;
+    if (landscape) {
+        u.searchParams.set('vsp-pdf-landscape', '1');
+    }
+    u.searchParams.set('vsp-pdf-paper-w', String(paperWidthIn));
+    u.searchParams.set('vsp-pdf-paper-h', String(paperHeightIn));
+    u.searchParams.set('vsp-pdf-margin', String(marginIn));
     if (opts.extraQuery) {
         for (const [k, v] of Object.entries(opts.extraQuery)) {
             u.searchParams.set(k, v);

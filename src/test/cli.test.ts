@@ -6,7 +6,12 @@ import { checkDashboard, checkExitCode, parseJsonChecks } from '../cli/checkDash
 import { emitPlot } from '../cli/emitPlot';
 import { emitGrid } from '../cli/emitGrid';
 import { resolveExtensionRoot, resolveDashboardTemplate } from '../cli/paths';
-import { resolveCliDashboard, loadDashboardsCatalog, resolveCliDashboardFiles } from '../cli/resolveDash';
+import {
+    resolveCliDashboard,
+    loadDashboardsCatalog,
+    resolveCliDashboardFiles,
+    defaultDashboardCatalogPaths
+} from '../cli/resolveDash';
 import { emitDashboard } from '../cli/emitDash';
 import { initCliFormats, parseCliFormatParams, loadFormatsConfigFile } from '../cli/initFormats';
 import { printDashboardPdf, printHtmlPdf, resolveChromeExecutable } from '../cli/printPdf';
@@ -293,6 +298,37 @@ suite('VSPlotter CLI', () => {
             resolveChromeExecutable({ VSPLOTTER_CHROME: path.join(tmpRoot, 'missing-chrome-xyz') }),
             undefined
         );
+        const noExec = path.join(tmpRoot, 'nonexec-chrome');
+        fs.writeFileSync(noExec, '#!/bin/sh\nexit 0\n');
+        fs.chmodSync(noExec, 0o644);
+        assert.strictEqual(resolveChromeExecutable({ VSPLOTTER_CHROME: noExec }), undefined);
+    });
+
+    test('defaultDashboardCatalogPaths prefers bundled catalog under extensionRoot', () => {
+        const foreignCwd = path.join(tmpRoot, 'foreign-cwd');
+        fs.mkdirSync(foreignCwd, { recursive: true });
+        const paths = defaultDashboardCatalogPaths(foreignCwd, root);
+        const bundled = path.join(root, 'media/data/dashboards/vsplotter.dashboards.example.json');
+        assert.ok(
+            paths.some(p => path.resolve(p) === path.resolve(bundled)),
+            'bundled example catalog must resolve from extensionRoot, not only cwd'
+        );
+    });
+
+    test('resolveCliDashboard named dashboard from bundled catalog outside repo cwd', () => {
+        const foreignCwd = path.join(tmpRoot, 'foreign-cwd-resolve');
+        fs.mkdirSync(foreignCwd, { recursive: true });
+        const prev = process.cwd();
+        try {
+            process.chdir(foreignCwd);
+            const resolved = resolveCliDashboard({
+                extensionRoot: root,
+                ref: 'Runs (charts pack)'
+            });
+            assert.strictEqual(resolved.def.name, 'Runs (charts pack)');
+        } finally {
+            process.chdir(prev);
+        }
     });
 
     test('printDashboardPdf gate-card when Chrome is available', async function () {

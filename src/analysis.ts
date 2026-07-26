@@ -866,7 +866,19 @@ export function firstWhere(
     y: AnySeries,
     pred: SeriesPredicate
 ): EventPoint | null {
-    return where(x, y, pred)[0] ?? null;
+    const n = y.length;
+    for (let i = 0; i < n; i++) {
+        if (pred(y[i], i)) {
+            const yi = y[i];
+            return {
+                index: i,
+                x: xAt(x, i),
+                y: isFiniteNum(yi) ? yi : undefined,
+                kind: 'where'
+            };
+        }
+    }
+    return null;
 }
 
 /** X of {@link firstWhere}, or null. */
