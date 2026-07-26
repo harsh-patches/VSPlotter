@@ -67,7 +67,9 @@ export function parseArgs(argv: string[]): ParsedArgs {
             'strict',
             'help',
             'json',
-            'no-formats'
+            'no-formats',
+            'copy-source',
+            'pdf-landscape'
         ]);
         if (booleanFlags.has(key)) {
             flags[key] = true;
@@ -152,6 +154,50 @@ export function flagBool(flags: ParsedArgs['flags'], name: string): boolean {
     return flags[name] === true;
 }
 
+export function parsePdfTheme(raw: string | undefined): 'light' | 'dark' {
+    if (!raw) {
+        return 'light';
+    }
+    const v = raw.trim().toLowerCase();
+    if (v === 'dark') {
+        return 'dark';
+    }
+    if (v === 'light') {
+        return 'light';
+    }
+    throw new Error(`Invalid --pdf-theme "${raw}" (expected light|dark)\n`);
+}
+
+export function parsePdfMode(raw: string | undefined): 'live' | 'static' {
+    if (!raw) {
+        return 'live';
+    }
+    const v = raw.trim().toLowerCase();
+    if (v === 'static') {
+        return 'static';
+    }
+    if (v === 'live') {
+        return 'live';
+    }
+    throw new Error(`Invalid --pdf-mode "${raw}" (expected live|static)\n`);
+}
+
+export function parsePdfNumber(
+    flags: ParsedArgs['flags'],
+    name: string,
+    fallback: number
+): number {
+    const raw = flagString(flags, name);
+    if (raw === undefined) {
+        return fallback;
+    }
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) {
+        throw new Error(`Invalid --${name} "${raw}" (expected positive number)\n`);
+    }
+    return n;
+}
+
 export const HELP_TEXT = `vsplotter — lightweight CLI for plots, grids, and dashboards
 
 Usage:
@@ -176,6 +222,13 @@ Common options:
   --formats <file.json>    Load __formats__ converters (repeatable)
   --format-param k=v       Param for converters that require one (e.g. HDF5 dataset)
   --no-formats             Disable built-in Parquet and all custom converters
+  --pdf <file.pdf>         Print offline HTML to PDF (requires Chrome/Chromium/Edge)
+  --pdf-theme light|dark   PDF theme (default light; dark keeps on-screen chrome)
+  --pdf-mode live|static   live=hydrate then print; static=flatten charts to images (dash)
+  --pdf-landscape          Landscape page orientation
+  --pdf-paper-width <in>   Paper width inches (default 8.5)
+  --pdf-paper-height <in>  Paper height inches (default 11)
+  --pdf-margin <in>        Uniform margin inches (default 0.4)
 
 plot options:
   --x <column>             X column (required unless --settings)
@@ -189,7 +242,7 @@ dash options:
   --settings <file.json>   .vscode/vsplotter.json or __dashboards__ catalog (name lookup)
   --name <Name>            Dashboard map key when the positional arg is a .json catalog
   --files <csv...>         Override / supply source CSVs
-  --pdf <file.pdf>         Print offline dashboard to PDF (requires Chrome/Chromium/Edge)
+  --copy-source            Also copy source CSVs into out/data/ (unused at runtime)
   --check                  Evaluate limits/timing gates (HTML <vsp-check> + JSON check widgets)
   --allow-warn             Exit 0 when verdict is WARN
   --strict                 Treat SKIP checks as failure
@@ -197,11 +250,12 @@ dash options:
 
 Examples:
   vsplotter plot media/data/sampledata.csv --x X --y "Sin(x)" "Cos(x)" --out out/sample-plot
+  vsplotter plot media/data/sampledata.csv --x X --y "Sin(x)" --pdf out/sample-plot.pdf
   vsplotter plot media/data/format-demo/run.parquet --x time --y temp pressure --out out/parquet-plot
-  vsplotter plot media/data/format-demo/run.vspexample --formats media/data/format-demo/vsplotter.formats.example.json --x time --y temp --out out/vspex-plot
-  vsplotter grid media/data/sampledata.csv --out out/sample-grid
+  vsplotter grid media/data/sampledata.csv --out out/sample-grid --pdf out/sample-grid.pdf
   vsplotter dash gate-card --out out/gate-card
-  vsplotter dash gate-card --pdf out/gate-card.pdf
+  vsplotter dash gate-card --pdf out/gate-card.pdf --pdf-theme dark
+  vsplotter dash gate-card --pdf out/gate.pdf --pdf-mode static --check
   vsplotter dash gate-card --check
   vsplotter dash path/to/my.html --files a.csv b.csv --out out/report --check --allow-warn
   vsplotter dash "Runs (per file)" --settings media/data/dashboards/vsplotter.dashboards.example.json --check --files media/data/dashboards/runs/run_001.csv

@@ -24,6 +24,11 @@ const CONTENT_TYPES: Record<string, string> = {
     '.csv': 'text/csv'
 };
 
+function isPathInsideRoot(root: string, candidate: string): boolean {
+    const rel = path.relative(root, candidate);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
 /**
  * Serve a directory on 127.0.0.1 with an ephemeral port.
  * Prefer HTTP over file:// so relative dashboard assets resolve.
@@ -37,11 +42,15 @@ export function serveStaticDir(dir: string): Promise<LocalStaticServer> {
     return new Promise((resolve, reject) => {
         const server = http.createServer((req, res) => {
             const rel = decodeURIComponent((req.url || '/').split('?')[0]);
-            const filePath = path.join(
+            const filePath = path.resolve(
                 root,
                 rel === '/' ? 'index.html' : rel.replace(/^\//, '')
             );
-            if (!filePath.startsWith(root) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+            if (
+                !isPathInsideRoot(root, filePath) ||
+                !fs.existsSync(filePath) ||
+                fs.statSync(filePath).isDirectory()
+            ) {
                 res.writeHead(404);
                 res.end('missing');
                 return;

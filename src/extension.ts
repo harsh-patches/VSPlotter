@@ -1129,6 +1129,8 @@ export async function activate(context: vscode.ExtensionContext) {
     ): Promise<{
         headers: string[];
         rows: Record<string, string | number | null>[];
+        cols: Record<string, (string | number | null)[]>;
+        rowCount: number;
         totalRows: number;
         truncated: boolean;
     }> {
@@ -1139,7 +1141,22 @@ export async function activate(context: vscode.ExtensionContext) {
         const cap = new UserSettings().dashboardMaxTableRows;
         const truncated = cap > 0 && totalRows > cap;
         const rows = truncated ? allRows.slice(0, cap) : allRows;
-        return { headers: fileData.headers, rows, totalRows, truncated };
+        const cols: Record<string, (string | number | null)[]> = {};
+        for (const h of fileData.headers) {
+            const col: (string | number | null)[] = new Array(rows.length);
+            for (let i = 0; i < rows.length; i++) {
+                col[i] = rows[i][h] ?? null;
+            }
+            cols[h] = col;
+        }
+        return {
+            headers: fileData.headers,
+            rows,
+            cols,
+            rowCount: rows.length,
+            totalRows,
+            truncated
+        };
     }
 
     function dashboardPlotSettings(widget: PlotWidget, overlayFiles?: string[]): PlotSettings {

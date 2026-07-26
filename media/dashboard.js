@@ -622,6 +622,42 @@
         rootEl.appendChild(box);
     }
 
+    function rowsFromCols(headers, cols, rowCount) {
+        const rows = new Array(rowCount);
+        for (let i = 0; i < rowCount; i++) {
+            const row = {};
+            for (let h = 0; h < headers.length; h++) {
+                const name = headers[h];
+                const col = cols[name];
+                row[name] = col ? col[i] : null;
+            }
+            rows[i] = row;
+        }
+        return rows;
+    }
+
+    function ensureTableRows(table) {
+        if (table.rows) {
+            return table.rows;
+        }
+        table.rows = rowsFromCols(table.headers, table.cols, table.rowCount);
+        return table.rows;
+    }
+
+    /** Cached numeric view of a column (avoids repeated .map(toNum) in buildCtx). */
+    function numericCol(table, name) {
+        if (!name || !table.cols || !table.cols[name]) {
+            return null;
+        }
+        if (!table.numCols) {
+            table.numCols = {};
+        }
+        if (!table.numCols[name]) {
+            table.numCols[name] = table.cols[name].map(toNum);
+        }
+        return table.numCols[name];
+    }
+
     async function getTable(file, generation) {
         if (generation != null && generation !== renderGeneration) {
             throw new Error('cancelled');
@@ -633,16 +669,33 @@
         if (generation != null && generation !== renderGeneration) {
             throw new Error('cancelled');
         }
-        // Host returns { headers, rows }; tolerate rowData aliases from older/offline shims.
-        const rows = Array.isArray(t.rows) ? t.rows : (Array.isArray(t.rowData) ? t.rowData : null);
-        if (!t || !Array.isArray(t.headers) || !rows) {
-            throw new Error('Invalid table payload for ' + file + ' (expected headers + rows)');
+        // Host returns { headers, rows } and/or columnar { cols }; tolerate rowData aliases.
+        const rowsIn = Array.isArray(t.rows) ? t.rows : (Array.isArray(t.rowData) ? t.rowData : null);
+        let cols = t && t.cols && typeof t.cols === 'object' ? t.cols : null;
+        if (!t || !Array.isArray(t.headers) || (!rowsIn && !cols)) {
+            throw new Error('Invalid table payload for ' + file + ' (expected headers + rows|cols)');
         }
-        const cols = {};
-        for (const h of t.headers) {
-            cols[h] = rows.map(r => r[h]);
+        if (!cols) {
+            cols = {};
+            for (const h of t.headers) {
+                cols[h] = rowsIn.map(r => r[h]);
+            }
         }
-        const cached = { file, headers: t.headers, rows, cols };
+        const rowCount = t.rowCount != null
+            ? t.rowCount
+            : (rowsIn ? rowsIn.length : (t.headers[0] && cols[t.headers[0]] ? cols[t.headers[0]].length : 0));
+        // Prefer columnar primary; keep rows only when the host already sent them (grids).
+        // Materialize lazily via ensureTableRows when a consumer needs row objects.
+        const cached = {
+            file,
+            headers: t.headers,
+            rows: rowsIn || null,
+            cols,
+            rowCount,
+            totalRows: t.totalRows != null ? t.totalRows : rowCount,
+            truncated: !!t.truncated,
+            numCols: {}
+        };
         // Only cache if this render is still current (live refresh may have cleared the cache)
         if (generation == null || generation === renderGeneration) {
             tableCache[file] = cached;
@@ -686,16 +739,17 @@
 
     function buildSrcHandle(table) {
         const defaultXName = payload.x;
-        const defaultX = defaultXName && table.cols[defaultXName]
-            ? table.cols[defaultXName].map(toNum)
-            : null;
+        const defaultX = numericCol(table, defaultXName);
         const col = name => (table.cols[name] ? table.cols[name] : []);
         const stats = makeStats();
         const events = bindEvents(defaultX);
+        const rowCount = table.rowCount != null
+            ? table.rowCount
+            : (table.rows ? table.rows.length : 0);
         const handle = {
             col: col,
             file: { path: table.file, basename: basenameOf(table.file), dir: dirOf(table.file) },
-            data: { rowCount: table.rows.length, headers: table.headers },
+            data: { rowCount: rowCount, headers: table.headers },
             stats: stats,
             events: events,
             params: paramValues
@@ -734,19 +788,20 @@
      */
     function buildCtx(table, xOverride) {
         const defaultXName = (xOverride && String(xOverride)) || payload.x;
-        const defaultX = defaultXName && table.cols[defaultXName]
-            ? table.cols[defaultXName].map(toNum)
-            : null;
+        const defaultX = numericCol(table, defaultXName);
         const col = name => (table.cols[name] ? table.cols[name] : []);
         const stats = makeStats();
         const events = bindEvents(defaultX);
         // Expression-style linfit: linfit(y) uses default X; linfit(x, y) when both series given.
         const linfitExpr = (a, b) => (b === undefined ? A.linfit(defaultX, a) : A.linfit(a, b));
+        const rowCount = table.rowCount != null
+            ? table.rowCount
+            : (table.rows ? table.rows.length : 0);
         const ctx = {
             col: col,
             x: col,
             file: { path: table.file, basename: basenameOf(table.file), dir: dirOf(table.file) },
-            data: { rowCount: table.rows.length, headers: table.headers },
+            data: { rowCount: rowCount, headers: table.headers },
             stats: stats,
             events: events,
             Math: Math,
@@ -872,7 +927,9 @@
             'file.path': table.file,
             'file.basename': basenameOf(table.file),
             'file.dir': dirOf(table.file),
-            'data.rowCount': table.rows.length,
+            'data.rowCount': table.rowCount != null
+                ? table.rowCount
+                : (table.rows ? table.rows.length : 0),
             'data.headers': table.headers.join(', ')
         };
         // Toolbar parameter values, e.g. `{{params.tempLimit}}` in text or attributes.
@@ -3256,7 +3313,7 @@
         const makeLoadedTable = (f, t) => ({
             path: f,
             headers: t.headers,
-            rows: t.rows,
+            rows: ensureTableRows(t),
             col: n => t.cols[n] || []
         });
 
@@ -3264,9 +3321,7 @@
             load: async f => {
                 hookState.currentFile = f;
                 const t = await getTable(f);
-                exprDefaultX = defaultXName && t.cols[defaultXName]
-                    ? t.cols[defaultXName].map(toNum)
-                    : null;
+                exprDefaultX = numericCol(t, defaultXName);
                 return makeLoadedTable(f, t);
             },
             files: files,
@@ -3706,6 +3761,16 @@
             try {
                 if (vscode) {
                     vscode.postMessage({ command: 'renderComplete' });
+                }
+            } catch (_) { /* ignore */ }
+            // CLI PDF path also listens via acquireVsCodeApi stub; set a direct flag
+            // for hosts that poll window.__VSPLOTTER_PDF_READY__ without the stub.
+            try {
+                if (window.__VSPLOTTER_PDF_OPTS__ && window.__VSPLOTTER_PDF_OPTS__.pdf) {
+                    // Stub handles static flatten + ready; if stub absent, mark ready here.
+                    if (typeof window.acquireVsCodeApi !== 'function' || !window.__VSPLOTTER_CLI_KIND__) {
+                        window.__VSPLOTTER_PDF_READY__ = true;
+                    }
                 }
             } catch (_) { /* ignore */ }
         }, 0);

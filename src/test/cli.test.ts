@@ -6,10 +6,11 @@ import { checkDashboard, checkExitCode, parseJsonChecks } from '../cli/checkDash
 import { emitPlot } from '../cli/emitPlot';
 import { emitGrid } from '../cli/emitGrid';
 import { resolveExtensionRoot, resolveDashboardTemplate } from '../cli/paths';
-import { resolveCliDashboard, loadDashboardsCatalog } from '../cli/resolveDash';
+import { resolveCliDashboard, loadDashboardsCatalog, resolveCliDashboardFiles } from '../cli/resolveDash';
 import { emitDashboard } from '../cli/emitDash';
 import { initCliFormats, parseCliFormatParams, loadFormatsConfigFile } from '../cli/initFormats';
-import { printDashboardPdf, resolveChromeExecutable } from '../cli/printPdf';
+import { printDashboardPdf, printHtmlPdf, resolveChromeExecutable } from '../cli/printPdf';
+import { buildCliTablesBundle } from '../cli/cliTables';
 import { getFormatRegistry, getFormatConversionHost } from '../formats';
 import { parseFile } from '../vsplotter';
 
@@ -47,10 +48,239 @@ suite('VSPlotter CLI', () => {
         assert.ok(flagBool(p.flags, 'allow-warn'));
     });
 
-    test('parseArgs dash --pdf path', () => {
-        const p = parseArgs(['dash', 'gate-card', '--pdf', 'out/gate.pdf']);
-        assert.strictEqual(p.command, 'dash');
-        assert.strictEqual(p.flags.pdf, 'out/gate.pdf');
+    test('parseArgs pdf theme/mode/landscape', () => {
+        const p = parseArgs([
+            'dash',
+            'gate-card',
+            '--pdf',
+            'out/g.pdf',
+            '--pdf-theme',
+            'dark',
+            '--pdf-mode',
+            'static',
+            '--pdf-landscape',
+            '--copy-source'
+        ]);
+        assert.strictEqual(p.flags.pdf, 'out/g.pdf');
+        assert.strictEqual(p.flags['pdf-theme'], 'dark');
+        assert.strictEqual(p.flags['pdf-mode'], 'static');
+        assert.ok(flagBool(p.flags, 'pdf-landscape'));
+        assert.ok(flagBool(p.flags, 'copy-source'));
+    });
+
+    test('parseArgs plot --pdf', () => {
+        const p = parseArgs([
+            'plot',
+            'a.csv',
+            '--x',
+            'X',
+            '--y',
+            'Y',
+            '--pdf',
+            'out/a.pdf'
+        ]);
+        assert.strictEqual(p.command, 'plot');
+        assert.strictEqual(p.flags.pdf, 'out/a.pdf');
+    });
+
+    test('emitDashboard embeds single-copy table bundle (no data/ by default)', async function () {
+        this.timeout(30000);
+        const outDir = path.join(tmpRoot, 'bundle-embed');
+        const csv = path.join(root, 'media/data/sampledata.csv');
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: path.join(root, 'examples/cli/ci-gate-pass.json')
+        });
+        // Force files via override
+        const indexPath = await emitDashboard({
+            extensionRoot: root,
+            resolved,
+            fileOverrides: [csv],
+            outDir
+        });
+        const html = fs.readFileSync(indexPath, 'utf8');
+        assert.ok(html.includes('"payloads"'));
+        assert.ok(html.includes('"aliases"'));
+        // Each table payload should appear once (columnar), not triple-keyed rows
+        const payloadsMatches = html.match(/"rowCount":/g) || [];
+        assert.ok(payloadsMatches.length >= 1);
+        assert.ok(!fs.existsSync(path.join(outDir, 'data')), 'data/ copy is opt-in');
+        assert.ok(fs.existsSync(path.join(outDir, 'dashboard-print-dark.css')));
+    });
+
+    test('emitDashboard --copy-source writes data/', async function () {
+        this.timeout(30000);
+        const outDir = path.join(tmpRoot, 'copy-source');
+        const csv = path.join(root, 'media/data/sampledata.csv');
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: path.join(root, 'examples/cli/ci-gate-pass.json')
+        });
+        await emitDashboard({
+            extensionRoot: root,
+            resolved,
+            fileOverrides: [csv],
+            outDir,
+            copySource: true
+        });
+        assert.ok(fs.existsSync(path.join(outDir, 'data', 'sampledata.csv')));
+    });
+
+    test('buildCliTablesBundle aliases basename only when unique', () => {
+        const payload = {
+            headers: ['A'],
+            cols: { A: [1, 2] },
+            rowCount: 2,
+            totalRows: 2,
+            truncated: false
+        };
+        const a = path.join(tmpRoot, 'run', 'a.csv');
+        const b = path.join(tmpRoot, 'other', 'a.csv');
+        const map = new Map([
+            [path.resolve(a), payload],
+            [path.resolve(b), payload]
+        ]);
+        const { bundle, basenameCollisions } = buildCliTablesBundle([a, b], map);
+        assert.deepStrictEqual(basenameCollisions, ['a.csv']);
+        assert.ok(!bundle.aliases['a.csv'], 'ambiguous basename omitted');
+        assert.ok(bundle.aliases[path.resolve(a)]);
+    });
+
+    test('printHtmlPdf dark theme when Chrome is available', async function () {
+        this.timeout(120000);
+        const chrome = resolveChromeExecutable();
+        if (!chrome) {
+            this.skip();
+        }
+        const outDir = path.join(tmpRoot, 'pdf-gate-dark');
+        const pdfPath = path.join(tmpRoot, 'pdf-gate-dark.pdf');
+        const resolved = resolveCliDashboard({ extensionRoot: root, ref: 'gate-card' });
+        await emitDashboard({ extensionRoot: root, resolved, outDir });
+        const written = await printHtmlPdf({
+            htmlDir: outDir,
+            pdfPath,
+            chromePath: chrome,
+            theme: 'dark',
+            mode: 'live',
+            timeoutMs: 90000
+        });
+        assert.strictEqual(written, path.resolve(pdfPath));
+        assert.ok(fs.statSync(pdfPath).size > 1024);
+    });
+
+    test('checkDashboard expands vsp-include packs', async function () {
+        this.timeout(30000);
+        const dir = path.join(tmpRoot, 'include-check');
+        fs.mkdirSync(dir, { recursive: true });
+        const pack = {
+            widgets: [
+                {
+                    type: 'check',
+                    label: 'Include Peak Temp',
+                    limits: { column: 'Temp', max: 200 }
+                }
+            ]
+        };
+        fs.writeFileSync(path.join(dir, 'pack.json'), JSON.stringify(pack));
+        const html = `<script type="application/vnd.vsplotter+json">
+{"title":"Include check shell","mode":"per-file","x":"Time"}
+</script>
+<div><vsp-include src="pack.json"></vsp-include></div>`;
+        const htmlPath = path.join(dir, 'shell.html');
+        fs.writeFileSync(htmlPath, html);
+        const csv = path.join(root, 'media/data/dashboards/runs/run_001.csv');
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: htmlPath
+        });
+        const result = await checkDashboard({
+            extensionRoot: root,
+            resolved,
+            fileOverrides: [csv]
+        });
+        assert.ok(
+            result.checks.some(c => c.label === 'Include Peak Temp' && c.kind === 'limits'),
+            'expected check from included JSON pack'
+        );
+        assert.ok(result.parseCache instanceof Map);
+        assert.notStrictEqual(result.verdict, 'FAIL');
+    });
+
+    test('checkDashboard source does not false-match path suffixes', async function () {
+        this.timeout(30000);
+        const dir = path.join(tmpRoot, 'source-suffix');
+        fs.mkdirSync(dir, { recursive: true });
+        // Shared headers; distinct Temp peaks so the bound file is observable.
+        const goodCsv = path.join(dir, 'run_001.csv');
+        const decoyCsv = path.join(dir, 'not_run_001.csv');
+        fs.writeFileSync(
+            goodCsv,
+            'Time,Temp\n0,10\n1,20\n'
+        );
+        fs.writeFileSync(
+            decoyCsv,
+            'Time,Temp\n0,999\n1,999\n'
+        );
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: path.join(root, 'examples/cli/ci-gate-pass.json')
+        });
+        // Override widgets via a tiny single-def that checks Temp max=50 on source run_001.csv
+        const shell = path.join(dir, 'gate.json');
+        fs.writeFileSync(
+            shell,
+            JSON.stringify({
+                title: 'Suffix gate',
+                mode: 'per-file',
+                x: 'Time',
+                files: [decoyCsv, goodCsv],
+                widgets: [
+                    {
+                        type: 'check',
+                        label: 'Temp band',
+                        source: 'run_001.csv',
+                        limits: { column: 'Temp', max: 50 }
+                    }
+                ]
+            })
+        );
+        const r = resolveCliDashboard({ extensionRoot: root, ref: shell });
+        const result = await checkDashboard({ extensionRoot: root, resolved: r });
+        const check = result.checks.find(c => c.label === 'Temp band');
+        assert.ok(check);
+        assert.strictEqual(
+            check!.status,
+            'pass',
+            'must bind run_001.csv (peak 20), not not_run_001.csv (peak 999)'
+        );
+    });
+
+    test('resolveCliDashboardFiles match scan includes parquet when formats enabled', async function () {
+        this.timeout(30000);
+        const ws = path.join(tmpRoot, 'match-parquet-ws');
+        fs.mkdirSync(path.join(ws, 'data'), { recursive: true });
+        const parquetSrc = path.join(root, 'media/data/format-demo/run.parquet');
+        const parquetCopy = path.join(ws, 'data', 'run.parquet');
+        fs.copyFileSync(parquetSrc, parquetCopy);
+        initCliFormats({ extensionRoot: root, workspaceRoot: ws });
+        const prev = process.cwd();
+        try {
+            process.chdir(ws);
+            const files = resolveCliDashboardFiles(
+                {
+                    name: 'Parquet match',
+                    mode: 'per-file',
+                    match: '.*run\\.parquet$'
+                } as never,
+                root
+            );
+            assert.ok(
+                files.some((f: string) => f.endsWith('run.parquet')),
+                `expected parquet in match scan, got: ${files.join(',')}`
+            );
+        } finally {
+            process.chdir(prev);
+        }
     });
 
     test('resolveChromeExecutable honors VSPLOTTER_CHROME', () => {

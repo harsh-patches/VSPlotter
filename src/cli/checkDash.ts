@@ -3,6 +3,7 @@ import * as path from 'path';
 import {
     evalLimitGate,
     evalTimingGate,
+    extractAndResolveHtmlIncludes,
     isValidLimitSpec,
     isValidTimingSpec,
     parseEmbeddedDashboardManifest,
@@ -11,7 +12,7 @@ import {
     type LimitSpec,
     type TimingSpec
 } from '../dashboard';
-import { parseFile, type PlotFileData } from '../vsplotter';
+import { parseFile, UserSettings, type PlotFileData } from '../vsplotter';
 import {
     resolveCliDashboardFiles,
     type ResolvedCliDashboard
@@ -30,6 +31,8 @@ export type CheckDashResult = {
     files: string[];
     checks: CheckItemResult[];
     verdict: 'PASS' | 'WARN' | 'FAIL' | 'SKIP';
+    /** Abs-path parse cache for reuse with emit (--check + --pdf/--out). */
+    parseCache: Map<string, PlotFileData>;
 };
 
 export type CheckDashOptions = {
@@ -39,6 +42,8 @@ export type CheckDashOptions = {
     allowWarn?: boolean;
     /** When true, SKIP checks count as failure. */
     strict?: boolean;
+    /** Optional shared parse cache (abs path → PlotFileData). */
+    parseCache?: Map<string, PlotFileData>;
 };
 
 type ParsedCheck = {
@@ -226,13 +231,36 @@ function collectChecks(resolved: ResolvedCliDashboard): ParsedCheck[] {
     // HTML Layer 2 overrides JSON layout in the IDE; still evaluate both so a
     // JSON pack + HTML shell does not drop declarative JSON checks.
     let fromHtml: ParsedCheck[] = [];
-    if (resolved.htmlBody) {
-        fromHtml = parseVspChecks(resolved.htmlBody);
-    } else if (resolved.htmlPath && fs.existsSync(resolved.htmlPath)) {
-        const { body } = parseEmbeddedDashboardManifest(fs.readFileSync(resolved.htmlPath, 'utf8'));
-        fromHtml = parseVspChecks(body);
+    let htmlBody = resolved.htmlBody;
+    if (!htmlBody && resolved.htmlPath && fs.existsSync(resolved.htmlPath)) {
+        const loaded = parseEmbeddedDashboardManifest(
+            fs.readFileSync(resolved.htmlPath, 'utf8')
+        );
+        htmlBody = loaded.body;
     }
-    return fromHtml.concat(fromJson);
+
+    let fromIncludes: ParsedCheck[] = [];
+    if (htmlBody) {
+        fromHtml = parseVspChecks(htmlBody);
+        if (/<vsp-include\b/i.test(htmlBody)) {
+            const extracted = extractAndResolveHtmlIncludes(
+                htmlBody,
+                resolved.catalog,
+                resolved.searchRoots
+            );
+            // Soft-fail on include errors for check: still evaluate what we can.
+            if (extracted.errors.length === 0) {
+                for (const widgets of Object.values(extracted.htmlIncludes)) {
+                    fromIncludes = fromIncludes.concat(parseJsonChecks(widgets));
+                }
+            } else {
+                for (const widgets of Object.values(extracted.htmlIncludes || {})) {
+                    fromIncludes = fromIncludes.concat(parseJsonChecks(widgets));
+                }
+            }
+        }
+    }
+    return fromHtml.concat(fromJson).concat(fromIncludes);
 }
 
 export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashResult> {
@@ -244,7 +272,9 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
         opts.fileOverrides
     );
 
-    const tableCache = new Map<string, PlotFileData>();
+    const tableCache = opts.parseCache || new Map<string, PlotFileData>();
+    const maxTableRows = new UserSettings().dashboardMaxTableRows ?? 100000;
+    const truncatedForCheck = new Set<string>();
     const loadTable = async (filePath: string): Promise<PlotFileData> => {
         const abs = path.resolve(filePath);
         let t = tableCache.get(abs);
@@ -252,12 +282,37 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
             t = await parseFile(abs, { convertNumericColumns: true, allowPrompt: false });
             tableCache.set(abs, t);
         }
+        // Match CLI embed / IDE dashboard table RPC: evaluate gates on the same
+        // truncated prefix that offline HTML/PDF widgets will see.
+        if (maxTableRows > 0 && t.rowData.length > maxTableRows) {
+            if (!truncatedForCheck.has(abs)) {
+                truncatedForCheck.add(abs);
+                console.warn(
+                    `[vsplotter] Warning: check uses first ${maxTableRows} of ` +
+                        `${t.rowData.length} rows for ${path.basename(abs)} ` +
+                        `(dashboard.maxTableRows); matches CLI embed truncation.`
+                );
+            }
+            return {
+                headers: t.headers,
+                rowData: t.rowData.slice(0, maxTableRows),
+                columnTypes: t.columnTypes
+            };
+        }
         return t;
     };
 
+    const basenameCounts = new Map<string, number>();
+    for (const f of files) {
+        const b = path.basename(f);
+        basenameCounts.set(b, (basenameCounts.get(b) || 0) + 1);
+    }
     const byBasename = new Map<string, string>();
     for (const f of files) {
-        byBasename.set(path.basename(f), f);
+        const b = path.basename(f);
+        if ((basenameCounts.get(b) || 0) === 1) {
+            byBasename.set(b, f);
+        }
     }
 
     const resolveSource = (source?: string): string | undefined => {
@@ -267,14 +322,32 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
         if (byBasename.has(source)) {
             return byBasename.get(source);
         }
-        for (const f of files) {
-            if (f.endsWith('/' + source) || f.endsWith('\\' + source) || f.endsWith(source)) {
-                return f;
+        // Path-qualified sources only: require a separator so bare basenames
+        // (e.g. run_001.csv) go through the ambiguous-basename branch below.
+        const hasSep = source.includes('/') || source.includes('\\');
+        if (hasSep) {
+            for (const f of files) {
+                const norm = f.replace(/\\/g, '/');
+                if (norm.endsWith('/' + source.replace(/\\/g, '/'))) {
+                    return f;
+                }
             }
         }
         const abs = path.resolve(source);
         if (fs.existsSync(abs)) {
             return abs;
+        }
+        // Exact basename among files — refuse silent ambiguity.
+        const basenameHits = files.filter(f => path.basename(f) === source);
+        if (basenameHits.length === 1) {
+            return basenameHits[0];
+        }
+        if (basenameHits.length > 1) {
+            console.warn(
+                `[vsplotter] Warning: ambiguous check source "${source}" matches ` +
+                    `${basenameHits.length} files; using ${basenameHits[0]}`
+            );
+            return basenameHits[0];
         }
         return files[0];
     };
@@ -356,7 +429,8 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
         templatePath: resolved.sourceLabel,
         files,
         checks,
-        verdict
+        verdict,
+        parseCache: tableCache
     };
 }
 

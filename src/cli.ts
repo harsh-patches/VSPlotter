@@ -37,7 +37,10 @@ async function main(): Promise<number> {
         flagString,
         flagStrings,
         HELP_TEXT,
-        parseArgs
+        parseArgs,
+        parsePdfMode,
+        parsePdfNumber,
+        parsePdfTheme
     } = await import('./cli/args.js');
     const { resolveExtensionRoot } = await import('./cli/paths.js');
     const { resolveCliDashboard } = await import('./cli/resolveDash.js');
@@ -87,6 +90,23 @@ async function main(): Promise<number> {
         disabled: flagBool(parsed.flags, 'no-formats')
     });
 
+    const requirePdfPath = (): string | undefined => {
+        const pdfFlag = parsed.flags.pdf;
+        if (pdfFlag === true) {
+            throw new Error('--pdf requires a path (e.g. --pdf out/report.pdf)\n');
+        }
+        return flagString(parsed.flags, 'pdf');
+    };
+
+    const pdfOptsFromFlags = () => ({
+        theme: parsePdfTheme(flagString(parsed.flags, 'pdf-theme')),
+        mode: parsePdfMode(flagString(parsed.flags, 'pdf-mode')),
+        landscape: flagBool(parsed.flags, 'pdf-landscape'),
+        paperWidthIn: parsePdfNumber(parsed.flags, 'pdf-paper-width', 8.5),
+        paperHeightIn: parsePdfNumber(parsed.flags, 'pdf-paper-height', 11),
+        marginIn: parsePdfNumber(parsed.flags, 'pdf-margin', 0.4)
+    });
+
     try {
         if (parsed.command === 'plot') {
             const files =
@@ -105,6 +125,7 @@ async function main(): Promise<number> {
             const stem = path.basename(files[0], path.extname(files[0]));
             const outDir =
                 flagString(parsed.flags, 'out') || defaultOutDir('plot', stem);
+            const pdfPath = requirePdfPath();
             const indexPath = await emitPlot({
                 extensionRoot,
                 files,
@@ -115,6 +136,15 @@ async function main(): Promise<number> {
                 title: flagString(parsed.flags, 'title')
             });
             console.log(`Wrote plot → ${indexPath}`);
+            if (pdfPath) {
+                const { printHtmlPdf } = await import('./cli/printPdf.js');
+                const written = await printHtmlPdf({
+                    htmlDir: outDir,
+                    pdfPath,
+                    ...pdfOptsFromFlags()
+                });
+                console.log(`Wrote PDF → ${written}`);
+            }
             return 0;
         }
 
@@ -126,6 +156,7 @@ async function main(): Promise<number> {
             const stem = path.basename(file, path.extname(file));
             const outDir =
                 flagString(parsed.flags, 'out') || defaultOutDir('grid', stem);
+            const pdfPath = requirePdfPath();
             const indexPath = await emitGrid({
                 extensionRoot,
                 file,
@@ -134,6 +165,15 @@ async function main(): Promise<number> {
                 title: flagString(parsed.flags, 'title')
             });
             console.log(`Wrote grid → ${indexPath}`);
+            if (pdfPath) {
+                const { printHtmlPdf } = await import('./cli/printPdf.js');
+                const written = await printHtmlPdf({
+                    htmlDir: outDir,
+                    pdfPath,
+                    ...pdfOptsFromFlags()
+                });
+                console.log(`Wrote PDF → ${written}`);
+            }
             return 0;
         }
 
@@ -155,15 +195,12 @@ async function main(): Promise<number> {
             const allowWarn = flagBool(parsed.flags, 'allow-warn');
             const strict = flagBool(parsed.flags, 'strict');
             const asJson = flagBool(parsed.flags, 'json');
-            const pdfFlag = parsed.flags.pdf;
-            if (pdfFlag === true) {
-                throw new Error('dash --pdf requires a path (e.g. --pdf out/report.pdf)\n');
-            }
-            const pdfPath = flagString(parsed.flags, 'pdf');
+            const pdfPath = requirePdfPath();
             const stem = resolved.def.name.replace(/[^\w.-]+/g, '-') || 'dashboard';
             const outDir =
                 flagString(parsed.flags, 'out') || defaultOutDir('dash', stem);
 
+            const parseCache = new Map();
             let checkResult;
             if (doCheck) {
                 checkResult = await checkDashboard({
@@ -171,10 +208,12 @@ async function main(): Promise<number> {
                     resolved,
                     fileOverrides: fileOverrides.length ? fileOverrides : undefined,
                     allowWarn,
-                    strict
+                    strict,
+                    parseCache
                 });
                 if (asJson) {
-                    console.log(JSON.stringify(checkResult, null, 2));
+                    const { parseCache: _pc, ...rest } = checkResult;
+                    console.log(JSON.stringify(rest, null, 2));
                 } else {
                     console.log(`Dashboard check: ${checkResult.verdict}`);
                     for (const c of checkResult.checks) {
@@ -193,16 +232,19 @@ async function main(): Promise<number> {
                     resolved,
                     outDir,
                     fileOverrides: fileOverrides.length ? fileOverrides : undefined,
-                    title: flagString(parsed.flags, 'title')
+                    title: flagString(parsed.flags, 'title'),
+                    copySource: flagBool(parsed.flags, 'copy-source'),
+                    parseCache
                 });
                 console.log(`Wrote dashboard → ${indexPath}`);
             }
 
             if (pdfPath) {
-                const { printDashboardPdf } = await import('./cli/printPdf.js');
-                const written = await printDashboardPdf({
+                const { printHtmlPdf } = await import('./cli/printPdf.js');
+                const written = await printHtmlPdf({
                     htmlDir: outDir,
-                    pdfPath
+                    pdfPath,
+                    ...pdfOptsFromFlags()
                 });
                 console.log(`Wrote PDF → ${written}`);
             }
