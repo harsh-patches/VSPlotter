@@ -744,6 +744,10 @@ suite('VSPlotter CLI', () => {
         assert.ok(report.ok, formatDoctorText(report));
         assert.strictEqual(report.rootVia, 'flag');
         assert.ok(report.checks.some(c => c.id === 'root' && c.ok));
+        assert.ok(
+            report.checks.some(c => c.id === 'hyparquet' && c.ok && /available/.test(c.detail)),
+            formatDoctorText(report)
+        );
         assert.ok(looksLikeVsplotterRoot(report.root!));
         const text = formatDoctorText(report);
         assert.ok(text.includes('OK'));
