@@ -3,6 +3,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { parseArgs, flagStrings, flagBool } from '../cli/args';
 import { checkDashboard, checkExitCode, parseJsonChecks } from '../cli/checkDash';
+import { listCatalog, parseListKind, formatListCatalogText } from '../cli/listCatalog';
+import { evalDashExpr, buildDashExprCtx, plotFileDataToExprTable } from '../cli/evalDashExpr';
 import { emitPlot } from '../cli/emitPlot';
 import { emitGrid } from '../cli/emitGrid';
 import { resolveExtensionRoot, resolveDashboardTemplate } from '../cli/paths';
@@ -449,15 +451,24 @@ suite('VSPlotter CLI', () => {
         assert.ok(allWidgets.some((w: { type?: string }) => w.type === 'plot'));
     });
 
-    test('parseJsonChecks reads limits and skips expr', () => {
+    test('parseJsonChecks reads limits, when, and expr', () => {
         const parsed = parseJsonChecks([
             { type: 'check', label: 'Peak', limits: { column: 'Temp', max: 125 } },
+            {
+                type: 'check',
+                label: 'When',
+                when: {
+                    window: { source: 'process.csv', column: 'State', equals: 'RUN' },
+                    measure: { source: 'telemetry.csv', column: 'Temp', agg: 'max', max: 125 }
+                }
+            },
             { type: 'check', label: 'Expr', value: 'max(col("Temp")) <= 125' },
             { type: 'stat', label: 'x', value: '1' } as never
         ]);
-        assert.strictEqual(parsed.length, 2);
+        assert.strictEqual(parsed.length, 3);
         assert.ok(parsed[0].limits);
-        assert.strictEqual(parsed[1].skipKind, 'expr');
+        assert.ok(parsed[1].when);
+        assert.strictEqual(parsed[2].value, 'max(col("Temp")) <= 125');
     });
 
     test('checkDashboard JSON single-def PASS', async () => {
@@ -495,10 +506,93 @@ suite('VSPlotter CLI', () => {
             resolved,
             fileOverrides: [run001]
         });
-        // Declarative limits should PASS; expr checks SKIP
+        // Declarative limits and expr checks both evaluate in Node
         assert.ok(result.checks.some(c => c.kind === 'limits' && c.status === 'pass'));
-        assert.ok(result.checks.some(c => c.kind === 'expr' && c.status === 'skip'));
+        assert.ok(result.checks.some(c => c.kind === 'expr' && c.status === 'pass'));
+        assert.ok(!result.checks.some(c => c.kind === 'expr' && c.status === 'skip'));
         assert.notStrictEqual(result.verdict, 'FAIL');
+    });
+
+    test('checkDashboard evaluates JSON expr gates', async () => {
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: path.join(root, 'examples/cli/ci-gate-expr.json')
+        });
+        const result = await checkDashboard({ extensionRoot: root, resolved });
+        assert.strictEqual(result.verdict, 'PASS');
+        assert.ok(result.checks.every(c => c.kind === 'expr' && c.status === 'pass'));
+        assert.strictEqual(checkExitCode(result, false), 0);
+    });
+
+    test('checkDashboard evaluates when + src() expr', async () => {
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: path.join(root, 'examples/cli/ci-gate-when.json')
+        });
+        const result = await checkDashboard({ extensionRoot: root, resolved });
+        assert.strictEqual(result.verdict, 'PASS', JSON.stringify(result.checks, null, 2));
+        assert.ok(result.checks.some(c => c.kind === 'when' && c.status === 'pass'));
+        assert.ok(result.checks.some(c => c.kind === 'expr' && c.status === 'pass'));
+    });
+
+    test('checkDashboard HTML split-run when/expr', async function () {
+        this.timeout(30000);
+        const processCsv = path.join(root, 'media/data/dashboards/split/process.csv');
+        const telemetryCsv = path.join(root, 'media/data/dashboards/split/telemetry.csv');
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: 'split-run'
+        });
+        const result = await checkDashboard({
+            extensionRoot: root,
+            resolved,
+            fileOverrides: [processCsv, telemetryCsv]
+        });
+        assert.ok(result.checks.some(c => c.kind === 'when' && c.status === 'pass'));
+        assert.ok(result.checks.some(c => c.kind === 'expr' && c.status === 'pass'));
+        assert.ok(result.checks.some(c => c.kind === 'timing'));
+        assert.notStrictEqual(result.verdict, 'FAIL', JSON.stringify(result.checks, null, 2));
+    });
+
+    test('evalDashExpr sandboxes col/max helpers', () => {
+        const table = plotFileDataToExprTable('/tmp/t.csv', {
+            headers: ['Temp'],
+            rowData: [{ Temp: 10 }, { Temp: 20 }, { Temp: 15 }],
+            columnTypes: { Temp: 'number' }
+        });
+        const ctx = buildDashExprCtx({
+            primary: table,
+            tablesByAbs: new Map([[table.file, table]])
+        });
+        assert.strictEqual(evalDashExpr('max(col("Temp"))', ctx), 20);
+        assert.strictEqual(evalDashExpr('max(col("Temp")) <= 25', ctx), true);
+    });
+
+    test('parseListKind aliases', () => {
+        assert.strictEqual(parseListKind(undefined), 'all');
+        assert.strictEqual(parseListKind('dash'), 'dashboards');
+        assert.strictEqual(parseListKind('formats'), 'formats');
+        assert.throws(() => parseListKind('nope'));
+    });
+
+    test('listCatalog returns dashboards formats templates', () => {
+        initCliFormats({ extensionRoot: root });
+        const all = listCatalog({ extensionRoot: root, kind: 'all' });
+        assert.ok((all.dashboards?.length || 0) > 0, 'bundled dashboards');
+        assert.ok(all.dashboards!.some(d => d.name === 'Runs (charts pack)'));
+        assert.ok((all.templates?.length || 0) >= 5, 'bundled templates');
+        assert.ok(all.templates!.some(t => t.id === 'gate-card'));
+        assert.ok((all.formats?.length || 0) >= 1, 'builtin parquet');
+        const text = formatListCatalogText(all);
+        assert.ok(text.includes('Dashboards'));
+        assert.ok(text.includes('Templates'));
+    });
+
+    test('parseArgs list command', () => {
+        const p = parseArgs(['list', 'templates', '--json']);
+        assert.strictEqual(p.command, 'list');
+        assert.deepStrictEqual(p.positionals, ['templates']);
+        assert.strictEqual(p.flags.json, true);
     });
 
     test('emitPlot writes index.html', async function () {

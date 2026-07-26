@@ -1,4 +1,4 @@
-export type CliCommand = 'plot' | 'grid' | 'dash' | 'help' | 'version';
+export type CliCommand = 'plot' | 'grid' | 'dash' | 'list' | 'help' | 'version';
 
 export type ParsedArgs = {
     command: CliCommand;
@@ -31,7 +31,12 @@ export function parseArgs(argv: string[]): ParsedArgs {
 
     const commandRaw = args[0];
     const command = commandRaw as CliCommand;
-    if (command !== 'plot' && command !== 'grid' && command !== 'dash') {
+    if (
+        command !== 'plot' &&
+        command !== 'grid' &&
+        command !== 'dash' &&
+        command !== 'list'
+    ) {
         throw new Error(`Unknown command: ${commandRaw}\nRun: vsplotter --help`);
     }
 
@@ -204,6 +209,7 @@ Usage:
   vsplotter plot  <file> [file...] --x <col> --y <col>[,col...] [options]
   vsplotter grid  <file> [options]
   vsplotter dash  <template-id|path.html|path.json|name> [options]
+  vsplotter list  [dashboards|formats|templates|all] [options]
   vsplotter --help
   vsplotter --version
 
@@ -211,6 +217,7 @@ Commands:
   plot   Build an offline HTML chart folder from CSV/JSON/Parquet/custom formats
   grid   Build an offline HTML grid folder from CSV/JSON/Parquet/custom formats
   dash   Build an offline HTML dashboard folder, Print → PDF, and/or run headless checks
+  list   List discoverable dashboards, format converters, and HTML templates
 
 Common options:
   --out <dir>              Output directory (default: out/<name>)
@@ -243,10 +250,14 @@ dash options:
   --name <Name>            Dashboard map key when the positional arg is a .json catalog
   --files <csv...>         Override / supply source CSVs
   --copy-source            Also copy source CSVs into out/data/ (unused at runtime)
-  --check                  Evaluate limits/timing gates (HTML <vsp-check> + JSON check widgets)
+  --check                  Evaluate when/timing/limits/expr gates (HTML <vsp-check> + JSON)
   --allow-warn             Exit 0 when verdict is WARN
   --strict                 Treat SKIP checks as failure
-  --json                   Print check results as JSON
+  --json                   Print check results (or list output) as JSON
+
+list options:
+  --settings <file.json>   Include dashboards / __templates__ from this catalog
+  --json                   Machine-readable listing
 
 Examples:
   vsplotter plot media/data/sampledata.csv --x X --y "Sin(x)" "Cos(x)" --out out/sample-plot
@@ -261,6 +272,11 @@ Examples:
   vsplotter dash "Runs (per file)" --settings media/data/dashboards/vsplotter.dashboards.example.json --check --files media/data/dashboards/runs/run_001.csv
   vsplotter dash media/data/dashboards/vsplotter.dashboards.example.json --name "Runs (per file)" --check --files media/data/dashboards/runs/run_001.csv
   vsplotter dash examples/cli/ci-gate-pass.json --check --json
+  vsplotter dash split-run --check --files media/data/dashboards/split/process.csv media/data/dashboards/split/telemetry.csv
+  vsplotter list
+  vsplotter list dashboards --json
+  vsplotter list formats
+  vsplotter list templates
 
 Open the generated folder's index.html in a browser (file:// or a static server).
 CLI plots: Save as PNG downloads in the browser; Settings/Refresh/Live are hidden.

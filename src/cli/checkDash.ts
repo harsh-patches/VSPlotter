@@ -3,16 +3,29 @@ import * as path from 'path';
 import {
     evalLimitGate,
     evalTimingGate,
+    evalWhenGate,
     extractAndResolveHtmlIncludes,
+    interpolateParamsInLimit,
     isValidLimitSpec,
     isValidTimingSpec,
+    isValidWindowMeasureSpec,
+    paramDefaults,
     parseEmbeddedDashboardManifest,
+    resolveCheckDetailExpr,
     type CheckWidget,
     type DashboardWidget,
     type LimitSpec,
-    type TimingSpec
+    type TimingSpec,
+    type WindowMeasureSpec
 } from '../dashboard';
 import { parseFile, UserSettings, type PlotFileData } from '../vsplotter';
+import {
+    buildDashExprCtx,
+    evalDashExpr,
+    exprResultToStatus,
+    formatExprDetail,
+    plotFileDataToExprTable
+} from './evalDashExpr';
 import {
     resolveCliDashboardFiles,
     type ResolvedCliDashboard
@@ -51,13 +64,92 @@ type ParsedCheck = {
     source?: string;
     limits?: LimitSpec;
     timing?: TimingSpec;
-    /** expr / when / other non-declarative — CLI skips these. */
-    skipKind?: 'expr' | 'when';
+    when?: WindowMeasureSpec;
+    value?: string;
+    severity?: 'error' | 'warn';
+    detail?: string;
+    detailPass?: string;
+    detailFail?: string;
+    detailWarn?: string;
+    format?: string;
 };
 
 /** Strip HTML comments so skeleton examples in templates are not evaluated. */
 function stripHtmlComments(html: string): string {
     return html.replace(/<!--[\s\S]*?-->/g, '');
+}
+
+/** Decode common HTML entities in attribute values (file source, not DOM). */
+function decodeHtmlEntities(s: string): string {
+    return s
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/&apos;/g, "'");
+}
+
+function parseAttrs(raw: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    const re = /([:@A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(raw)) !== null) {
+        out[m[1]] = decodeHtmlEntities(m[2] ?? m[3] ?? m[4] ?? '');
+    }
+    return out;
+}
+
+function coerceScalar(v: string): string | number {
+    const n = Number(v);
+    return Number.isFinite(n) && String(n) === v.trim() ? n : v;
+}
+
+function attrNum(attrs: Record<string, string>, name: string): number | undefined {
+    if (attrs[name] === undefined || attrs[name] === '') {
+        return undefined;
+    }
+    const n = Number(attrs[name]);
+    return Number.isFinite(n) ? n : undefined;
+}
+
+/** Mirror media/dashboard.js whenFromNode for HTML <vsp-check> tags. */
+function whenFromAttrs(attrs: Record<string, string>): WindowMeasureSpec | undefined {
+    const wSrc = attrs['when-window-source'];
+    const wCol = attrs['when-window-column'];
+    const wEq = attrs['when-window-equals'];
+    const mSrc = attrs['when-measure-source'];
+    const mCol = attrs['when-measure-column'];
+    const agg = attrs['when-measure-agg'] || 'max';
+    if (!wSrc || !wCol || wEq === undefined || wEq === '' || !mSrc || !mCol) {
+        return undefined;
+    }
+    const measure: WindowMeasureSpec['measure'] = {
+        source: mSrc,
+        column: mCol,
+        agg: (agg === 'min' || agg === 'mean' || agg === 'max' ? agg : 'max') as 'min' | 'max' | 'mean'
+    };
+    const min = attrNum(attrs, 'when-measure-min');
+    if (min !== undefined) {
+        measure.min = min;
+    }
+    const max = attrNum(attrs, 'when-measure-max');
+    if (max !== undefined) {
+        measure.max = max;
+    }
+    const warnMin = attrNum(attrs, 'when-measure-warn-min');
+    if (warnMin !== undefined) {
+        measure.warnMin = warnMin;
+    }
+    const warnMax = attrNum(attrs, 'when-measure-warn-max');
+    if (warnMax !== undefined) {
+        measure.warnMax = warnMax;
+    }
+    const candidate = {
+        window: { source: wSrc, column: wCol, equals: coerceScalar(wEq) },
+        measure
+    };
+    return isValidWindowMeasureSpec(candidate) ? candidate : undefined;
 }
 
 /** Very small HTML attribute reader for <vsp-check …> tags (no full DOM). */
@@ -70,13 +162,11 @@ function parseVspChecks(htmlBody: string): ParsedCheck[] {
         const attrs = parseAttrs(m[1] || '');
         const label = attrs.label || attrs['limits-label'] || 'check';
         const source = attrs.source;
-        const hasExpr = attrs.expr !== undefined && String(attrs.expr).trim().length > 0;
-        const hasWhen =
-            attrs['when-column'] !== undefined ||
-            attrs['when-window-source'] !== undefined ||
-            attrs['when-measure-column'] !== undefined ||
-            attrs['when-equals'] !== undefined ||
-            attrs['when-measure-agg'] !== undefined;
+        const exprRaw = attrs.expr ?? attrs.value;
+        const value =
+            exprRaw !== undefined && String(exprRaw).trim().length > 0
+                ? String(exprRaw).trim()
+                : undefined;
 
         let limits: LimitSpec | undefined;
         if (attrs['limits-column']) {
@@ -126,23 +216,34 @@ function parseVspChecks(htmlBody: string): ParsedCheck[] {
             }
         }
 
-        if (!limits && !timing) {
-            if (hasExpr) {
-                checks.push({ label, source, skipKind: 'expr' });
-                continue;
-            }
-            if (hasWhen) {
-                checks.push({ label, source, skipKind: 'when' });
-                continue;
-            }
-        }
+        const when = whenFromAttrs(attrs);
+        const severity =
+            attrs.severity === 'warn' || attrs.severity === 'error'
+                ? (attrs.severity as 'warn' | 'error')
+                : undefined;
 
-        checks.push({ label, source, limits, timing });
+        // Precedence matches the webview: when > timing > limits > value
+        if (when || timing || limits || value) {
+            checks.push({
+                label,
+                source,
+                when,
+                timing: when ? undefined : timing,
+                limits: when || timing ? undefined : limits,
+                value: when || timing || limits ? undefined : value,
+                severity,
+                detail: attrs.detail,
+                detailPass: attrs['detail-pass'],
+                detailFail: attrs['detail-fail'],
+                detailWarn: attrs['detail-warn'],
+                format: attrs.format
+            });
+        }
     }
     return checks;
 }
 
-/** Collect declarative checks from JSON `widgets` (includes already expanded). */
+/** Collect checks from JSON `widgets` (includes already expanded). */
 export function parseJsonChecks(widgets: DashboardWidget[] | undefined): ParsedCheck[] {
     if (!widgets || !widgets.length) {
         return [];
@@ -155,42 +256,42 @@ export function parseJsonChecks(widgets: DashboardWidget[] | undefined): ParsedC
         const cw = w as CheckWidget;
         const label = cw.label || 'check';
         const source = typeof cw.source === 'string' ? cw.source : undefined;
+        const base: ParsedCheck = {
+            label,
+            source,
+            severity: cw.severity,
+            detail: cw.detail,
+            detailPass: cw.detailPass,
+            detailFail: cw.detailFail,
+            detailWarn: cw.detailWarn,
+            format: cw.format
+        };
 
         // Precedence matches the webview: when > timing > limits > value
+        if (cw.when && isValidWindowMeasureSpec(cw.when)) {
+            checks.push({ ...base, when: cw.when });
+            continue;
+        }
         if (cw.when) {
-            checks.push({ label, source, skipKind: 'when' });
+            // Invalid when spec — keep as skip-like unknown later
+            checks.push({ ...base });
             continue;
         }
         if (cw.timing && isValidTimingSpec(cw.timing)) {
-            checks.push({ label, source, timing: cw.timing });
+            checks.push({ ...base, timing: cw.timing });
             continue;
         }
         if (cw.limits && isValidLimitSpec(cw.limits, true)) {
-            checks.push({ label, source, limits: cw.limits });
+            checks.push({ ...base, limits: cw.limits });
             continue;
         }
         if (typeof cw.value === 'string' && cw.value.trim().length > 0) {
-            checks.push({ label, source, skipKind: 'expr' });
+            checks.push({ ...base, value: cw.value.trim() });
             continue;
         }
-        checks.push({ label, source });
+        checks.push(base);
     }
     return checks;
-}
-
-function parseAttrs(raw: string): Record<string, string> {
-    const out: Record<string, string> = {};
-    const re = /([:@A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(raw)) !== null) {
-        out[m[1]] = m[2] ?? m[3] ?? m[4] ?? '';
-    }
-    return out;
-}
-
-function coerceScalar(v: string): string | number {
-    const n = Number(v);
-    return Number.isFinite(n) && String(n) === v ? n : v;
 }
 
 function seriesFromTable(data: PlotFileData, column: string): Array<number | null | undefined | string> {
@@ -249,14 +350,8 @@ function collectChecks(resolved: ResolvedCliDashboard): ParsedCheck[] {
                 resolved.searchRoots
             );
             // Soft-fail on include errors for check: still evaluate what we can.
-            if (extracted.errors.length === 0) {
-                for (const widgets of Object.values(extracted.htmlIncludes)) {
-                    fromIncludes = fromIncludes.concat(parseJsonChecks(widgets));
-                }
-            } else {
-                for (const widgets of Object.values(extracted.htmlIncludes || {})) {
-                    fromIncludes = fromIncludes.concat(parseJsonChecks(widgets));
-                }
+            for (const widgets of Object.values(extracted.htmlIncludes || {})) {
+                fromIncludes = fromIncludes.concat(parseJsonChecks(widgets));
             }
         }
     }
@@ -266,6 +361,7 @@ function collectChecks(resolved: ResolvedCliDashboard): ParsedCheck[] {
 export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashResult> {
     const { resolved } = opts;
     const xCol = resolved.def.x;
+    const params = paramDefaults(resolved.def.params);
     const files = resolveCliDashboardFiles(
         resolved.def,
         opts.extensionRoot,
@@ -352,46 +448,48 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
         return files[0];
     };
 
+    // Prefetch all matched files so expr `src()` and when cross-file gates resolve.
+    const tablesByAbs = new Map<string, ReturnType<typeof plotFileDataToExprTable>>();
+    for (const f of files) {
+        const data = await loadTable(f);
+        const abs = path.resolve(f);
+        tablesByAbs.set(abs, plotFileDataToExprTable(abs, data));
+    }
+
     const parsed = collectChecks(resolved);
     const checks: CheckItemResult[] = [];
     let verdict: CheckDashResult['verdict'] = parsed.length ? 'PASS' : 'SKIP';
 
     for (const c of parsed) {
-        if (c.skipKind) {
-            checks.push({
-                label: c.label,
-                status: 'skip',
-                kind: c.skipKind,
-                detail:
-                    c.skipKind === 'expr'
-                        ? 'expr checks require the browser sandbox; skipped in CLI'
-                        : 'when-checks need the dashboard runtime; skipped in CLI'
-            });
-            verdict = worst(verdict, 'skip');
-            continue;
-        }
-
-        const file = resolveSource(c.source);
-        if (!file || !fs.existsSync(file)) {
-            checks.push({
-                label: c.label,
-                status: 'fail',
-                kind: 'unknown',
-                detail: `source file not found (${c.source || 'default'})`
-            });
-            verdict = worst(verdict, 'fail');
-            continue;
-        }
-
-        const data = await loadTable(file);
-
-        if (c.limits && c.limits.column) {
-            const series = seriesFromTable(data, c.limits.column);
-            const r = evalLimitGate(c.limits, series);
+        // when > timing > limits > value
+        if (c.when) {
+            const winFile = resolveSource(c.when.window.source);
+            const measFile = resolveSource(c.when.measure.source);
+            if (!winFile || !fs.existsSync(winFile) || !measFile || !fs.existsSync(measFile)) {
+                checks.push({
+                    label: c.label,
+                    status: 'fail',
+                    kind: 'when',
+                    detail: `when source unresolved (window=${c.when.window.source}, measure=${c.when.measure.source})`
+                });
+                verdict = worst(verdict, 'fail');
+                continue;
+            }
+            const winData = await loadTable(winFile);
+            const measData = await loadTable(measFile);
+            const winXName = c.when.window.x || xCol;
+            const measXName = c.when.measure.x || xCol;
+            const r = evalWhenGate(
+                c.when,
+                xSeries(winData, winXName),
+                seriesFromTable(winData, c.when.window.column),
+                xSeries(measData, measXName),
+                seriesFromTable(measData, c.when.measure.column)
+            );
             checks.push({
                 label: c.label,
                 status: r.status,
-                kind: 'limits',
+                kind: 'when',
                 detail: r.detail
             });
             verdict = worst(verdict, r.status);
@@ -399,6 +497,18 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
         }
 
         if (c.timing) {
+            const file = resolveSource(c.source);
+            if (!file || !fs.existsSync(file)) {
+                checks.push({
+                    label: c.label,
+                    status: 'fail',
+                    kind: 'timing',
+                    detail: `source file not found (${c.source || 'default'})`
+                });
+                verdict = worst(verdict, 'fail');
+                continue;
+            }
+            const data = await loadTable(file);
             const series = seriesFromTable(data, c.timing.column);
             const xs = xSeries(data, xCol);
             const r = evalTimingGate(c.timing, xs, series);
@@ -412,11 +522,104 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
             continue;
         }
 
+        if (c.limits && c.limits.column) {
+            const file = resolveSource(c.source);
+            if (!file || !fs.existsSync(file)) {
+                checks.push({
+                    label: c.label,
+                    status: 'fail',
+                    kind: 'limits',
+                    detail: `source file not found (${c.source || 'default'})`
+                });
+                verdict = worst(verdict, 'fail');
+                continue;
+            }
+            const data = await loadTable(file);
+            const limits = interpolateParamsInLimit(c.limits, params);
+            const colName = limits.column || c.limits.column;
+            if (!colName) {
+                checks.push({
+                    label: c.label,
+                    status: 'fail',
+                    kind: 'limits',
+                    detail: 'limits.column required'
+                });
+                verdict = worst(verdict, 'fail');
+                continue;
+            }
+            const series = seriesFromTable(data, colName);
+            const r = evalLimitGate({ ...limits, column: colName }, series);
+            checks.push({
+                label: c.label,
+                status: r.status,
+                kind: 'limits',
+                detail: r.detail
+            });
+            verdict = worst(verdict, r.status);
+            continue;
+        }
+
+        if (c.value) {
+            const file = resolveSource(c.source);
+            if (!file || !fs.existsSync(file)) {
+                checks.push({
+                    label: c.label,
+                    status: 'fail',
+                    kind: 'expr',
+                    detail: `source file not found (${c.source || 'default'})`
+                });
+                verdict = worst(verdict, 'fail');
+                continue;
+            }
+            const abs = path.resolve(file);
+            let primary = tablesByAbs.get(abs);
+            if (!primary) {
+                const data = await loadTable(file);
+                primary = plotFileDataToExprTable(abs, data);
+                tablesByAbs.set(abs, primary);
+            }
+            try {
+                const ctx = buildDashExprCtx({
+                    primary,
+                    tablesByAbs,
+                    dashboardX: xCol,
+                    params
+                });
+                const v = evalDashExpr(c.value, ctx);
+                const status = exprResultToStatus(v, c.severity);
+                let detail: string | undefined;
+                const detailExpr = resolveCheckDetailExpr(c, status);
+                if (detailExpr) {
+                    try {
+                        detail = formatExprDetail(evalDashExpr(detailExpr, ctx), c.format);
+                    } catch (e) {
+                        detail = `err: ${e instanceof Error ? e.message : String(e)}`;
+                    }
+                }
+                checks.push({
+                    label: c.label,
+                    status,
+                    kind: 'expr',
+                    detail
+                });
+                verdict = worst(verdict, status);
+            } catch (e) {
+                checks.push({
+                    label: c.label,
+                    status: 'fail',
+                    kind: 'expr',
+                    detail: `err: ${e instanceof Error ? e.message : String(e)}`
+                });
+                verdict = worst(verdict, 'fail');
+            }
+            continue;
+        }
+
         checks.push({
             label: c.label,
             status: 'skip',
             kind: 'unknown',
-            detail: 'no declarative limits/timing'
+            detail: 'no when/timing/limits/expr gate'
         });
         verdict = worst(verdict, 'skip');
     }

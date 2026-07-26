@@ -32,7 +32,8 @@ node /path/to/vsplotter/out/cli.js plot data.csv --x Time --y Temp --out out/p
 | `grid` | Folder with `index.html` + AG Grid assets + prebuilt grid payload |
 | `dash` | Folder with `index.html` + dashboard runtime + embedded CSV tables |
 | `plot` / `grid` / `dash --pdf` | Same emit, then Print → PDF via system Chrome/Chromium/Edge |
-| `dash --check` | Exit code + PASS/WARN/FAIL for declarative HTML `<vsp-check>` **and** JSON `check` widgets (no browser required) |
+| `dash --check` | Exit code + PASS/WARN/FAIL for `when` / `timing` / `limits` / `expr` gates (HTML `<vsp-check>` **and** JSON `check` widgets; no browser required) |
+| `list` | Discover dashboards, format converters, and HTML templates |
 
 Open `index.html` in a browser (`file://` or any static file server). CLI **plots** hide IDE-only toolbar actions (Settings / Refresh / Live); **Copy** and **Save as PNG** use browser APIs. CLI **dashboards** hide the IDE toolbar. CLI **grids** support in-browser Plot with enum/string axis labels (same path as `plot-standalone` — may open a popup window).
 
@@ -101,10 +102,24 @@ vsplotter dash <template-id|path.html|path.json|name> \
 
 - `--files` overrides `files` / `{{EXTENSION}}` / `match` resolution
 - Without `--files`: uses `files` on the def, else scans cwd + extension `media/data` for paths matching `match` (CLI does not resolve `glob` — pass `--files` instead)
-- `--check` evaluates declarative **limits** / **timing** from HTML `<vsp-check>` **and** JSON `{ "type": "check", "limits"|"timing": … }` widgets (same `evalLimitGate` / `evalTimingGate` as the IDE)
-- `expr` / `when` checks are **SKIP** in the CLI (browser sandbox); use `--strict` to fail on SKIP
+- `--check` evaluates gates with the same precedence as the IDE: **`when` > `timing` > `limits` > `expr`/`value`**
+  - **limits** / **timing** / **when** use the shared evaluators in `dashboard.ts` (`evalLimitGate` / `evalTimingGate` / `evalWhenGate`)
+  - **expr** runs in a Node sandbox mirroring the webview (`col`, `src()`, stats/detectors from `analysis.ts`, `params` defaults). HTML entities in `expr=` attributes are decoded
+  - Parameterized limit bounds (`{{params.name}}`) resolve via `paramDefaults` + `interpolateParamsInLimit`
+- Checks with no evaluable gate remain **SKIP**; use `--strict` to fail on SKIP
 - With `--check` alone, HTML is not written (CI-friendly). Pass `--out` or `--pdf` with `--check` to emit as well
 - Offline **emit** supports HTML templates and JSON widget dashboards; hook-only defs need the IDE
+
+### `vsplotter list`
+
+```bash
+vsplotter list [dashboards|formats|templates|all] [--settings catalog.json] [--json]
+```
+
+- **dashboards** — names from `--settings`, `.vscode/vsplotter.json`, `vsplotter.json`, and the bundled example catalog
+- **formats** — registered converters (builtin Parquet + workspace / `--formats` / `--settings`)
+- **templates** — bundled HTML template ids from `media/data/dashboards/templates/index.json`, plus workspace `__templates__`
+- Default kind is **`all`**. `--json` prints a machine-readable object
 
 **PDF export (`--pdf`)**
 
@@ -153,6 +168,14 @@ vsplotter dash gate-card --check --allow-warn   # still fails on FAIL; WARN alon
 vsplotter dash examples/cli/ci-gate-pass.json --check --json
 vsplotter dash examples/cli/ci-gates.json --name "CI Gate FAIL" --check --json
 vsplotter dash "CI Gate WARN" --settings examples/cli/ci-gates.json --check --allow-warn --json
+vsplotter dash examples/cli/ci-gate-expr.json --check --json
+vsplotter dash examples/cli/ci-gate-when.json --check --json
+
+# Discover what the CLI can open
+vsplotter list
+vsplotter list dashboards --json
+vsplotter list formats
+vsplotter list templates
 
 # Named dashboard from the bundled example catalog + explicit CSV
 vsplotter dash "Runs (per file)" \

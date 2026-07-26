@@ -1,0 +1,22 @@
+{
+  "name": "ci-gate-expr",
+  "title": "CI Gate EXPR",
+  "mode": "per-file",
+  "x": "Time",
+  "files": ["{{EXTENSION}}/media/data/dashboards/runs/run_001.csv"],
+  "widgets": [
+    {
+      "type": "check",
+      "label": "Peak temp ≤ 125° (expr)",
+      "value": "max(col('Temp')) <= 125",
+      "detail": "max(col('Temp'))",
+      "format": "2"
+    },
+    {
+      "type": "check",
+      "label": "Ends in COOLDOWN",
+      "value": "col('State')[data.rowCount - 1] === 'COOLDOWN'",
+      "detail": "col('State')[data.rowCount - 1]"
+    }
+  ]
+}

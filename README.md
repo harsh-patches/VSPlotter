@@ -25,7 +25,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - ✅ **Summary Statistics**: View min/max/mean/median/std dev per column in grids
 - ✅ **Custom Delimiters**: Auto-detect or manually select CSV delimiters (comma, tab, semicolon, pipe)
 - ✅ Seamless integration with VS Code's interface
-- ✅ **CLI** (`vsplotter`): Create offline HTML plots, grids, and dashboards from files/args without opening VS Code; headless `dash --check` for CI; `plot` / `grid` / `dash --pdf` Print → PDF via system Chrome/Chromium/Edge (`--pdf-theme dark` optional) — see [CLI](#cli) and [`docs/cli.md`](docs/cli.md)
+- ✅ **CLI** (`vsplotter`): Create offline HTML plots, grids, and dashboards from files/args without opening VS Code; headless `dash --check` for CI (`when` / `timing` / `limits` / `expr`); `list` to discover dashboards/formats/templates; `plot` / `grid` / `dash --pdf` Print → PDF via system Chrome/Chromium/Edge (`--pdf-theme dark` optional) — see [CLI](#cli) and [`docs/cli.md`](docs/cli.md)
 
 ## Quick Start
 
@@ -114,12 +114,18 @@ node out/cli.js plot media/data/format-demo/run.vspexample \
   --formats media/data/format-demo/vsplotter.formats.example.json \
   --x time --y temp --out out/vspex-plot
 
-# Headless checks for CI (PASS / WARN / FAIL exit codes; --allow-warn for WARN→0)
+# Headless checks for CI (when / timing / limits / expr; --allow-warn for WARN→0)
 ./examples/cli/dash-check.sh
 node out/cli.js dash examples/cli/ci-gate-warn.html --check --allow-warn --json
+node out/cli.js dash examples/cli/ci-gate-expr.json --check --json
+node out/cli.js dash examples/cli/ci-gate-when.json --check --json
 # Same gates from JSON / __dashboards__ (your .vscode/vsplotter.json defs)
 node out/cli.js dash examples/cli/ci-gate-pass.json --check --json
 node out/cli.js dash "CI Gate FAIL" --settings examples/cli/ci-gates.json --check --json
+
+# Discover dashboards / formats / templates
+node out/cli.js list
+node out/cli.js list dashboards --json
 ```
 
 After `npm link` (or installing the package / VSIX), the `vsplotter` command is available (`out/cli.js` next to the extension). Copy-paste scripts and JSON samples: [`examples/cli/`](examples/cli/). Full reference: [`docs/cli.md`](docs/cli.md).

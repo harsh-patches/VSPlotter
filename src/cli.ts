@@ -255,6 +255,24 @@ async function main(): Promise<number> {
             return 0;
         }
 
+        if (parsed.command === 'list') {
+            const { listCatalog, formatListCatalogText, parseListKind } = await import(
+                './cli/listCatalog.js'
+            );
+            const kind = parseListKind(parsed.positionals[0]);
+            const result = listCatalog({
+                extensionRoot,
+                kind,
+                settingsPath: flagString(parsed.flags, 'settings')
+            });
+            if (flagBool(parsed.flags, 'json')) {
+                console.log(JSON.stringify(result, null, 2));
+            } else {
+                process.stdout.write(formatListCatalogText(result));
+            }
+            return 0;
+        }
+
         process.stdout.write(HELP_TEXT);
         return 0;
     } catch (err) {

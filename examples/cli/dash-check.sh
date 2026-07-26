@@ -134,4 +134,53 @@ echo "$json_fail" | grep -q '"verdict": "FAIL"' || {
 }
 echo "OK: JSON catalog FAIL → exit 1"
 echo
+
+echo "== JSON expr PASS (examples/cli/ci-gate-expr.json) =="
+set +e
+expr_pass="$(node out/cli.js dash "$ROOT/examples/cli/ci-gate-expr.json" --check --json)"
+expr_code=$?
+set -e
+echo "$expr_pass"
+echo "exit=$expr_code (expect 0)"
+if [[ "$expr_code" -ne 0 ]]; then
+  echo "Expected expr PASS exit 0" >&2
+  exit 1
+fi
+echo "$expr_pass" | grep -q '"verdict": "PASS"' || {
+  echo "Expected JSON verdict PASS for expr" >&2
+  exit 1
+}
+echo "OK: JSON expr PASS → exit 0"
+echo
+
+echo "== JSON when + src() PASS (examples/cli/ci-gate-when.json) =="
+set +e
+when_pass="$(node out/cli.js dash "$ROOT/examples/cli/ci-gate-when.json" --check --json)"
+when_code=$?
+set -e
+echo "$when_pass"
+echo "exit=$when_code (expect 0)"
+if [[ "$when_code" -ne 0 ]]; then
+  echo "Expected when PASS exit 0" >&2
+  exit 1
+fi
+echo "$when_pass" | grep -q '"kind": "when"' || {
+  echo "Expected a when check result" >&2
+  exit 1
+}
+echo "OK: JSON when PASS → exit 0"
+echo
+
+echo "== list dashboards/formats/templates =="
+list_json="$(node out/cli.js list --json)"
+echo "$list_json" | grep -q '"dashboards"' || {
+  echo "Expected list --json dashboards" >&2
+  exit 1
+}
+echo "$list_json" | grep -q '"templates"' || {
+  echo "Expected list --json templates" >&2
+  exit 1
+}
+echo "OK: list --json"
+echo
 echo "All check verdicts OK"
