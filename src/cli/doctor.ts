@@ -138,12 +138,21 @@ export function runDoctor(opts: RunDoctorOptions = {}): DoctorReport {
         hints.push('For PDF export, install Chrome/Chromium/Edge or set VSPLOTTER_CHROME.');
     }
 
-    const catalogs = (root ? defaultDashboardCatalogPaths(cwd, root) : defaultDashboardCatalogPaths(cwd)).map(
-        p => ({
-            path: p,
-            exists: fs.existsSync(p)
-        })
-    );
+    const catalogPaths: string[] = [];
+    if (opts.settingsPath) {
+        catalogPaths.push(path.resolve(cwd, opts.settingsPath));
+    }
+    for (const p of root
+        ? defaultDashboardCatalogPaths(cwd, root)
+        : defaultDashboardCatalogPaths(cwd)) {
+        if (!catalogPaths.includes(p)) {
+            catalogPaths.push(p);
+        }
+    }
+    const catalogs = catalogPaths.map(p => ({
+        path: p,
+        exists: fs.existsSync(p)
+    }));
     const catalogHit = catalogs.some(c => c.exists);
     checks.push({
         id: 'catalogs',

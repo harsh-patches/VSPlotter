@@ -743,6 +743,17 @@ suite('VSPlotter CLI', () => {
         assert.ok(text.includes('OK'));
     });
 
+    test('runDoctor includes --settings catalog candidate', () => {
+        const settings = path.join(root, 'examples/cli/ci-gates.json');
+        const report = runDoctor({
+            explicit: root,
+            cwd: tmpRoot,
+            settingsPath: settings
+        });
+        assert.ok(report.catalogs.some(c => c.path === path.resolve(tmpRoot, settings) || c.path === path.resolve(settings)));
+        assert.ok(report.catalogs.some(c => c.exists && c.path.endsWith('ci-gates.json')));
+    });
+
     test('runDoctor fails when root missing', () => {
         const island = fs.mkdtempSync(path.join(os.tmpdir(), 'vsp-doctor-miss-'));
         const report = runDoctor({

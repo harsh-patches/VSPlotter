@@ -17,7 +17,8 @@
     "vsplotter": "./out/cli.js"
   },
   "files": [
-    "out/**/*.js",
+    "out/*.js",
+    "out/cli/**/*.js",
     "!out/test/**",
     "media/**",
     "!media/gifs/gui-regression-shots/**",
