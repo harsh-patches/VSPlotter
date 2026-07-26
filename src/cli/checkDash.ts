@@ -82,20 +82,74 @@ function stripHtmlComments(html: string): string {
 /** Decode common HTML entities in attribute values (file source, not DOM). */
 function decodeHtmlEntities(s: string): string {
     return s
+        .replace(/&#x([0-9a-fA-F]+);/g, (_, h: string) =>
+            String.fromCodePoint(parseInt(h, 16))
+        )
+        .replace(/&#(\d+);/g, (_, d: string) => String.fromCodePoint(parseInt(d, 10)))
         .replace(/&amp;/g, '&')
         .replace(/&lt;/g, '<')
         .replace(/&gt;/g, '>')
         .replace(/&quot;/g, '"')
-        .replace(/&#39;/g, "'")
         .replace(/&apos;/g, "'");
 }
 
 function parseAttrs(raw: string): Record<string, string> {
     const out: Record<string, string> = {};
+    // Allow `>` inside quoted values (expr="a > 0") — do not stop at the first `>`.
     const re = /([:@A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
     let m: RegExpExecArray | null;
     while ((m = re.exec(raw)) !== null) {
         out[m[1]] = decodeHtmlEntities(m[2] ?? m[3] ?? m[4] ?? '');
+    }
+    return out;
+}
+
+/**
+ * Extract `<vsp-check …>` opening tags without truncating on `>` inside quotes.
+ * Returns the attribute string for each tag (self-closing or not).
+ */
+function iterVspCheckAttrBlocks(htmlBody: string): string[] {
+    const body = stripHtmlComments(htmlBody);
+    const out: string[] = [];
+    const lower = body.toLowerCase();
+    let from = 0;
+    while (from < body.length) {
+        const start = lower.indexOf('<vsp-check', from);
+        if (start < 0) {
+            break;
+        }
+        // Ensure word boundary after tag name
+        const afterName = start + '<vsp-check'.length;
+        if (afterName < body.length && /[\w-]/.test(body[afterName])) {
+            from = afterName;
+            continue;
+        }
+        let i = afterName;
+        let quote: '"' | "'" | null = null;
+        while (i < body.length) {
+            const ch = body[i];
+            if (quote) {
+                if (ch === quote) {
+                    quote = null;
+                }
+                i++;
+                continue;
+            }
+            if (ch === '"' || ch === "'") {
+                quote = ch;
+                i++;
+                continue;
+            }
+            if (ch === '>') {
+                out.push(body.slice(afterName, i));
+                from = i + 1;
+                break;
+            }
+            i++;
+        }
+        if (i >= body.length) {
+            break;
+        }
     }
     return out;
 }
@@ -154,12 +208,9 @@ function whenFromAttrs(attrs: Record<string, string>): WindowMeasureSpec | undef
 
 /** Very small HTML attribute reader for <vsp-check …> tags (no full DOM). */
 function parseVspChecks(htmlBody: string): ParsedCheck[] {
-    const body = stripHtmlComments(htmlBody);
-    const re = /<vsp-check\b([^>]*)>(?:<\/vsp-check>)?/gi;
     const checks: ParsedCheck[] = [];
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(body)) !== null) {
-        const attrs = parseAttrs(m[1] || '');
+    for (const attrBlock of iterVspCheckAttrBlocks(htmlBody)) {
+        const attrs = parseAttrs(attrBlock);
         const label = attrs.label || attrs['limits-label'] || 'check';
         const source = attrs.source;
         const exprRaw = attrs.expr ?? attrs.value;
@@ -267,14 +318,10 @@ export function parseJsonChecks(widgets: DashboardWidget[] | undefined): ParsedC
             format: cw.format
         };
 
-        // Precedence matches the webview: when > timing > limits > value
+        // Precedence matches the webview: when > timing > limits > value.
+        // Invalid `when` falls through so timing/limits/value still apply.
         if (cw.when && isValidWindowMeasureSpec(cw.when)) {
             checks.push({ ...base, when: cw.when });
-            continue;
-        }
-        if (cw.when) {
-            // Invalid when spec — keep as skip-like unknown later
-            checks.push({ ...base });
             continue;
         }
         if (cw.timing && isValidTimingSpec(cw.timing)) {
@@ -411,6 +458,12 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
         }
     }
 
+    /**
+     * Resolve a check/when source against matched files.
+     * Returns `undefined` when an explicit source cannot be matched (do not
+     * silently fall back to files[0] — that evaluates the wrong CSV).
+     * When `source` is omitted, uses the first matched file (IDE default).
+     */
     const resolveSource = (source?: string): string | undefined => {
         if (!source) {
             return files[0];
@@ -445,7 +498,7 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
             );
             return basenameHits[0];
         }
-        return files[0];
+        return undefined;
     };
 
     // Prefetch all matched files so expr `src()` and when cross-file gates resolve.

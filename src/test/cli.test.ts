@@ -463,12 +463,51 @@ suite('VSPlotter CLI', () => {
                 }
             },
             { type: 'check', label: 'Expr', value: 'max(col("Temp")) <= 125' },
+            {
+                type: 'check',
+                label: 'Invalid when falls through to limits',
+                when: { window: { source: 'x' } } as never,
+                limits: { column: 'Temp', max: 125 }
+            },
             { type: 'stat', label: 'x', value: '1' } as never
         ]);
-        assert.strictEqual(parsed.length, 3);
+        assert.strictEqual(parsed.length, 4);
         assert.ok(parsed[0].limits);
         assert.ok(parsed[1].when);
         assert.strictEqual(parsed[2].value, 'max(col("Temp")) <= 125');
+        assert.ok(parsed[3].limits, 'invalid when must not block limits');
+        assert.strictEqual(parsed[3].when, undefined);
+    });
+
+    test('parseVspChecks keeps expr with > inside quotes', async () => {
+        const html = `
+          <vsp-check label="Has crossings"
+            expr="crossings(col('Temp'), 100).length > 0"
+            detail="crossings(col('Temp'), 100).length + ' crossings'"></vsp-check>
+          <vsp-check label="Entity gt"
+            expr="countWhere(col('Temp'), v =&gt; v &gt; 110) &gt; 0"></vsp-check>
+        `;
+        const outDir = path.join(tmpRoot, 'gt-expr-html');
+        fs.mkdirSync(outDir, { recursive: true });
+        const htmlPath = path.join(outDir, 'gt-check.html');
+        fs.writeFileSync(
+            htmlPath,
+            `<!--vsplotter\n{"mode":"per-file","x":"Time"}\n-->\n${html}`
+        );
+        const run001 = path.join(root, 'media/data/dashboards/runs/run_001.csv');
+        const resolved = resolveCliDashboard({ extensionRoot: root, ref: htmlPath });
+        const result = await checkDashboard({
+            extensionRoot: root,
+            resolved,
+            fileOverrides: [run001]
+        });
+        const has = result.checks.find(c => c.label === 'Has crossings');
+        const ent = result.checks.find(c => c.label === 'Entity gt');
+        assert.ok(has, 'quoted > must not truncate vsp-check attrs');
+        assert.strictEqual(has!.kind, 'expr');
+        assert.strictEqual(has!.status, 'pass', JSON.stringify(has));
+        assert.ok(ent);
+        assert.strictEqual(ent!.status, 'pass', JSON.stringify(ent));
     });
 
     test('checkDashboard JSON single-def PASS', async () => {
