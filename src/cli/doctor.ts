@@ -181,13 +181,23 @@ export function runDoctor(opts: RunDoctorOptions = {}): DoctorReport {
 
     if (root) {
         const hp = isHyparquetAvailable(root);
+        const parquetRegistered = formats.some(f => f.name === 'parquet' && f.source === 'builtin');
+        let detail: string;
+        if (hp && parquetRegistered) {
+            detail = 'available (built-in Parquet registered)';
+        } else if (hp && !parquetRegistered) {
+            detail =
+                'installed but built-in Parquet not registered ' +
+                '(disabled via --no-formats / vsplotter.builtinFormats.parquet, or formats not initialized)';
+        } else {
+            detail =
+                'missing optionalDependency — built-in .parquet converter not registered; ' +
+                'run `npm install hyparquet` in the package root to enable';
+        }
         checks.push({
             id: 'hyparquet',
             ok: true, // optionalDependency — absence is not fatal
-            detail: hp
-                ? 'available (built-in Parquet enabled when formats are on)'
-                : 'missing optionalDependency — built-in .parquet converter not registered; ' +
-                  'run `npm install hyparquet` in the package root to enable'
+            detail
         });
         if (!hp) {
             hints.push(

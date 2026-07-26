@@ -745,7 +745,9 @@ suite('VSPlotter CLI', () => {
         assert.strictEqual(report.rootVia, 'flag');
         assert.ok(report.checks.some(c => c.id === 'root' && c.ok));
         assert.ok(
-            report.checks.some(c => c.id === 'hyparquet' && c.ok && /available/.test(c.detail)),
+            report.checks.some(
+                c => c.id === 'hyparquet' && c.ok && /available \(built-in Parquet registered\)/.test(c.detail)
+            ),
             formatDoctorText(report)
         );
         assert.ok(looksLikeVsplotterRoot(report.root!));

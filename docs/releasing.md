@@ -10,11 +10,17 @@ Run these commands from the repository root to compile the extension and produce
 
 ```bash
 npm ci
+# hyparquet is optionalDependencies for npm installs, but Marketplace VSIX must
+# still ship it (see .vscodeignore `!node_modules/hyparquet/**`). Fail the
+# candidate if the optional install did not land.
+test -f node_modules/hyparquet/src/node.js
 npm run compile
 npx --yes @vscode/vsce@2.32.0 package
 
 CANDIDATE="$(pwd)/vsplotter-$(node -p "require('./package.json').version").vsix"
 unzip -t "$CANDIDATE"
+# Confirm Parquet runtime is inside the VSIX (not only declared in package.json).
+unzip -l "$CANDIDATE" | grep -E 'node_modules/hyparquet/src/node\.js$'
 sha256sum "$CANDIDATE"
 ```
 
