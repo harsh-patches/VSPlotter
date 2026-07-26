@@ -225,9 +225,29 @@ export function parseFormatHandlers(
     return out;
 }
 
+/** Absolute path to the hyparquet Node ESM entry used by the built-in Parquet converter. */
+export function hyparquetEntryPath(extensionPath: string): string {
+    return path.join(extensionPath, 'node_modules', 'hyparquet', 'src', 'node.js');
+}
+
+/**
+ * Whether the optional `hyparquet` dependency is present under the install root.
+ * When missing, built-in Parquet is not registered (install still succeeds).
+ */
+export function isHyparquetAvailable(extensionPath: string): boolean {
+    if (!extensionPath) {
+        return false;
+    }
+    try {
+        return fs.existsSync(hyparquetEntryPath(extensionPath));
+    } catch {
+        return false;
+    }
+}
+
 /**
  * Built-in format handlers shipped with the extension (lowest priority).
- * Currently: Parquet via in-process hyparquet plugin.
+ * Currently: Parquet via in-process hyparquet plugin (optionalDependency).
  */
 export function getBuiltinFormatHandlers(
     extensionPath: string,
@@ -235,6 +255,9 @@ export function getBuiltinFormatHandlers(
 ): FormatHandler[] {
     const parquetEnabled = options.parquetEnabled !== false;
     if (!parquetEnabled || !extensionPath) {
+        return [];
+    }
+    if (!isHyparquetAvailable(extensionPath)) {
         return [];
     }
     return [{

@@ -30,7 +30,7 @@ Parquet is enabled by default. No config and no Python/`pyarrow` install are req
 1. Open [`media/data/format-demo/run.parquet`](../media/data/format-demo/run.parquet) (or any `.parquet`)
 2. Use **Create Plot** / **Create Grid** as usual
 
-The built-in converter is an in-process JS plugin (`media/data/formats/parquet_to_table.js`) powered by the bundled [`hyparquet`](https://www.npmjs.com/package/hyparquet) dependency.
+The built-in converter is an in-process JS plugin (`media/data/formats/parquet_to_table.js`) powered by [`hyparquet`](https://www.npmjs.com/package/hyparquet), declared as an **`optionalDependency`**. When `hyparquet` is present under the install’s `node_modules/`, Parquet registers automatically; when it is missing, built-in Parquet is skipped and everything else still works (`npm install hyparquet` in the package root restores it).
 
 Serialization notes for Parquet cells:
 

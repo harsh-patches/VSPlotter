@@ -3,7 +3,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { getFormatRegistry } from '../formats';
+import { getFormatRegistry, isHyparquetAvailable } from '../formats';
 import { defaultDashboardCatalogPaths } from './resolveDash';
 import { resolveChromeExecutable } from './printPdf';
 import {
@@ -179,6 +179,23 @@ export function runDoctor(opts: RunDoctorOptions = {}): DoctorReport {
             : 'No format handlers registered (use without --no-formats, or pass --formats)'
     });
 
+    if (root) {
+        const hp = isHyparquetAvailable(root);
+        checks.push({
+            id: 'hyparquet',
+            ok: true, // optionalDependency — absence is not fatal
+            detail: hp
+                ? 'available (built-in Parquet enabled when formats are on)'
+                : 'missing optionalDependency — built-in .parquet converter not registered; ' +
+                  'run `npm install hyparquet` in the package root to enable'
+        });
+        if (!hp) {
+            hints.push(
+                'Optional: install hyparquet for built-in Parquet (`npm install hyparquet` in the VSPlotter root).'
+            );
+        }
+    }
+
     if (env.VSPLOTTER_ROOT || env.VSPLOTTER_EXTENSION_ROOT) {
         checks.push({
             id: 'env-root',
@@ -203,7 +220,8 @@ export function runDoctor(opts: RunDoctorOptions = {}): DoctorReport {
         catalogs,
         formats,
         checks,
-        hints: ok ? [] : hints
+        // Keep soft advisories (optional Chrome / hyparquet) even when overall OK.
+        hints
     };
 }
 

@@ -265,7 +265,7 @@ The CLI uses the same conversion pipeline as the IDE (`ensureConvertedFile` → 
 
 | Source | How it loads |
 |---|---|
-| **Built-in Parquet** | On by default (`vsplotter.builtinFormats.parquet`) |
+| **Built-in Parquet** | On by default when optional `hyparquet` is installed (`vsplotter.builtinFormats.parquet`); skipped cleanly if missing |
 | **Workspace `__formats__`** | Auto from `--workspace` / cwd: `.vscode/vsplotter.json`, `vsplotter.json` |
 | **`--formats file.json`** | Explicit `__formats__` (or bare handler map); repeatable |
 | **`--settings file.json`** | Also harvests `__formats__` when present (same file as dashboards) |

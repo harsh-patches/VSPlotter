@@ -26,7 +26,13 @@ import { emitDashboard } from '../cli/emitDash';
 import { initCliFormats, parseCliFormatParams, loadFormatsConfigFile } from '../cli/initFormats';
 import { printDashboardPdf, printHtmlPdf, resolveChromeExecutable } from '../cli/printPdf';
 import { buildCliTablesBundle } from '../cli/cliTables';
-import { getFormatRegistry, getFormatConversionHost } from '../formats';
+import {
+    getFormatRegistry,
+    getFormatConversionHost,
+    getBuiltinFormatHandlers,
+    isHyparquetAvailable,
+    hyparquetEntryPath
+} from '../formats';
 import { parseFile } from '../vsplotter';
 
 suite('VSPlotter CLI', () => {
@@ -859,5 +865,19 @@ suite('VSPlotter CLI', () => {
         initCliFormats({ extensionRoot: root, disabled: true });
         assert.strictEqual(getFormatConversionHost(), undefined);
         assert.strictEqual(getFormatRegistry()?.resolveHandler('x.parquet'), undefined);
+    });
+
+    test('getBuiltinFormatHandlers skips Parquet when hyparquet optional dep missing', () => {
+        assert.ok(isHyparquetAvailable(root), 'dev install should have hyparquet');
+        assert.ok(fs.existsSync(hyparquetEntryPath(root)));
+        const withHp = getBuiltinFormatHandlers(root, { parquetEnabled: true });
+        assert.ok(withHp.some(h => h.name === 'parquet'));
+
+        const island = fs.mkdtempSync(path.join(os.tmpdir(), 'vsp-no-hp-'));
+        fs.mkdirSync(path.join(island, 'media'), { recursive: true });
+        fs.writeFileSync(path.join(island, 'package.json'), JSON.stringify({ name: 'vsplotter' }));
+        assert.strictEqual(isHyparquetAvailable(island), false);
+        assert.deepStrictEqual(getBuiltinFormatHandlers(island, { parquetEnabled: true }), []);
+        assert.deepStrictEqual(getBuiltinFormatHandlers(root, { parquetEnabled: false }), []);
     });
 });

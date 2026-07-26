@@ -44,7 +44,10 @@ export default async function convert(ctx) {
         ({ asyncBufferFromFile, parquetReadObjects } = await ctx.importModule(entry));
     } catch (err) {
         throw new Error(
-            `Failed to load hyparquet from ${entry}: ${err && err.message ? err.message : String(err)}`
+            `Failed to load hyparquet from ${entry}: ${err && err.message ? err.message : String(err)}. ` +
+                '`hyparquet` is an optionalDependency — install it next to VSPlotter ' +
+                '(`npm install hyparquet` in the package root) or disable ' +
+                '`vsplotter.builtinFormats.parquet`.'
         );
     }
 

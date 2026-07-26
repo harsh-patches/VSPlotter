@@ -1139,7 +1139,7 @@
     "url": "https://gitlab.com/rafyarvelo/vsplotter.git"
   },
   "icon": "vsplotter-icon.png",
-  "dependencies": {
+  "optionalDependencies": {
     "hyparquet": "^1.26.2"
   }
 }

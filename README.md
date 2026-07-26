@@ -285,7 +285,7 @@ The **Formats** node in the VSPlotter Plots sidebar lists every registered conve
 
 | Package | Why |
 |---|---|
-| [`hyparquet`](https://www.npmjs.com/package/hyparquet) | Built-in `.parquet` converter (bundled with the extension; no Python required) |
+| [`hyparquet`](https://www.npmjs.com/package/hyparquet) | Built-in `.parquet` converter (**optionalDependency**; no Python required). If missing, Parquet stays unregistered — `npm install hyparquet` in the package root restores it. |
 
 Optional host tools for example converters: Python + `h5py` / `numpy` for the HDF5 sample handler.
 
