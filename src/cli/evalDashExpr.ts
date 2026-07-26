@@ -137,11 +137,17 @@ function resolveTableName(
     if (tablesByAbs.has(abs)) {
         return tablesByAbs.get(abs);
     }
+    const hasSep = name.includes('/') || name.includes('\\');
     const want = name.replace(/\\/g, '/');
     const hits: ExprTable[] = [];
     for (const t of tablesByAbs.values()) {
         const norm = t.file.replace(/\\/g, '/');
-        if (path.basename(t.file) === name || norm.endsWith('/' + want)) {
+        if (path.basename(t.file) === name) {
+            hits.push(t);
+            continue;
+        }
+        // Path-qualified sources only (same rule as checkDash.resolveSource).
+        if (hasSep && norm.endsWith('/' + want)) {
             hits.push(t);
         }
     }
@@ -149,7 +155,10 @@ function resolveTableName(
         return hits[0];
     }
     if (hits.length > 1) {
-        // Prefer exact basename uniqueness already collapsed by caller.
+        console.warn(
+            `[vsplotter] Warning: ambiguous src('${name}') matches ` +
+                `${hits.length} files; using ${hits[0].file}`
+        );
         return hits[0];
     }
     return undefined;

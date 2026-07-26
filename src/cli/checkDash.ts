@@ -72,6 +72,8 @@ type ParsedCheck = {
     detailFail?: string;
     detailWarn?: string;
     format?: string;
+    /** Unresolved `<vsp-include>` — always FAIL in --check. */
+    includeError?: string;
 };
 
 /** Strip HTML comments so skeleton examples in templates are not evaluated. */
@@ -396,7 +398,15 @@ function collectChecks(resolved: ResolvedCliDashboard): ParsedCheck[] {
                 resolved.catalog,
                 resolved.searchRoots
             );
-            // Soft-fail on include errors for check: still evaluate what we can.
+            if (extracted.errors.length) {
+                for (const err of extracted.errors) {
+                    console.warn(`[vsplotter] Warning: check include error — ${err}`);
+                    fromIncludes.push({
+                        label: 'include',
+                        includeError: err
+                    });
+                }
+            }
             for (const widgets of Object.values(extracted.htmlIncludes || {})) {
                 fromIncludes = fromIncludes.concat(parseJsonChecks(widgets));
             }
@@ -514,6 +524,17 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
     let verdict: CheckDashResult['verdict'] = parsed.length ? 'PASS' : 'SKIP';
 
     for (const c of parsed) {
+        if (c.includeError) {
+            checks.push({
+                label: c.label,
+                status: 'fail',
+                kind: 'unknown',
+                detail: c.includeError
+            });
+            verdict = worst(verdict, 'fail');
+            continue;
+        }
+
         // when > timing > limits > value
         if (c.when) {
             const winFile = resolveSource(c.when.window.source);

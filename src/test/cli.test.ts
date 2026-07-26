@@ -607,6 +607,29 @@ suite('VSPlotter CLI', () => {
         assert.strictEqual(evalDashExpr('max(col("Temp")) <= 25', ctx), true);
     });
 
+    test('evalDashExpr src() does not false-match path suffixes', () => {
+        const good = plotFileDataToExprTable('/data/run_001.csv', {
+            headers: ['Temp'],
+            rowData: [{ Temp: 10 }],
+            columnTypes: { Temp: 'number' }
+        });
+        const decoy = plotFileDataToExprTable('/data/not_run_001.csv', {
+            headers: ['Temp'],
+            rowData: [{ Temp: 999 }],
+            columnTypes: { Temp: 'number' }
+        });
+        const tablesByAbs = new Map([
+            [decoy.file, decoy],
+            [good.file, good]
+        ]);
+        const ctx = buildDashExprCtx({ primary: good, tablesByAbs });
+        assert.strictEqual(
+            evalDashExpr("max(src('run_001.csv').col('Temp'))", ctx),
+            10
+        );
+        assert.throws(() => evalDashExpr("src('missing.csv').col('Temp')", ctx));
+    });
+
     test('parseListKind aliases', () => {
         assert.strictEqual(parseListKind(undefined), 'all');
         assert.strictEqual(parseListKind('dash'), 'dashboards');
