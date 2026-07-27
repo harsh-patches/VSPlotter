@@ -77,6 +77,7 @@ import {
     DashboardParseCache,
     clonePlotFileData,
 } from './dashboardParseCache';
+import { plotFileDataToCliPayload } from './cli/cliTables';
 import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
 
@@ -1133,40 +1134,11 @@ export async function activate(context: vscode.ExtensionContext) {
         );
     }
 
-    async function readDashboardTable(
-        file: string,
-        cache: DashboardParseCache
-    ): Promise<{
-        headers: string[];
-        rows: Record<string, string | number | null>[];
-        cols: Record<string, (string | number | null)[]>;
-        rowCount: number;
-        totalRows: number;
-        truncated: boolean;
-    }> {
+    async function readDashboardTable(file: string, cache: DashboardParseCache) {
         // Dashboards must not prompt for format params (e.g. HDF5 dataset); pin interactively first.
+        // Columnar-only (same as CLI embed) — dual rows+cols blew past postMessage JSON limits on large tables.
         const fileData = await loadDashboardFileData(file, cache, { convertNumericColumns: true });
-        const allRows = fileData.rowData as Record<string, string | number | null>[];
-        const totalRows = allRows.length;
-        const cap = new UserSettings().dashboardMaxTableRows;
-        const truncated = cap > 0 && totalRows > cap;
-        const rows = truncated ? allRows.slice(0, cap) : allRows;
-        const cols: Record<string, (string | number | null)[]> = {};
-        for (const h of fileData.headers) {
-            const col: (string | number | null)[] = new Array(rows.length);
-            for (let i = 0; i < rows.length; i++) {
-                col[i] = rows[i][h] ?? null;
-            }
-            cols[h] = col;
-        }
-        return {
-            headers: fileData.headers,
-            rows,
-            cols,
-            rowCount: rows.length,
-            totalRows,
-            truncated
-        };
+        return plotFileDataToCliPayload(fileData, new UserSettings().dashboardMaxTableRows);
     }
 
     function dashboardPlotSettings(widget: PlotWidget, overlayFiles?: string[]): PlotSettings {

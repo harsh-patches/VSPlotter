@@ -1,5 +1,7 @@
 /**
- * Shared CLI dashboard table embed helpers — single-payload serialization + aliases.
+ * Shared dashboard table payload helpers (IDE RPC + CLI offline embed).
+ * Columnar-only wire format — never send both `rows` and `cols` (JSON.stringify
+ * of dual payloads can throw RangeError: Invalid string length on large tables).
  */
 import * as path from 'path';
 import type { PlotFileData } from '../vsplotter';
