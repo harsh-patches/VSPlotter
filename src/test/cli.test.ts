@@ -128,6 +128,10 @@ suite('VSPlotter CLI', () => {
         assert.ok(!fs.existsSync(path.join(outDir, 'data')), 'data/ copy is opt-in');
         assert.ok(fs.existsSync(path.join(outDir, 'dashboard-print-dark.css')));
         assert.ok(html.includes('dashboard-print.css'));
+        assert.ok(fs.existsSync(path.join(outDir, 'cli-webview-boot.js')));
+        const boot = fs.readFileSync(path.join(outDir, 'cli-webview-boot.js'), 'utf8');
+        assert.ok(boot.includes('vsp-pdf-theme-force'), 'PDF boot injects always-on theme CSS');
+        assert.ok(boot.includes('applyLightPdfAxisInk'), 'PDF boot remaps light-theme axes');
     });
 
     test('emitDashboard --copy-source writes data/', async function () {

@@ -1573,6 +1573,13 @@ suite('dashboard: report, params, baseline, compare', () => {
         // …but uPlot tiles stay dark so #fff axis ink remains legible (HTML priority).
         assert.ok(/\.uplot[\s\S]*background:\s*#1e1e1e/i.test(printCss));
         assert.ok(printCss.includes('print-color-adjust: exact'));
+        // White page fills must force print-color-adjust or Chromium drops them → dark ink on dark page.
+        assert.ok(
+            /background:\s*#fff\s*!important;\s*color:\s*#111\s*!important;\s*(?:\/\*[\s\S]*?\*\/\s*)?-webkit-print-color-adjust:\s*exact/i.test(
+                printCss
+            ),
+            'light page chrome must pin print-color-adjust with white backgrounds'
+        );
         // Must not force white plot backgrounds (that hid canvas axes).
         assert.ok(!/\.uplot,\s*\n\s*\.uplot \.uplot-legend\s*\{[^}]*background:\s*#fff/m.test(printCss));
         const fallbackNeedle = 'background:#1e1e1e!important;color:#d4d4d4!important';

@@ -19,3 +19,4 @@ src/test/*
 docs/reports/
 media/gifs/gui-regression-shots/*.png
 media/gifs/format-demo-shots/*.png
+media/gifs/pdf-verify-shots/*.png

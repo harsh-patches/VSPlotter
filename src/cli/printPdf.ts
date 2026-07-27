@@ -18,6 +18,11 @@ const PATH_CANDIDATES = [
     'microsoft-edge'
 ];
 
+/** True when a PDF still contains the pre-hydration banner (latin1 scan of PDF bytes). */
+function pdfLooksStuckLoading(buf: Buffer): boolean {
+    return /Loading dashboard/i.test(buf.toString('latin1'));
+}
+
 function commonInstallPaths(): string[] {
     if (process.platform === 'darwin') {
         return [
@@ -662,6 +667,8 @@ function spawnChromeCdp(
         '--disable-gpu',
         '--no-sandbox',
         '--disable-dev-shm-usage',
+        // Chromium 111+ rejects CDP websockets without this.
+        '--remote-allow-origins=*',
         `--remote-debugging-port=${port}`,
         `--user-data-dir=${userDataDir}`,
         '--lang=en-US',
@@ -681,6 +688,55 @@ async function waitForDebugPort(port: number, timeoutMs: number): Promise<void> 
         }
     }
     throw new Error(`Chrome DevTools port ${port} did not become ready`);
+}
+
+/**
+ * Chromium 120 headless often starts with an empty /json/list even after about:blank.
+ * Create a page target when needed so CDP has a webSocketDebuggerUrl.
+ */
+async function resolveCdpPageTarget(
+    port: number,
+    timeoutMs: number
+): Promise<{ webSocketDebuggerUrl: string }> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        let targets: Array<{ webSocketDebuggerUrl?: string; type?: string }> = [];
+        try {
+            targets = await httpGetJson(`http://127.0.0.1:${port}/json/list`);
+        } catch {
+            await new Promise(r => setTimeout(r, 100));
+            continue;
+        }
+        const page =
+            targets.find(t => t.type === 'page' && t.webSocketDebuggerUrl) ||
+            targets.find(t => t.webSocketDebuggerUrl);
+        if (page?.webSocketDebuggerUrl) {
+            return { webSocketDebuggerUrl: page.webSocketDebuggerUrl };
+        }
+        // Force-create a blank page target (PUT /json/new).
+        try {
+            await new Promise<void>((resolve, reject) => {
+                const req = http.request(
+                    {
+                        hostname: '127.0.0.1',
+                        port,
+                        path: '/json/new?about:blank',
+                        method: 'PUT'
+                    },
+                    res => {
+                        res.resume();
+                        res.on('end', () => resolve());
+                    }
+                );
+                req.on('error', reject);
+                req.end();
+            });
+        } catch {
+            /* retry */
+        }
+        await new Promise(r => setTimeout(r, 100));
+    }
+    throw new Error('No CDP page target available');
 }
 
 async function findFreePort(): Promise<number> {
@@ -721,6 +777,16 @@ async function printViaCdp(opts: {
 
     const kill = () => {
         try {
+            if (child.stdout) {
+                child.stdout.destroy();
+            }
+            if (child.stderr) {
+                child.stderr.destroy();
+            }
+        } catch {
+            /* ignore */
+        }
+        try {
             child.kill('SIGKILL');
         } catch {
             /* ignore */
@@ -735,39 +801,45 @@ async function printViaCdp(opts: {
     try {
         const run = async () => {
             await waitForDebugPort(port, 20000);
-            const targets = await httpGetJson<
-                Array<{ webSocketDebuggerUrl?: string; type?: string }>
-            >(`http://127.0.0.1:${port}/json/list`);
-            const page =
-                targets.find(t => t.type === 'page' && t.webSocketDebuggerUrl) ||
-                targets.find(t => t.webSocketDebuggerUrl);
-            if (!page?.webSocketDebuggerUrl) {
-                throw new Error('No CDP page target available');
-            }
+            const page = await resolveCdpPageTarget(port, 15000);
             const cdp = await connectCdp(page.webSocketDebuggerUrl);
             try {
                 await cdp.send('Page.enable');
                 await cdp.send('Runtime.enable');
+
+                // 2× device scale so uPlot canvas axis ticks stay sharp in the PDF
+                // (1× thin white glyphs anti-alias into muddy gray under print).
+                try {
+                    await cdp.send('Emulation.setDeviceMetricsOverride', {
+                        width: 1200,
+                        height: 1600,
+                        deviceScaleFactor: 2,
+                        mobile: false
+                    });
+                } catch {
+                    /* older Chromium */
+                }
+
+                // CRITICAL: hydrate under screen media. Emulating print *before* navigate
+                // stalls requestAnimationFrame-driven dashboard mounts in headless Chrome,
+                // so PDFs captured only "Loading dashboard…".
                 await cdp.send('Page.navigate', { url: opts.url });
                 await cdp.send('Page.setLifecycleEventsEnabled', { enabled: true });
 
-                // Prefer print media so theme stylesheets apply; dark theme CSS is print-scoped.
-                await cdp.send('Emulation.setEmulatedMedia', {
-                    media: 'print',
-                    features: [
-                        {
-                            name: 'prefers-color-scheme',
-                            value: opts.theme === 'dark' ? 'dark' : 'light'
-                        }
-                    ]
-                });
+                const readyExpr =
+                    '(function(){' +
+                    'if(!(window.__VSPLOTTER_PDF_READY__===true||window.__VSPLOTTER_PDF_READY__==="1"))return false;' +
+                    'var b=document.getElementById("dash-load-banner");' +
+                    'if(b&&!b.hidden&&/Loading/i.test(b.textContent||""))return false;' +
+                    'if(document.querySelector(".dash-widget-pending"))return false;' +
+                    'return !!(document.querySelector(".uplot,.dash-verdict,.recipe,.stat-value,.dash-widget,.ag-root"));' +
+                    '})()';
 
                 const deadline = Date.now() + opts.timeoutMs;
                 let ready = false;
                 while (Date.now() < deadline) {
                     const ev = (await cdp.send('Runtime.evaluate', {
-                        expression:
-                            '!!(window.__VSPLOTTER_PDF_READY__ === true || window.__VSPLOTTER_PDF_READY__ === "1")',
+                        expression: readyExpr,
                         returnByValue: true
                     })) as { result?: { value?: boolean } };
                     if (ev?.result?.value) {
@@ -777,13 +849,40 @@ async function printViaCdp(opts: {
                     await new Promise(r => setTimeout(r, 150));
                 }
                 if (!ready) {
-                    stderr += '\n[vsplotter] PDF ready signal timed out; printing anyway\n';
+                    stderr +=
+                        '\n[vsplotter] PDF ready signal timed out (still loading?); printing anyway\n';
                 }
 
                 // Extra settle for fonts / layout after ready.
-                await new Promise(r => setTimeout(r, 250));
+                await new Promise(r => setTimeout(r, 300));
 
-                const m = String(opts.marginIn);
+                // Switch to print media only for capture (theme CSS is always-on via boot).
+                const bg =
+                    opts.theme === 'dark'
+                        ? { r: 30, g: 30, b: 30, a: 1 }
+                        : { r: 255, g: 255, b: 255, a: 1 };
+                try {
+                    await cdp.send('Emulation.setDefaultBackgroundColorOverride', { color: bg });
+                } catch {
+                    /* older Chromium */
+                }
+                try {
+                    await cdp.send('Emulation.setEmulatedMedia', {
+                        media: 'print',
+                        features: [
+                            {
+                                name: 'prefers-color-scheme',
+                                value: opts.theme === 'dark' ? 'dark' : 'light'
+                            }
+                        ]
+                    });
+                } catch {
+                    /* ignore */
+                }
+                await new Promise(r => setTimeout(r, 100));
+
+                // Margins must be numbers — string values make Chromium return Invalid parameters.
+                const m = opts.marginIn;
                 const result = (await cdp.send('Page.printToPDF', {
                     landscape: opts.landscape,
                     displayHeaderFooter: false,
@@ -807,21 +906,28 @@ async function printViaCdp(opts: {
         };
 
         let timedOut = false;
-        await Promise.race([
-            run().catch(err => {
-                // If we already timed out and killed Chrome, swallow late I/O errors.
-                if (timedOut) {
-                    return;
-                }
-                throw err;
-            }),
-            new Promise<never>((_, rej) => {
-                setTimeout(() => {
-                    timedOut = true;
-                    rej(new Error(`CDP PDF print timed out after ${opts.timeoutMs}ms`));
-                }, opts.timeoutMs + 30_000);
-            })
-        ]);
+        let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+        try {
+            await Promise.race([
+                run().catch(err => {
+                    // If we already timed out and killed Chrome, swallow late I/O errors.
+                    if (timedOut) {
+                        return;
+                    }
+                    throw err;
+                }),
+                new Promise<never>((_, rej) => {
+                    timeoutHandle = setTimeout(() => {
+                        timedOut = true;
+                        rej(new Error(`CDP PDF print timed out after ${opts.timeoutMs}ms`));
+                    }, opts.timeoutMs + 30_000);
+                })
+            ]);
+        } finally {
+            if (timeoutHandle !== undefined) {
+                clearTimeout(timeoutHandle);
+            }
+        }
     } catch (err) {
         const detail = stderr.trim();
         const msg = err instanceof Error ? err.message : String(err);
@@ -883,6 +989,9 @@ export async function printHtmlPdf(opts: PrintHtmlPdfOptions): Promise<string> {
             });
         } catch (cdpErr) {
             // Fallback for older Chromium / environments where CDP handshake fails.
+            const cdpMsg = cdpErr instanceof Error ? cdpErr.message : String(cdpErr);
+            console.error(`[vsplotter] CDP PDF failed (${cdpMsg.split('\n')[0]}); trying --print-to-pdf`);
+
             const attempt = async (headlessArg: string) =>
                 runChromePrint({
                     chrome,
@@ -894,7 +1003,10 @@ export async function printHtmlPdf(opts: PrintHtmlPdfOptions): Promise<string> {
                 });
 
             let result = await attempt('--headless=new');
-            const pdfOk = () => fs.existsSync(pdfAbs) && fs.statSync(pdfAbs).size > 1024;
+            const pdfOk = () =>
+                fs.existsSync(pdfAbs) &&
+                fs.statSync(pdfAbs).size > 1024 &&
+                !pdfLooksStuckLoading(fs.readFileSync(pdfAbs));
 
             if (!pdfOk()) {
                 result = await attempt('--headless');
@@ -902,15 +1014,19 @@ export async function printHtmlPdf(opts: PrintHtmlPdfOptions): Promise<string> {
 
             if (!pdfOk()) {
                 const detail = (result.stderr || result.stdout || '').trim();
-                const cdpMsg = cdpErr instanceof Error ? cdpErr.message : String(cdpErr);
+                const stuck =
+                    fs.existsSync(pdfAbs) && pdfLooksStuckLoading(fs.readFileSync(pdfAbs));
                 throw new Error(
-                    `PDF print failed (exit ${result.code}). CDP: ${cdpMsg}${detail ? `\n${detail}` : ''}`
+                    `PDF print failed (exit ${result.code})${stuck ? ' — still showing Loading dashboard…' : ''}. CDP: ${cdpMsg}${detail ? `\n${detail}` : ''}`
                 );
             }
         }
 
         if (!fs.existsSync(pdfAbs) || fs.statSync(pdfAbs).size <= 1024) {
             throw new Error('PDF print produced an empty or missing file');
+        }
+        if (pdfLooksStuckLoading(fs.readFileSync(pdfAbs))) {
+            throw new Error('PDF print captured Loading dashboard… (hydration never finished)');
         }
 
         return pdfAbs;

@@ -320,10 +320,12 @@ async function main(): Promise<number> {
 
 main().then(
     code => {
-        process.exitCode = code;
+        // Force exit: CDP Chrome / HTTP sockets can otherwise keep the event loop alive
+        // after "Wrote PDF" (hangs the CLI despite success).
+        process.exit(code ?? 0);
     },
     err => {
         console.error(err);
-        process.exitCode = 1;
+        process.exit(1);
     }
 );

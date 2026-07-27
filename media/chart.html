@@ -514,6 +514,13 @@
         window.__vsplotterPostMessage = function (obj) {
             vscode.postMessage(obj);
         };
+        /** CLI PDF light theme remaps white axis ink via this getter. */
+        window.__vsplotterGetUplotCharts = function () {
+            if (charts && charts.length) {
+                return charts.filter(Boolean);
+            }
+            return chart ? [chart] : [];
+        };
 
         let chartEditorMeta = null;
         let lastChartPayload = null;

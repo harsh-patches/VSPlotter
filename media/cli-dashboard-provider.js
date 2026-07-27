@@ -200,10 +200,19 @@
                 width: 2
             });
         }
+        // Match IDE dark-UI defaults (uPlot's empty-axis stroke is black — illegible on darktheme.css).
+        var axisInk = '#fff';
         var opts = {
             title: (widget && widget.title) || y.join(', ') + ' vs ' + xLabel,
             series: series,
-            axes: [{}, { stroke: '#ccc' }],
+            axes: [
+                { stroke: axisInk, ticks: { stroke: axisInk } },
+                {
+                    stroke: axisInk,
+                    ticks: { stroke: axisInk },
+                    grid: { stroke: '#333' }
+                }
+            ],
             scales: { x: {}, y: {} }
         };
         return {

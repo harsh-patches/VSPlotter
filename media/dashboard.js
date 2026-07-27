@@ -138,6 +138,22 @@
     let exportOutputPath = null;
     /** @type {{ host: HTMLElement, chart: object, observer?: ResizeObserver }[]} */
     const plotCharts = [];
+
+    function getMountedUplotCharts() {
+        const out = [];
+        for (let i = 0; i < plotCharts.length; i++) {
+            const c = plotCharts[i] && plotCharts[i].chart;
+            if (c) {
+                out.push(c);
+            }
+        }
+        return out;
+    }
+
+    try {
+        window.__vsplotterGetUplotCharts = getMountedUplotCharts;
+    } catch (_) { /* ignore */ }
+
     /** @type {{ host: HTMLElement, api: object, timer?: ReturnType<typeof setTimeout> }[]} */
     const gridInstances = [];
     let dashSyncSeq = 0;
@@ -1832,6 +1848,35 @@
         // The widget shell renders its own title, so drop uPlot's built-in title
         // to avoid a duplicated (and sometimes clipped) header above the chart.
         delete opts.title;
+        // CLI PDF capture: pin axis ink at mount time. Post-hoc stroke mutation +
+        // uPlot.redraw() clears series paths in headless Chromium; set colors here.
+        try {
+            const pdfOpts = window.__VSPLOTTER_PDF_OPTS__;
+            if (pdfOpts && pdfOpts.pdf && Array.isArray(opts.axes)) {
+                const darkPdf = pdfOpts.theme === 'dark';
+                const ink = darkPdf ? '#ffffff' : '#222222';
+                const grid = darkPdf ? '#b0b0b0' : '#cccccc';
+                // Bold + slightly larger ticks: thin 12px white anti-aliases to muddy gray in PDF.
+                const font = darkPdf ? 'bold 15px Arial' : '12px Arial';
+                for (let ai = 0; ai < opts.axes.length; ai++) {
+                    const ax = opts.axes[ai];
+                    if (!ax || typeof ax !== 'object') {
+                        continue;
+                    }
+                    ax.stroke = ink;
+                    ax.font = font;
+                    if (!ax.ticks || typeof ax.ticks !== 'object') {
+                        ax.ticks = {};
+                    }
+                    ax.ticks.stroke = ink;
+                    ax.ticks.font = font;
+                    if (!ax.grid || typeof ax.grid !== 'object') {
+                        ax.grid = {};
+                    }
+                    ax.grid.stroke = grid;
+                }
+            }
+        } catch (_) { /* ignore */ }
         if (resolved.enumAxisConfigs && Array.isArray(opts.axes)) {
             for (const cfg of resolved.enumAxisConfigs) {
                 for (const ax of opts.axes) {
@@ -1942,6 +1987,9 @@
                 // eslint-disable-next-line no-undef
                 chart = new uPlot(opts, data, host);
                 entry.chart = chart;
+                try {
+                    host._vsUPlot = chart;
+                } catch (_) { /* ignore */ }
                 if (syncCtx && syncCtx.peers) {
                     syncCtx.peers.push(chart);
                 }
@@ -3977,7 +4025,11 @@
         '.widget-actions,.report-toc,.back-top{display:none!important;}' +
         'html,body,.export-doc,#dashboard-root,.dash-widget,.report-hero,.export-header,' +
         '.markdown-body code,table.dash-table th,.vsp-export-table th{' +
-        'background:#fff!important;color:#111!important;}' +
+        'background:#fff!important;color:#111!important;' +
+        '-webkit-print-color-adjust:exact;print-color-adjust:exact;}' +
+        '.recipe,.gate-page,.gate-hero,.gate-hint,.report-header,.report-section,.export-page{' +
+        'background:#fff!important;color:#111!important;' +
+        '-webkit-print-color-adjust:exact;print-color-adjust:exact;}' +
         '.uplot,.uplot .uplot-legend,.dash-plot,[data-vsp-plot],.export-plot-img{' +
         'background:#1e1e1e!important;color:#d4d4d4!important;' +
         '-webkit-print-color-adjust:exact;print-color-adjust:exact;}' +
@@ -3994,7 +4046,7 @@
         '.vsp-export-table th,.vsp-export-table td{border-color:#ccc!important;}' +
         'table.dash-table th,table.dash-table td:not([class*="cell-"]),' +
         '.vsp-export-table th,.vsp-export-table td:not([class*="cell-"]){' +
-        'background:#fff!important;}' +
+        'background:#fff!important;-webkit-print-color-adjust:exact;print-color-adjust:exact;}' +
         'table.dash-table td[class*="cell-"],.vsp-export-table td[class*="cell-"]{' +
         '-webkit-print-color-adjust:exact;print-color-adjust:exact;}' +
         '.vsp-export-filter{background:#fff!important;color:#111!important;border-color:#ccc!important;}' +

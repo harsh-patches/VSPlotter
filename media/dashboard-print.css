@@ -37,6 +37,23 @@
     .vsp-export-table th {
         background: #fff !important;
         color: #111 !important;
+        /* Without this, Chromium may drop white backgrounds while keeping dark ink → invisible text. */
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+    }
+
+    /* Recipe / template chrome that is not .dash-widget — keep readable on light print. */
+    .recipe,
+    .gate-page,
+    .gate-hero,
+    .gate-hint,
+    .report-header,
+    .report-section,
+    .export-page {
+        background: #fff !important;
+        color: #111 !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
     }
 
     /* Keep plot tiles dark so canvas axis ink (#fff) stays legible (screen + print/PDF). */
@@ -112,6 +129,8 @@
     .vsp-export-table th,
     .vsp-export-table td:not([class*="cell-"]) {
         background: #fff !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
     }
 
     table.dash-table td[class*="cell-"],

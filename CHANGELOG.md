@@ -18,6 +18,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **CLI PDF on Node 18+**: CDP print works without global `WebSocket`; stronger `--print-to-pdf` fallback.
 
 ### Fixed
+- **CLI PDF capture**: Pass numeric CDP print margins (strings caused `Invalid parameters` → silent `--print-to-pdf` fallback that often captured “Loading dashboard…”); create a CDP page target when `/json/list` is empty; reject PDFs that still show the loading banner; force high-contrast uPlot axis ink for light/dark `--pdf-theme`.
 - **CLI format progress color**: Converter progress (`[formats] …`) logs to stdout in cyan instead of stderr (red), so successful conversions no longer look like errors. Real failures still use stderr.
 - **Light print / PDF plot axes**: Light print keeps dark uPlot tiles (with `print-color-adjust`) so white canvas axis ink stays visible; page chrome stays white. Prefer on-screen HTML fidelity over fully white chart printouts.
 - **HTML export**: Legible Print → PDF from dark chrome; `cellClassRules` / styles / `columnFilters` survive export; full-width export layout (GUI shots `08h`, `08k`).

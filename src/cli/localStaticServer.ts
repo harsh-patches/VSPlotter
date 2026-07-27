@@ -73,6 +73,13 @@ export function serveStaticDir(dir: string): Promise<LocalStaticServer> {
                 port,
                 close: () =>
                     new Promise((resClose, rejClose) => {
+                        // Drop keep-alive sockets from headless Chrome so close() cannot hang.
+                        const anyServer = server as http.Server & {
+                            closeAllConnections?: () => void;
+                        };
+                        if (typeof anyServer.closeAllConnections === 'function') {
+                            anyServer.closeAllConnections();
+                        }
                         server.close(err => (err ? rejClose(err) : resClose()));
                     })
             });
