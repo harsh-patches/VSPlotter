@@ -20,7 +20,8 @@ import {
     resolveCliDashboard,
     loadDashboardsCatalog,
     resolveCliDashboardFiles,
-    defaultDashboardCatalogPaths
+    defaultDashboardCatalogPaths,
+    catalogAssetBaseDir
 } from '../cli/resolveDash';
 import { emitDashboard } from '../cli/emitDash';
 import { initCliFormats, parseCliFormatParams, loadFormatsConfigFile } from '../cli/initFormats';
@@ -431,6 +432,70 @@ suite('VSPlotter CLI', () => {
         assert.ok(loaded.catalog.has('Runs (per file)'));
         const def = loaded.catalog.get('Runs (per file)')!;
         assert.ok((def.widgets?.length || 0) > 4, 'include packs expand into widgets');
+    });
+
+    test('catalogAssetBaseDir treats .vscode/vsplotter.json as workspace-relative', () => {
+        assert.strictEqual(
+            catalogAssetBaseDir('/ws/.vscode/vsplotter.json'),
+            path.normalize('/ws')
+        );
+        assert.strictEqual(
+            catalogAssetBaseDir('/ws/vsplotter.json'),
+            path.normalize('/ws')
+        );
+    });
+
+    test('resolveCliDashboard by name finds html under .vscode/dashboards', () => {
+        const ws = path.join(tmpRoot, 'vscode-html-name');
+        const vscodeDir = path.join(ws, '.vscode');
+        const dashDir = path.join(vscodeDir, 'dashboards');
+        fs.mkdirSync(dashDir, { recursive: true });
+        const htmlPath = path.join(dashDir, 'finance-dashboard.html');
+        fs.writeFileSync(
+            htmlPath,
+            `<!DOCTYPE html><html><body>
+<script type="application/vnd.vsplotter+json" id="vsp-dashboard">
+{"title":"Finance Dashboard","x":"Date","files":[]}
+</script>
+<div>hi</div></body></html>`
+        );
+        const settingsPath = path.join(vscodeDir, 'vsplotter.json');
+        fs.writeFileSync(
+            settingsPath,
+            JSON.stringify({
+                __dashboards__: {
+                    'Finance Dashboard': {
+                        title: 'Finance Dashboard',
+                        html: '.vscode/dashboards/finance-dashboard.html'
+                    }
+                }
+            })
+        );
+
+        const loaded = loadDashboardsCatalog(settingsPath, root);
+        assert.ok(
+            loaded.searchRoots.some(r => path.normalize(r) === path.normalize(ws)),
+            `expected workspace root in searchRoots, got ${loaded.searchRoots.join(', ')}`
+        );
+        assert.ok(
+            !loaded.searchRoots.includes(path.join(ws, '.vscode', '.vscode', 'dashboards')),
+            'must not nest .vscode/.vscode/dashboards'
+        );
+
+        const prevCwd = process.cwd();
+        try {
+            process.chdir(ws);
+            const resolved = resolveCliDashboard({
+                extensionRoot: root,
+                ref: 'Finance Dashboard',
+                settingsPath: settingsPath
+            });
+            assert.ok(resolved.htmlPath);
+            assert.strictEqual(path.normalize(resolved.htmlPath!), path.normalize(htmlPath));
+            assert.ok((resolved.htmlBody || '').includes('hi'));
+        } finally {
+            process.chdir(prevCwd);
+        }
     });
 
     test('resolveCliDashboard HTML shell loads peer catalog for dashboard= includes', () => {

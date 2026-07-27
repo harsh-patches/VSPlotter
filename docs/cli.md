@@ -142,7 +142,7 @@ vsplotter dash <template-id|path.html|path.json|name> \
 | Template **id** | Bundled `media/data/dashboards/templates/<id>.html` (e.g. `gate-card`), or a sample shell next to the catalog (e.g. `runs-include-shell`) |
 | `path.html` | Any HTML dashboard with an embedded manifest. `<vsp-include src="…">` / `dashboard="Name">` resolve against peer `__dashboards__` catalogs (bundled example or `--settings`) |
 | `path.json` | A `__dashboards__` catalog, bare name→def map, or **single** dashboard object (file stem becomes the name). Multi-entry catalogs need `--name` |
-| Dashboard **name** | Looked up in `--settings`, else `.vscode/vsplotter.json`, `vsplotter.json`, or the **bundled** example catalog shipped with the install (`<extensionRoot>/media/data/dashboards/vsplotter.dashboards.example.json`) |
+| Dashboard **name** | Looked up in `--settings`, else `.vscode/vsplotter.json`, `vsplotter.json`, or the **bundled** example catalog shipped with the install (`<extensionRoot>/media/data/dashboards/vsplotter.dashboards.example.json`). Relative `html` / include paths on a named def are **workspace-relative** (same as the IDE)—e.g. `"html": ".vscode/dashboards/finance-dashboard.html"` from `.vscode/vsplotter.json` |
 
 **Checks & files**
 

@@ -81,6 +81,20 @@ export function defaultDashboardCatalogPaths(
 }
 
 /**
+ * Workspace / project root for resolving relative `html` / include paths from a
+ * settings catalog. Files under `.vscode/` (e.g. `.vscode/vsplotter.json`) use the
+ * parent directory so paths like `.vscode/dashboards/foo.html` match the IDE
+ * (workspace-relative), not `.vscode/.vscode/dashboards/…`.
+ */
+export function catalogAssetBaseDir(catalogJsonPath: string): string {
+    const dir = path.dirname(path.resolve(catalogJsonPath));
+    if (path.basename(dir) === '.vscode') {
+        return path.dirname(dir);
+    }
+    return dir;
+}
+
+/**
  * Load `__dashboards__` from a settings / example JSON file.
  * Also accepts a bare map of name→def, or a single dashboard object (uses file stem as name).
  */
@@ -107,11 +121,16 @@ export function loadDashboardsCatalog(
         );
     }
 
-    const baseDir = path.dirname(abs);
+    const baseDir = catalogAssetBaseDir(abs);
     const dashData = path.join(extensionRoot, 'media', 'data', 'dashboards');
     const searchRoots = dashboardAssetSearchRoots(baseDir, extensionRoot);
     if (!searchRoots.includes(dashData)) {
         searchRoots.push(dashData);
+    }
+    // Also search next to the catalog file (for packs that live beside vsplotter.json).
+    const catalogDir = path.dirname(abs);
+    if (catalogDir !== baseDir && !searchRoots.includes(catalogDir)) {
+        searchRoots.push(catalogDir);
     }
 
     let mapRaw: unknown;
