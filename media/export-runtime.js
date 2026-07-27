@@ -18,13 +18,6 @@
         }
     }
 
-    const mountedCharts = [];
-    let printAxisRestore = null;
-
-    function printThemeApi() {
-        return typeof window !== 'undefined' ? window.VSPlotterPrintUplotTheme : null;
-    }
-
     function mountPlots(plots) {
         if (typeof uPlot === 'undefined') {
             console.error('uPlot is not available in this export');
@@ -52,8 +45,7 @@
             }
             try {
                 // eslint-disable-next-line no-undef
-                const chart = new uPlot(opts, p.data, host);
-                mountedCharts.push(chart);
+                new uPlot(opts, p.data, host);
             } catch (e) {
                 host.textContent = 'Plot failed to mount: ' + (e && e.message ? e.message : e);
             }
@@ -284,32 +276,10 @@
         }
     }
 
-    function applyLightPrintAxesForPrint() {
-        const api = printThemeApi();
-        if (!api || printAxisRestore) {
-            return;
-        }
-        printAxisRestore = api.applyLightPrintAxesAll(mountedCharts);
-    }
-
-    function restoreAxesAfterPrint() {
-        const api = printThemeApi();
-        if (!api || !printAxisRestore) {
-            return;
-        }
-        api.restorePrintAxesAll(printAxisRestore);
-        printAxisRestore = null;
-    }
-
     function wirePrint() {
-        // Dark-UI plots use white axis ink; light print CSS whites out the page, so
-        // canvas axes must be recolored before the browser captures the print surface.
-        window.addEventListener('beforeprint', applyLightPrintAxesForPrint);
-        window.addEventListener('afterprint', restoreAxesAfterPrint);
         const btn = document.getElementById('vsp-export-print');
         if (btn) {
             btn.addEventListener('click', function () {
-                applyLightPrintAxesForPrint();
                 window.print();
             });
         }

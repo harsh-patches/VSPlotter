@@ -138,45 +138,6 @@
     let exportOutputPath = null;
     /** @type {{ host: HTMLElement, chart: object, observer?: ResizeObserver }[]} */
     const plotCharts = [];
-    /** Snapshot from light-print axis recolor; restored on afterprint. */
-    let printAxisRestore = null;
-
-    function getMountedUplotCharts() {
-        const out = [];
-        for (let i = 0; i < plotCharts.length; i++) {
-            const c = plotCharts[i] && plotCharts[i].chart;
-            if (c) {
-                out.push(c);
-            }
-        }
-        return out;
-    }
-
-    function printThemeApi() {
-        return typeof window !== 'undefined' ? window.VSPlotterPrintUplotTheme : null;
-    }
-
-    function applyLightPrintAxesForPrint() {
-        const api = printThemeApi();
-        if (!api || printAxisRestore) {
-            return;
-        }
-        printAxisRestore = api.applyLightPrintAxesAll(getMountedUplotCharts());
-    }
-
-    function restoreAxesAfterPrint() {
-        const api = printThemeApi();
-        if (!api || !printAxisRestore) {
-            return;
-        }
-        api.restorePrintAxesAll(printAxisRestore);
-        printAxisRestore = null;
-    }
-
-    /** CLI / host can collect live uPlot instances (PDF light theme, tests). */
-    try {
-        window.__vsplotterGetUplotCharts = getMountedUplotCharts;
-    } catch (_) { /* ignore */ }
     /** @type {{ host: HTMLElement, api: object, timer?: ReturnType<typeof setTimeout> }[]} */
     const gridInstances = [];
     let dashSyncSeq = 0;
@@ -4015,11 +3976,17 @@
         '#dashboard-toolbar,#dashboard-fileinfo,#params-bar,.export-toolbar,.export-tip,' +
         '.widget-actions,.report-toc,.back-top{display:none!important;}' +
         'html,body,.export-doc,#dashboard-root,.dash-widget,.report-hero,.export-header,' +
-        '.markdown-body code,table.dash-table th,.vsp-export-table th,.uplot,.uplot .uplot-legend{' +
+        '.markdown-body code,table.dash-table th,.vsp-export-table th{' +
         'background:#fff!important;color:#111!important;}' +
+        '.uplot,.uplot .uplot-legend,.dash-plot,[data-vsp-plot],.export-plot-img{' +
+        'background:#1e1e1e!important;color:#d4d4d4!important;' +
+        '-webkit-print-color-adjust:exact;print-color-adjust:exact;}' +
         '.widget-title,.stat-label,.check-label,.check-detail,.export-meta,.section-heading,' +
         '.dash-section>.section-heading,.lead,.hero-sub,.hero-eyebrow,.report-subtitle,' +
         '.report-runid{color:#333!important;}' +
+        '.uplot .uplot-title,.uplot .uplot-legend,.uplot .uplot-legend th,' +
+        '.uplot .uplot-legend td,.uplot .uplot-legend .series,.uplot .uplot-axis-label{' +
+        'color:#ccc!important;}' +
         '.stat-value,.section-heading,.dash-section>.section-heading,.hero-eyebrow,' +
         '.report-runid,table.dash-table th,.vsp-export-table th{color:#0a5a8a!important;}' +
         '.stat-value.error,.dash-error{color:#a40000!important;}' +
@@ -4036,7 +4003,7 @@
         'max-height:none!important;height:auto!important;overflow:visible!important;}' +
         'table.dash-table.export-grid td,table.dash-table.export-grid th,' +
         '.vsp-export-table td,.vsp-export-table th{font-size:11px!important;}' +
-        '.export-plot-img{background:#fff!important;max-width:100%;height:auto;}' +
+        '.export-plot-img{max-width:100%;height:auto;}' +
         '.badge-pass,.badge-warn,.badge-fail,.badge-err,.dash-verdict{' +
         '-webkit-print-color-adjust:exact;print-color-adjust:exact;}' +
         '.dash-section,.dash-widget,.export-page,.report-hero,[data-vsp-plot],[data-vsp-grid]{' +
@@ -4870,9 +4837,6 @@
         vscode.postMessage(exportMsg);
         restoreInfoText();
     }
-
-    window.addEventListener('beforeprint', applyLightPrintAxesForPrint);
-    window.addEventListener('afterprint', restoreAxesAfterPrint);
 
     vscode.postMessage({ command: 'initComplete' });
 })();

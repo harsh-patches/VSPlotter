@@ -2,6 +2,10 @@
  * Light print / PDF theme for dashboard webviews and HTML exports.
  * Keep in sync with usages in dashboard.html, collectExportCss, and assembleInteractiveExportHtml.
  * Browsers often omit backgrounds when printing, so dark-UI text (#ccc/#999) must be forced light.
+ *
+ * Plots keep dark chrome: uPlot draws axis ticks/labels on canvas in white ink for the
+ * on-screen dark UI. Forcing .uplot to white for print made those axes invisible; HTML
+ * on-screen fidelity takes priority over a fully white print page for charts.
  */
 @media print {
     #dashboard-toolbar,
@@ -30,11 +34,21 @@
     .export-header,
     .markdown-body code,
     table.dash-table th,
-    .vsp-export-table th,
-    .uplot,
-    .uplot .uplot-legend {
+    .vsp-export-table th {
         background: #fff !important;
         color: #111 !important;
+    }
+
+    /* Keep plot tiles dark so canvas axis ink (#fff) stays legible (screen + print/PDF). */
+    .uplot,
+    .uplot .uplot-legend,
+    .dash-plot,
+    [data-vsp-plot],
+    .export-plot-img {
+        background: #1e1e1e !important;
+        color: #d4d4d4 !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
     }
 
     .widget-title,
@@ -54,14 +68,17 @@
     #dashboard-toolbar .info,
     #dashboard-fileinfo,
     .dash-widget-pending,
-    .dash-load-banner,
+    .dash-load-banner {
+        color: #333 !important;
+    }
+
     .uplot .uplot-title,
     .uplot .uplot-legend,
     .uplot .uplot-legend th,
     .uplot .uplot-legend td,
     .uplot .uplot-legend .series,
     .uplot .uplot-axis-label {
-        color: #333 !important;
+        color: #cccccc !important;
     }
 
     .stat-value,
@@ -132,7 +149,6 @@
     }
 
     .export-plot-img {
-        background: #fff !important;
         max-width: 100%;
         height: auto;
     }

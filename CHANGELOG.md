@@ -18,7 +18,8 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **CLI PDF on Node 18+**: CDP print works without global `WebSocket`; stronger `--print-to-pdf` fallback.
 
 ### Fixed
-- **Light print / PDF axes**: Interactive dashboard exports and CLI `--pdf` (default light theme) recolor white uPlot axis ticks/labels before print so they stay visible on the white page. Dark `--pdf-theme` unchanged.
+- **CLI format progress color**: Converter progress (`[formats] …`) logs to stdout in cyan instead of stderr (red), so successful conversions no longer look like errors. Real failures still use stderr.
+- **Light print / PDF plot axes**: Light print keeps dark uPlot tiles (with `print-color-adjust`) so white canvas axis ink stays visible; page chrome stays white. Prefer on-screen HTML fidelity over fully white chart printouts.
 - **HTML export**: Legible Print → PDF from dark chrome; `cellClassRules` / styles / `columnFilters` survive export; full-width export layout (GUI shots `08h`, `08k`).
 - **Dashboard layout & binding**: Embedded grids apply `columnFilters`; composite/multi-file plots use the widget’s own `x` on its bound source; `rows` layouts stretch to panel width.
 - **Explorer Create Plot / Grid**: Menus appear after startup without opening the Plots view first.

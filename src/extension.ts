@@ -2039,16 +2039,13 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
             const mediaRoot = path.join(context.extensionPath, 'media');
-            const [uPlotJs, uPlotCss, printThemeJs, runtimeJsBody, decorJs, printCss] = await Promise.all([
+            const [uPlotJs, uPlotCss, runtimeJs, decorJs, printCss] = await Promise.all([
                 fs.promises.readFile(path.join(mediaRoot, 'lib', 'uPlot.iife.min.js'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, 'lib', 'uPlot.min.css'), 'utf8'),
-                fs.promises.readFile(path.join(mediaRoot, 'print-uplot-theme.js'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, 'export-runtime.js'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, 'plot-decor.js'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, DASHBOARD_PRINT_CSS_FILENAME), 'utf8')
             ]);
-            // print-uplot-theme must load before export-runtime (light Print → PDF axes).
-            const runtimeJs = printThemeJs + '\n' + runtimeJsBody;
             const manifestDef = message.manifest?.def as any;
             const trusted = vscode.workspace.isTrusted;
             const bodyHtml = trusted ? message.bodyHtml : sanitizeHtmlForUntrusted(message.bodyHtml);

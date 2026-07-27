@@ -33,6 +33,16 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
     return !!v && typeof v === 'object' && !Array.isArray(v);
 }
 
+/** Cyan progress/info on stdout — never stderr (terminals paint stderr red). */
+function formatsInfoLog(msg: string): void {
+    const line = `[formats] ${msg}`;
+    if (process.env.NO_COLOR || !process.stdout.isTTY) {
+        console.log(line);
+        return;
+    }
+    console.log(`\x1b[36m${line}\x1b[0m`);
+}
+
 /** Candidate workspace config files that may declare `__formats__`. */
 export function defaultFormatConfigPaths(cwd: string = process.cwd()): string[] {
     return [
@@ -230,7 +240,7 @@ export function initCliFormats(opts: InitCliFormatsOptions): {
         getAllSidecars: () => sidecars.getAll(),
         clearAllSidecars: () => sidecars.clear(),
         log: msg => {
-            console.error(`[formats] ${msg}`);
+            formatsInfoLog(msg);
         },
         deleteOutputAfterLoadDefault: () => new UserSettings().formatsDeleteOutputAfterLoad,
         notifyError: msg => {
