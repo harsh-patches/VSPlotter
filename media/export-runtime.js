@@ -30,10 +30,13 @@
                 continue;
             }
             const opts = Object.assign({}, p.opts || {});
-            const rect = host.getBoundingClientRect();
-            if (!opts.width) {
-                opts.width = Math.max(320, Math.floor(rect.width || host.clientWidth || 640));
-            }
+            // Always size to the export page host — ignore any width captured from the IDE panel.
+            delete opts.width;
+            const measure = function () {
+                const rect = host.getBoundingClientRect();
+                return Math.max(320, Math.floor(rect.width || host.clientWidth || 640) - 2);
+            };
+            opts.width = measure();
             if (!opts.height) {
                 opts.height = Math.max(200, Math.floor(Number(host.getAttribute('data-height')) || 280));
             }
@@ -43,11 +46,22 @@
             if (decorApi && p.decor) {
                 opts.plugins = decorApi.buildDecorPlugins(p.decor);
             }
+            let chart = null;
             try {
                 // eslint-disable-next-line no-undef
-                new uPlot(opts, p.data, host);
+                chart = new uPlot(opts, p.data, host);
             } catch (e) {
                 host.textContent = 'Plot failed to mount: ' + (e && e.message ? e.message : e);
+                continue;
+            }
+            if (typeof ResizeObserver !== 'undefined' && chart) {
+                const ro = new ResizeObserver(function () {
+                    const w = measure();
+                    if (Math.abs(chart.width - w) > 1) {
+                        chart.setSize({ width: w, height: chart.height });
+                    }
+                });
+                ro.observe(host);
             }
         }
     }

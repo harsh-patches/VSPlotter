@@ -4055,7 +4055,7 @@
         'max-height:none!important;height:auto!important;overflow:visible!important;}' +
         'table.dash-table.export-grid td,table.dash-table.export-grid th,' +
         '.vsp-export-table td,.vsp-export-table th{font-size:11px!important;}' +
-        '.export-plot-img{max-width:100%;height:auto;}' +
+        '.export-plot-img{width:100%;max-width:100%;height:auto;}' +
         '.badge-pass,.badge-warn,.badge-fail,.badge-err,.dash-verdict{' +
         '-webkit-print-color-adjust:exact;print-color-adjust:exact;}' +
         '.dash-section,.dash-widget,.export-page,.report-hero,[data-vsp-plot],[data-vsp-grid]{' +
@@ -4121,7 +4121,7 @@
             '.export-header h1{font-size:18px;margin:0 0 6px 0;}' +
             '.export-meta{font-size:12px;color:#999;}' +
             '.export-page{margin-bottom:24px;}' +
-            '.export-plot-img{display:block;max-width:100%;height:auto;background:#1e1e1e;}' +
+            '.export-plot-img{display:block;width:100%;max-width:100%;height:auto;background:#1e1e1e;}' +
             '.export-grid{max-height:none!important;overflow:visible!important;}' +
             'table.dash-table.export-grid{width:100%;border-collapse:collapse;}' +
             'table.dash-table.export-grid td,table.dash-table.export-grid th{' +
@@ -4193,10 +4193,11 @@
         img.className = 'export-plot-img';
         img.alt = 'plot';
         img.src = canvas.toDataURL('image/png');
-        const rect = entry.host.getBoundingClientRect();
-        if (rect.width) {
-            img.style.width = Math.round(rect.width) + 'px';
-        }
+        // Fill the exported widget — do not lock to the IDE webview pixel width
+        // (that left a large empty gutter when the HTML is opened in a wide browser).
+        img.style.width = '100%';
+        img.style.height = 'auto';
+        img.style.display = 'block';
         return img;
     }
 
@@ -4562,19 +4563,16 @@
         }
         try {
             const rect = u.root && u.root.getBoundingClientRect ? u.root.getBoundingClientRect() : null;
-            if (rect && rect.width) {
-                out.width = Math.round(rect.width);
-            }
+            // Height is useful as a default; width must be remeasured in the browser
+            // so interactive exports fill the page (IDE panel width is often narrower).
             if (rect && rect.height) {
                 out.height = Math.round(rect.height);
             }
         } catch (_) { /* ignore */ }
-        if (typeof u.width === 'number') {
-            out.width = u.width;
-        }
         if (typeof u.height === 'number') {
             out.height = u.height;
         }
+        // Intentionally omit opts.width — export-runtime sizes to the host.
         return out;
     }
 
