@@ -1220,6 +1220,13 @@ suite('GUI regression screenshots', function () {
         shot('08h-dashboard-grid-cell-class-rules');
 
         // Static export preview — same bands on <td class="cell-*"> (export regression).
+        // Free horizontal space so the full-width export table isn't squeezed by chrome.
+        await vscode.commands.executeCommand('workbench.action.closeSidebar').then(
+            () => undefined, () => undefined
+        );
+        await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar').then(
+            () => undefined, () => undefined
+        );
         const exportPreview = await previewExportedHtmlInWebview(
             cellRulesHtml,
             'Export: Grid cellClassRules'
@@ -1228,6 +1235,9 @@ suite('GUI regression screenshots', function () {
         await dismissNotifications();
         shot('08k-dashboard-grid-cell-class-rules-export');
         exportPreview.dispose();
+        await vscode.commands.executeCommand('vsplotterPlots.focus').then(
+            () => undefined, () => undefined
+        );
 
         const cellRulesInteractive = await exportRenderedDashboard(
             'Grid cellClassRules',

@@ -20,7 +20,8 @@
       "span": 2,
       "title": "Temp above 110°",
       "x": "Time",
-      "value": "where(col('Temp'), v => v > 110)"
+      "value": "where(col('Temp'), v => v > 110)",
+      "columns": ["#", "x", "y"]
     }
   ]
 }

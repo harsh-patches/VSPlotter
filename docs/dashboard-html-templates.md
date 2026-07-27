@@ -318,16 +318,17 @@ Point events draw as vertical lines; interval events (`pulses`, `plateaus`, `reg
 | `title` | no | Table heading (default `Events`) |
 | `expr` / `value` | yes | Expression returning an array of event points |
 | `x` | no | X column for detectors (falls back to dashboard `x` on this `source` table, then sample index) |
+| `columns` | no | Comma-separated columns to show (`#`, `x`, `kind`, `y`, `from`, `to`). JSON: `"columns": ["#","x","y"]` |
 | `source` | no | Bind to a matched CSV |
 
 ```html
 <vsp-events title="State transitions" expr="transitions(col('State'))"></vsp-events>
-<vsp-events title="Temp above 110°" expr="where(col('Temp'), v => v > 110)"></vsp-events>
+<vsp-events title="Temp above 110°" expr="where(col('Temp'), v => v > 110)" columns="#,x,y"></vsp-events>
 <vsp-events title="State @ timestamp" x="timestamp" expr="transitions(col('State'))"></vsp-events>
 <vsp-events source="process.csv" title="State transitions" expr="transitions(col('State'))"></vsp-events>
 ```
 
-Transition events show `# / x / from / to`. Other kinds show `# / x / kind / y`.
+Defaults: transitions → `# / x / from / to`. Other detectors → `# / x / kind / y`, but **`kind` is omitted when every row shares the same kind** (typical for a single `where` / `pulses` / `peaks` table). Pass `columns` to force a set (include `kind` to always show it).
 
 **Event point shape** (what detectors return; useful in hooks and custom annotations):
 

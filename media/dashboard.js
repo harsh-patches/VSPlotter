@@ -1672,12 +1672,29 @@
         return w;
     }
 
-    function renderEventsTable(events) {
+    function renderEventsTable(events, columnPrefs) {
         const scroll = el('div', 'events-scroll');
         const table = el('table', 'dash-table');
         const thead = el('thead');
         const isTransition = events.length > 0 && events[0] && events[0].kind === 'transition';
-        const cols = isTransition ? ['#', 'x', 'from', 'to'] : ['#', 'x', 'kind', 'y'];
+        let cols;
+        if (Array.isArray(columnPrefs) && columnPrefs.length) {
+            cols = columnPrefs.slice();
+        } else if (isTransition) {
+            cols = ['#', 'x', 'from', 'to'];
+        } else {
+            // Single-detector tables (where / pulses / peaks / …) repeat the same
+            // kind on every row — omit it unless kinds actually differ.
+            let uniformKind = true;
+            const k0 = events[0] && events[0].kind;
+            for (let i = 1; i < events.length; i++) {
+                if ((events[i] && events[i].kind) !== k0) {
+                    uniformKind = false;
+                    break;
+                }
+            }
+            cols = uniformKind ? ['#', 'x', 'y'] : ['#', 'x', 'kind', 'y'];
+        }
         const htr = el('tr');
         for (const c of cols) {
             htr.appendChild(el('th', null, c));
@@ -1687,16 +1704,24 @@
         const tbody = el('tbody');
         events.forEach((ev, i) => {
             const tr = el('tr');
-            if (isTransition) {
-                tr.appendChild(el('td', null, String(i + 1)));
-                tr.appendChild(el('td', null, formatValue(ev.x)));
-                tr.appendChild(el('td', null, String(ev.from)));
-                tr.appendChild(el('td', null, String(ev.to)));
-            } else {
-                tr.appendChild(el('td', null, String(i + 1)));
-                tr.appendChild(el('td', null, formatValue(ev.x)));
-                tr.appendChild(el('td', null, ev.kind || ''));
-                tr.appendChild(el('td', null, formatValue(ev.y)));
+            for (const c of cols) {
+                let cell = '';
+                if (c === '#') {
+                    cell = String(i + 1);
+                } else if (c === 'x') {
+                    cell = formatValue(ev.x);
+                } else if (c === 'y') {
+                    cell = formatValue(ev.y);
+                } else if (c === 'kind') {
+                    cell = ev.kind || '';
+                } else if (c === 'from') {
+                    cell = String(ev.from);
+                } else if (c === 'to') {
+                    cell = String(ev.to);
+                } else if (ev && ev[c] != null) {
+                    cell = formatValue(ev[c]);
+                }
+                tr.appendChild(el('td', null, cell));
             }
             tbody.appendChild(tr);
         });
@@ -1714,7 +1739,7 @@
             } else if (evs.length === 0) {
                 w.appendChild(el('div', 'stat-label', 'No events'));
             } else {
-                w.appendChild(renderEventsTable(evs));
+                w.appendChild(renderEventsTable(evs, widget.columns));
             }
         } catch (e) {
             w.appendChild(el('div', 'dash-error', 'err: ' + e.message));
@@ -2969,9 +2994,13 @@
             const title = node.getAttribute('title') || 'Events';
             const expr = node.getAttribute('expr') || node.getAttribute('value') || '';
             const xAttr = node.getAttribute('x') || undefined;
+            const colsAttr = node.getAttribute('columns');
             const evWidget = { type: 'events', title, value: expr };
             if (xAttr) {
                 evWidget.x = xAttr;
+            }
+            if (colsAttr) {
+                evWidget.columns = colsAttr.split(',').map(s => s.trim()).filter(Boolean);
             }
             node.textContent = '';
             node.appendChild(renderEvents(evWidget, buildCtx(resolved.table, xAttr)));
@@ -4018,16 +4047,27 @@
             }
         } catch (_) { /* ignore */ }
         // Screen chrome for exported docs (dark). Print overrides must come after.
+        // Force full-width layout: replacing .dash-grid-host (width:100%) with
+        // .export-grid-root otherwise shrink-wraps the table to column content.
         css +=
-            '.export-doc{margin:0;padding:16px;font-family:system-ui,Segoe UI,sans-serif;' +
-            'background:#1e1e1e;color:#ccc;}' +
+            'html,body.export-doc{width:100%;box-sizing:border-box;}' +
+            '.export-doc{margin:0;padding:20px 28px;font-family:system-ui,Segoe UI,sans-serif;' +
+            'background:#1e1e1e;color:#ccc;box-sizing:border-box;}' +
+            '.export-doc #dashboard-root{width:100%;max-width:none;padding:0;box-sizing:border-box;}' +
+            '.export-doc .dash-grid-layout,.export-doc .dash-rows-layout,' +
+            '.export-doc .dash-columns-layout,.export-doc .dash-section,' +
+            '.export-doc .dash-widget,.export-doc .export-grid-root,' +
+            '.export-doc .events-scroll.export-grid,.export-doc .export-grid{' +
+            'width:100%;max-width:none;box-sizing:border-box;}' +
             '.export-header{margin-bottom:16px;}' +
             '.export-header h1{font-size:18px;margin:0 0 6px 0;}' +
             '.export-meta{font-size:12px;color:#999;}' +
             '.export-page{margin-bottom:24px;}' +
             '.export-plot-img{display:block;max-width:100%;height:auto;background:#1e1e1e;}' +
             '.export-grid{max-height:none!important;overflow:visible!important;}' +
-            'table.dash-table.export-grid td,table.dash-table.export-grid th{font-size:11px;}' +
+            'table.dash-table.export-grid{width:100%;border-collapse:collapse;}' +
+            'table.dash-table.export-grid td,table.dash-table.export-grid th{' +
+            'font-size:12px;padding:6px 16px;}' +
             '.widget-actions{display:none!important;}';
         css += printCss || EXPORT_PRINT_CSS_FALLBACK;
         return css;

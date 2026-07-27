@@ -51,7 +51,12 @@ function commonInstallPaths(): string[] {
 
 function isExecutableFile(p: string): boolean {
     try {
-        if (!fs.existsSync(p) || !fs.statSync(p).isFile()) {
+        const st = fs.statSync(p);
+        if (!st.isFile()) {
+            return false;
+        }
+        // Root often passes access(X_OK) without +x; require an execute bit on Unix.
+        if (process.platform !== 'win32' && (st.mode & 0o111) === 0) {
             return false;
         }
         fs.accessSync(p, fs.constants.X_OK);

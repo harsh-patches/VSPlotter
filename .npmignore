@@ -1,12 +1,18 @@
-# Keep the package lean for npm / npx while `files` in package.json whitelists runtime assets.
+# npm pack only. Do not add package.json "files" — vsce rejects combining
+# "files" with .vscodeignore (Marketplace VSIX uses .vscodeignore + ships hyparquet).
 src/
 docs/
 scripts/
 examples/
+test/
+data/
 .devcontainer/
 .vscode/
 .vscode-test/
 .vsplotter/
+# Local CLI emit/check HTML under out/<name>/ — keep top-level out/*.js + out/cli/
+out/*/
+!out/cli/
 out/test/
 **/*.map
 **/*.ts
@@ -16,5 +22,8 @@ media/gifs/format-demo-shots/
 AGENTS.md
 .gitlab-ci.yml
 .vscode-test.mjs
+.yarnrc
+.gitignore
 tsconfig.json
 .eslintrc.json
+vsc-extension-quickstart.md

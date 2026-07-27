@@ -11,24 +11,13 @@
   "categories": [
     "Other"
   ],
-  "activationEvents": [],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "main": "./out/extension.js",
   "bin": {
     "vsplotter": "./out/cli.js"
   },
-  "files": [
-    "out/*.js",
-    "out/cli/**/*.js",
-    "!out/test/**",
-    "media/**",
-    "!media/gifs/gui-regression-shots/**",
-    "!media/gifs/format-demo-shots/**",
-    "schemas/**",
-    "README.md",
-    "CHANGELOG.md",
-    "LICENSE*",
-    "vsplotter-icon.png"
-  ],
   "preferGlobal": false,
   "capabilities": {
     "untrustedWorkspaces": {
@@ -282,12 +271,12 @@
       "explorer/context": [
         {
           "command": "vsplotter.createChart",
-          "when": "resourceExtname in vsplotter.supportedExtensions",
+          "when": "resourceExtname == .csv || resourceExtname == .json || resourceExtname == .tsv || resourceExtname in vsplotter.supportedExtensions",
           "group": "navigation"
         },
         {
           "command": "vsplotter.createAGGrid",
-          "when": "resourceExtname in vsplotter.supportedExtensions",
+          "when": "resourceExtname == .csv || resourceExtname == .json || resourceExtname == .tsv || resourceExtname in vsplotter.supportedExtensions",
           "group": "navigation"
         },
         {
@@ -330,12 +319,12 @@
       "editor/title/context": [
         {
           "command": "vsplotter.createChart",
-          "when": "resourceExtname in vsplotter.supportedExtensions",
+          "when": "resourceExtname == .csv || resourceExtname == .json || resourceExtname == .tsv || resourceExtname in vsplotter.supportedExtensions",
           "group": "navigation"
         },
         {
           "command": "vsplotter.createAGGrid",
-          "when": "resourceExtname in vsplotter.supportedExtensions",
+          "when": "resourceExtname == .csv || resourceExtname == .json || resourceExtname == .tsv || resourceExtname in vsplotter.supportedExtensions",
           "group": "navigation"
         },
         {

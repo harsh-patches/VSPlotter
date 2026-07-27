@@ -77,6 +77,18 @@ suite('dashboard: widget validation', () => {
         assert.ok(isValidWidget({ type: 'stat', label: 'Peak', value: 'max(col("T"))' }));
         assert.ok(isValidWidget({ type: 'events', title: 'x', value: 'transitions(col("S"))' }));
         assert.ok(isValidWidget({ type: 'events', title: 'x', value: 'transitions(col("S"))', x: 'Time' }));
+        assert.ok(isValidWidget({
+            type: 'events',
+            title: 'x',
+            value: 'where(col("T"), v => v > 1)',
+            columns: ['#', 'x', 'y']
+        }));
+        assert.ok(!isValidWidget({
+            type: 'events',
+            title: 'x',
+            value: 'where(col("T"), v => v > 1)',
+            columns: []
+        }));
         assert.ok(!isValidWidget({ type: 'events', title: 'x', value: 'transitions(col("S"))', x: '' }));
         assert.ok(!isValidWidget({ type: 'events', title: 'x', value: 'transitions(col("S"))', x: 1 as unknown as string }));
         assert.ok(isValidWidget({ type: 'plot', x: 'T', y: ['A'] }));
@@ -1540,6 +1552,12 @@ suite('dashboard: report, params, baseline, compare', () => {
         const printAt = html.lastIndexOf('@media print');
         const exportDocDarkAt = html.indexOf('.export-doc{margin:0');
         assert.ok(printAt > exportDocDarkAt, 'print CSS should come after dark export-doc chrome');
+        assert.ok(html.includes('padding:20px 28px'), 'export chrome uses roomier page padding');
+        assert.ok(
+            html.includes('.export-doc .export-grid-root') || html.includes('export-grid-root'),
+            'export chrome stretches grid roots to full width'
+        );
+        assert.ok(html.includes('padding:6px 16px'), 'export table cells use roomier padding');
         const parsed = parseExportedDashboardManifest(html);
         assert.ok(parsed);
         assert.strictEqual(parsed!.version, 2);

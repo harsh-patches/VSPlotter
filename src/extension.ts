@@ -704,7 +704,17 @@ export async function activate(context: vscode.ExtensionContext) {
     };
     setFormatConversionHost(formatHost);
     getFormatRegistry()?.seedRecordedOutputs(Object.keys(loadSidecarMap()));
-    void updateSupportedExtensionsContext();
+    // Register built-in / settings formats now so Explorer menus include .parquet etc.
+    // without waiting for the Plots tree initialize() pass.
+    {
+        const earlySettings = new UserSettings();
+        syncFormatRegistry([], earlySettings.formatHandlers, {
+            extensionPath: context.extensionPath,
+            builtinParquetEnabled: earlySettings.builtinFormatsParquet
+        });
+    }
+    // Populate Explorer/editor menu when-clauses before the user opens the Plots view.
+    await updateSupportedExtensionsContext();
     context.subscriptions.push({
         dispose: () => setFormatConversionHost(undefined)
     });

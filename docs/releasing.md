@@ -15,6 +15,8 @@ npm ci
 # candidate if the optional install did not land.
 test -f node_modules/hyparquet/src/node.js
 npm run compile
+# vsce uses .vscodeignore only — do not add package.json "files" (vsce rejects both).
+# npm pack uses .npmignore instead.
 npx --yes @vscode/vsce@2.32.0 package
 
 CANDIDATE="$(pwd)/vsplotter-$(node -p "require('./package.json').version").vsix"

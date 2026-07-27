@@ -124,6 +124,8 @@ sizes for the report.
 - **Supported extensions context:** after registering formats call
   `await updateSupportedExtensionsContext(vscode)` so menu `when`-clauses
   (`resourceExtname in vsplotter.supportedExtensions`) evaluate correctly.
+  The extension also activates on `onStartupFinished` and seeds that context during
+  `activate`, so Explorer Create Plot/Grid menus work without opening the Plots view first.
 
 ### 1.5 Non-interactive UI rules (never hang on a modal)
 

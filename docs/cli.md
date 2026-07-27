@@ -49,14 +49,25 @@ export VSPLOTTER_ROOT=/path/to/vsplotter   # optional override
 vsplotter doctor                           # print what was resolved
 ```
 
-### npm package / `npx` (same package)
+### From npm / `npx` (same package)
 
-`package.json` whitelists runtime `out/`, `media/`, and schemas for publish. After `npm run compile`, `npm pack` / `npm publish` (when you choose to publish) ships a runnable `vsplotter` bin. Prefer `npm link` from a clone until a registry release is available.
+The Marketplace extension and the CLI share one npm package (`vsplotter`). After a registry publish:
 
 ```bash
-npm pack          # inspect the tarball contents after compile
-# future: npx vsplotter doctor
+# one-off (no global install)
+npx vsplotter doctor
+npx vsplotter --help
+npx vsplotter plot path/to/file.csv --x Time --y Temp --out out/plot
+
+# global
+npm install -g vsplotter
+vsplotter doctor
+vsplotter list templates
 ```
+
+`hyparquet` is an **optionalDependency** (built-in Parquet). If the optional install is skipped, the rest of the CLI still works; restore Parquet with `npm install hyparquet` (or `npm install -g hyparquet` alongside a global CLI).
+
+For a local dry-run before publish: `npm run compile && npm pack`, then `npm install -g ./vsplotter-*.tgz`.
 
 ## What it generates
 

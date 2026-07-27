@@ -109,21 +109,24 @@
           "span": 2,
           "title": "Temp above 110°",
           "x": "Time",
-          "value": "where(col('Temp'), v => v > 110)"
+          "value": "where(col('Temp'), v => v > 110)",
+          "columns": ["#", "x", "y"]
         },
         {
           "type": "events",
           "span": 2,
           "title": "Temp during RUN",
           "x": "Time",
-          "value": "where(col('Temp'), (v, i) => col('State')[i] === 'RUN')"
+          "value": "where(col('Temp'), (v, i) => col('State')[i] === 'RUN')",
+          "columns": ["#", "x", "y"]
         },
         {
           "type": "events",
           "span": 2,
           "title": "Temp pulses above 100",
           "x": "Time",
-          "value": "pulses(col('Temp'), 100)"
+          "value": "pulses(col('Temp'), 100)",
+          "columns": ["#", "x", "y"]
         }
       ]
     },
@@ -239,7 +242,8 @@
       "match": ".*runs/run_.*\\.csv$",
       "mode": "per-file",
       "fileExplorer": false,
-      "layout": "rows",
+      "layout": "grid",
+      "columns": 4,
       "x": "Time",
       "widgets": [
         {
@@ -252,10 +256,18 @@
         },
         {
           "type": "events",
-          "span": 4,
+          "span": 2,
           "title": "State transitions",
           "x": "Time",
           "value": "transitions(col('State'))"
+        },
+        {
+          "type": "events",
+          "span": 2,
+          "title": "Temp above 110°",
+          "x": "Time",
+          "value": "where(col('Temp'), v => v > 110)",
+          "columns": ["#", "x", "y"]
         }
       ]
     },

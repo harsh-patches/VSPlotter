@@ -1204,6 +1204,15 @@
           "minLength": 1,
           "description": "X column for detectors in value (falls back to dashboard x, then sample index)"
         },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": ["#", "x", "kind", "y", "from", "to"]
+          },
+          "description": "Event table columns to show. Default omits kind when every row shares the same kind; transitions default to #/x/from/to."
+        },
         "span": { "$ref": "#/definitions/WidgetSpan" },
         "source": { "$ref": "#/definitions/WidgetSource" }
       }

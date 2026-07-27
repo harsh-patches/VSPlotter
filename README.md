@@ -94,7 +94,24 @@ For data grid visualizations, [AG Grid](https://www.ag-grid.com/) is used for a 
 
 ## CLI
 
-Generate offline HTML plots, grids, and dashboards from the terminal (same TypeScript parsers/builders as the extension):
+Generate offline HTML plots, grids, and dashboards from the terminal (same TypeScript parsers/builders as the extension). Requires **Node.js 18+**; VS Code is optional.
+
+### Install from npm
+
+```bash
+# one-off
+npx vsplotter doctor
+npx vsplotter --help
+
+# global (puts `vsplotter` on PATH)
+npm install -g vsplotter
+vsplotter doctor
+vsplotter plot media/data/sampledata.csv --x X --y "Sin(x)" --out out/sample-plot
+```
+
+Built-in Parquet needs the optional `hyparquet` dependency (usually installed automatically). If `vsplotter doctor` reports Parquet missing: `npm install -g hyparquet` in the same environment, or `npm install hyparquet` next to a local install. Full install paths (clone, VSIX, discovery): [`docs/cli.md`](docs/cli.md#install--run).
+
+### From a clone
 
 ```bash
 npm install && npm run compile
@@ -131,7 +148,7 @@ node out/cli.js list dashboards --json
 node out/cli.js doctor
 ```
 
-After `npm link` (or installing the package / VSIX), the `vsplotter` command is available (`out/cli.js` next to the extension). Root auto-discovery uses `VSPLOTTER_ROOT`, the CLI package location, `node_modules/vsplotter`, and VS Code/Cursor extension folders — see [`docs/cli.md`](docs/cli.md#install--run). Copy-paste scripts and JSON samples: [`examples/cli/`](examples/cli/).
+After `npm link` (or a global/`npx` install / VSIX), the `vsplotter` command is available. Root auto-discovery uses `VSPLOTTER_ROOT`, the CLI package location, `node_modules/vsplotter`, and VS Code/Cursor extension folders — see [`docs/cli.md`](docs/cli.md#install--run). Copy-paste scripts and JSON samples: [`examples/cli/`](examples/cli/).
 
 ## Usage Examples
 
