@@ -3,14 +3,33 @@ import * as path from 'path';
 import {
     evalLimitGate,
     evalTimingGate,
+    evalWhenGate,
+    extractAndResolveHtmlIncludes,
+    interpolateParamsInLimit,
     isValidLimitSpec,
     isValidTimingSpec,
+    isValidWindowMeasureSpec,
+    paramDefaults,
     parseEmbeddedDashboardManifest,
-    substituteExtensionPaths,
+    resolveCheckDetailExpr,
+    type CheckWidget,
+    type DashboardWidget,
     type LimitSpec,
-    type TimingSpec
+    type TimingSpec,
+    type WindowMeasureSpec
 } from '../dashboard';
-import { parseFile, type PlotFileData } from '../vsplotter';
+import { parseFile, UserSettings, type PlotFileData } from '../vsplotter';
+import {
+    buildDashExprCtx,
+    evalDashExpr,
+    exprResultToStatus,
+    formatExprDetail,
+    plotFileDataToExprTable
+} from './evalDashExpr';
+import {
+    resolveCliDashboardFiles,
+    type ResolvedCliDashboard
+} from './resolveDash';
 
 export type CheckItemResult = {
     label: string;
@@ -20,19 +39,24 @@ export type CheckItemResult = {
 };
 
 export type CheckDashResult = {
+    /** HTML path, catalog#name, or source label. */
     templatePath: string;
     files: string[];
     checks: CheckItemResult[];
     verdict: 'PASS' | 'WARN' | 'FAIL' | 'SKIP';
+    /** Abs-path parse cache for reuse with emit (--check + --pdf/--out). */
+    parseCache: Map<string, PlotFileData>;
 };
 
 export type CheckDashOptions = {
     extensionRoot: string;
-    templatePath: string;
+    resolved: ResolvedCliDashboard;
     fileOverrides?: string[];
     allowWarn?: boolean;
     /** When true, SKIP checks count as failure. */
     strict?: boolean;
+    /** Optional shared parse cache (abs path → PlotFileData). */
+    parseCache?: Map<string, PlotFileData>;
 };
 
 type ParsedCheck = {
@@ -40,8 +64,16 @@ type ParsedCheck = {
     source?: string;
     limits?: LimitSpec;
     timing?: TimingSpec;
-    /** expr / when / other non-declarative — CLI skips these. */
-    skipKind?: 'expr' | 'when';
+    when?: WindowMeasureSpec;
+    value?: string;
+    severity?: 'error' | 'warn';
+    detail?: string;
+    detailPass?: string;
+    detailFail?: string;
+    detailWarn?: string;
+    format?: string;
+    /** Unresolved `<vsp-include>` — always FAIL in --check. */
+    includeError?: string;
 };
 
 /** Strip HTML comments so skeleton examples in templates are not evaluated. */
@@ -49,22 +81,145 @@ function stripHtmlComments(html: string): string {
     return html.replace(/<!--[\s\S]*?-->/g, '');
 }
 
-/** Very small HTML attribute reader for <vsp-check …> tags (no full DOM). */
-function parseVspChecks(html: string): ParsedCheck[] {
-    const body = stripHtmlComments(parseEmbeddedDashboardManifest(html).body);
-    const re = /<vsp-check\b([^>]*)>(?:<\/vsp-check>)?/gi;
-    const checks: ParsedCheck[] = [];
+/** Decode common HTML entities in attribute values (file source, not DOM). */
+function decodeHtmlEntities(s: string): string {
+    return s
+        .replace(/&#x([0-9a-fA-F]+);/g, (_, h: string) =>
+            String.fromCodePoint(parseInt(h, 16))
+        )
+        .replace(/&#(\d+);/g, (_, d: string) => String.fromCodePoint(parseInt(d, 10)))
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'");
+}
+
+function parseAttrs(raw: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    // Allow `>` inside quoted values (expr="a > 0") — do not stop at the first `>`.
+    const re = /([:@A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
     let m: RegExpExecArray | null;
-    while ((m = re.exec(body)) !== null) {
-        const attrs = parseAttrs(m[1] || '');
+    while ((m = re.exec(raw)) !== null) {
+        out[m[1]] = decodeHtmlEntities(m[2] ?? m[3] ?? m[4] ?? '');
+    }
+    return out;
+}
+
+/**
+ * Extract `<vsp-check …>` opening tags without truncating on `>` inside quotes.
+ * Returns the attribute string for each tag (self-closing or not).
+ */
+function iterVspCheckAttrBlocks(htmlBody: string): string[] {
+    const body = stripHtmlComments(htmlBody);
+    const out: string[] = [];
+    const lower = body.toLowerCase();
+    let from = 0;
+    while (from < body.length) {
+        const start = lower.indexOf('<vsp-check', from);
+        if (start < 0) {
+            break;
+        }
+        // Ensure word boundary after tag name
+        const afterName = start + '<vsp-check'.length;
+        if (afterName < body.length && /[\w-]/.test(body[afterName])) {
+            from = afterName;
+            continue;
+        }
+        let i = afterName;
+        let quote: '"' | "'" | null = null;
+        while (i < body.length) {
+            const ch = body[i];
+            if (quote) {
+                if (ch === quote) {
+                    quote = null;
+                }
+                i++;
+                continue;
+            }
+            if (ch === '"' || ch === "'") {
+                quote = ch;
+                i++;
+                continue;
+            }
+            if (ch === '>') {
+                out.push(body.slice(afterName, i));
+                from = i + 1;
+                break;
+            }
+            i++;
+        }
+        if (i >= body.length) {
+            break;
+        }
+    }
+    return out;
+}
+
+function coerceScalar(v: string): string | number {
+    const n = Number(v);
+    return Number.isFinite(n) && String(n) === v.trim() ? n : v;
+}
+
+function attrNum(attrs: Record<string, string>, name: string): number | undefined {
+    if (attrs[name] === undefined || attrs[name] === '') {
+        return undefined;
+    }
+    const n = Number(attrs[name]);
+    return Number.isFinite(n) ? n : undefined;
+}
+
+/** Mirror media/dashboard.js whenFromNode for HTML <vsp-check> tags. */
+function whenFromAttrs(attrs: Record<string, string>): WindowMeasureSpec | undefined {
+    const wSrc = attrs['when-window-source'];
+    const wCol = attrs['when-window-column'];
+    const wEq = attrs['when-window-equals'];
+    const mSrc = attrs['when-measure-source'];
+    const mCol = attrs['when-measure-column'];
+    const agg = attrs['when-measure-agg'] || 'max';
+    if (!wSrc || !wCol || wEq === undefined || wEq === '' || !mSrc || !mCol) {
+        return undefined;
+    }
+    const measure: WindowMeasureSpec['measure'] = {
+        source: mSrc,
+        column: mCol,
+        agg: (agg === 'min' || agg === 'mean' || agg === 'max' ? agg : 'max') as 'min' | 'max' | 'mean'
+    };
+    const min = attrNum(attrs, 'when-measure-min');
+    if (min !== undefined) {
+        measure.min = min;
+    }
+    const max = attrNum(attrs, 'when-measure-max');
+    if (max !== undefined) {
+        measure.max = max;
+    }
+    const warnMin = attrNum(attrs, 'when-measure-warn-min');
+    if (warnMin !== undefined) {
+        measure.warnMin = warnMin;
+    }
+    const warnMax = attrNum(attrs, 'when-measure-warn-max');
+    if (warnMax !== undefined) {
+        measure.warnMax = warnMax;
+    }
+    const candidate = {
+        window: { source: wSrc, column: wCol, equals: coerceScalar(wEq) },
+        measure
+    };
+    return isValidWindowMeasureSpec(candidate) ? candidate : undefined;
+}
+
+/** Very small HTML attribute reader for <vsp-check …> tags (no full DOM). */
+function parseVspChecks(htmlBody: string): ParsedCheck[] {
+    const checks: ParsedCheck[] = [];
+    for (const attrBlock of iterVspCheckAttrBlocks(htmlBody)) {
+        const attrs = parseAttrs(attrBlock);
         const label = attrs.label || attrs['limits-label'] || 'check';
         const source = attrs.source;
-        const hasExpr = attrs.expr !== undefined && String(attrs.expr).trim().length > 0;
-        const hasWhen =
-            attrs['when-column'] !== undefined ||
-            attrs['when-measure-column'] !== undefined ||
-            attrs['when-equals'] !== undefined ||
-            attrs['when-measure-agg'] !== undefined;
+        const exprRaw = attrs.expr ?? attrs.value;
+        const value =
+            exprRaw !== undefined && String(exprRaw).trim().length > 0
+                ? String(exprRaw).trim()
+                : undefined;
 
         let limits: LimitSpec | undefined;
         if (attrs['limits-column']) {
@@ -114,35 +269,78 @@ function parseVspChecks(html: string): ParsedCheck[] {
             }
         }
 
-        if (!limits && !timing) {
-            if (hasExpr) {
-                checks.push({ label, source, skipKind: 'expr' });
-                continue;
-            }
-            if (hasWhen) {
-                checks.push({ label, source, skipKind: 'when' });
-                continue;
-            }
-        }
+        const when = whenFromAttrs(attrs);
+        const severity =
+            attrs.severity === 'warn' || attrs.severity === 'error'
+                ? (attrs.severity as 'warn' | 'error')
+                : undefined;
 
-        checks.push({ label, source, limits, timing });
+        // Precedence matches the webview: when > timing > limits > value
+        if (when || timing || limits || value) {
+            checks.push({
+                label,
+                source,
+                when,
+                timing: when ? undefined : timing,
+                limits: when || timing ? undefined : limits,
+                value: when || timing || limits ? undefined : value,
+                severity,
+                detail: attrs.detail,
+                detailPass: attrs['detail-pass'],
+                detailFail: attrs['detail-fail'],
+                detailWarn: attrs['detail-warn'],
+                format: attrs.format
+            });
+        }
     }
     return checks;
 }
 
-function parseAttrs(raw: string): Record<string, string> {
-    const out: Record<string, string> = {};
-    const re = /([:@A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(raw)) !== null) {
-        out[m[1]] = m[2] ?? m[3] ?? m[4] ?? '';
+/** Collect checks from JSON `widgets` (includes already expanded). */
+export function parseJsonChecks(widgets: DashboardWidget[] | undefined): ParsedCheck[] {
+    if (!widgets || !widgets.length) {
+        return [];
     }
-    return out;
-}
+    const checks: ParsedCheck[] = [];
+    for (const w of widgets) {
+        if (!w || w.type !== 'check') {
+            continue;
+        }
+        const cw = w as CheckWidget;
+        const label = cw.label || 'check';
+        const source = typeof cw.source === 'string' ? cw.source : undefined;
+        const base: ParsedCheck = {
+            label,
+            source,
+            severity: cw.severity,
+            detail: cw.detail,
+            detailPass: cw.detailPass,
+            detailFail: cw.detailFail,
+            detailWarn: cw.detailWarn,
+            format: cw.format
+        };
 
-function coerceScalar(v: string): string | number {
-    const n = Number(v);
-    return Number.isFinite(n) && String(n) === v ? n : v;
+        // Precedence matches the webview: when > timing > limits > value.
+        // Invalid `when` falls through so timing/limits/value still apply.
+        if (cw.when && isValidWindowMeasureSpec(cw.when)) {
+            checks.push({ ...base, when: cw.when });
+            continue;
+        }
+        if (cw.timing && isValidTimingSpec(cw.timing)) {
+            checks.push({ ...base, timing: cw.timing });
+            continue;
+        }
+        if (cw.limits && isValidLimitSpec(cw.limits, true)) {
+            checks.push({ ...base, limits: cw.limits });
+            continue;
+        }
+        if (typeof cw.value === 'string' && cw.value.trim().length > 0) {
+            checks.push({ ...base, value: cw.value.trim() });
+            continue;
+        }
+        checks.push(base);
+    }
+    return checks;
 }
 
 function seriesFromTable(data: PlotFileData, column: string): Array<number | null | undefined | string> {
@@ -178,21 +376,58 @@ function worst(
     return rank[bs] > rank[a] ? bs : a;
 }
 
-export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashResult> {
-    const html = fs.readFileSync(opts.templatePath, 'utf8');
-    const { config } = parseEmbeddedDashboardManifest(html);
-    const xCol = config?.x;
-
-    let files: string[] = [];
-    if (opts.fileOverrides && opts.fileOverrides.length > 0) {
-        files = opts.fileOverrides.map(f => path.resolve(f));
-    } else if (config?.files && config.files.length > 0) {
-        files = substituteExtensionPaths([...config.files], opts.extensionRoot).map(f =>
-            path.resolve(f)
+function collectChecks(resolved: ResolvedCliDashboard): ParsedCheck[] {
+    const fromJson = parseJsonChecks(resolved.def.widgets);
+    // HTML Layer 2 overrides JSON layout in the IDE; still evaluate both so a
+    // JSON pack + HTML shell does not drop declarative JSON checks.
+    let fromHtml: ParsedCheck[] = [];
+    let htmlBody = resolved.htmlBody;
+    if (!htmlBody && resolved.htmlPath && fs.existsSync(resolved.htmlPath)) {
+        const loaded = parseEmbeddedDashboardManifest(
+            fs.readFileSync(resolved.htmlPath, 'utf8')
         );
+        htmlBody = loaded.body;
     }
 
-    const tableCache = new Map<string, PlotFileData>();
+    let fromIncludes: ParsedCheck[] = [];
+    if (htmlBody) {
+        fromHtml = parseVspChecks(htmlBody);
+        if (/<vsp-include\b/i.test(htmlBody)) {
+            const extracted = extractAndResolveHtmlIncludes(
+                htmlBody,
+                resolved.catalog,
+                resolved.searchRoots
+            );
+            if (extracted.errors.length) {
+                for (const err of extracted.errors) {
+                    console.warn(`[vsplotter] Warning: check include error — ${err}`);
+                    fromIncludes.push({
+                        label: 'include',
+                        includeError: err
+                    });
+                }
+            }
+            for (const widgets of Object.values(extracted.htmlIncludes || {})) {
+                fromIncludes = fromIncludes.concat(parseJsonChecks(widgets));
+            }
+        }
+    }
+    return fromHtml.concat(fromJson).concat(fromIncludes);
+}
+
+export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashResult> {
+    const { resolved } = opts;
+    const xCol = resolved.def.x;
+    const params = paramDefaults(resolved.def.params);
+    const files = resolveCliDashboardFiles(
+        resolved.def,
+        opts.extensionRoot,
+        opts.fileOverrides
+    );
+
+    const tableCache = opts.parseCache || new Map<string, PlotFileData>();
+    const maxTableRows = new UserSettings().dashboardMaxTableRows ?? 100000;
+    const truncatedForCheck = new Set<string>();
     const loadTable = async (filePath: string): Promise<PlotFileData> => {
         const abs = path.resolve(filePath);
         let t = tableCache.get(abs);
@@ -200,14 +435,45 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
             t = await parseFile(abs, { convertNumericColumns: true, allowPrompt: false });
             tableCache.set(abs, t);
         }
+        // Match CLI embed / IDE dashboard table RPC: evaluate gates on the same
+        // truncated prefix that offline HTML/PDF widgets will see.
+        if (maxTableRows > 0 && t.rowData.length > maxTableRows) {
+            if (!truncatedForCheck.has(abs)) {
+                truncatedForCheck.add(abs);
+                console.warn(
+                    `[vsplotter] Warning: check uses first ${maxTableRows} of ` +
+                        `${t.rowData.length} rows for ${path.basename(abs)} ` +
+                        `(dashboard.maxTableRows); matches CLI embed truncation.`
+                );
+            }
+            return {
+                headers: t.headers,
+                rowData: t.rowData.slice(0, maxTableRows),
+                columnTypes: t.columnTypes
+            };
+        }
         return t;
     };
 
+    const basenameCounts = new Map<string, number>();
+    for (const f of files) {
+        const b = path.basename(f);
+        basenameCounts.set(b, (basenameCounts.get(b) || 0) + 1);
+    }
     const byBasename = new Map<string, string>();
     for (const f of files) {
-        byBasename.set(path.basename(f), f);
+        const b = path.basename(f);
+        if ((basenameCounts.get(b) || 0) === 1) {
+            byBasename.set(b, f);
+        }
     }
 
+    /**
+     * Resolve a check/when source against matched files.
+     * Returns `undefined` when an explicit source cannot be matched (do not
+     * silently fall back to files[0] — that evaluates the wrong CSV).
+     * When `source` is omitted, uses the first matched file (IDE default).
+     */
     const resolveSource = (source?: string): string | undefined => {
         if (!source) {
             return files[0];
@@ -215,53 +481,89 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
         if (byBasename.has(source)) {
             return byBasename.get(source);
         }
+        // Path-qualified sources only: require a separator so bare basenames
+        // (e.g. run_001.csv) go through the ambiguous-basename branch below.
+        const hasSep = source.includes('/') || source.includes('\\');
+        if (hasSep) {
+            for (const f of files) {
+                const norm = f.replace(/\\/g, '/');
+                if (norm.endsWith('/' + source.replace(/\\/g, '/'))) {
+                    return f;
+                }
+            }
+        }
         const abs = path.resolve(source);
         if (fs.existsSync(abs)) {
             return abs;
         }
-        return files[0];
+        // Exact basename among files — refuse silent ambiguity.
+        const basenameHits = files.filter(f => path.basename(f) === source);
+        if (basenameHits.length === 1) {
+            return basenameHits[0];
+        }
+        if (basenameHits.length > 1) {
+            console.warn(
+                `[vsplotter] Warning: ambiguous check source "${source}" matches ` +
+                    `${basenameHits.length} files; using ${basenameHits[0]}`
+            );
+            return basenameHits[0];
+        }
+        return undefined;
     };
 
-    const parsed = parseVspChecks(html);
+    // Prefetch all matched files so expr `src()` and when cross-file gates resolve.
+    const tablesByAbs = new Map<string, ReturnType<typeof plotFileDataToExprTable>>();
+    for (const f of files) {
+        const data = await loadTable(f);
+        const abs = path.resolve(f);
+        tablesByAbs.set(abs, plotFileDataToExprTable(abs, data));
+    }
+
+    const parsed = collectChecks(resolved);
     const checks: CheckItemResult[] = [];
     let verdict: CheckDashResult['verdict'] = parsed.length ? 'PASS' : 'SKIP';
 
     for (const c of parsed) {
-        if (c.skipKind) {
-            checks.push({
-                label: c.label,
-                status: 'skip',
-                kind: c.skipKind,
-                detail:
-                    c.skipKind === 'expr'
-                        ? 'expr checks require the browser sandbox; skipped in CLI'
-                        : 'when-checks need the dashboard runtime; skipped in CLI'
-            });
-            verdict = worst(verdict, 'skip');
-            continue;
-        }
-
-        const file = resolveSource(c.source);
-        if (!file || !fs.existsSync(file)) {
+        if (c.includeError) {
             checks.push({
                 label: c.label,
                 status: 'fail',
                 kind: 'unknown',
-                detail: `source file not found (${c.source || 'default'})`
+                detail: c.includeError
             });
             verdict = worst(verdict, 'fail');
             continue;
         }
 
-        const data = await loadTable(file);
-
-        if (c.limits && c.limits.column) {
-            const series = seriesFromTable(data, c.limits.column);
-            const r = evalLimitGate(c.limits, series);
+        // when > timing > limits > value
+        if (c.when) {
+            const winFile = resolveSource(c.when.window.source);
+            const measFile = resolveSource(c.when.measure.source);
+            if (!winFile || !fs.existsSync(winFile) || !measFile || !fs.existsSync(measFile)) {
+                checks.push({
+                    label: c.label,
+                    status: 'fail',
+                    kind: 'when',
+                    detail: `when source unresolved (window=${c.when.window.source}, measure=${c.when.measure.source})`
+                });
+                verdict = worst(verdict, 'fail');
+                continue;
+            }
+            const winData = await loadTable(winFile);
+            const measData = await loadTable(measFile);
+            const winXName = c.when.window.x || xCol;
+            const measXName = c.when.measure.x || xCol;
+            const r = evalWhenGate(
+                c.when,
+                xSeries(winData, winXName),
+                seriesFromTable(winData, c.when.window.column),
+                xSeries(measData, measXName),
+                seriesFromTable(measData, c.when.measure.column)
+            );
             checks.push({
                 label: c.label,
                 status: r.status,
-                kind: 'limits',
+                kind: 'when',
                 detail: r.detail
             });
             verdict = worst(verdict, r.status);
@@ -269,9 +571,20 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
         }
 
         if (c.timing) {
+            const file = resolveSource(c.source);
+            if (!file || !fs.existsSync(file)) {
+                checks.push({
+                    label: c.label,
+                    status: 'fail',
+                    kind: 'timing',
+                    detail: `source file not found (${c.source || 'default'})`
+                });
+                verdict = worst(verdict, 'fail');
+                continue;
+            }
+            const data = await loadTable(file);
             const series = seriesFromTable(data, c.timing.column);
             const xs = xSeries(data, xCol);
-            // evalTimingGate(spec, xSeries, ySeries)
             const r = evalTimingGate(c.timing, xs, series);
             checks.push({
                 label: c.label,
@@ -283,11 +596,104 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
             continue;
         }
 
+        if (c.limits && c.limits.column) {
+            const file = resolveSource(c.source);
+            if (!file || !fs.existsSync(file)) {
+                checks.push({
+                    label: c.label,
+                    status: 'fail',
+                    kind: 'limits',
+                    detail: `source file not found (${c.source || 'default'})`
+                });
+                verdict = worst(verdict, 'fail');
+                continue;
+            }
+            const data = await loadTable(file);
+            const limits = interpolateParamsInLimit(c.limits, params);
+            const colName = limits.column || c.limits.column;
+            if (!colName) {
+                checks.push({
+                    label: c.label,
+                    status: 'fail',
+                    kind: 'limits',
+                    detail: 'limits.column required'
+                });
+                verdict = worst(verdict, 'fail');
+                continue;
+            }
+            const series = seriesFromTable(data, colName);
+            const r = evalLimitGate({ ...limits, column: colName }, series);
+            checks.push({
+                label: c.label,
+                status: r.status,
+                kind: 'limits',
+                detail: r.detail
+            });
+            verdict = worst(verdict, r.status);
+            continue;
+        }
+
+        if (c.value) {
+            const file = resolveSource(c.source);
+            if (!file || !fs.existsSync(file)) {
+                checks.push({
+                    label: c.label,
+                    status: 'fail',
+                    kind: 'expr',
+                    detail: `source file not found (${c.source || 'default'})`
+                });
+                verdict = worst(verdict, 'fail');
+                continue;
+            }
+            const abs = path.resolve(file);
+            let primary = tablesByAbs.get(abs);
+            if (!primary) {
+                const data = await loadTable(file);
+                primary = plotFileDataToExprTable(abs, data);
+                tablesByAbs.set(abs, primary);
+            }
+            try {
+                const ctx = buildDashExprCtx({
+                    primary,
+                    tablesByAbs,
+                    dashboardX: xCol,
+                    params
+                });
+                const v = evalDashExpr(c.value, ctx);
+                const status = exprResultToStatus(v, c.severity);
+                let detail: string | undefined;
+                const detailExpr = resolveCheckDetailExpr(c, status);
+                if (detailExpr) {
+                    try {
+                        detail = formatExprDetail(evalDashExpr(detailExpr, ctx), c.format);
+                    } catch (e) {
+                        detail = `err: ${e instanceof Error ? e.message : String(e)}`;
+                    }
+                }
+                checks.push({
+                    label: c.label,
+                    status,
+                    kind: 'expr',
+                    detail
+                });
+                verdict = worst(verdict, status);
+            } catch (e) {
+                checks.push({
+                    label: c.label,
+                    status: 'fail',
+                    kind: 'expr',
+                    detail: `err: ${e instanceof Error ? e.message : String(e)}`
+                });
+                verdict = worst(verdict, 'fail');
+            }
+            continue;
+        }
+
         checks.push({
             label: c.label,
             status: 'skip',
             kind: 'unknown',
-            detail: 'no declarative limits/timing attributes'
+            detail: 'no when/timing/limits/expr gate'
         });
         verdict = worst(verdict, 'skip');
     }
@@ -297,10 +703,11 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
     }
 
     return {
-        templatePath: opts.templatePath,
+        templatePath: resolved.sourceLabel,
         files,
         checks,
-        verdict
+        verdict,
+        parseCache: tableCache
     };
 }
 

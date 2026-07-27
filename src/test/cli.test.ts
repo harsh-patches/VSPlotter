@@ -1,11 +1,40 @@
 import * as assert from 'assert';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { parseArgs, flagStrings, flagBool } from '../cli/args';
-import { checkDashboard, checkExitCode } from '../cli/checkDash';
+import { checkDashboard, checkExitCode, parseJsonChecks } from '../cli/checkDash';
+import { listCatalog, parseListKind, formatListCatalogText } from '../cli/listCatalog';
+import { evalDashExpr, buildDashExprCtx, plotFileDataToExprTable } from '../cli/evalDashExpr';
 import { emitPlot } from '../cli/emitPlot';
 import { emitGrid } from '../cli/emitGrid';
-import { resolveExtensionRoot, resolveDashboardTemplate } from '../cli/paths';
+import {
+    resolveExtensionRoot,
+    resolveDashboardTemplate,
+    discoverExtensionRoot,
+    pickNewestExtensionInstall,
+    looksLikeVsplotterRoot
+} from '../cli/paths';
+import { runDoctor, formatDoctorText } from '../cli/doctor';
+import {
+    resolveCliDashboard,
+    loadDashboardsCatalog,
+    resolveCliDashboardFiles,
+    defaultDashboardCatalogPaths,
+    catalogAssetBaseDir
+} from '../cli/resolveDash';
+import { emitDashboard } from '../cli/emitDash';
+import { initCliFormats, parseCliFormatParams, loadFormatsConfigFile } from '../cli/initFormats';
+import { printDashboardPdf, printHtmlPdf, resolveChromeExecutable } from '../cli/printPdf';
+import { buildCliTablesBundle } from '../cli/cliTables';
+import {
+    getFormatRegistry,
+    getFormatConversionHost,
+    getBuiltinFormatHandlers,
+    isHyparquetAvailable,
+    hyparquetEntryPath
+} from '../formats';
+import { parseFile } from '../vsplotter';
 
 suite('VSPlotter CLI', () => {
     const root = resolveExtensionRoot();
@@ -41,6 +70,314 @@ suite('VSPlotter CLI', () => {
         assert.ok(flagBool(p.flags, 'allow-warn'));
     });
 
+    test('parseArgs pdf theme/mode/landscape', () => {
+        const p = parseArgs([
+            'dash',
+            'gate-card',
+            '--pdf',
+            'out/g.pdf',
+            '--pdf-theme',
+            'dark',
+            '--pdf-mode',
+            'static',
+            '--pdf-landscape',
+            '--copy-source'
+        ]);
+        assert.strictEqual(p.flags.pdf, 'out/g.pdf');
+        assert.strictEqual(p.flags['pdf-theme'], 'dark');
+        assert.strictEqual(p.flags['pdf-mode'], 'static');
+        assert.ok(flagBool(p.flags, 'pdf-landscape'));
+        assert.ok(flagBool(p.flags, 'copy-source'));
+    });
+
+    test('parseArgs plot --pdf', () => {
+        const p = parseArgs([
+            'plot',
+            'a.csv',
+            '--x',
+            'X',
+            '--y',
+            'Y',
+            '--pdf',
+            'out/a.pdf'
+        ]);
+        assert.strictEqual(p.command, 'plot');
+        assert.strictEqual(p.flags.pdf, 'out/a.pdf');
+    });
+
+    test('emitDashboard embeds single-copy table bundle (no data/ by default)', async function () {
+        this.timeout(30000);
+        const outDir = path.join(tmpRoot, 'bundle-embed');
+        const csv = path.join(root, 'media/data/sampledata.csv');
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: path.join(root, 'examples/cli/ci-gate-pass.json')
+        });
+        // Force files via override
+        const indexPath = await emitDashboard({
+            extensionRoot: root,
+            resolved,
+            fileOverrides: [csv],
+            outDir
+        });
+        const html = fs.readFileSync(indexPath, 'utf8');
+        assert.ok(html.includes('"payloads"'));
+        assert.ok(html.includes('"aliases"'));
+        // Each table payload should appear once (columnar), not triple-keyed rows
+        const payloadsMatches = html.match(/"rowCount":/g) || [];
+        assert.ok(payloadsMatches.length >= 1);
+        assert.ok(!fs.existsSync(path.join(outDir, 'data')), 'data/ copy is opt-in');
+        assert.ok(fs.existsSync(path.join(outDir, 'dashboard-print-dark.css')));
+        assert.ok(html.includes('dashboard-print.css'));
+        assert.ok(fs.existsSync(path.join(outDir, 'cli-webview-boot.js')));
+        const boot = fs.readFileSync(path.join(outDir, 'cli-webview-boot.js'), 'utf8');
+        assert.ok(boot.includes('vsp-pdf-theme-force'), 'PDF boot injects always-on theme CSS');
+        assert.ok(boot.includes('applyLightPdfAxisInk'), 'PDF boot remaps light-theme axes');
+    });
+
+    test('emitDashboard --copy-source writes data/', async function () {
+        this.timeout(30000);
+        const outDir = path.join(tmpRoot, 'copy-source');
+        const csv = path.join(root, 'media/data/sampledata.csv');
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: path.join(root, 'examples/cli/ci-gate-pass.json')
+        });
+        await emitDashboard({
+            extensionRoot: root,
+            resolved,
+            fileOverrides: [csv],
+            outDir,
+            copySource: true
+        });
+        assert.ok(fs.existsSync(path.join(outDir, 'data', 'sampledata.csv')));
+    });
+
+    test('buildCliTablesBundle aliases basename only when unique', () => {
+        const payload = {
+            headers: ['A'],
+            cols: { A: [1, 2] },
+            rowCount: 2,
+            totalRows: 2,
+            truncated: false
+        };
+        const a = path.join(tmpRoot, 'run', 'a.csv');
+        const b = path.join(tmpRoot, 'other', 'a.csv');
+        const map = new Map([
+            [path.resolve(a), payload],
+            [path.resolve(b), payload]
+        ]);
+        const { bundle, basenameCollisions } = buildCliTablesBundle([a, b], map);
+        assert.deepStrictEqual(basenameCollisions, ['a.csv']);
+        assert.ok(!bundle.aliases['a.csv'], 'ambiguous basename omitted');
+        assert.ok(bundle.aliases[path.resolve(a)]);
+    });
+
+    test('printHtmlPdf dark theme when Chrome is available', async function () {
+        this.timeout(120000);
+        const chrome = resolveChromeExecutable();
+        if (!chrome) {
+            this.skip();
+        }
+        const outDir = path.join(tmpRoot, 'pdf-gate-dark');
+        const pdfPath = path.join(tmpRoot, 'pdf-gate-dark.pdf');
+        const resolved = resolveCliDashboard({ extensionRoot: root, ref: 'gate-card' });
+        await emitDashboard({ extensionRoot: root, resolved, outDir });
+        const written = await printHtmlPdf({
+            htmlDir: outDir,
+            pdfPath,
+            chromePath: chrome,
+            theme: 'dark',
+            mode: 'live',
+            timeoutMs: 90000
+        });
+        assert.strictEqual(written, path.resolve(pdfPath));
+        assert.ok(fs.statSync(pdfPath).size > 1024);
+    });
+
+    test('checkDashboard expands vsp-include packs', async function () {
+        this.timeout(30000);
+        const dir = path.join(tmpRoot, 'include-check');
+        fs.mkdirSync(dir, { recursive: true });
+        const pack = {
+            widgets: [
+                {
+                    type: 'check',
+                    label: 'Include Peak Temp',
+                    limits: { column: 'Temp', max: 200 }
+                }
+            ]
+        };
+        fs.writeFileSync(path.join(dir, 'pack.json'), JSON.stringify(pack));
+        const html = `<script type="application/vnd.vsplotter+json">
+{"title":"Include check shell","mode":"per-file","x":"Time"}
+</script>
+<div><vsp-include src="pack.json"></vsp-include></div>`;
+        const htmlPath = path.join(dir, 'shell.html');
+        fs.writeFileSync(htmlPath, html);
+        const csv = path.join(root, 'media/data/dashboards/runs/run_001.csv');
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: htmlPath
+        });
+        const result = await checkDashboard({
+            extensionRoot: root,
+            resolved,
+            fileOverrides: [csv]
+        });
+        assert.ok(
+            result.checks.some(c => c.label === 'Include Peak Temp' && c.kind === 'limits'),
+            'expected check from included JSON pack'
+        );
+        assert.ok(result.parseCache instanceof Map);
+        assert.notStrictEqual(result.verdict, 'FAIL');
+    });
+
+    test('checkDashboard source does not false-match path suffixes', async function () {
+        this.timeout(30000);
+        const dir = path.join(tmpRoot, 'source-suffix');
+        fs.mkdirSync(dir, { recursive: true });
+        // Shared headers; distinct Temp peaks so the bound file is observable.
+        const goodCsv = path.join(dir, 'run_001.csv');
+        const decoyCsv = path.join(dir, 'not_run_001.csv');
+        fs.writeFileSync(
+            goodCsv,
+            'Time,Temp\n0,10\n1,20\n'
+        );
+        fs.writeFileSync(
+            decoyCsv,
+            'Time,Temp\n0,999\n1,999\n'
+        );
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: path.join(root, 'examples/cli/ci-gate-pass.json')
+        });
+        // Override widgets via a tiny single-def that checks Temp max=50 on source run_001.csv
+        const shell = path.join(dir, 'gate.json');
+        fs.writeFileSync(
+            shell,
+            JSON.stringify({
+                title: 'Suffix gate',
+                mode: 'per-file',
+                x: 'Time',
+                files: [decoyCsv, goodCsv],
+                widgets: [
+                    {
+                        type: 'check',
+                        label: 'Temp band',
+                        source: 'run_001.csv',
+                        limits: { column: 'Temp', max: 50 }
+                    }
+                ]
+            })
+        );
+        const r = resolveCliDashboard({ extensionRoot: root, ref: shell });
+        const result = await checkDashboard({ extensionRoot: root, resolved: r });
+        const check = result.checks.find(c => c.label === 'Temp band');
+        assert.ok(check);
+        assert.strictEqual(
+            check!.status,
+            'pass',
+            'must bind run_001.csv (peak 20), not not_run_001.csv (peak 999)'
+        );
+    });
+
+    test('resolveCliDashboardFiles match scan includes parquet when formats enabled', async function () {
+        this.timeout(30000);
+        const ws = path.join(tmpRoot, 'match-parquet-ws');
+        fs.mkdirSync(path.join(ws, 'data'), { recursive: true });
+        const parquetSrc = path.join(root, 'media/data/format-demo/run.parquet');
+        const parquetCopy = path.join(ws, 'data', 'run.parquet');
+        fs.copyFileSync(parquetSrc, parquetCopy);
+        initCliFormats({ extensionRoot: root, workspaceRoot: ws });
+        const prev = process.cwd();
+        try {
+            process.chdir(ws);
+            const files = resolveCliDashboardFiles(
+                {
+                    name: 'Parquet match',
+                    mode: 'per-file',
+                    match: '.*run\\.parquet$'
+                } as never,
+                root
+            );
+            assert.ok(
+                files.some((f: string) => f.endsWith('run.parquet')),
+                `expected parquet in match scan, got: ${files.join(',')}`
+            );
+        } finally {
+            process.chdir(prev);
+        }
+    });
+
+    test('resolveChromeExecutable honors VSPLOTTER_CHROME', () => {
+        const fake = path.join(tmpRoot, 'fake-chrome');
+        fs.writeFileSync(fake, '#!/bin/sh\nexit 0\n');
+        fs.chmodSync(fake, 0o755);
+        const found = resolveChromeExecutable({ VSPLOTTER_CHROME: fake });
+        assert.strictEqual(found, path.resolve(fake));
+        assert.strictEqual(
+            resolveChromeExecutable({ VSPLOTTER_CHROME: path.join(tmpRoot, 'missing-chrome-xyz') }),
+            undefined
+        );
+        const noExec = path.join(tmpRoot, 'nonexec-chrome');
+        fs.writeFileSync(noExec, '#!/bin/sh\nexit 0\n');
+        fs.chmodSync(noExec, 0o644);
+        assert.strictEqual(resolveChromeExecutable({ VSPLOTTER_CHROME: noExec }), undefined);
+    });
+
+    test('defaultDashboardCatalogPaths prefers bundled catalog under extensionRoot', () => {
+        const foreignCwd = path.join(tmpRoot, 'foreign-cwd');
+        fs.mkdirSync(foreignCwd, { recursive: true });
+        const paths = defaultDashboardCatalogPaths(foreignCwd, root);
+        const bundled = path.join(root, 'media/data/dashboards/vsplotter.dashboards.example.json');
+        assert.ok(
+            paths.some(p => path.resolve(p) === path.resolve(bundled)),
+            'bundled example catalog must resolve from extensionRoot, not only cwd'
+        );
+    });
+
+    test('resolveCliDashboard named dashboard from bundled catalog outside repo cwd', () => {
+        const foreignCwd = path.join(tmpRoot, 'foreign-cwd-resolve');
+        fs.mkdirSync(foreignCwd, { recursive: true });
+        const prev = process.cwd();
+        try {
+            process.chdir(foreignCwd);
+            const resolved = resolveCliDashboard({
+                extensionRoot: root,
+                ref: 'Runs (charts pack)'
+            });
+            assert.strictEqual(resolved.def.name, 'Runs (charts pack)');
+        } finally {
+            process.chdir(prev);
+        }
+    });
+
+    test('printDashboardPdf gate-card when Chrome is available', async function () {
+        this.timeout(120000);
+        const chrome = resolveChromeExecutable();
+        if (!chrome) {
+            this.skip();
+        }
+        const outDir = path.join(tmpRoot, 'pdf-gate-card');
+        const pdfPath = path.join(tmpRoot, 'pdf-gate-card.pdf');
+        const resolved = resolveCliDashboard({ extensionRoot: root, ref: 'gate-card' });
+        await emitDashboard({
+            extensionRoot: root,
+            resolved,
+            outDir
+        });
+        const written = await printDashboardPdf({
+            htmlDir: outDir,
+            pdfPath,
+            chromePath: chrome,
+            virtualTimeBudgetMs: 10000
+        });
+        assert.strictEqual(written, path.resolve(pdfPath));
+        assert.ok(fs.existsSync(pdfPath));
+        assert.ok(fs.statSync(pdfPath).size > 1024, 'PDF should be non-trivial');
+    });
+
     test('resolveDashboardTemplate gate-card', () => {
         const p = resolveDashboardTemplate(root, 'gate-card');
         assert.ok(fs.existsSync(p));
@@ -48,10 +385,10 @@ suite('VSPlotter CLI', () => {
     });
 
     test('checkDashboard gate-card intentional FAIL', async () => {
-        const templatePath = resolveDashboardTemplate(root, 'gate-card');
+        const resolved = resolveCliDashboard({ extensionRoot: root, ref: 'gate-card' });
         const result = await checkDashboard({
             extensionRoot: root,
-            templatePath
+            resolved
         });
         assert.strictEqual(result.verdict, 'FAIL');
         assert.ok(result.checks.some(c => c.status === 'pass'));
@@ -59,6 +396,460 @@ suite('VSPlotter CLI', () => {
         assert.strictEqual(checkExitCode(result, false), 1);
         // Skeleton comment checks must not appear
         assert.ok(!result.checks.some(c => c.label === 'Value within band'));
+    });
+
+    test('resolveCliDashboard single-def JSON file', () => {
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: path.join(root, 'examples/cli/ci-gate-pass.json')
+        });
+        assert.ok(resolved.def.widgets?.some(w => w.type === 'check'));
+        assert.ok(!resolved.htmlPath);
+    });
+
+    test('resolveCliDashboard catalog by --name', () => {
+        const catalogPath = path.join(root, 'examples/cli/ci-gates.json');
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: catalogPath,
+            name: 'CI Gate FAIL'
+        });
+        assert.strictEqual(resolved.def.name, 'CI Gate FAIL');
+    });
+
+    test('resolveCliDashboard name via --settings', () => {
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: 'CI Gate WARN',
+            settingsPath: path.join(root, 'examples/cli/ci-gates.json')
+        });
+        assert.strictEqual(resolved.def.name, 'CI Gate WARN');
+    });
+
+    test('loadDashboardsCatalog example file expands includes', () => {
+        const example = path.join(root, 'media/data/dashboards/vsplotter.dashboards.example.json');
+        const loaded = loadDashboardsCatalog(example, root);
+        assert.ok(loaded.catalog.has('Runs (per file)'));
+        const def = loaded.catalog.get('Runs (per file)')!;
+        assert.ok((def.widgets?.length || 0) > 4, 'include packs expand into widgets');
+    });
+
+    test('catalogAssetBaseDir treats .vscode/vsplotter.json as workspace-relative', () => {
+        assert.strictEqual(
+            catalogAssetBaseDir('/ws/.vscode/vsplotter.json'),
+            path.normalize('/ws')
+        );
+        assert.strictEqual(
+            catalogAssetBaseDir('/ws/vsplotter.json'),
+            path.normalize('/ws')
+        );
+    });
+
+    test('resolveCliDashboard by name finds html under .vscode/dashboards', () => {
+        const ws = path.join(tmpRoot, 'vscode-html-name');
+        const vscodeDir = path.join(ws, '.vscode');
+        const dashDir = path.join(vscodeDir, 'dashboards');
+        fs.mkdirSync(dashDir, { recursive: true });
+        const htmlPath = path.join(dashDir, 'finance-dashboard.html');
+        fs.writeFileSync(
+            htmlPath,
+            `<!DOCTYPE html><html><body>
+<script type="application/vnd.vsplotter+json" id="vsp-dashboard">
+{"title":"Finance Dashboard","x":"Date","files":[]}
+</script>
+<div>hi</div></body></html>`
+        );
+        const settingsPath = path.join(vscodeDir, 'vsplotter.json');
+        fs.writeFileSync(
+            settingsPath,
+            JSON.stringify({
+                __dashboards__: {
+                    'Finance Dashboard': {
+                        title: 'Finance Dashboard',
+                        html: '.vscode/dashboards/finance-dashboard.html'
+                    }
+                }
+            })
+        );
+
+        const loaded = loadDashboardsCatalog(settingsPath, root);
+        assert.ok(
+            loaded.searchRoots.some(r => path.normalize(r) === path.normalize(ws)),
+            `expected workspace root in searchRoots, got ${loaded.searchRoots.join(', ')}`
+        );
+        assert.ok(
+            !loaded.searchRoots.includes(path.join(ws, '.vscode', '.vscode', 'dashboards')),
+            'must not nest .vscode/.vscode/dashboards'
+        );
+
+        const prevCwd = process.cwd();
+        try {
+            process.chdir(ws);
+            const resolved = resolveCliDashboard({
+                extensionRoot: root,
+                ref: 'Finance Dashboard',
+                settingsPath: settingsPath
+            });
+            assert.ok(resolved.htmlPath);
+            assert.strictEqual(path.normalize(resolved.htmlPath!), path.normalize(htmlPath));
+            assert.ok((resolved.htmlBody || '').includes('hi'));
+        } finally {
+            process.chdir(prevCwd);
+        }
+    });
+
+    test('resolveCliDashboard HTML shell loads peer catalog for dashboard= includes', () => {
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: 'runs-include-shell'
+        });
+        assert.ok(resolved.htmlPath?.endsWith('runs-include-shell.html'));
+        assert.ok(
+            resolved.catalog.has('Runs (charts pack)'),
+            'peer catalog must expose named JSON packs for <vsp-include dashboard="…">'
+        );
+    });
+
+    test('emitDashboard HTML shell resolves src + dashboard= includes', async function () {
+        this.timeout(30000);
+        const outDir = path.join(tmpRoot, 'include-shell');
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: path.join(root, 'media/data/dashboards/runs-include-shell.html')
+        });
+        const indexPath = await emitDashboard({
+            extensionRoot: root,
+            resolved,
+            fileOverrides: [path.join(root, 'media/data/dashboards/runs/run_001.csv')],
+            outDir
+        });
+        assert.ok(fs.existsSync(indexPath));
+        const payload = JSON.parse(
+            fs.readFileSync(path.join(outDir, 'dashboard-payload.json'), 'utf8')
+        );
+        assert.ok(payload.htmlIncludes, 'htmlIncludes stamped for offline hydrate');
+        const slots = Object.keys(payload.htmlIncludes);
+        assert.ok(slots.length >= 2, `expected ≥2 include slots, got ${slots.join(',')}`);
+        const allWidgets = slots.flatMap((id: string) => payload.htmlIncludes[id] || []);
+        assert.ok(allWidgets.some((w: { label?: string }) => w.label === 'Peak Temp'));
+        assert.ok(allWidgets.some((w: { type?: string }) => w.type === 'plot'));
+    });
+
+    test('parseJsonChecks reads limits, when, and expr', () => {
+        const parsed = parseJsonChecks([
+            { type: 'check', label: 'Peak', limits: { column: 'Temp', max: 125 } },
+            {
+                type: 'check',
+                label: 'When',
+                when: {
+                    window: { source: 'process.csv', column: 'State', equals: 'RUN' },
+                    measure: { source: 'telemetry.csv', column: 'Temp', agg: 'max', max: 125 }
+                }
+            },
+            { type: 'check', label: 'Expr', value: 'max(col("Temp")) <= 125' },
+            {
+                type: 'check',
+                label: 'Invalid when falls through to limits',
+                when: { window: { source: 'x' } } as never,
+                limits: { column: 'Temp', max: 125 }
+            },
+            { type: 'stat', label: 'x', value: '1' } as never
+        ]);
+        assert.strictEqual(parsed.length, 4);
+        assert.ok(parsed[0].limits);
+        assert.ok(parsed[1].when);
+        assert.strictEqual(parsed[2].value, 'max(col("Temp")) <= 125');
+        assert.ok(parsed[3].limits, 'invalid when must not block limits');
+        assert.strictEqual(parsed[3].when, undefined);
+    });
+
+    test('parseVspChecks keeps expr with > inside quotes', async () => {
+        const html = `
+          <vsp-check label="Has crossings"
+            expr="crossings(col('Temp'), 100).length > 0"
+            detail="crossings(col('Temp'), 100).length + ' crossings'"></vsp-check>
+          <vsp-check label="Entity gt"
+            expr="countWhere(col('Temp'), v =&gt; v &gt; 110) &gt; 0"></vsp-check>
+        `;
+        const outDir = path.join(tmpRoot, 'gt-expr-html');
+        fs.mkdirSync(outDir, { recursive: true });
+        const htmlPath = path.join(outDir, 'gt-check.html');
+        fs.writeFileSync(
+            htmlPath,
+            `<!--vsplotter\n{"mode":"per-file","x":"Time"}\n-->\n${html}`
+        );
+        const run001 = path.join(root, 'media/data/dashboards/runs/run_001.csv');
+        const resolved = resolveCliDashboard({ extensionRoot: root, ref: htmlPath });
+        const result = await checkDashboard({
+            extensionRoot: root,
+            resolved,
+            fileOverrides: [run001]
+        });
+        const has = result.checks.find(c => c.label === 'Has crossings');
+        const ent = result.checks.find(c => c.label === 'Entity gt');
+        assert.ok(has, 'quoted > must not truncate vsp-check attrs');
+        assert.strictEqual(has!.kind, 'expr');
+        assert.strictEqual(has!.status, 'pass', JSON.stringify(has));
+        assert.ok(ent);
+        assert.strictEqual(ent!.status, 'pass', JSON.stringify(ent));
+    });
+
+    test('checkDashboard JSON single-def PASS', async () => {
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: path.join(root, 'examples/cli/ci-gate-pass.json')
+        });
+        const result = await checkDashboard({ extensionRoot: root, resolved });
+        assert.strictEqual(result.verdict, 'PASS');
+        assert.ok(result.checks.some(c => c.kind === 'limits' && c.status === 'pass'));
+        assert.strictEqual(checkExitCode(result, false), 0);
+    });
+
+    test('checkDashboard JSON catalog name FAIL', async () => {
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: 'CI Gate FAIL',
+            settingsPath: path.join(root, 'examples/cli/ci-gates.json')
+        });
+        const result = await checkDashboard({ extensionRoot: root, resolved });
+        assert.strictEqual(result.verdict, 'FAIL');
+        assert.strictEqual(checkExitCode(result, true), 1);
+    });
+
+    test('checkDashboard named example with --files', async () => {
+        const example = path.join(root, 'media/data/dashboards/vsplotter.dashboards.example.json');
+        const run001 = path.join(root, 'media/data/dashboards/runs/run_001.csv');
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: 'Runs (per file)',
+            settingsPath: example
+        });
+        const result = await checkDashboard({
+            extensionRoot: root,
+            resolved,
+            fileOverrides: [run001]
+        });
+        // Declarative limits and expr checks both evaluate in Node
+        assert.ok(result.checks.some(c => c.kind === 'limits' && c.status === 'pass'));
+        assert.ok(result.checks.some(c => c.kind === 'expr' && c.status === 'pass'));
+        assert.ok(!result.checks.some(c => c.kind === 'expr' && c.status === 'skip'));
+        assert.notStrictEqual(result.verdict, 'FAIL');
+    });
+
+    test('checkDashboard evaluates JSON expr gates', async () => {
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: path.join(root, 'examples/cli/ci-gate-expr.json')
+        });
+        const result = await checkDashboard({ extensionRoot: root, resolved });
+        assert.strictEqual(result.verdict, 'PASS');
+        assert.ok(result.checks.every(c => c.kind === 'expr' && c.status === 'pass'));
+        assert.strictEqual(checkExitCode(result, false), 0);
+    });
+
+    test('checkDashboard evaluates when + src() expr', async () => {
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: path.join(root, 'examples/cli/ci-gate-when.json')
+        });
+        const result = await checkDashboard({ extensionRoot: root, resolved });
+        assert.strictEqual(result.verdict, 'PASS', JSON.stringify(result.checks, null, 2));
+        assert.ok(result.checks.some(c => c.kind === 'when' && c.status === 'pass'));
+        assert.ok(result.checks.some(c => c.kind === 'expr' && c.status === 'pass'));
+    });
+
+    test('checkDashboard HTML split-run when/expr', async function () {
+        this.timeout(30000);
+        const processCsv = path.join(root, 'media/data/dashboards/split/process.csv');
+        const telemetryCsv = path.join(root, 'media/data/dashboards/split/telemetry.csv');
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: 'split-run'
+        });
+        const result = await checkDashboard({
+            extensionRoot: root,
+            resolved,
+            fileOverrides: [processCsv, telemetryCsv]
+        });
+        assert.ok(result.checks.some(c => c.kind === 'when' && c.status === 'pass'));
+        assert.ok(result.checks.some(c => c.kind === 'expr' && c.status === 'pass'));
+        assert.ok(result.checks.some(c => c.kind === 'timing'));
+        assert.notStrictEqual(result.verdict, 'FAIL', JSON.stringify(result.checks, null, 2));
+    });
+
+    test('evalDashExpr sandboxes col/max helpers', () => {
+        const table = plotFileDataToExprTable('/tmp/t.csv', {
+            headers: ['Temp'],
+            rowData: [{ Temp: 10 }, { Temp: 20 }, { Temp: 15 }],
+            columnTypes: { Temp: 'number' }
+        });
+        const ctx = buildDashExprCtx({
+            primary: table,
+            tablesByAbs: new Map([[table.file, table]])
+        });
+        assert.strictEqual(evalDashExpr('max(col("Temp"))', ctx), 20);
+        assert.strictEqual(evalDashExpr('max(col("Temp")) <= 25', ctx), true);
+    });
+
+    test('evalDashExpr src() does not false-match path suffixes', () => {
+        const good = plotFileDataToExprTable('/data/run_001.csv', {
+            headers: ['Temp'],
+            rowData: [{ Temp: 10 }],
+            columnTypes: { Temp: 'number' }
+        });
+        const decoy = plotFileDataToExprTable('/data/not_run_001.csv', {
+            headers: ['Temp'],
+            rowData: [{ Temp: 999 }],
+            columnTypes: { Temp: 'number' }
+        });
+        const tablesByAbs = new Map([
+            [decoy.file, decoy],
+            [good.file, good]
+        ]);
+        const ctx = buildDashExprCtx({ primary: good, tablesByAbs });
+        assert.strictEqual(
+            evalDashExpr("max(src('run_001.csv').col('Temp'))", ctx),
+            10
+        );
+        assert.throws(() => evalDashExpr("src('missing.csv').col('Temp')", ctx));
+    });
+
+    test('parseListKind aliases', () => {
+        assert.strictEqual(parseListKind(undefined), 'all');
+        assert.strictEqual(parseListKind('dash'), 'dashboards');
+        assert.strictEqual(parseListKind('formats'), 'formats');
+        assert.throws(() => parseListKind('nope'));
+    });
+
+    test('listCatalog returns dashboards formats templates', () => {
+        initCliFormats({ extensionRoot: root });
+        const all = listCatalog({ extensionRoot: root, kind: 'all' });
+        assert.ok((all.dashboards?.length || 0) > 0, 'bundled dashboards');
+        assert.ok(all.dashboards!.some(d => d.name === 'Runs (charts pack)'));
+        assert.ok((all.templates?.length || 0) >= 5, 'bundled templates');
+        assert.ok(all.templates!.some(t => t.id === 'gate-card'));
+        assert.ok((all.formats?.length || 0) >= 1, 'builtin parquet');
+        const text = formatListCatalogText(all);
+        assert.ok(text.includes('Dashboards'));
+        assert.ok(text.includes('Templates'));
+    });
+
+    test('parseArgs list command', () => {
+        const p = parseArgs(['list', 'templates', '--json']);
+        assert.strictEqual(p.command, 'list');
+        assert.deepStrictEqual(p.positionals, ['templates']);
+        assert.strictEqual(p.flags.json, true);
+    });
+
+    test('parseArgs doctor command', () => {
+        const p = parseArgs(['doctor', '--json']);
+        assert.strictEqual(p.command, 'doctor');
+        assert.strictEqual(p.flags.json, true);
+    });
+
+    test('discoverExtensionRoot prefers VSPLOTTER_ROOT over cwd decoys', () => {
+        const foreign = path.join(tmpRoot, 'doctor-foreign-cwd');
+        fs.mkdirSync(foreign, { recursive: true });
+        const found = discoverExtensionRoot({
+            cwd: foreign,
+            env: { ...process.env, VSPLOTTER_ROOT: root },
+            cliPackageRoot: path.join(foreign, 'not-a-package')
+        });
+        assert.strictEqual(found.via, 'env');
+        assert.strictEqual(path.resolve(found.root), path.resolve(root));
+    });
+
+    test('discoverExtensionRoot finds node_modules/vsplotter from cwd', () => {
+        const project = path.join(tmpRoot, 'nm-project');
+        const nm = path.join(project, 'node_modules', 'vsplotter');
+        fs.mkdirSync(path.join(nm, 'media'), { recursive: true });
+        fs.writeFileSync(path.join(nm, 'package.json'), JSON.stringify({ name: 'vsplotter', version: '0.0.0' }));
+        fs.writeFileSync(path.join(nm, 'media', 'chart.html'), '<html></html>');
+        const found = discoverExtensionRoot({
+            cwd: project,
+            env: {},
+            cliPackageRoot: path.join(project, 'missing-cli-root'),
+            homedir: path.join(tmpRoot, 'empty-home')
+        });
+        assert.strictEqual(found.via, 'node_modules');
+        assert.strictEqual(path.resolve(found.root), path.resolve(nm));
+    });
+
+    test('pickNewestExtensionInstall prefers highest semver', () => {
+        const extRoot = path.join(tmpRoot, 'fake-ext');
+        const older = path.join(extRoot, 'rafaelarvelo.vsplotter-1.9.0');
+        const newer = path.join(extRoot, 'rafaelarvelo.vsplotter-1.10.4');
+        for (const d of [older, newer]) {
+            fs.mkdirSync(path.join(d, 'media'), { recursive: true });
+            fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ name: 'vsplotter' }));
+            fs.writeFileSync(path.join(d, 'media', 'chart.html'), '<html></html>');
+        }
+        assert.strictEqual(pickNewestExtensionInstall(extRoot), newer);
+    });
+
+    test('discoverExtensionRoot finds cursor extension folder', () => {
+        // Isolate outside the repo so cwd walk cannot hit /workspace.
+        const island = fs.mkdtempSync(path.join(os.tmpdir(), 'vsp-discover-'));
+        const home = path.join(island, 'fake-home');
+        const ext = path.join(home, '.cursor', 'extensions', 'rafaelarvelo.vsplotter-1.10.4');
+        fs.mkdirSync(path.join(ext, 'media'), { recursive: true });
+        fs.writeFileSync(path.join(ext, 'package.json'), JSON.stringify({ name: 'vsplotter' }));
+        fs.writeFileSync(path.join(ext, 'media', 'chart.html'), '<html></html>');
+        const found = discoverExtensionRoot({
+            cwd: path.join(island, 'nowhere'),
+            env: {},
+            cliPackageRoot: path.join(island, 'missing-cli'),
+            homedir: home
+        });
+        assert.strictEqual(found.via, 'cursor-extension');
+        assert.strictEqual(path.resolve(found.root), path.resolve(ext));
+    });
+
+    test('runDoctor reports healthy install', () => {
+        initCliFormats({ extensionRoot: root });
+        const report = runDoctor({
+            explicit: root,
+            cwd: tmpRoot
+        });
+        assert.ok(report.ok, formatDoctorText(report));
+        assert.strictEqual(report.rootVia, 'flag');
+        assert.ok(report.checks.some(c => c.id === 'root' && c.ok));
+        assert.ok(
+            report.checks.some(
+                c => c.id === 'hyparquet' && c.ok && /available \(built-in Parquet registered\)/.test(c.detail)
+            ),
+            formatDoctorText(report)
+        );
+        assert.ok(looksLikeVsplotterRoot(report.root!));
+        const text = formatDoctorText(report);
+        assert.ok(text.includes('OK'));
+    });
+
+    test('runDoctor includes --settings catalog candidate', () => {
+        const settings = path.join(root, 'examples/cli/ci-gates.json');
+        const report = runDoctor({
+            explicit: root,
+            cwd: tmpRoot,
+            settingsPath: settings
+        });
+        assert.ok(report.catalogs.some(c => c.path === path.resolve(tmpRoot, settings) || c.path === path.resolve(settings)));
+        assert.ok(report.catalogs.some(c => c.exists && c.path.endsWith('ci-gates.json')));
+    });
+
+    test('runDoctor fails when root missing', () => {
+        const island = fs.mkdtempSync(path.join(os.tmpdir(), 'vsp-doctor-miss-'));
+        const report = runDoctor({
+            cwd: path.join(island, 'empty'),
+            env: {},
+            cliPackageRoot: path.join(island, 'missing'),
+            homedir: path.join(island, 'no-home')
+        });
+        assert.strictEqual(report.ok, false, formatDoctorText(report));
+        assert.ok(report.rootError);
+    });
+
+    test('resolveExtensionRoot still works', () => {
+        assert.ok(looksLikeVsplotterRoot(resolveExtensionRoot(root)));
     });
 
     test('emitPlot writes index.html', async function () {
@@ -92,5 +883,77 @@ suite('VSPlotter CLI', () => {
         const html = fs.readFileSync(indexPath, 'utf8');
         assert.ok(html.includes('__VSPLOTTER_CLI_KIND__'));
         assert.ok(fs.existsSync(path.join(outDir, 'grid-info.json')));
+    });
+
+    test('parseCliFormatParams parses key=value', () => {
+        assert.deepStrictEqual(parseCliFormatParams(['dataset=/a/b', 'x=1']), {
+            dataset: '/a/b',
+            x: '1'
+        });
+        assert.throws(() => parseCliFormatParams(['novalue']));
+    });
+
+    test('loadFormatsConfigFile reads demo catalog', () => {
+        const cfg = loadFormatsConfigFile(
+            path.join(root, 'media/data/format-demo/vsplotter.formats.example.json')
+        );
+        assert.ok(cfg.__formats__);
+        assert.ok((cfg.__formats__ as Record<string, unknown>).vspexample);
+    });
+
+    test('initCliFormats registers built-in Parquet and parses run.parquet', async function () {
+        this.timeout(30000);
+        const ws = path.join(tmpRoot, 'formats-ws');
+        fs.mkdirSync(ws, { recursive: true });
+        const { handlers } = initCliFormats({
+            extensionRoot: root,
+            workspaceRoot: ws
+        });
+        assert.ok(getFormatConversionHost(), 'host installed');
+        assert.ok(handlers.some(h => h.fromBuiltin && h.extensions.includes('.parquet')));
+        assert.ok(getFormatRegistry()?.resolveHandler('x.parquet'));
+
+        const parquet = path.join(root, 'media/data/format-demo/run.parquet');
+        const data = await parseFile(parquet, { allowPrompt: false });
+        assert.ok(data.headers.includes('time'));
+        assert.ok(data.headers.includes('temp'));
+        assert.ok(data.rowData.length > 0);
+        assert.ok(fs.existsSync(path.join(ws, '.vsplotter', 'converted', 'run.csv')));
+    });
+
+    test('initCliFormats --formats loads vspexample handler', async function () {
+        this.timeout(30000);
+        const ws = path.join(tmpRoot, 'formats-vspex-ws');
+        fs.mkdirSync(ws, { recursive: true });
+        initCliFormats({
+            extensionRoot: root,
+            workspaceRoot: ws,
+            formatsFiles: [path.join(root, 'media/data/format-demo/vsplotter.formats.example.json')]
+        });
+        assert.ok(getFormatRegistry()?.resolveHandler('x.vspexample'));
+        const src = path.join(root, 'media/data/format-demo/run.vspexample');
+        const data = await parseFile(src, { allowPrompt: false });
+        assert.ok(data.headers.includes('time'));
+        assert.ok(data.rowData.length > 0);
+    });
+
+    test('initCliFormats --no-formats clears handlers', () => {
+        initCliFormats({ extensionRoot: root, disabled: true });
+        assert.strictEqual(getFormatConversionHost(), undefined);
+        assert.strictEqual(getFormatRegistry()?.resolveHandler('x.parquet'), undefined);
+    });
+
+    test('getBuiltinFormatHandlers skips Parquet when hyparquet optional dep missing', () => {
+        assert.ok(isHyparquetAvailable(root), 'dev install should have hyparquet');
+        assert.ok(fs.existsSync(hyparquetEntryPath(root)));
+        const withHp = getBuiltinFormatHandlers(root, { parquetEnabled: true });
+        assert.ok(withHp.some(h => h.name === 'parquet'));
+
+        const island = fs.mkdtempSync(path.join(os.tmpdir(), 'vsp-no-hp-'));
+        fs.mkdirSync(path.join(island, 'media'), { recursive: true });
+        fs.writeFileSync(path.join(island, 'package.json'), JSON.stringify({ name: 'vsplotter' }));
+        assert.strictEqual(isHyparquetAvailable(island), false);
+        assert.deepStrictEqual(getBuiltinFormatHandlers(island, { parquetEnabled: true }), []);
+        assert.deepStrictEqual(getBuiltinFormatHandlers(root, { parquetEnabled: false }), []);
     });
 });

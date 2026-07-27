@@ -177,7 +177,8 @@ async function waitForStableExportFile(
     output: string,
     label: string,
     minBytes = 5000,
-    timeoutMs = 30000
+    // Heavy composite dashboards (Feature Showcase) can exceed 30s under Xvfb.
+    timeoutMs = 90000
 ): Promise<string> {
     const deadline = Date.now() + timeoutMs;
     while (!fs.existsSync(output) && Date.now() < deadline) {
@@ -241,6 +242,26 @@ async function exportRenderedDashboard(
         assert.ok(html.includes(text), `dashboard "${name}" export missing "${text}"`);
     }
     return html;
+}
+
+/** Open self-contained export HTML in a webview so `shot()` can capture cell colors. */
+async function previewExportedHtmlInWebview(
+    html: string,
+    title: string
+): Promise<vscode.WebviewPanel> {
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors').then(
+        () => undefined, () => undefined
+    );
+    await sleep(600);
+    await dismissNotifications();
+    const panel = vscode.window.createWebviewPanel(
+        'vsplotterGuiExportPreview',
+        title,
+        vscode.ViewColumn.One,
+        { enableScripts: true, retainContextWhenHidden: true }
+    );
+    panel.webview.html = html;
+    return panel;
 }
 
 /** Parse the interactive export widget payload (plots/grids) out of an exported HTML doc. */
@@ -573,7 +594,15 @@ suite('GUI regression screenshots', function () {
                             },
                             userOptions: {
                                 visibleColumns: ['X', 'Sin(x)', 'Cos(x)', 'EnumTest'],
-                                enableAutofitOnLoad: true
+                                enableAutofitOnLoad: true,
+                                // Regression: embedded grids must apply columnFilters via setFilterModel.
+                                columnFilters: {
+                                    X: {
+                                        filterType: 'number',
+                                        type: 'lessThan',
+                                        filter: 12
+                                    }
+                                }
                             }
                         }
                     ]
@@ -941,11 +970,13 @@ suite('GUI regression screenshots', function () {
         shot('06d-explorer-folder-open-dashboard');
 
         // Reuse the open panel: Sources must be runs/* only (not sampledata / split).
+        // Prefer static export here — interactive Feature Showcase payloads are large and
+        // have hung / crashed the headless renderer under Xvfb.
         const scopedHtml = await exportRenderedDashboard(
             'Feature Showcase',
             'feature-showcase-folder-scoped.html',
             ['Feature Showcase', 'Sources:'],
-            'interactive'
+            'static'
         );
         const sourcesLine = scopedHtml.match(/Sources:\s*([^<\n]+)/);
         assert.ok(sourcesLine, 'folder-scoped export must include Sources meta line');
@@ -1155,14 +1186,73 @@ suite('GUI regression screenshots', function () {
         await closePanels();
         await dismissNotifications();
 
-        // Embedded dashboard grids must compile string cellClassRules (same as plot-standalone).
-        await exportRenderedDashboard(
+        // Embedded dashboard grids must compile string cellClassRules (same as plot-standalone)
+        // and carry those colors into static HTML export tables.
+        const cellRulesHtml = await exportRenderedDashboard(
             'Grid cellClassRules',
             'grid-cell-class-rules.html',
             ['X with cellClassRules', 'Dashboard grid cellClassRules']
         );
+        assert.ok(
+            /class="[^"]*\bcell-info\b/.test(cellRulesHtml),
+            'static export must apply cellClassRules classes (cell-info)'
+        );
+        assert.ok(
+            /class="[^"]*\bcell-ok\b/.test(cellRulesHtml) ||
+                /class="[^"]*\bcell-warning\b/.test(cellRulesHtml),
+            'static export must apply cellClassRules classes (cell-ok or cell-warning)'
+        );
+        assert.ok(
+            cellRulesHtml.includes('background-color') || cellRulesHtml.includes('backgroundColor'),
+            'static export must embed grid cell styles'
+        );
+        // columnFilters (X < 12) → 30 sampledata rows; unfiltered would be 111.
+        const tbodyMatch = cellRulesHtml.match(/<tbody>([\s\S]*?)<\/tbody>/);
+        assert.ok(tbodyMatch, 'static export must include a grid tbody');
+        const filteredRows = (tbodyMatch![1].match(/<tr\b/g) || []).length;
+        assert.ok(
+            filteredRows >= 25 && filteredRows <= 35,
+            `columnFilters must reduce export rows (got ${filteredRows}, expected ~30 for X < 12)`
+        );
+        // Live panel (AG Grid) — colored X bands.
         await sleep(2000);
+        await dismissNotifications();
         shot('08h-dashboard-grid-cell-class-rules');
+
+        // Static export preview — same bands on <td class="cell-*"> (export regression).
+        // Free horizontal space so the full-width export table isn't squeezed by chrome.
+        await vscode.commands.executeCommand('workbench.action.closeSidebar').then(
+            () => undefined, () => undefined
+        );
+        await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar').then(
+            () => undefined, () => undefined
+        );
+        const exportPreview = await previewExportedHtmlInWebview(
+            cellRulesHtml,
+            'Export: Grid cellClassRules'
+        );
+        await sleep(2500);
+        await dismissNotifications();
+        shot('08k-dashboard-grid-cell-class-rules-export');
+        exportPreview.dispose();
+        await vscode.commands.executeCommand('vsplotterPlots.focus').then(
+            () => undefined, () => undefined
+        );
+
+        const cellRulesInteractive = await exportRenderedDashboard(
+            'Grid cellClassRules',
+            'grid-cell-class-rules-interactive.html',
+            ['X with cellClassRules'],
+            'interactive'
+        );
+        const cellPayload = parseInteractiveExportPayload(cellRulesInteractive);
+        assert.ok(Array.isArray(cellPayload.grids) && cellPayload.grids.length >= 1);
+        const g0 = cellPayload.grids[0] as {
+            columnClassRules?: Record<string, Record<string, string>>;
+            styles?: Record<string, unknown>;
+        };
+        assert.ok(g0.columnClassRules && g0.columnClassRules.X, 'interactive payload keeps X cellClassRules');
+        assert.ok(g0.styles && g0.styles['cell-info'], 'interactive payload keeps cell styles');
         await closePanels();
         await dismissNotifications();
     });
@@ -1173,7 +1263,7 @@ suite('GUI regression screenshots', function () {
         // clear editors/notifications before opening a fresh plot webview.
         await closePanels();
         await dismissNotifications();
-        await sleep(1500);
+        await sleep(2500);
         installDemoHandlers();
 
         assert.ok(getFormatRegistry()?.resolveHandler(PARQUET_FILE), 'parquet handler must be registered');
@@ -1199,6 +1289,8 @@ suite('GUI regression screenshots', function () {
         });
         // createChart resolves to undefined on success — race a done flag so we can
         // detect a true hang separately from the normal void return.
+        await closePanels();
+        await dismissNotifications();
         let chartDone = false;
         const chartP = Promise.resolve(
             vscode.commands.executeCommand(
@@ -1207,12 +1299,21 @@ suite('GUI regression screenshots', function () {
         ).finally(() => { chartDone = true; });
         await withTimeout(chartP, 25000, 'createChart(parquet)');
         assert.ok(chartDone, 'createChart(parquet) timed out before completing');
+        // Keep the plot webview as the only editor so the root-window shot is not a
+        // blank text tab left over from opening .parquet in the explorer.
+        await vscode.commands.executeCommand('workbench.action.closeOtherEditors').then(
+            () => undefined, () => undefined
+        );
+        await sleep(800);
         await shotUntilPainted('09-plot-from-parquet', {
             maxMean: 0.32,
-            attempts: 6,
+            attempts: 8,
             settleMs: 2500
         });
 
+        await closePanels();
+        await dismissNotifications();
+        await sleep(1000);
         let gridDone = false;
         const gridP = Promise.resolve(
             vscode.commands.executeCommand(
@@ -1221,10 +1322,14 @@ suite('GUI regression screenshots', function () {
         ).finally(() => { gridDone = true; });
         await withTimeout(gridP, 20000, 'createAGGrid(parquet)');
         assert.ok(gridDone, 'createAGGrid(parquet) timed out before completing');
+        await vscode.commands.executeCommand('workbench.action.closeOtherEditors').then(
+            () => undefined, () => undefined
+        );
+        await sleep(800);
         await shotUntilPainted('10-grid-from-parquet', {
             maxMean: 0.32,
-            attempts: 4,
-            settleMs: 2000
+            attempts: 6,
+            settleMs: 2500
         });
     });
 

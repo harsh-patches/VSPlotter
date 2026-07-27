@@ -53,6 +53,7 @@ import {
     assembleInteractiveExportHtml,
     formatExportByteSize,
     INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES,
+    DASHBOARD_PRINT_CSS_FILENAME,
     EXPORT_MANIFEST_MARKER,
     EXPORT_PAYLOAD_MARKER,
     sanitizeHtmlForUntrusted,
@@ -76,6 +77,18 @@ suite('dashboard: widget validation', () => {
         assert.ok(isValidWidget({ type: 'stat', label: 'Peak', value: 'max(col("T"))' }));
         assert.ok(isValidWidget({ type: 'events', title: 'x', value: 'transitions(col("S"))' }));
         assert.ok(isValidWidget({ type: 'events', title: 'x', value: 'transitions(col("S"))', x: 'Time' }));
+        assert.ok(isValidWidget({
+            type: 'events',
+            title: 'x',
+            value: 'where(col("T"), v => v > 1)',
+            columns: ['#', 'x', 'y']
+        }));
+        assert.ok(!isValidWidget({
+            type: 'events',
+            title: 'x',
+            value: 'where(col("T"), v => v > 1)',
+            columns: []
+        }));
         assert.ok(!isValidWidget({ type: 'events', title: 'x', value: 'transitions(col("S"))', x: '' }));
         assert.ok(!isValidWidget({ type: 'events', title: 'x', value: 'transitions(col("S"))', x: 1 as unknown as string }));
         assert.ok(isValidWidget({ type: 'plot', x: 'T', y: ['A'] }));
@@ -1499,10 +1512,14 @@ suite('dashboard: report, params, baseline, compare', () => {
             x: 'Time',
             widgets: [{ type: 'stat' as const, label: 'N', value: '1' }]
         };
+        const printCssPath = path.join(__dirname, '..', '..', 'media', DASHBOARD_PRINT_CSS_FILENAME);
+        const printCss = fs.readFileSync(printCssPath, 'utf8');
+        assert.ok(printCss.includes('.export-doc'));
+        assert.ok(printCss.includes('background: #fff'));
         const html = assembleInteractiveExportHtml({
             title: 'Gate Card',
             bodyHtml: '<div data-vsp-plot="0"></div><div data-vsp-grid="0"></div>',
-            css: '.dash-widget{margin:0;}',
+            css: '.dash-widget{margin:0;}.export-doc{background:#1e1e1e;color:#ccc;}',
             payloadJson: JSON.stringify({
                 plots: [{ id: 0, data: [[0, 1], [1, 2]], opts: { title: 'T' } }],
                 grids: [{ id: 0, headers: ['A'], rows: [{ A: 1 }] }]
@@ -1513,10 +1530,11 @@ suite('dashboard: report, params, baseline, compare', () => {
                 def: { ...dashboardDefToConfigValue(def), name: def.name } as any,
                 files: ['/a.csv']
             },
-            uPlotJs: '/*uplot*/',
             uPlotCss: '.uplot{}',
+            uPlotJs: '/*uplot*/',
             runtimeJs: '/*runtime*/',
             decorJs: '/*decor*/',
+            printCss,
             metaLine: 'Exported test'
         });
         assert.ok(html.includes('id="vsp-export-print"'));
@@ -1528,11 +1546,45 @@ suite('dashboard: report, params, baseline, compare', () => {
         // Decoration module must load before the runtime so exported plots keep overlays.
         assert.ok(html.includes('/*decor*/'));
         assert.ok(html.indexOf('/*decor*/') < html.indexOf('/*runtime*/'));
+        // Light print theme must follow dark .export-doc chrome so Print→PDF stays legible.
+        assert.ok(html.includes('@media print'));
+        assert.ok(html.includes('background: #fff'));
+        const printAt = html.lastIndexOf('@media print');
+        const exportDocDarkAt = html.indexOf('.export-doc{margin:0');
+        assert.ok(printAt > exportDocDarkAt, 'print CSS should come after dark export-doc chrome');
+        assert.ok(html.includes('padding:20px 28px'), 'export chrome uses roomier page padding');
+        assert.ok(
+            html.includes('.export-doc .export-grid-root') || html.includes('export-grid-root'),
+            'export chrome stretches grid roots to full width'
+        );
+        assert.ok(html.includes('padding:6px 16px'), 'export table cells use roomier padding');
         const parsed = parseExportedDashboardManifest(html);
         assert.ok(parsed);
         assert.strictEqual(parsed!.version, 2);
         assert.strictEqual(parsed!.mode, 'interactive');
         assert.ok(formatExportByteSize(INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES).endsWith('MB'));
+    });
+
+    test('light print CSS keeps dark plot chrome for white canvas axes', () => {
+        const printCssPath = path.join(__dirname, '..', '..', 'media', DASHBOARD_PRINT_CSS_FILENAME);
+        const printCss = fs.readFileSync(printCssPath, 'utf8');
+        // Page chrome is light…
+        assert.ok(printCss.includes('background: #fff'));
+        // …but uPlot tiles stay dark so #fff axis ink remains legible (HTML priority).
+        assert.ok(/\.uplot[\s\S]*background:\s*#1e1e1e/i.test(printCss));
+        assert.ok(printCss.includes('print-color-adjust: exact'));
+        // White page fills must force print-color-adjust or Chromium drops them → dark ink on dark page.
+        assert.ok(
+            /background:\s*#fff\s*!important;\s*color:\s*#111\s*!important;\s*(?:\/\*[\s\S]*?\*\/\s*)?-webkit-print-color-adjust:\s*exact/i.test(
+                printCss
+            ),
+            'light page chrome must pin print-color-adjust with white backgrounds'
+        );
+        // Must not force white plot backgrounds (that hid canvas axes).
+        assert.ok(!/\.uplot,\s*\n\s*\.uplot \.uplot-legend\s*\{[^}]*background:\s*#fff/m.test(printCss));
+        const fallbackNeedle = 'background:#1e1e1e!important;color:#d4d4d4!important';
+        const dashJs = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'dashboard.js'), 'utf8');
+        assert.ok(dashJs.includes(fallbackNeedle), 'EXPORT_PRINT_CSS_FALLBACK keeps dark plot tiles');
     });
 
     test('HTML dashboard manifest round-trip (interactive + static) preserves html/hook/htmlBody', () => {

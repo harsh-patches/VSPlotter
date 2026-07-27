@@ -1,0 +1,34 @@
+{
+  "name": "ci-gate-when",
+  "title": "CI Gate WHEN",
+  "mode": "composite",
+  "x": "Time",
+  "files": [
+    "{{EXTENSION}}/media/data/dashboards/split/process.csv",
+    "{{EXTENSION}}/media/data/dashboards/split/telemetry.csv"
+  ],
+  "widgets": [
+    {
+      "type": "check",
+      "label": "Max Temp while process is RUN ≤ 125",
+      "when": {
+        "window": {
+          "source": "process.csv",
+          "column": "State",
+          "equals": "RUN"
+        },
+        "measure": {
+          "source": "telemetry.csv",
+          "column": "Temp",
+          "agg": "max",
+          "max": 125
+        }
+      }
+    },
+    {
+      "type": "check",
+      "label": "src(): peak OK and ends COOLDOWN",
+      "value": "max(src('telemetry.csv').col('Temp')) <= 125 && src('process.csv').col('State')[src('process.csv').data.rowCount - 1] === 'COOLDOWN'"
+    }
+  ]
+}

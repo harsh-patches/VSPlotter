@@ -9,6 +9,8 @@
     <link rel="stylesheet" href="{{MEDIA_URI}}/lib/uPlot.min.css">
     <link rel="stylesheet" href="{{MEDIA_URI}}/darktheme.css">
     <link rel="stylesheet" href="{{MEDIA_URI}}/lib/codicon.css">
+    <link rel="stylesheet" href="{{MEDIA_URI}}/dashboard-print.css">
+    <link rel="stylesheet" href="{{MEDIA_URI}}/dashboard-print-dark.css" media="not all" id="vsp-print-dark-sheet">
     <style>
         html, body { height: 100%; }
         body {
@@ -86,7 +88,7 @@
             color: var(--vscode-descriptionForeground, #999);
             padding: 12px 4px;
         }
-        .dash-section { margin-bottom: 24px; }
+        .dash-section { margin-bottom: 24px; width: 100%; }
         .dash-section > .section-heading {
             font-size: 13px;
             font-weight: 600;
@@ -100,9 +102,26 @@
             display: grid;
             grid-template-columns: repeat(var(--dash-cols, 2), minmax(0, 1fr));
             gap: 12px;
+            width: 100%;
         }
-        .dash-rows-layout { display: flex; flex-direction: column; gap: 12px; }
-        .dash-columns-layout { display: flex; flex-direction: row; gap: 12px; flex-wrap: wrap; }
+        .dash-rows-layout {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            width: 100%;
+        }
+        .dash-rows-layout > .dash-widget {
+            width: 100%;
+            max-width: 100%;
+            box-sizing: border-box;
+        }
+        .dash-columns-layout {
+            display: flex;
+            flex-direction: row;
+            gap: 12px;
+            flex-wrap: wrap;
+            width: 100%;
+        }
         .dash-widget {
             background: var(--vscode-editorWidget-background, rgba(255,255,255,0.03));
             border: 1px solid var(--vscode-panel-border, #454545);
@@ -267,15 +286,7 @@
             border-radius: 6px;
             animation: widget-flash-kf 1.2s ease-out;
         }
-        @media print {
-            #dashboard-toolbar, #dashboard-fileinfo, #params-bar { display: none !important; }
-            body { background: #fff; color: #111; }
-            .export-header { border-bottom: 1px solid #ccc; margin-bottom: 16px; padding-bottom: 8px; }
-            .dash-section, .dash-widget, .export-page { page-break-inside: avoid; }
-            .export-page { page-break-after: always; }
-            .export-page:last-child { page-break-after: auto; }
-            .widget-actions { display: none !important; }
-        }
+        /* Print / PDF: media/dashboard-print.css (linked above). */
         /* CLI offline folders: host-only chrome (Open in Grid / Export / Refresh / Live). */
         body.vsplotter-cli #dashboard-toolbar {
             display: none !important;

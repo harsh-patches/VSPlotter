@@ -10,11 +10,19 @@ Run these commands from the repository root to compile the extension and produce
 
 ```bash
 npm ci
+# hyparquet is optionalDependencies for npm installs, but Marketplace VSIX must
+# still ship it (see .vscodeignore `!node_modules/hyparquet/**`). Fail the
+# candidate if the optional install did not land.
+test -f node_modules/hyparquet/src/node.js
 npm run compile
+# vsce uses .vscodeignore only — do not add package.json "files" (vsce rejects both).
+# npm pack uses .npmignore instead.
 npx --yes @vscode/vsce@2.32.0 package
 
 CANDIDATE="$(pwd)/vsplotter-$(node -p "require('./package.json').version").vsix"
 unzip -t "$CANDIDATE"
+# Confirm Parquet runtime is inside the VSIX (not only declared in package.json).
+unzip -l "$CANDIDATE" | grep -E 'node_modules/hyparquet/src/node\.js$'
 sha256sum "$CANDIDATE"
 ```
 
@@ -90,3 +98,65 @@ Current [`.gitlab-ci.yml`](../.gitlab-ci.yml) runs tests only — it does **not*
 6. Verify the Marketplace listing/version/download after publication.
 7. Create annotated tag `vX.Y.Z` on the published commit, push the tag, and create the GitLab release from the finalized CHANGELOG summary (attach VSIX/checksum if desired).
 8. Verify install/update from the Marketplace and file follow-ups. Never overwrite an already published version — ship a patch release for corrections.
+9. Optionally publish the **same version** to npm for the CLI (see [Publish the CLI to npm](#publish-the-cli-to-npm)). Prefer tagging/Marketplace first so the version is frozen.
+
+## Publish the CLI to npm
+
+The VS Code extension and the `vsplotter` CLI are the **same package** (`package.json` `main` + `bin`). You do **not** maintain a separate CLI app. Publishing to npm is optional convenience for:
+
+```bash
+npm install -g vsplotter
+npx vsplotter doctor
+```
+
+Agents must **not** run `npm publish` unless a human explicitly requests it. npm credentials stay with the human publisher.
+
+### Prerequisites
+
+- Same commit / version as the Marketplace release (or an intentional CLI-only patch — never republish an existing npm version).
+- npm account with publish rights to the `vsplotter` package name on the target registry.
+- Node 18+ locally; `npm run compile` succeeds.
+- `hyparquet` is an **`optionalDependency`**: installs usually pull it in for built-in Parquet; if that install fails, the package still installs and Parquet simply stays unregistered (`vsplotter doctor` reports this).
+
+### Pack and inspect (safe dry-run)
+
+```bash
+npm ci
+npm run compile
+npm pack
+
+# Inspect the tarball: expect out/cli.js, out/*.js, out/cli/**, media/, schemas/,
+# README, CHANGELOG, license, icon, package.json — not src/, tests, or VSIX files.
+tar -tzf vsplotter-$(node -p "require('./package.json').version").tgz | head -80
+```
+
+Smoke the packed layout without publishing:
+
+```bash
+npm install -g "$(pwd)/vsplotter-$(node -p "require('./package.json').version").tgz"
+vsplotter doctor
+vsplotter --help
+vsplotter list templates
+# optional Parquet smoke (needs hyparquet present in the install):
+# vsplotter plot path/to/file.parquet --x … --y … --out /tmp/p
+npm uninstall -g vsplotter
+```
+
+### Publish
+
+```bash
+npm whoami          # must be logged in to the intended registry
+npm publish --access public
+```
+
+Use the registry’s 2FA / OTP flow if prompted. Do **not** bump the version between Marketplace publish and npm publish for the same release.
+
+### Verify after publish
+
+```bash
+npm view vsplotter version
+npx --yes vsplotter@$(node -p "require('./package.json').version") doctor
+npx --yes vsplotter@$(node -p "require('./package.json').version") --help
+```
+
+Document the npm install path in the GitLab release notes when you publish both channels. CLI user docs: [`docs/cli.md`](cli.md#install--run).

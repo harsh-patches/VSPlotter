@@ -98,4 +98,110 @@ if [[ "$fail_aw_code" -ne 1 ]]; then
 fi
 echo "OK: FAIL + --allow-warn → exit 1"
 echo
+
+echo "== JSON single-def PASS (examples/cli/ci-gate-pass.json) =="
+set +e
+json_pass="$(node out/cli.js dash "$ROOT/examples/cli/ci-gate-pass.json" --check --json)"
+json_pass_code=$?
+set -e
+echo "$json_pass"
+echo "exit=$json_pass_code (expect 0)"
+if [[ "$json_pass_code" -ne 0 ]]; then
+  echo "Expected JSON PASS exit 0" >&2
+  exit 1
+fi
+echo "$json_pass" | grep -q '"verdict": "PASS"' || {
+  echo "Expected JSON verdict PASS" >&2
+  exit 1
+}
+echo "OK: JSON single-def PASS → exit 0"
+echo
+
+echo "== JSON catalog name FAIL (ci-gates.json#CI Gate FAIL) =="
+set +e
+json_fail="$(node out/cli.js dash "CI Gate FAIL" --settings "$ROOT/examples/cli/ci-gates.json" --check --json)"
+json_fail_code=$?
+set -e
+echo "$json_fail"
+echo "exit=$json_fail_code (expect 1)"
+if [[ "$json_fail_code" -ne 1 ]]; then
+  echo "Expected JSON FAIL exit 1" >&2
+  exit 1
+fi
+echo "$json_fail" | grep -q '"verdict": "FAIL"' || {
+  echo "Expected JSON verdict FAIL" >&2
+  exit 1
+}
+echo "OK: JSON catalog FAIL → exit 1"
+echo
+
+echo "== JSON expr PASS (examples/cli/ci-gate-expr.json) =="
+set +e
+expr_pass="$(node out/cli.js dash "$ROOT/examples/cli/ci-gate-expr.json" --check --json)"
+expr_code=$?
+set -e
+echo "$expr_pass"
+echo "exit=$expr_code (expect 0)"
+if [[ "$expr_code" -ne 0 ]]; then
+  echo "Expected expr PASS exit 0" >&2
+  exit 1
+fi
+echo "$expr_pass" | grep -q '"verdict": "PASS"' || {
+  echo "Expected JSON verdict PASS for expr" >&2
+  exit 1
+}
+echo "OK: JSON expr PASS → exit 0"
+echo
+
+echo "== JSON when + src() PASS (examples/cli/ci-gate-when.json) =="
+set +e
+when_pass="$(node out/cli.js dash "$ROOT/examples/cli/ci-gate-when.json" --check --json)"
+when_code=$?
+set -e
+echo "$when_pass"
+echo "exit=$when_code (expect 0)"
+if [[ "$when_code" -ne 0 ]]; then
+  echo "Expected when PASS exit 0" >&2
+  exit 1
+fi
+echo "$when_pass" | grep -q '"kind": "when"' || {
+  echo "Expected a when check result" >&2
+  exit 1
+}
+echo "OK: JSON when PASS → exit 0"
+echo
+
+echo "== list dashboards/formats/templates =="
+list_json="$(node out/cli.js list --json)"
+echo "$list_json" | grep -q '"dashboards"' || {
+  echo "Expected list --json dashboards" >&2
+  exit 1
+}
+echo "$list_json" | grep -q '"templates"' || {
+  echo "Expected list --json templates" >&2
+  exit 1
+}
+echo "OK: list --json"
+echo
+
+echo "== doctor =="
+set +e
+doctor_json="$(node out/cli.js doctor --json)"
+doctor_code=$?
+set -e
+echo "$doctor_json" | grep -q '"ok": true' || {
+  echo "Expected doctor ok=true" >&2
+  echo "$doctor_json" >&2
+  exit 1
+}
+if [[ "$doctor_code" -ne 0 ]]; then
+  echo "Expected doctor exit 0" >&2
+  exit 1
+fi
+echo "$doctor_json" | grep -q '"rootVia"' || {
+  echo "Expected doctor rootVia" >&2
+  exit 1
+}
+echo "OK: doctor"
+echo
 echo "All check verdicts OK"

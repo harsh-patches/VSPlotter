@@ -70,7 +70,7 @@ The host resolves packs before the webview runs (IDE + CLI). Direction is **HTML
 | Multiple `<vsp-include>` tags + plain HTML section delimiters | Top-level `"html"` + `"include"` on the same `__dashboards__` entry (still a validation error — use the tag instead) |
 | | JS hooks (hook replaces the HTML path; tags never run) |
 
-**CLI note:** `vsplotter dash` resolves `src=` fragments only (no `__dashboards__` catalog). Prefer `src=` in templates meant for offline emit.
+**CLI note:** `vsplotter dash` on an HTML path/id loads peer `__dashboards__` catalogs (bundled example, `.vscode/vsplotter.json`, or `--settings`) so both `src=` fragments and `dashboard="Name"` packs resolve offline. Example: `vsplotter dash runs-include-shell --files …/run_001.csv --out …`.
 
 Try **Show Sample Dashboard → Runs (HTML include shell)**. JSON-only composition (no HTML shell) remains [`include` on `__dashboards__`](dashboard-configuration.md#includes).
 
@@ -208,7 +208,7 @@ At least one gate among `expr` / `limits-*` / `timing-*` / `when-*` is required.
 | `subplot-groups` | no | Panel grouping: `Temp\|Pressure` or `Temp,Pressure\|State` (`\|` between panels, commas within) |
 | `overlay-sources` | no | Comma-separated matched file basenames/paths to overlay (same metric across peer CSVs) |
 | `overlay-align-mode` | no | Overlay X alignment: `interpolate` (default) or `index` — same as JSON `overlayAlignMode` |
-| `annotations` | no | Expression returning event points (vertical markers / shaded bands) |
+| `annotations` | no | Expression returning event points (vertical markers / shaded bands); X follows plot `x` (else dashboard `x` on this `source` table) |
 | `sigma` | no | Shade a ± *k*·σ band (`"2"` → ±2σ) |
 | `sigma-column` | no | Column for the band (defaults to first Y) |
 | `sigma-mode` | no | `control` (default): horizontal μ±kσ; `series`: tube following y±kσ |
@@ -273,6 +273,7 @@ At least one gate among `expr` / `limits-*` / `timing-*` / `when-*` is required.
   subplot-groups="Sin(x),Cos(x)|EnumTest"
   annotations="crossings(col('Sin(x)'), 0)"
   title="Sin+Cos | EnumTest (enum tick labels)"></vsp-plot>
+<!-- In composite dashboards whose default x is Time, plot x="X" also binds annotation detectors. -->
 
 <!-- Multi-file overlay (files must be in the dashboard manifest) -->
 <vsp-plot
@@ -316,16 +317,18 @@ Point events draw as vertical lines; interval events (`pulses`, `plateaus`, `reg
 |---|---|---|
 | `title` | no | Table heading (default `Events`) |
 | `expr` / `value` | yes | Expression returning an array of event points |
-| `x` | no | X column for detectors (falls back to dashboard `x`, then sample index) |
+| `x` | no | X column for detectors (falls back to dashboard `x` on this `source` table, then sample index) |
+| `columns` | no | Comma-separated columns to show (`#`, `x`, `kind`, `y`, `from`, `to`). JSON: `"columns": ["#","x","y"]` |
 | `source` | no | Bind to a matched CSV |
 
 ```html
 <vsp-events title="State transitions" expr="transitions(col('State'))"></vsp-events>
+<vsp-events title="Temp above 110°" expr="where(col('Temp'), v => v > 110)" columns="#,x,y"></vsp-events>
 <vsp-events title="State @ timestamp" x="timestamp" expr="transitions(col('State'))"></vsp-events>
 <vsp-events source="process.csv" title="State transitions" expr="transitions(col('State'))"></vsp-events>
 ```
 
-Transition events show `# / x / from / to`. Other kinds show `# / x / kind / y`.
+Defaults: transitions → `# / x / from / to`. Other detectors → `# / x / kind / y`, but **`kind` is omitted when every row shares the same kind** (typical for a single `where` / `pulses` / `peaks` table). Pass `columns` to force a set (include `kind` to always show it).
 
 **Event point shape** (what detectors return; useful in hooks and custom annotations):
 
@@ -357,7 +360,7 @@ Transition events show `# / x / from / to`. Other kinds show `# / x / kind / y`.
           user-options='{"visibleColumns":["Time","Temp"]}'></vsp-grid>
 ```
 
-Omit `visible` to show all columns. Pagination and page size follow **`vsplotter.gridOptions.*`** workspace settings unless you set them on the widget (`grid-options` / `pagination` / `page-size`). File-pattern auto-config presets do **not** apply to embedded dashboard grids (they still apply when you use **Open in Grid**). For a full-window AG Grid, use the toolbar **Open in Grid** button instead.
+Omit `visible` to show all columns. Pagination and page size follow **`vsplotter.gridOptions.*`** workspace settings unless you set them on the widget (`grid-options` / `pagination` / `page-size`). Pass pre-applied AG Grid filters via `user-options` → `columnFilters` (same filter-model shape as standalone grids / `vsplotter.gridUserOptions.columnFilters`). File-pattern auto-config presets do **not** apply to embedded dashboard grids (they still apply when you use **Open in Grid**). For a full-window AG Grid, use the toolbar **Open in Grid** button instead.
 
 #### `<vsp-markdown>` — markdown block
 

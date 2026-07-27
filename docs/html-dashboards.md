@@ -138,7 +138,7 @@ Next: [Open as Dashboard / embedded manifests / templates / export](dashboard-co
 | Blank / “template not found” | `html` / `hook` path wrong relative to workspace root — check spelling and folders |
 | Stats show `err: …` | Typo in column name inside `col('…')`, or bad expression syntax |
 | “Workspace is untrusted” | Expressions/hooks are restricted until the workspace is trusted |
-| Crossings at wrong X | Set dashboard `"x": "Time"` (or your time column) so detectors bind to it |
+| Crossings at wrong X | Set dashboard `"x": "Time"` (or your time column), or plot/events `x` when it differs. In **composite**, set `source` on the widget so a shared column name is read from the intended file — detectors never borrow X from a sibling CSV. |
 | Plot empty | HTML `y` must be comma-separated **exact** headers; JSON `y` must be a string array |
 | Checks always FAIL | `expr`/`value` must be boolean — use `<=`, `===`, `&&`, not a bare number |
 | Tokens left as `{{file.basename}}` | Only the listed keys are substituted; typos leave the placeholder |
@@ -163,7 +163,7 @@ Next: [Open as Dashboard / embedded manifests / templates / export](dashboard-co
 ## Related
 
 - Documentation index: [`docs/README.md`](README.md)
-- [CLI — offline dashboards & `--check`](cli.md) — `vsplotter dash` without VS Code
+- [CLI — offline dashboards & `--check`](cli.md) — `vsplotter dash` for HTML templates **and** JSON `__dashboards__` / named defs (declarative limits/timing)
 - [README — Dashboards](../README.md#dashboards) — overview and commands
 - [Custom file formats](custom-formats.md) — Parquet / HDF5 / converters used by dashboard `parseFile` / `api.load`
 - JSON schema: [`schemas/vsplotter.json`](../schemas/vsplotter.json) (`__dashboards__`, widgets, `__overlays__`)

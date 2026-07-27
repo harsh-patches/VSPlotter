@@ -51,6 +51,7 @@ import {
     assembleInteractiveExportHtml,
     formatExportByteSize,
     INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES,
+    DASHBOARD_PRINT_CSS_FILENAME,
     sanitizeHtmlForUntrusted,
     isPathUnderRoot,
     findDashboardDefsForHtmlPath,
@@ -703,7 +704,17 @@ export async function activate(context: vscode.ExtensionContext) {
     };
     setFormatConversionHost(formatHost);
     getFormatRegistry()?.seedRecordedOutputs(Object.keys(loadSidecarMap()));
-    void updateSupportedExtensionsContext();
+    // Register built-in / settings formats now so Explorer menus include .parquet etc.
+    // without waiting for the Plots tree initialize() pass.
+    {
+        const earlySettings = new UserSettings();
+        syncFormatRegistry([], earlySettings.formatHandlers, {
+            extensionPath: context.extensionPath,
+            builtinParquetEnabled: earlySettings.builtinFormatsParquet
+        });
+    }
+    // Populate Explorer/editor menu when-clauses before the user opens the Plots view.
+    await updateSupportedExtensionsContext();
     context.subscriptions.push({
         dispose: () => setFormatConversionHost(undefined)
     });
@@ -1128,6 +1139,8 @@ export async function activate(context: vscode.ExtensionContext) {
     ): Promise<{
         headers: string[];
         rows: Record<string, string | number | null>[];
+        cols: Record<string, (string | number | null)[]>;
+        rowCount: number;
         totalRows: number;
         truncated: boolean;
     }> {
@@ -1138,7 +1151,22 @@ export async function activate(context: vscode.ExtensionContext) {
         const cap = new UserSettings().dashboardMaxTableRows;
         const truncated = cap > 0 && totalRows > cap;
         const rows = truncated ? allRows.slice(0, cap) : allRows;
-        return { headers: fileData.headers, rows, totalRows, truncated };
+        const cols: Record<string, (string | number | null)[]> = {};
+        for (const h of fileData.headers) {
+            const col: (string | number | null)[] = new Array(rows.length);
+            for (let i = 0; i < rows.length; i++) {
+                col[i] = rows[i][h] ?? null;
+            }
+            cols[h] = col;
+        }
+        return {
+            headers: fileData.headers,
+            rows,
+            cols,
+            rowCount: rows.length,
+            totalRows,
+            truncated
+        };
     }
 
     function dashboardPlotSettings(widget: PlotWidget, overlayFiles?: string[]): PlotSettings {
@@ -1730,7 +1758,10 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
             if (message.command === 'exportDashboardHtml') {
-                const outputPath = entry.pendingExportOutputPath;
+                const outputPath =
+                    typeof message.outputPath === 'string'
+                        ? message.outputPath
+                        : entry.pendingExportOutputPath;
                 entry.pendingExportOutputPath = undefined;
                 await saveExportedDashboardHtml(message, outputPath);
                 return;
@@ -1748,12 +1779,14 @@ export async function activate(context: vscode.ExtensionContext) {
                 if (entry.pendingExportScope !== undefined) {
                     const scope = entry.pendingExportScope;
                     const format = entry.pendingExportFormat;
+                    const outputPath = entry.pendingExportOutputPath;
                     entry.pendingExportScope = undefined;
                     entry.pendingExportFormat = undefined;
                     entry.panel.webview.postMessage({
                         command: 'exportDashboard',
                         scope,
-                        format
+                        format,
+                        outputPath
                     });
                 }
                 return;
@@ -2006,11 +2039,12 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
             const mediaRoot = path.join(context.extensionPath, 'media');
-            const [uPlotJs, uPlotCss, runtimeJs, decorJs] = await Promise.all([
+            const [uPlotJs, uPlotCss, runtimeJs, decorJs, printCss] = await Promise.all([
                 fs.promises.readFile(path.join(mediaRoot, 'lib', 'uPlot.iife.min.js'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, 'lib', 'uPlot.min.css'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, 'export-runtime.js'), 'utf8'),
-                fs.promises.readFile(path.join(mediaRoot, 'plot-decor.js'), 'utf8')
+                fs.promises.readFile(path.join(mediaRoot, 'plot-decor.js'), 'utf8'),
+                fs.promises.readFile(path.join(mediaRoot, DASHBOARD_PRINT_CSS_FILENAME), 'utf8')
             ]);
             const manifestDef = message.manifest?.def as any;
             const trusted = vscode.workspace.isTrusted;
@@ -2053,6 +2087,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 uPlotCss,
                 runtimeJs,
                 decorJs,
+                printCss,
                 metaLine: message.metaLine,
                 reportMetaHtml,
                 verdictHtml
@@ -2519,7 +2554,10 @@ export async function activate(context: vscode.ExtensionContext) {
                     existing.panel.webview.postMessage({
                         command: 'exportDashboard',
                         scope,
-                        format
+                        format,
+                        // Also stamp on the message so the webview can attach outputPath
+                        // even if pendingExportOutputPath is cleared by a racing handler.
+                        outputPath: output
                     });
                     return;
                 }

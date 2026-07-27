@@ -102,12 +102,12 @@ Use the toolbar **Export** button or **VSPlotter: Export Dashboard** to save a s
 
 | Format | Behavior |
 |---|---|
-| **Interactive HTML** (default when estimated size is under ~8 MB) | Charts remount with uPlot (zoom/pan/legend); grids become lightweight sortable/filterable tables; data is embedded from the rendered snapshot. Includes a **Print / Save as PDF** button. |
-| **Static (print/PDF)** (default when interactive would be large) | Charts flattened to PNG images; AG Grid widgets replaced with static tables reflecting the **current filter/sort/column state**. Best for print fidelity and CI. |
+| **Interactive HTML** (default when estimated size is under ~8 MB) | Charts remount with uPlot (zoom/pan/legend); grids become lightweight sortable/filterable tables with `cellClassRules` colors; data is embedded from the rendered snapshot. Includes a **Print / Save as PDF** button. |
+| **Static (print/PDF)** (default when interactive would be large) | Charts flattened to PNG images; AG Grid widgets replaced with static tables reflecting the **current filter/sort/column state**, including `cellClassRules` colors from `userOptions.styles`. Best for print fidelity and CI. |
 
 If interactive would exceed the size threshold, Export defaults to static and shows the estimated size; choosing interactive then asks for confirmation.
 
-CSS is inlined, and report metadata + pass/fail verdict appear in the header. For `per-file` / `both` dashboards with more than one matched file, a quick pick asks whether to export the **current file** or **all files** (one page-break section each; `both` mode also includes the aggregate block once). Live dashboards also ship print CSS, so **Ctrl+P** on an open panel is usable.
+CSS is inlined, and report metadata + pass/fail verdict appear in the header. For `per-file` / `both` dashboards with more than one matched file, a quick pick asks whether to export the **current file** or **all files** (one page-break section each; `both` mode also includes the aggregate block once). Live panels and exports include a **light print theme** (`media/dashboard-print.css`) so **Ctrl+P** / **Print → Save as PDF** stays legible even when the on-screen UI is dark: page chrome goes light, while uPlot tiles keep dark backgrounds so white canvas axis ticks/labels remain visible. CLI `vsplotter … --pdf --pdf-theme dark` instead applies `media/dashboard-print-dark.css` to keep dark chrome in the PDF.
 
 Exports embed a live manifest (`application/vnd.vsplotter.dashboard+json`, **version 2**) with `mode: "interactive" | "static"`. HTML dashboards embed the template path plus a sanitized `htmlBody`; JS-hook dashboards embed the hook path plus `hookBody` (source). **Open as Dashboard → Re-open live** uses the embedded bodies when the original paths are unavailable. Hooks still do not run in Restricted Mode. Source CSVs still need to be resolvable (or pickable) for a useful live re-open.
 

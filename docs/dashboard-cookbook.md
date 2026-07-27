@@ -83,6 +83,7 @@ Use these when targeting extension samples, or mirror the same column names in y
   title="Temperature &amp; Pressure"></vsp-plot>
 
 <vsp-events title="State transitions" expr="transitions(col('State'))"></vsp-events>
+<vsp-events title="Temp above 110°" expr="where(col('Temp'), v => v > 110)"></vsp-events>
 <vsp-grid visible="Time,Temp,Pressure,State" pagination="true" page-size="25"></vsp-grid>
 ```
 
@@ -195,7 +196,8 @@ Cross-file boolean compounds also work via `src('telemetry.csv')` in `expr` when
         { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
         { "type": "check", "label": "Peak ≤ 125°",
           "limits": { "column": "Temp", "max": 125 }, "format": "1" },
-        { "type": "events", "title": "100° crossings", "value": "crossings(col('Temp'), 100)" }
+        { "type": "events", "title": "100° crossings", "value": "crossings(col('Temp'), 100)" },
+        { "type": "events", "title": "Temp above 110°", "value": "where(col('Temp'), v => v > 110)" }
       ]
     }
   }

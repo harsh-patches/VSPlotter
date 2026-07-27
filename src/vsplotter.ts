@@ -5601,19 +5601,18 @@ export function parseCSVRows(content: string, headers: string[], convertNumericC
 					});
 				}
 				
-				const rowObject = Object.fromEntries(
-					headers.map((key, index) => {
-						const value : string = index === 0 ? String(rows.length + 1) : currentRow[index - 1] ?? "";
-						
-						// Convert to number if flag is set and column type is numeric
-						if (convertNumericColumns && columnTypes[key] === 'number' && value !== '') {
-							const num = Number(value);
-							return [key, isNaN(num) ? value : num];
-						}
-						
-						return [key, value];
-					})
-				);
+				const rowObject: Record<string, string | number> = {};
+				const rowIndex = rows.length;
+				for (let hi = 0; hi < headers.length; hi++) {
+					const key = headers[hi];
+					const value: string = hi === 0 ? String(rowIndex + 1) : currentRow[hi - 1] ?? '';
+					if (convertNumericColumns && columnTypes[key] === 'number' && value !== '') {
+						const num = Number(value);
+						rowObject[key] = isNaN(num) ? value : num;
+					} else {
+						rowObject[key] = value;
+					}
+				}
 				rows.push(rowObject);
 			}
 
@@ -5645,19 +5644,18 @@ export function parseCSVRows(content: string, headers: string[], convertNumericC
 			});
 		}
 		
-		const rowObject = Object.fromEntries(
-			headers.map((key, index) => {
-				const value : string = index === 0 ? String(rows.length + 1) : currentRow[index - 1] ?? "";
-				
-				// Convert to number if flag is set and column type is numeric
-				if (convertNumericColumns && columnTypes[key] === 'number' && value !== '') {
-					const num = Number(value);
-					return [key, isNaN(num) ? value : num];
-				}
-				
-				return [key, value];
-			})
-		);
+		const rowObject: Record<string, string | number> = {};
+		const rowIndex = rows.length;
+		for (let hi = 0; hi < headers.length; hi++) {
+			const key = headers[hi];
+			const value: string = hi === 0 ? String(rowIndex + 1) : currentRow[hi - 1] ?? '';
+			if (convertNumericColumns && columnTypes[key] === 'number' && value !== '') {
+				const num = Number(value);
+				rowObject[key] = isNaN(num) ? value : num;
+			} else {
+				rowObject[key] = value;
+			}
+		}
 		rows.push(rowObject);
 	}
 
@@ -5907,6 +5905,13 @@ function processBufferIncremental(
     insideQuotes = false;
     let lastCompleteRowEnd = 0;
 
+    // Precompute filtered header list + index map once per chunk (not per row).
+    const filteredHeaders = headers.filter(key => !columnFilterSet || columnFilterSet.has(key));
+    const headerIndex = new Map<string, number>();
+    for (let hi = 0; hi < headers.length; hi++) {
+        headerIndex.set(headers[hi], hi);
+    }
+
     for (i = 0; i < remainingBuffer.length; i++) {
         const char = remainingBuffer[i];
         
@@ -5949,32 +5954,22 @@ function processBufferIncremental(
                         typesInferred = true;
                     }
                     
-                    // Build row object with optimized conversion logic
-                    // Check convertNumericColumns once instead of for each column
-                    const filteredHeaders = headers.filter(key => !columnFilterSet || columnFilterSet.has(key));
-                    
-                    const rowObject = convertNumericColumns
-                        ? Object.fromEntries(
-                            filteredHeaders.map(key => {
-                                const index = headers.indexOf(key);
-                                const value: string = index === 0 ? String(globalRowCount + rows.length + 1) : currentRow[index - 1] ?? "";
-                                
-                                // Convert to number if column type is numeric
-                                if (columnTypes[key] === 'number' && value !== '') {
-                                    const num = Number(value);
-                                    return [key, isNaN(num) ? value : num];
-                                }
-                                
-                                return [key, value];
-                            })
-                        )
-                        : Object.fromEntries(
-                            filteredHeaders.map(key => {
-                                const index = headers.indexOf(key);
-                                const value: string = index === 0 ? String(globalRowCount + rows.length + 1) : currentRow[index - 1] ?? "";
-                                return [key, value];
-                            })
-                        );
+                    // Build row object with optimized conversion logic (no per-row indexOf).
+                    const rowObject: Record<string, string | number> = {};
+                    for (let fi = 0; fi < filteredHeaders.length; fi++) {
+                        const key = filteredHeaders[fi];
+                        const index = headerIndex.get(key) ?? -1;
+                        const value: string =
+                            index === 0
+                                ? String(globalRowCount + rows.length + 1)
+                                : currentRow[index - 1] ?? '';
+                        if (convertNumericColumns && columnTypes[key] === 'number' && value !== '') {
+                            const num = Number(value);
+                            rowObject[key] = isNaN(num) ? value : num;
+                        } else {
+                            rowObject[key] = value;
+                        }
+                    }
                     rows.push(rowObject);
                 }
                 lastCompleteRowEnd = i + 1;

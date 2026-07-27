@@ -16,6 +16,6 @@ Do **not** ship Bash `pack-dashboard.sh`. Offline HTML and headless checks are o
 ## Deferred
 
 - Headless PNG/PDF via a browser automation driver (CLI plot **Save as PNG** already downloads in the browser)
-- Full `when` / `expr` check parity in Node
+- Hook-only dashboard emit / check in Node (still IDE-only)
 - Prebuilt dashboard plot payloads (IDE-parity) instead of browser local builder
 - Optional native binaries per OS/arch

@@ -38,10 +38,10 @@ Use `widgets: […]` when you want a fast grid layout without writing HTML. The 
 | `markdown` | `text`, `span?`, `source?` | Headings/paragraphs; supports `{{file.*}}` / `{{data.*}}` tokens. |
 | `stat` | `label`, `value`, `format?`, `span?`, `source?` | Scalar expression; `format` is a decimal count. |
 | `check` | `label`, `value?`, `limits?`, `timing?`, `when?`, `severity?`, `detail?`, `detailPass?`, `detailFail?`, `detailWarn?`, `format?`, `span?`, `source?` | Freeform `value` and/or declarative `limits` / `timing` / `when` → **PASS** / **WARN** / **FAIL** (precedence: when > timing > limits > value). Opt-in `detailPass` / `detailFail` / `detailWarn` pick a detail expression by outcome; string `detail` still applies to every outcome (fallback). |
-| `events` | `title`, `value`, `x?`, `span?`, `source?` | Expression returning event points, rendered as a table. (`title` is required in JSON.) Optional `x` overrides the dashboard X column for detectors in `value` (else dashboard `x`, then sample index). |
-| `plot` | `x?`, `y?`, `annotations?`, `sigmaBounds?`, `referenceLines?`, `limits?`, `subplots?`, `subplotGroups?`, `overlayAlignMode?`, `span?`, `source?`, plus plot fields (`opts`, `xColumnType`, …) | Chart; `annotations` overlay events; `subplots` is `vertical` \| `horizontal` \| `grid` \| `none`; `subplotGroups` is `string[][]`; `overlayAlignMode` is `interpolate` \| `index`; `sigmaBounds` is `{ column?, k?, scale?, mode? }` (`mode`: `control` \| `series`); `referenceLines` is `{ column?, stat?, value?, scale?, label?, color? }` or an array; `limits` is `{ column?, min?, max?, warnMin?, warnMax?, label?, scale? }` or an array (spec corridor + fail regions). Multi-file overlay in JSON is `mode: "aggregate"` on the dashboard (HTML may also set `overlay-sources` on one plot). |
+| `events` | `title`, `value`, `x?`, `columns?`, `span?`, `source?` | Expression returning event points, rendered as a table. (`title` is required in JSON.) Optional `x` overrides the dashboard X column for detectors in `value`. Optional `columns` (`#`/`x`/`kind`/`y`/`from`/`to`) controls the table; default omits `kind` when every row shares the same kind. |
+| `plot` | `x?`, `y?`, `annotations?`, `sigmaBounds?`, `referenceLines?`, `limits?`, `subplots?`, `subplotGroups?`, `overlayAlignMode?`, `span?`, `source?`, plus plot fields (`opts`, `xColumnType`, …) | Chart; `annotations` overlay events using the same X as the chart (`widget.x`, else dashboard `x` on this `source` table); `subplots` is `vertical` \| `horizontal` \| `grid` \| `none`; `subplotGroups` is `string[][]`; `overlayAlignMode` is `interpolate` \| `index`; `sigmaBounds` is `{ column?, k?, scale?, mode? }` (`mode`: `control` \| `series`); `referenceLines` is `{ column?, stat?, value?, scale?, label?, color? }` or an array; `limits` is `{ column?, min?, max?, warnMin?, warnMax?, label?, scale? }` or an array (spec corridor + fail regions). Multi-file overlay in JSON is `mode: "aggregate"` on the dashboard (HTML may also set `overlay-sources` on one plot). |
 | `compare` | `columns`, `title?`, `limits?`, `span?` | **Aggregate/both only.** Per-file table of exprs with optional baseline deltas (JSON-only; see below). |
-| `grid` | `title?`, `gridOptions?`, `userOptions?`, `span?`, `source?` | Embedded AG Grid. `gridOptions` / `userOptions` merge on top of workspace `vsplotter.gridOptions.*` / `vsplotter.gridUserOptions.*` (auto-config file presets are skipped for embedded grids). String `columnDefs[].cellClassRules` / `defaultColDef.cellClassRules` compile like standalone grids (`value` + `params`); `userOptions.styles` inject as CSS. |
+| `grid` | `title?`, `gridOptions?`, `userOptions?`, `span?`, `source?` | Embedded AG Grid. `gridOptions` / `userOptions` merge on top of workspace `vsplotter.gridOptions.*` / `vsplotter.gridUserOptions.*` (auto-config file presets are skipped for embedded grids). String `columnDefs[].cellClassRules` / `defaultColDef.cellClassRules` compile like standalone grids (`value` + `params`); `userOptions.styles` inject as CSS; **`userOptions.columnFilters`** (AG Grid filter model) apply on mount via `setFilterModel`. HTML **Export** (static + interactive) re-applies string `cellClassRules` onto table cells, embeds styles, and respects the active filter/sort. |
 
 All widgets accept optional **`span`** (integer 1–4) for grid layout. `markdown` / `stat` / `check` / `events` / `plot` / `grid` also accept optional **`source`** (basename / path suffix / absolute path of a matched CSV). `compare` does not use `source` — it always walks every matched file. Use `layout` / `columns` on the dashboard def to control the overall grid.
 
@@ -123,8 +123,8 @@ Worked recipe: [Cookbook Recipe H](dashboard-cookbook.md#recipe-h--market-compar
 | `<vsp-check limits-column="Temp" limits-max="125">` | `"limits": { "column": "Temp", "max": 125 }` | declarative gate; optional `warnMax` / `limits-warn-max` |
 | `<vsp-check timing-column="State" timing-enter="RUN" timing-within="50">` | `"timing": { "column": "State", "enter": "RUN", "within": 50 }` | TimingSpec |
 | `<vsp-check when-window-source="…" …>` | `"when": { "window": {…}, "measure": {…} }` | WindowMeasureSpec |
-| `<vsp-events>` | `{ "type": "events", … }` | optional `x` / `x="…"` overrides dashboard X for detectors |
-| `<vsp-plot y="A,B">` | `{ "type": "plot", "y": ["A","B"] }` | HTML uses comma-separated `y`; JSON uses an array |
+| `<vsp-events>` | `{ "type": "events", … }` | optional `x` / `x="…"`; optional `columns` / `columns="#,x,y"` (default omits `kind` when uniform) |
+| `<vsp-plot y="A,B">` | `{ "type": "plot", "y": ["A","B"] }` | HTML uses comma-separated `y`; JSON uses an array; plot `x` also binds annotation detectors on that `source` table |
 | `<vsp-plot subplots="grid">` | `"subplots": "grid"` | Also `subplot-groups="A\|B"` → `subplotGroups` |
 | `<vsp-plot overlay-sources="a.csv,b.csv">` | Plot in `mode: "aggregate"`, or HTML-only `overlay-sources` on a single plot | Files must already be in the dashboard’s matched set / `files` list (`overlayFiles` is for Saved Plots / `__overlays__`, not dashboard widgets) |
 | `<vsp-plot sigma="2" sigma-column="Temp">` | `"sigmaBounds": { "column": "Temp", "k": 2 }` | omit `mode` / `sigma-mode` → horizontal control band |
@@ -157,7 +157,8 @@ In `mode: "aggregate"`, plot widgets overlay all matched files; stats/checks/eve
       "x": "Time", "y": ["Temp"], "overlayAlignMode": "interpolate" },
     { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
     { "type": "check", "label": "Peak ≤ 125°", "value": "max(col('Temp')) <= 125" },
-    { "type": "events", "title": "100° crossings", "value": "crossings(col('Temp'), 100)" }
+    { "type": "events", "title": "100° crossings", "value": "crossings(col('Temp'), 100)" },
+    { "type": "events", "title": "Temp above 110°", "value": "where(col('Temp'), v => v > 110)" }
   ]
 }
 ```

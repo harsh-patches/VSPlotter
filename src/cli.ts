@@ -37,9 +37,13 @@ async function main(): Promise<number> {
         flagString,
         flagStrings,
         HELP_TEXT,
-        parseArgs
+        parseArgs,
+        parsePdfMode,
+        parsePdfNumber,
+        parsePdfTheme
     } = await import('./cli/args.js');
-    const { resolveDashboardTemplate, resolveExtensionRoot } = await import('./cli/paths.js');
+    const { discoverExtensionRoot } = await import('./cli/paths.js');
+    const { resolveCliDashboard } = await import('./cli/resolveDash.js');
 
     let parsed;
     try {
@@ -54,9 +58,46 @@ async function main(): Promise<number> {
         return 0;
     }
 
+    // doctor soft-resolves the root so diagnostics still print when discovery fails.
+    if (parsed.command === 'doctor') {
+        loadConfigFlag(flagString(parsed.flags, 'config'));
+        const { initCliFormats, parseCliFormatParams } = await import('./cli/initFormats.js');
+        const { runDoctor, formatDoctorText } = await import('./cli/doctor.js');
+        let softRoot: string | undefined;
+        try {
+            softRoot = discoverExtensionRoot({
+                explicit: flagString(parsed.flags, 'extension-root')
+            }).root;
+        } catch {
+            softRoot = undefined;
+        }
+        if (softRoot) {
+            initCliFormats({
+                extensionRoot: softRoot,
+                workspaceRoot: flagString(parsed.flags, 'workspace'),
+                formatsFiles: flagStrings(parsed.flags, 'formats'),
+                settingsPath: flagString(parsed.flags, 'settings'),
+                formatParams: parseCliFormatParams(flagStrings(parsed.flags, 'format-param')),
+                disabled: flagBool(parsed.flags, 'no-formats')
+            });
+        }
+        const report = runDoctor({
+            explicit: flagString(parsed.flags, 'extension-root'),
+            settingsPath: flagString(parsed.flags, 'settings')
+        });
+        if (flagBool(parsed.flags, 'json')) {
+            console.log(JSON.stringify(report, null, 2));
+        } else {
+            process.stdout.write(formatDoctorText(report));
+        }
+        return report.ok ? 0 : 1;
+    }
+
     let extensionRoot: string;
     try {
-        extensionRoot = resolveExtensionRoot(flagString(parsed.flags, 'extension-root'));
+        extensionRoot = discoverExtensionRoot({
+            explicit: flagString(parsed.flags, 'extension-root')
+        }).root;
     } catch (err) {
         console.error(err instanceof Error ? err.message : String(err));
         return 1;
@@ -74,6 +115,34 @@ async function main(): Promise<number> {
     const { emitGrid } = await import('./cli/emitGrid.js');
     const { emitDashboard } = await import('./cli/emitDash.js');
     const { checkDashboard, checkExitCode } = await import('./cli/checkDash.js');
+    const { initCliFormats, parseCliFormatParams } = await import('./cli/initFormats.js');
+
+    // Format converters (built-in Parquet + workspace __formats__) before any parseFile.
+    initCliFormats({
+        extensionRoot,
+        workspaceRoot: flagString(parsed.flags, 'workspace'),
+        formatsFiles: flagStrings(parsed.flags, 'formats'),
+        settingsPath: flagString(parsed.flags, 'settings'),
+        formatParams: parseCliFormatParams(flagStrings(parsed.flags, 'format-param')),
+        disabled: flagBool(parsed.flags, 'no-formats')
+    });
+
+    const requirePdfPath = (): string | undefined => {
+        const pdfFlag = parsed.flags.pdf;
+        if (pdfFlag === true) {
+            throw new Error('--pdf requires a path (e.g. --pdf out/report.pdf)\n');
+        }
+        return flagString(parsed.flags, 'pdf');
+    };
+
+    const pdfOptsFromFlags = () => ({
+        theme: parsePdfTheme(flagString(parsed.flags, 'pdf-theme')),
+        mode: parsePdfMode(flagString(parsed.flags, 'pdf-mode')),
+        landscape: flagBool(parsed.flags, 'pdf-landscape'),
+        paperWidthIn: parsePdfNumber(parsed.flags, 'pdf-paper-width', 8.5),
+        paperHeightIn: parsePdfNumber(parsed.flags, 'pdf-paper-height', 11),
+        marginIn: parsePdfNumber(parsed.flags, 'pdf-margin', 0.4)
+    });
 
     try {
         if (parsed.command === 'plot') {
@@ -93,6 +162,7 @@ async function main(): Promise<number> {
             const stem = path.basename(files[0], path.extname(files[0]));
             const outDir =
                 flagString(parsed.flags, 'out') || defaultOutDir('plot', stem);
+            const pdfPath = requirePdfPath();
             const indexPath = await emitPlot({
                 extensionRoot,
                 files,
@@ -103,6 +173,15 @@ async function main(): Promise<number> {
                 title: flagString(parsed.flags, 'title')
             });
             console.log(`Wrote plot → ${indexPath}`);
+            if (pdfPath) {
+                const { printHtmlPdf } = await import('./cli/printPdf.js');
+                const written = await printHtmlPdf({
+                    htmlDir: outDir,
+                    pdfPath,
+                    ...pdfOptsFromFlags()
+                });
+                console.log(`Wrote PDF → ${written}`);
+            }
             return 0;
         }
 
@@ -114,6 +193,7 @@ async function main(): Promise<number> {
             const stem = path.basename(file, path.extname(file));
             const outDir =
                 flagString(parsed.flags, 'out') || defaultOutDir('grid', stem);
+            const pdfPath = requirePdfPath();
             const indexPath = await emitGrid({
                 extensionRoot,
                 file,
@@ -122,35 +202,55 @@ async function main(): Promise<number> {
                 title: flagString(parsed.flags, 'title')
             });
             console.log(`Wrote grid → ${indexPath}`);
+            if (pdfPath) {
+                const { printHtmlPdf } = await import('./cli/printPdf.js');
+                const written = await printHtmlPdf({
+                    htmlDir: outDir,
+                    pdfPath,
+                    ...pdfOptsFromFlags()
+                });
+                console.log(`Wrote PDF → ${written}`);
+            }
             return 0;
         }
 
         if (parsed.command === 'dash') {
             const idOrPath = parsed.positionals[0];
             if (!idOrPath) {
-                throw new Error('dash requires a template id or HTML path\n');
+                throw new Error(
+                    'dash requires a template id, HTML/JSON path, or dashboard name\n'
+                );
             }
-            const templatePath = resolveDashboardTemplate(extensionRoot, idOrPath);
+            const resolved = resolveCliDashboard({
+                extensionRoot,
+                ref: idOrPath,
+                name: flagString(parsed.flags, 'name'),
+                settingsPath: flagString(parsed.flags, 'settings')
+            });
             const fileOverrides = flagStrings(parsed.flags, 'files');
             const doCheck = flagBool(parsed.flags, 'check');
             const allowWarn = flagBool(parsed.flags, 'allow-warn');
             const strict = flagBool(parsed.flags, 'strict');
             const asJson = flagBool(parsed.flags, 'json');
-            const stem = path.basename(templatePath, path.extname(templatePath));
+            const pdfPath = requirePdfPath();
+            const stem = resolved.def.name.replace(/[^\w.-]+/g, '-') || 'dashboard';
             const outDir =
                 flagString(parsed.flags, 'out') || defaultOutDir('dash', stem);
 
+            const parseCache = new Map();
             let checkResult;
             if (doCheck) {
                 checkResult = await checkDashboard({
                     extensionRoot,
-                    templatePath,
+                    resolved,
                     fileOverrides: fileOverrides.length ? fileOverrides : undefined,
                     allowWarn,
-                    strict
+                    strict,
+                    parseCache
                 });
                 if (asJson) {
-                    console.log(JSON.stringify(checkResult, null, 2));
+                    const { parseCache: _pc, ...rest } = checkResult;
+                    console.log(JSON.stringify(rest, null, 2));
                 } else {
                     console.log(`Dashboard check: ${checkResult.verdict}`);
                     for (const c of checkResult.checks) {
@@ -160,22 +260,52 @@ async function main(): Promise<number> {
                 }
             }
 
-            // Emit HTML when not check-only, or when --out was set with --check.
+            // Emit HTML when not check-only, when --out was set with --check, or for --pdf.
             const outExplicit = flagString(parsed.flags, 'out') !== undefined;
-            const shouldEmit = !doCheck || outExplicit;
+            const shouldEmit = !doCheck || outExplicit || !!pdfPath;
             if (shouldEmit) {
                 const indexPath = await emitDashboard({
                     extensionRoot,
-                    templatePath,
+                    resolved,
                     outDir,
                     fileOverrides: fileOverrides.length ? fileOverrides : undefined,
-                    title: flagString(parsed.flags, 'title')
+                    title: flagString(parsed.flags, 'title'),
+                    copySource: flagBool(parsed.flags, 'copy-source'),
+                    parseCache
                 });
                 console.log(`Wrote dashboard → ${indexPath}`);
             }
 
+            if (pdfPath) {
+                const { printHtmlPdf } = await import('./cli/printPdf.js');
+                const written = await printHtmlPdf({
+                    htmlDir: outDir,
+                    pdfPath,
+                    ...pdfOptsFromFlags()
+                });
+                console.log(`Wrote PDF → ${written}`);
+            }
+
             if (doCheck && checkResult) {
                 return checkExitCode(checkResult, allowWarn);
+            }
+            return 0;
+        }
+
+        if (parsed.command === 'list') {
+            const { listCatalog, formatListCatalogText, parseListKind } = await import(
+                './cli/listCatalog.js'
+            );
+            const kind = parseListKind(parsed.positionals[0]);
+            const result = listCatalog({
+                extensionRoot,
+                kind,
+                settingsPath: flagString(parsed.flags, 'settings')
+            });
+            if (flagBool(parsed.flags, 'json')) {
+                console.log(JSON.stringify(result, null, 2));
+            } else {
+                process.stdout.write(formatListCatalogText(result));
             }
             return 0;
         }
@@ -190,10 +320,12 @@ async function main(): Promise<number> {
 
 main().then(
     code => {
-        process.exitCode = code;
+        // Force exit: CDP Chrome / HTTP sockets can otherwise keep the event loop alive
+        // after "Wrote PDF" (hangs the CLI despite success).
+        process.exit(code ?? 0);
     },
     err => {
         console.error(err);
-        process.exitCode = 1;
+        process.exit(1);
     }
 );

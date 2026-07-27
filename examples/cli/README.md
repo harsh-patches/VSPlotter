@@ -18,7 +18,9 @@ Or invoke the CLI directly — see [`docs/cli.md`](../../docs/cli.md).
 | `grid-sample.sh` | Sample CSV → offline grid |
 | `dash-gate-card.sh` | Bundled Gate Card template → offline dashboard |
 | `dash-feature-showcase.sh` | Bundled Feature Showcase template → offline dashboard |
-| `dash-check.sh` | Headless `--check`: **PASS** / **WARN** / **FAIL** exit codes (+ `--allow-warn`) |
+| `dash-check.sh` | Headless `--check`: **PASS** / **WARN** / **FAIL** / expr / when (+ `list` / install smoke) |
+| `ci-gate-expr.json` | JSON expr checks → PASS |
+| `ci-gate-when.json` | JSON when + `src()` checks → PASS |
 | `ci-gate-pass.html` | Minimal dashboard (Peak temp ≤ 125° → PASS) |
 | `ci-gate-warn.html` | Minimal dashboard (warn@120 / max 125 → WARN; use `--allow-warn` for exit 0) |
 | `ci-gate-fail.html` | Minimal dashboard (Peak temp ≤ 120° → FAIL) |

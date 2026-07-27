@@ -6,23 +6,68 @@ Lightweight **Node.js** command-line tool that reuses the extension’s TypeScri
 
 ## Install / run
 
-From a clone of this repo:
+### From a clone (development)
 
 ```bash
 npm install
 npm run compile
 node out/cli.js --help
 
-# optional: expose the `vsplotter` command on your PATH while developing
+# expose `vsplotter` on PATH (works from any cwd — root is the linked package)
 npm link
 vsplotter --help
+vsplotter doctor
 ```
 
-After installing the published extension VSIX, the compiled CLI still lives next to the extension as `out/cli.js` (same package). Point `--extension-root` at the extension install directory if you are not running from the repo.
+### From the VS Code / Cursor extension
+
+After installing the Marketplace/VSIX build, the same CLI lives next to the extension as `out/cli.js`. Discovery finds the newest `rafaelarvelo.vsplotter-*` folder under common extension directories (VS Code, Insiders, Cursor), so you usually do **not** need `--extension-root` when invoking that `out/cli.js`.
 
 ```bash
-node /path/to/vsplotter/out/cli.js plot data.csv --x Time --y Temp --out out/p
+# typical user install locations (version folder varies)
+node ~/.vscode/extensions/rafaelarvelo.vsplotter-*/out/cli.js doctor
+node ~/.cursor/extensions/rafaelarvelo.vsplotter-*/out/cli.js doctor
+
+# optional: put a stable wrapper on PATH
+printf '%s\n' '#!/usr/bin/env bash' \
+  'exec node "$(ls -d "$HOME"/.vscode/extensions/rafaelarvelo.vsplotter-* 2>/dev/null | sort -V | tail -1)/out/cli.js" "$@"' \
+  > ~/bin/vsplotter && chmod +x ~/bin/vsplotter
 ```
+
+### Root discovery order
+
+The CLI resolves its install root (directory with `media/chart.html` + `package.json`) in this order:
+
+1. `--extension-root <dir>`
+2. `VSPLOTTER_ROOT` or `VSPLOTTER_EXTENSION_ROOT`
+3. Package root of this CLI binary (`out/cli.js` → install root) — covers `npm link`, a local clone, and the VSIX layout
+4. Walk upward from cwd for a `vsplotter` package or `node_modules/vsplotter`
+5. Newest matching install under VS Code / Cursor extension folders
+
+```bash
+export VSPLOTTER_ROOT=/path/to/vsplotter   # optional override
+vsplotter doctor                           # print what was resolved
+```
+
+### From npm / `npx` (same package)
+
+The Marketplace extension and the CLI share one npm package (`vsplotter`). After a registry publish:
+
+```bash
+# one-off (no global install)
+npx vsplotter doctor
+npx vsplotter --help
+npx vsplotter plot path/to/file.csv --x Time --y Temp --out out/plot
+
+# global
+npm install -g vsplotter
+vsplotter doctor
+vsplotter list templates
+```
+
+`hyparquet` is an **optionalDependency** (built-in Parquet). If the optional install is skipped, the rest of the CLI still works; restore Parquet with `npm install hyparquet` (or `npm install -g hyparquet` alongside a global CLI).
+
+For a local dry-run before publish: `npm run compile && npm pack`, then `npm install -g ./vsplotter-*.tgz`.
 
 ## What it generates
 
@@ -31,7 +76,10 @@ node /path/to/vsplotter/out/cli.js plot data.csv --x Time --y Temp --out out/p
 | `plot` | Folder with `index.html` + uPlot assets + prebuilt `PlotInfo` (from `createPlotInfo` / `createOverlayPlotInfo`) |
 | `grid` | Folder with `index.html` + AG Grid assets + prebuilt grid payload |
 | `dash` | Folder with `index.html` + dashboard runtime + embedded CSV tables |
-| `dash --check` | Exit code + PASS/WARN/FAIL for declarative `<vsp-check>` gates (no HTML required) |
+| `plot` / `grid` / `dash --pdf` | Same emit, then Print → PDF via system Chrome/Chromium/Edge |
+| `dash --check` | Exit code + PASS/WARN/FAIL for `when` / `timing` / `limits` / `expr` gates (HTML `<vsp-check>` **and** JSON `check` widgets; no browser required) |
+| `list` | Discover dashboards, format converters, and HTML templates |
+| `doctor` | Diagnose install root, Node, Chrome (PDF), catalogs, and formats |
 
 Open `index.html` in a browser (`file://` or any static file server). CLI **plots** hide IDE-only toolbar actions (Settings / Refresh / Live); **Copy** and **Save as PNG** use browser APIs. CLI **dashboards** hide the IDE toolbar. CLI **grids** support in-browser Plot with enum/string axis labels (same path as `plot-standalone` — may open a popup window).
 
@@ -40,7 +88,7 @@ Open `index.html` in a browser (`file://` or any static file server). CLI **plot
 ### `vsplotter plot`
 
 ```bash
-vsplotter plot <file> [file...] --x <col> --y <col> [col...] [--out dir] [--title text] [--settings plot.json]
+vsplotter plot <file> [file...] --x <col> --y <col> [col...] [--out dir] [--title text] [--settings plot.json] [--pdf file.pdf]
 ```
 
 - One file → single plot via `createPlotInfo`
@@ -67,7 +115,7 @@ vsplotter plot media/data/sampledata.csv --settings examples/cli/plot-settings.j
 ### `vsplotter grid`
 
 ```bash
-vsplotter grid <file> [--out dir] [--settings grid.json] [--title text]
+vsplotter grid <file> [--out dir] [--settings grid.json] [--title text] [--pdf file.pdf]
 ```
 
 Examples:
@@ -80,21 +128,80 @@ vsplotter grid media/data/dashboards/runs/run_001.csv --settings examples/cli/gr
 ### `vsplotter dash`
 
 ```bash
-vsplotter dash <template-id|path.html> [--out dir] [--files csv...] [--check] [--allow-warn] [--strict] [--json]
+vsplotter dash <template-id|path.html|path.json|name> \
+  [--settings catalog.json] [--name Name] [--out dir] [--files csv...] \
+  [--pdf file.pdf] [--pdf-theme light|dark] [--pdf-mode live|static] \
+  [--pdf-landscape] [--pdf-paper-width in] [--pdf-paper-height in] [--pdf-margin in] \
+  [--copy-source] [--check] [--allow-warn] [--strict] [--json]
 ```
 
-- Template **id** resolves under `media/data/dashboards/templates/<id>.html` (e.g. `gate-card`)
-- Or pass a path to any HTML dashboard with an embedded manifest
-- `--files` overrides manifest `files` / `{{EXTENSION}}` samples
-- `--check` evaluates declarative `<vsp-check>` **limits-*** and **timing-*** gates with the real TypeScript evaluators (`evalLimitGate` / `evalTimingGate`) and CSV parse from `parseFile`
-- `expr` / `when` checks are **SKIP** in the CLI (browser sandbox); use `--strict` to fail on SKIP
-- With `--check` alone, HTML is not written (CI-friendly). Pass `--out` with `--check` to do both
+**What `<ref>` can be**
+
+| Ref | Meaning |
+|---|---|
+| Template **id** | Bundled `media/data/dashboards/templates/<id>.html` (e.g. `gate-card`), or a sample shell next to the catalog (e.g. `runs-include-shell`) |
+| `path.html` | Any HTML dashboard with an embedded manifest. `<vsp-include src="…">` / `dashboard="Name">` resolve against peer `__dashboards__` catalogs (bundled example or `--settings`) |
+| `path.json` | A `__dashboards__` catalog, bare name→def map, or **single** dashboard object (file stem becomes the name). Multi-entry catalogs need `--name` |
+| Dashboard **name** | Looked up in `--settings`, else `.vscode/vsplotter.json`, `vsplotter.json`, or the **bundled** example catalog shipped with the install (`<extensionRoot>/media/data/dashboards/vsplotter.dashboards.example.json`). Relative `html` / include paths on a named def are **workspace-relative** (same as the IDE)—e.g. `"html": ".vscode/dashboards/finance-dashboard.html"` from `.vscode/vsplotter.json` |
+
+**Checks & files**
+
+- `--files` overrides `files` / `{{EXTENSION}}` / `match` resolution
+- Without `--files`: uses `files` on the def, else scans cwd + extension `media/data` for paths matching `match` (CLI does not resolve `glob` — pass `--files` instead)
+- `--check` evaluates gates with the same precedence as the IDE: **`when` > `timing` > `limits` > `expr`/`value`**
+  - **limits** / **timing** / **when** use the shared evaluators in `dashboard.ts` (`evalLimitGate` / `evalTimingGate` / `evalWhenGate`)
+  - **expr** runs in a Node sandbox mirroring the webview (`col`, `src()`, stats/detectors from `analysis.ts`, `params` defaults). HTML entities in `expr=` attributes are decoded
+  - Parameterized limit bounds (`{{params.name}}`) resolve via `paramDefaults` + `interpolateParamsInLimit`
+- Checks with no evaluable gate remain **SKIP**; use `--strict` to fail on SKIP
+- With `--check` alone, HTML is not written (CI-friendly). Pass `--out` or `--pdf` with `--check` to emit as well
+- Offline **emit** supports HTML templates and JSON widget dashboards; hook-only defs need the IDE
+
+### `vsplotter list`
+
+```bash
+vsplotter list [dashboards|formats|templates|all] [--settings catalog.json] [--json]
+```
+
+- **dashboards** — names from `--settings`, `.vscode/vsplotter.json`, `vsplotter.json`, and the bundled example catalog
+- **formats** — registered converters (builtin Parquet + workspace / `--formats` / `--settings`)
+- **templates** — bundled HTML template ids from `media/data/dashboards/templates/index.json`, plus workspace `__templates__`
+- Default kind is **`all`**. `--json` prints a machine-readable object
+
+### `vsplotter doctor`
+
+```bash
+vsplotter doctor [--extension-root dir] [--json]
+```
+
+Prints install / environment diagnostics: Node version, resolved root (+ how it was found), package version, `out/cli.js`, Chrome/Chromium/Edge for `--pdf`, dashboard catalog candidates, and registered format handlers. Exit **0** when healthy, **1** when the root is missing or a required check fails. Use this first when the CLI cannot find `media/` from an arbitrary cwd.
+
+**PDF export (`--pdf`)**
+
+- `--pdf <file.pdf>` works on **`plot`**, **`grid`**, and **`dash`**: emits the offline HTML folder, serves it on localhost, and prints to PDF with a **system** Chrome / Chromium / Edge binary
+- Requires a browser on the machine (or in the CI image). Override discovery with `VSPLOTTER_CHROME` or `CHROME_PATH` pointing at the executable. Discovery also checks PATH, common install locations, and a local Playwright Chromium cache when present
+- Prefers **Chrome DevTools Protocol** print: waits for `window.__VSPLOTTER_PDF_READY__` (set after dashboard `renderComplete` / plot·grid paint), then `Page.printToPDF`. Falls back to `--print-to-pdf` + `--virtual-time-budget` when CDP is unavailable
+- **Theme**: `--pdf-theme light` (default) forces white page/plot chrome and remaps white uPlot axis ink to dark for the disposable capture page; `--pdf-theme dark` forces dark chrome via always-on CSS + CDP background override (`print-color-adjust: exact`). Interactive HTML Ctrl+P still uses `media/dashboard-print.css` (dark plot tiles).
+- **Mode** (dashboards): `--pdf-mode live` (default) hydrates uPlot/AG Grid then prints; `--pdf-mode static` flattens chart canvases to PNG images first (closer to IDE static export)
+- **Page**: `--pdf-landscape`, `--pdf-paper-width` / `--pdf-paper-height` (inches, default letter 8.5×11), `--pdf-margin` (inches, default 0.4). Applied via CDP `Page.printToPDF`; the `--print-to-pdf` fallback injects matching `@page` CSS (best-effort — Chromium headless may still use letter sheet size)
+- Dashboards use the **offline CLI dashboard HTML** (not the IDE interactive/static Export HTML)
+- Headless Chrome is launched with `--no-sandbox` / `--disable-dev-shm-usage` so Print → PDF works in containers running as root
+- For `dash`, implies emit even when combined with `--check` and no `--out` (default `out/<stem>-dash`)
+- Offline table embed is columnar + single-copy (`payloads` / `aliases`); pass `--copy-source` if you also want raw CSVs under `out/data/`
+- Combined `--check --pdf` / `--out` shares one `parseFile` cache; `--check` expands `<vsp-include>` packs so included JSON checks run
 
 Examples:
 
 ```bash
 # Offline dashboard from bundled Gate Card template
 vsplotter dash gate-card --out out/gate-card
+
+# Print → PDF (needs Chrome/Chromium/Edge)
+vsplotter dash gate-card --pdf out/gate-card.pdf
+vsplotter dash gate-card --pdf out/gate-card-dark.pdf --pdf-theme dark
+vsplotter dash gate-card --pdf out/gate-static.pdf --pdf-mode static
+vsplotter plot media/data/sampledata.csv --x X --y "Sin(x)" --pdf out/sample-plot.pdf
+vsplotter grid media/data/sampledata.csv --pdf out/sample-grid.pdf
+vsplotter dash gate-card --out out/gate-card --pdf out/gate-card.pdf --check
 
 # Feature Showcase (composite gallery; intentional FAIL on tight Pressure gate)
 vsplotter dash feature-showcase --out out/feature-showcase
@@ -111,7 +218,32 @@ echo $?   # 1
 vsplotter dash gate-card --check --json
 vsplotter dash gate-card --check --allow-warn   # still fails on FAIL; WARN alone would exit 0
 
-# Minimal PASS / WARN / FAIL templates (examples/cli) — good CI smoke:
+# JSON / __dashboards__ (same gates users author in .vscode/vsplotter.json)
+vsplotter dash examples/cli/ci-gate-pass.json --check --json
+vsplotter dash examples/cli/ci-gates.json --name "CI Gate FAIL" --check --json
+vsplotter dash "CI Gate WARN" --settings examples/cli/ci-gates.json --check --allow-warn --json
+vsplotter dash examples/cli/ci-gate-expr.json --check --json
+vsplotter dash examples/cli/ci-gate-when.json --check --json
+
+# Discover what the CLI can open
+vsplotter list
+vsplotter list dashboards --json
+vsplotter list formats
+vsplotter list templates
+
+# Named dashboard from the bundled example catalog + explicit CSV
+vsplotter dash "Runs (per file)" \
+  --settings media/data/dashboards/vsplotter.dashboards.example.json \
+  --files media/data/dashboards/runs/run_001.csv \
+  --check --json
+
+# HTML shell with <vsp-include src=…> + dashboard="Runs (charts pack)"
+# Peer catalog loads named JSON packs so includes work without opening via --name
+vsplotter dash runs-include-shell \
+  --files media/data/dashboards/runs/run_001.csv \
+  --out out/cli-include-html-direct
+
+# Minimal PASS / WARN / FAIL HTML templates (examples/cli) — good CI smoke:
 #   PASS           → exit 0
 #   WARN           → exit 1  (default)
 #   WARN+--allow-warn → exit 0
@@ -138,11 +270,39 @@ vsplotter dash examples/cli/ci-gate-fail.html --check --json; echo $?
 
 These feed the CLI `vscode` stub used by `UserSettings` inside `createPlotInfo` / grid builders.
 
+## Format converters
+
+The CLI uses the same conversion pipeline as the IDE (`ensureConvertedFile` → CSV/JSON → `parseFile`).
+
+| Source | How it loads |
+|---|---|
+| **Built-in Parquet** | On by default when optional `hyparquet` is installed (`vsplotter.builtinFormats.parquet`); skipped cleanly if missing |
+| **Workspace `__formats__`** | Auto from `--workspace` / cwd: `.vscode/vsplotter.json`, `vsplotter.json` |
+| **`--formats file.json`** | Explicit `__formats__` (or bare handler map); repeatable |
+| **`--settings file.json`** | Also harvests `__formats__` when present (same file as dashboards) |
+| **`--config`** | `formatHandlers` / `builtinFormats.parquet` / `formats.deleteOutputAfterLoad` |
+| **`--no-formats`** | Disables all converters (escape hatch) |
+
+Outputs write under `${workspaceFolder}/.vsplotter/converted/` (override root with `--workspace`). Freshness sidecars persist in `.vsplotter/cli-sidecars.json`. Workspace converters are **auto-allowed** (no IDE consent modal). Handlers that require `params` need `--format-param key=value`.
+
+```bash
+# Built-in Parquet
+vsplotter plot media/data/format-demo/run.parquet --x time --y temp pressure --out out/parquet-plot
+
+# Custom JS converter from the format demo catalog
+vsplotter plot media/data/format-demo/run.vspexample \
+  --formats media/data/format-demo/vsplotter.formats.example.json \
+  --x time --y temp --out out/vspex-plot
+```
+
+Full converter authoring: [`docs/custom-formats.md`](custom-formats.md).
+
 ## Architecture (reuse)
 
 ```
 argv → out/cli.js
          → vscode stub (no extension host)
+         → initCliFormats (host + syncFormatRegistry)
          → createPlotInfo / parseFile / dashboard.ts gates
          → copy media/* shells + embed JSON payload
          → out/<name>/index.html
@@ -172,4 +332,5 @@ Shell scripts and sample JSON live under [`examples/cli/`](../examples/cli/).
 
 - Plan notes: [`docs/cli-plan.md`](cli-plan.md) (direction / non-goals)
 - Dashboard authoring: [`docs/html-dashboards.md`](html-dashboards.md)
+- Custom formats: [`docs/custom-formats.md`](custom-formats.md)
 - Extension README: [`README.md`](../README.md)

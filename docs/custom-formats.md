@@ -19,6 +19,7 @@ Documentation index: [`docs/README.md`](README.md) · Dashboards: [html-dashboar
 9. [Troubleshooting](#troubleshooting)
 10. [Settings](#settings)
 11. [Regenerating samples](#regenerating-samples)
+12. [CLI](#cli)
 
 ---
 
@@ -29,7 +30,7 @@ Parquet is enabled by default. No config and no Python/`pyarrow` install are req
 1. Open [`media/data/format-demo/run.parquet`](../media/data/format-demo/run.parquet) (or any `.parquet`)
 2. Use **Create Plot** / **Create Grid** as usual
 
-The built-in converter is an in-process JS plugin (`media/data/formats/parquet_to_table.js`) powered by the bundled [`hyparquet`](https://www.npmjs.com/package/hyparquet) dependency.
+The built-in converter is an in-process JS plugin (`media/data/formats/parquet_to_table.js`) powered by [`hyparquet`](https://www.npmjs.com/package/hyparquet), declared as an **`optionalDependency`**. When `hyparquet` is present under the install’s `node_modules/`, Parquet registers automatically; when it is missing, built-in Parquet is skipped and everything else still works (`npm install hyparquet` in the package root restores it).
 
 Serialization notes for Parquet cells:
 
@@ -364,10 +365,21 @@ python3 scripts/gen-format-samples.py
 
 This writes `media/data/format-demo/run.parquet` and `media/data/sample.h5`.
 
+---
+
+## CLI
+
+The same converters run under `vsplotter plot` / `grid` / `dash` after a non-interactive host bootstrap (`src/cli/initFormats.ts`). Built-in Parquet is on by default; pass `--formats` or keep `__formats__` in `.vscode/vsplotter.json`. See [CLI — Format converters](cli.md#format-converters).
+
+```bash
+node out/cli.js plot media/data/format-demo/run.parquet --x time --y temp --out out/parquet-plot
+```
+
 ### Related
 
 - Documentation index: [`docs/README.md`](README.md)
 - Dashboard hub: [html-dashboards.md](html-dashboards.md)
+- CLI: [cli.md](cli.md)
 - JSON schema: [`schemas/vsplotter.json`](../schemas/vsplotter.json) (`FormatHandler`)
 - Format demo config: [`media/data/format-demo/vsplotter.formats.example.json`](../media/data/format-demo/vsplotter.formats.example.json)
 - README overview: [Custom file formats](../README.md#custom-file-formats)

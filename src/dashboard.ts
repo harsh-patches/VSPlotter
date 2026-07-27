@@ -69,6 +69,12 @@ export interface EventsWidget {
      * Same meaning as plot widget `x`.
      */
     x?: string;
+    /**
+     * Table columns to show (`#`, `x`, `kind`, `y`, `from`, `to`).
+     * Default: transitions → `#`/`x`/`from`/`to`; otherwise `#`/`x`/`kind`/`y`,
+     * omitting `kind` when every event shares the same kind.
+     */
+    columns?: string[];
     span?: number;
     /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
     source?: WidgetSource;
@@ -1242,6 +1248,14 @@ export function isValidWidget(w: unknown): w is DashboardWidget {
             if (w.x !== undefined && (typeof w.x !== 'string' || !w.x.length)) {
                 return false;
             }
+            if (w.columns !== undefined) {
+                if (!Array.isArray(w.columns) || w.columns.length === 0) {
+                    return false;
+                }
+                if (!w.columns.every((c: unknown) => typeof c === 'string' && (c as string).length > 0)) {
+                    return false;
+                }
+            }
             return typeof w.title === 'string' && typeof w.value === 'string';
         case 'plot': {
             if (w.y !== undefined && !Array.isArray(w.y)) {
@@ -2250,14 +2264,21 @@ export type InteractiveExportAssembleOptions = {
     runtimeJs: string;
     /** Shared decoration plugin module (plot-decor.js) so exported plots keep overlays. */
     decorJs?: string;
+    /** Contents of media/dashboard-print.css (appended last so print beats dark chrome). */
+    printCss?: string;
     /** Optional stamp / sources line for the header meta. */
     metaLine?: string;
     verdictHtml?: string;
     reportMetaHtml?: string;
 };
 
+/** Filename under `media/` for the shared light print / PDF stylesheet. */
+export const DASHBOARD_PRINT_CSS_FILENAME = 'dashboard-print.css';
+
 /**
  * Build a self-contained interactive export HTML document (offline, single file).
+ * Pass `printCss` from `media/dashboard-print.css` so Print → PDF stays legible
+ * (dark screen chrome must not win over print).
  */
 export function assembleInteractiveExportHtml(opts: InteractiveExportAssembleOptions): string {
     const title = opts.title || 'Dashboard';
@@ -2267,18 +2288,14 @@ export function assembleInteractiveExportHtml(opts: InteractiveExportAssembleOpt
         mode: opts.manifest.mode || 'interactive'
     };
     const payloadJson = escapeJsonForScriptTag(opts.payloadJson);
-    const printCss =
-        '@media print{' +
-        'body{background:#fff;color:#111;}' +
-        '.export-toolbar,.export-tip{display:none!important;}' +
-        '.export-header{border-bottom:1px solid #ccc;margin-bottom:16px;padding-bottom:8px;}' +
-        '.dash-section,.dash-widget,.export-page,[data-vsp-plot],[data-vsp-grid]{page-break-inside:avoid;}' +
-        '.export-page{page-break-after:always;}' +
-        '.export-page:last-child{page-break-after:auto;}' +
-        '}';
+    const printCss = opts.printCss || '';
     const chromeCss =
-        '.export-doc{margin:0;padding:16px;font-family:system-ui,Segoe UI,sans-serif;' +
-        'background:#1e1e1e;color:#ccc;}' +
+        'html,body.export-doc{width:100%;box-sizing:border-box;}' +
+        '.export-doc{margin:0;padding:20px 28px;font-family:system-ui,Segoe UI,sans-serif;' +
+        'background:#1e1e1e;color:#ccc;box-sizing:border-box;}' +
+        '.export-doc #dashboard-root{width:100%;max-width:none;padding:0;box-sizing:border-box;}' +
+        '.export-doc .dash-grid-layout,.export-doc .dash-widget,' +
+        '.export-doc .export-grid-root,.export-doc .export-grid{width:100%;box-sizing:border-box;}' +
         '.export-toolbar{display:flex;gap:8px;align-items:center;margin-bottom:12px;}' +
         '.export-toolbar button{padding:6px 12px;font-size:12px;cursor:pointer;' +
         'background:#0e639c;color:#fff;border:1px solid #1177bb;border-radius:3px;}' +
@@ -2287,9 +2304,9 @@ export function assembleInteractiveExportHtml(opts: InteractiveExportAssembleOpt
         '.export-meta{font-size:12px;color:#999;}' +
         '.export-page{margin-bottom:24px;}' +
         '[data-vsp-plot]{min-height:240px;margin:8px 0;}' +
-        '[data-vsp-grid]{margin:8px 0;overflow:auto;}' +
+        '[data-vsp-grid]{margin:8px 0;overflow:auto;width:100%;}' +
         '.vsp-export-table{width:100%;border-collapse:collapse;font-size:12px;}' +
-        '.vsp-export-table th,.vsp-export-table td{border:1px solid #444;padding:4px 8px;text-align:left;}' +
+        '.vsp-export-table th,.vsp-export-table td{border:1px solid #444;padding:6px 16px;text-align:left;}' +
         '.vsp-export-table th{cursor:pointer;background:#2a2a2a;user-select:none;}' +
         '.vsp-export-table th:hover{background:#333;}' +
         '.vsp-export-filter{margin:0 0 8px 0;padding:4px 8px;width:min(320px,100%);' +

@@ -665,6 +665,22 @@
         return total;
     }
 
+    function where(x, y, pred) {
+        const out = [];
+        for (let i = 0; i < y.length; i++) {
+            if (pred(y[i], i)) {
+                const yi = y[i];
+                out.push({
+                    index: i,
+                    x: xAt(x, i),
+                    y: isFiniteNum(yi) ? yi : undefined,
+                    kind: 'where'
+                });
+            }
+        }
+        return out;
+    }
+
     function firstWhere(x, y, pred) {
         for (let i = 0; i < y.length; i++) {
             if (pred(y[i], i)) {
@@ -935,6 +951,7 @@
         dwell,
         countWhere,
         regions,
+        where,
         firstWhere,
         timeWhen,
         maxDwell,

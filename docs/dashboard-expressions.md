@@ -1,13 +1,13 @@
 # Dashboard expression language
 
-Sandboxed JavaScript for HTML `expr`/`value` attributes and JSON `value` / `annotations` fields. The dashboard’s `x` field binds event detectors to that column (else row index). JSON / HTML **`events`** widgets may set their own `x` / `x="…"` to override that binding for that widget only.
+Sandboxed JavaScript for HTML `expr`/`value` attributes and JSON `value` / `annotations` fields. The dashboard’s `x` field binds event detectors to that column on the **widget’s bound table** (else row index). JSON / HTML **`events`** and **`plot`** widgets may set their own `x` / `x="…"` to override that binding for that widget only (plot `x` also drives annotation markers).
 
 **Full per-function signatures** (args, returns, examples): [Analysis API](dashboard-analysis-api.md). This chapter is the tutorial / cheat sheet.
 
 Hub: [Dashboards](html-dashboards.md) · HTML tags: [dashboard-html-templates.md](dashboard-html-templates.md) · JSON: [dashboard-json-widgets.md](dashboard-json-widgets.md) · Hooks: [dashboard-js-hooks.md](dashboard-js-hooks.md)
 
 
-Expressions are JavaScript evaluated with a fixed sandbox context. Used by **HTML** `expr`/`value` attributes and **JSON** `value` / `annotations` fields. The dashboard’s `x` field binds event detectors to that column (else row index). **`events`** widgets can override with widget / attribute `x`.
+Expressions are JavaScript evaluated with a fixed sandbox context. Used by **HTML** `expr`/`value` attributes and **JSON** `value` / `annotations` fields. The dashboard’s `x` field binds event detectors to that column on the widget’s bound table (else row index). **`events`** and **`plot`** widgets can override with widget / attribute `x`.
 
 ### Context
 
@@ -60,7 +60,7 @@ See [Cookbook Recipe H](dashboard-cookbook.md#recipe-h--market-comparison-aggreg
 
 ### Event detectors
 
-Detectors are Y-first: X comes from the dashboard `x` column (or sample index). On an `events` widget, optional `x` / `x="Col"` overrides that for the widget’s expression only.
+Detectors are Y-first: X comes from the widget `x` override (plot / events), else the dashboard `x` column on **this** table (or sample index). In composite mode, always set `source` so a shared name like `Time` is read from the intended file. Prefer `src('other.csv').crossings(…)` (handle-bound) over ambient `crossings(src('other.csv').col(…), …)` so X and Y stay on the same file.
 
 | Helper | Returns | Typical use |
 |---|---|---|
@@ -73,6 +73,7 @@ Detectors are Y-first: X comes from the dashboard `x` column (or sample index). 
 | `outliers(series, kSigma?)` | points | σ outliers (default 3) |
 | `dwell(series, value)` | number | **Total x-duration** where `y === value` (sum of forward Δx intervals) |
 | `countWhere(series, predicate)` | number | Arbitrary sample counts |
+| `where(series, predicate)` | points | Every matching sample (`kind: 'where'`); use in `events` tables |
 | `regions(series, predicate)` | intervals | Contiguous episodes; `.length` = episode count |
 | `firstWhere(series, pred)` / `timeWhen(series, pred)` | point / x | First sample matching a predicate |
 | `maxDwell(series, value)` / `maxRegionWidth(series, pred)` | number | Longest contiguous episode width (no `minDwell` — use `Math.min(...regions(…).map(r => r.width))` for shortest) |
@@ -91,6 +92,8 @@ Option objects (`PeakOptions`, `StepOptions`, `MonoOptions`) and every return sh
 <vsp-stat label="First 100° (t)" expr="firstCross(col('Temp'), 100)?.x" format="1"></vsp-stat>
 <vsp-stat label="Rising only" expr="crossings(col('Temp'), 100, 'rising').length"></vsp-stat>
 <vsp-stat label="In RUN" expr="countWhere(col('State'), v => v === 'RUN')"></vsp-stat>
+<vsp-events title="Temp above 110°" expr="where(col('Temp'), v => v > 110)"></vsp-events>
+<vsp-events title="Temp during RUN" expr="where(col('Temp'), (v, i) => col('State')[i] === 'RUN')"></vsp-events>
 <vsp-stat label="Hot episodes" expr="regions(col('Temp'), v => v > 100).length"></vsp-stat>
 <vsp-stat label="Enter RUN (t)" expr="timeWhen(col('State'), v => v === 'RUN')" format="1"></vsp-stat>
 <vsp-plot x="Time" y="Temp"

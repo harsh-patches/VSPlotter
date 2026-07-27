@@ -25,7 +25,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - ✅ **Summary Statistics**: View min/max/mean/median/std dev per column in grids
 - ✅ **Custom Delimiters**: Auto-detect or manually select CSV delimiters (comma, tab, semicolon, pipe)
 - ✅ Seamless integration with VS Code's interface
-- ✅ **CLI** (`vsplotter`): Create offline HTML plots, grids, and dashboards from files/args without opening VS Code; headless `dash --check` for CI — see [CLI](#cli) and [`docs/cli.md`](docs/cli.md)
+- ✅ **CLI** (`vsplotter`): Create offline HTML plots, grids, and dashboards from files/args without opening VS Code; headless `dash --check` for CI (`when` / `timing` / `limits` / `expr`); `list` / `doctor` for discovery and install diagnostics; `plot` / `grid` / `dash --pdf` Print → PDF via system Chrome/Chromium/Edge (`--pdf-theme dark` optional) — see [CLI](#cli) and [`docs/cli.md`](docs/cli.md)
 
 ## Quick Start
 
@@ -94,7 +94,24 @@ For data grid visualizations, [AG Grid](https://www.ag-grid.com/) is used for a 
 
 ## CLI
 
-Generate offline HTML plots, grids, and dashboards from the terminal (same TypeScript parsers/builders as the extension):
+Generate offline HTML plots, grids, and dashboards from the terminal (same TypeScript parsers/builders as the extension). Requires **Node.js 18+**; VS Code is optional.
+
+### Install from npm
+
+```bash
+# one-off
+npx vsplotter doctor
+npx vsplotter --help
+
+# global (puts `vsplotter` on PATH)
+npm install -g vsplotter
+vsplotter doctor
+vsplotter plot media/data/sampledata.csv --x X --y "Sin(x)" --out out/sample-plot
+```
+
+Built-in Parquet needs the optional `hyparquet` dependency (usually installed automatically). If `vsplotter doctor` reports Parquet missing: `npm install -g hyparquet` in the same environment, or `npm install hyparquet` next to a local install. Full install paths (clone, VSIX, discovery): [`docs/cli.md`](docs/cli.md#install--run).
+
+### From a clone
 
 ```bash
 npm install && npm run compile
@@ -103,14 +120,35 @@ npm install && npm run compile
 node out/cli.js plot media/data/sampledata.csv --x X --y "Sin(x)" "Cos(x)" --out out/sample-plot
 node out/cli.js grid media/data/sampledata.csv --out out/sample-grid
 node out/cli.js dash gate-card --out out/gate-card
+node out/cli.js dash gate-card --pdf out/gate-card.pdf
+node out/cli.js dash gate-card --pdf out/gate-dark.pdf --pdf-theme dark
+node out/cli.js plot media/data/sampledata.csv --x X --y "Sin(x)" --pdf out/sample-plot.pdf
 node out/cli.js dash feature-showcase --out out/feature-showcase
 
-# Headless checks for CI (PASS / WARN / FAIL exit codes; --allow-warn for WARN→0)
+# Parquet / custom formats (same converters as the IDE)
+node out/cli.js plot media/data/format-demo/run.parquet --x time --y temp pressure --out out/parquet-plot
+node out/cli.js plot media/data/format-demo/run.vspexample \
+  --formats media/data/format-demo/vsplotter.formats.example.json \
+  --x time --y temp --out out/vspex-plot
+
+# Headless checks for CI (when / timing / limits / expr; --allow-warn for WARN→0)
 ./examples/cli/dash-check.sh
 node out/cli.js dash examples/cli/ci-gate-warn.html --check --allow-warn --json
+node out/cli.js dash examples/cli/ci-gate-expr.json --check --json
+node out/cli.js dash examples/cli/ci-gate-when.json --check --json
+# Same gates from JSON / __dashboards__ (your .vscode/vsplotter.json defs)
+node out/cli.js dash examples/cli/ci-gate-pass.json --check --json
+node out/cli.js dash "CI Gate FAIL" --settings examples/cli/ci-gates.json --check --json
+
+# Discover dashboards / formats / templates
+node out/cli.js list
+node out/cli.js list dashboards --json
+
+# Install diagnostics (root / Chrome / catalogs)
+node out/cli.js doctor
 ```
 
-After `npm link` (or installing the package / VSIX), the `vsplotter` command is available (`out/cli.js` next to the extension). Copy-paste scripts and JSON samples: [`examples/cli/`](examples/cli/). Full reference: [`docs/cli.md`](docs/cli.md).
+After `npm link` (or a global/`npx` install / VSIX), the `vsplotter` command is available. Root auto-discovery uses `VSPLOTTER_ROOT`, the CLI package location, `node_modules/vsplotter`, and VS Code/Cursor extension folders — see [`docs/cli.md`](docs/cli.md#install--run). Copy-paste scripts and JSON samples: [`examples/cli/`](examples/cli/).
 
 ## Usage Examples
 
@@ -264,7 +302,7 @@ The **Formats** node in the VSPlotter Plots sidebar lists every registered conve
 
 | Package | Why |
 |---|---|
-| [`hyparquet`](https://www.npmjs.com/package/hyparquet) | Built-in `.parquet` converter (bundled with the extension; no Python required) |
+| [`hyparquet`](https://www.npmjs.com/package/hyparquet) | Built-in `.parquet` converter (**optionalDependency**; no Python required). If missing, Parquet stays unregistered — `npm install hyparquet` in the package root restores it. |
 
 Optional host tools for example converters: Python + `h5py` / `numpy` for the HDF5 sample handler.
 

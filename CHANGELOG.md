@@ -4,6 +4,31 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.10.4] - 2026-07-26
+
+### Added
+- **CLI PDF export**: `vsplotter plot|grid|dash … --pdf out.pdf` via system Chrome/Chromium/Edge (`VSPLOTTER_CHROME` / `CHROME_PATH`). Options: `--pdf-theme`, `--pdf-mode`, landscape, paper size, margins. Docs: [`docs/cli.md`](docs/cli.md).
+- **CLI install & tooling**: `npx vsplotter` / `npm install -g vsplotter`; `list` and `doctor`; root discovery (`--extension-root` / `VSPLOTTER_ROOT` / npm / VS Code·Cursor extensions). `hyparquet` is an optionalDependency (Marketplace VSIX still ships it).
+- **CLI dashboards, checks & formats**: `dash` accepts catalog names, `__dashboards__` JSON, or HTML; `--check` evaluates `when` / `timing` / `limits` / `expr` (incl. `src()`); format converters match the IDE. HTML `<vsp-include dashboard="…">` resolves offline. Samples: [`examples/cli/`](examples/cli/).
+- **Dashboard `where(series, pred)`**: Event detector for every matching sample (`EventPoint[]`) in expressions and the hook API.
+- **Events widget `columns`**: Optional `#` / `x` / `kind` / `y` / `from` / `to` (HTML: `columns="#,x,y"`). Default omits `kind` when every row shares the same kind.
+
+### Changed
+- **CLI offline embeds**: Columnar table embed (once per file); `--copy-source` for CSV copies; shared parse cache with `--check`; honors `dashboard.maxTableRows`.
+- **CLI PDF on Node 18+**: CDP print works without global `WebSocket`; stronger `--print-to-pdf` fallback.
+
+### Fixed
+- **CLI named HTML dashboards**: Presets in `.vscode/vsplotter.json` with `html: ".vscode/dashboards/….html"` resolve from the workspace root (same as the IDE), not `.vscode/.vscode/…`.
+- **CLI PDF capture**: Pass numeric CDP print margins (strings caused `Invalid parameters` → silent `--print-to-pdf` fallback that often captured “Loading dashboard…”); create a CDP page target when `/json/list` is empty; reject PDFs that still show the loading banner; force high-contrast uPlot axis ink for light/dark `--pdf-theme`.
+- **CLI format progress color**: Converter progress (`[formats] …`) logs to stdout in cyan instead of stderr (red), so successful conversions no longer look like errors. Real failures still use stderr.
+- **Light print / PDF plot axes**: Light print keeps dark uPlot tiles (with `print-color-adjust`) so white canvas axis ink stays visible; page chrome stays white. Prefer on-screen HTML fidelity over fully white chart printouts.
+- **HTML export**: Legible Print → PDF from dark chrome; `cellClassRules` / styles / `columnFilters` survive export; full-width export layout (GUI shots `08h`, `08k`). Static export plot images and interactive remounts fill the browser width instead of freezing the IDE panel pixel width.
+- **Dashboard layout & binding**: Embedded grids apply `columnFilters`; composite/multi-file plots use the widget’s own `x` on its bound source; `rows` layouts stretch to panel width.
+- **Explorer Create Plot / Grid**: Menus appear after startup without opening the Plots view first.
+- **CLI install / checks**: Catalog from package root; safer source matching; check/embed row-cap parity; format extensions in `match`; reject non-executable Chrome overrides.
+- **Packaging**: VSIX vs npm pack no longer conflict (`.vscodeignore` / `.npmignore`); VSIX includes `hyparquet`.
+- **CSV / table performance**: Faster parse materialization; webview prefers columnar payloads.
+
 ## [1.10.3] - 2026-07-22
 
 ### Fixed

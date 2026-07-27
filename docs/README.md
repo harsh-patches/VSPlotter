@@ -41,6 +41,6 @@ Navigation index for authoring guides and contributor docs. Product overview and
 ## Contributor / release
 
 - [AGENTS.md](../AGENTS.md) — Cursor Cloud commands and conventions
-- [Releasing](releasing.md)
+- [Releasing](releasing.md) — Marketplace VSIX + optional npm CLI publish
 - [Agent GUI regression](agent-gui-regression.md)
 - [GUI regression prompt](prompts/gui-regression-run.md)

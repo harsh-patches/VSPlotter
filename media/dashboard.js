@@ -138,6 +138,22 @@
     let exportOutputPath = null;
     /** @type {{ host: HTMLElement, chart: object, observer?: ResizeObserver }[]} */
     const plotCharts = [];
+
+    function getMountedUplotCharts() {
+        const out = [];
+        for (let i = 0; i < plotCharts.length; i++) {
+            const c = plotCharts[i] && plotCharts[i].chart;
+            if (c) {
+                out.push(c);
+            }
+        }
+        return out;
+    }
+
+    try {
+        window.__vsplotterGetUplotCharts = getMountedUplotCharts;
+    } catch (_) { /* ignore */ }
+
     /** @type {{ host: HTMLElement, api: object, timer?: ReturnType<typeof setTimeout> }[]} */
     const gridInstances = [];
     let dashSyncSeq = 0;
@@ -622,6 +638,42 @@
         rootEl.appendChild(box);
     }
 
+    function rowsFromCols(headers, cols, rowCount) {
+        const rows = new Array(rowCount);
+        for (let i = 0; i < rowCount; i++) {
+            const row = {};
+            for (let h = 0; h < headers.length; h++) {
+                const name = headers[h];
+                const col = cols[name];
+                row[name] = col ? col[i] : null;
+            }
+            rows[i] = row;
+        }
+        return rows;
+    }
+
+    function ensureTableRows(table) {
+        if (table.rows) {
+            return table.rows;
+        }
+        table.rows = rowsFromCols(table.headers, table.cols, table.rowCount);
+        return table.rows;
+    }
+
+    /** Cached numeric view of a column (avoids repeated .map(toNum) in buildCtx). */
+    function numericCol(table, name) {
+        if (!name || !table.cols || !table.cols[name]) {
+            return null;
+        }
+        if (!table.numCols) {
+            table.numCols = {};
+        }
+        if (!table.numCols[name]) {
+            table.numCols[name] = table.cols[name].map(toNum);
+        }
+        return table.numCols[name];
+    }
+
     async function getTable(file, generation) {
         if (generation != null && generation !== renderGeneration) {
             throw new Error('cancelled');
@@ -633,16 +685,33 @@
         if (generation != null && generation !== renderGeneration) {
             throw new Error('cancelled');
         }
-        // Host returns { headers, rows }; tolerate rowData aliases from older/offline shims.
-        const rows = Array.isArray(t.rows) ? t.rows : (Array.isArray(t.rowData) ? t.rowData : null);
-        if (!t || !Array.isArray(t.headers) || !rows) {
-            throw new Error('Invalid table payload for ' + file + ' (expected headers + rows)');
+        // Host returns { headers, rows } and/or columnar { cols }; tolerate rowData aliases.
+        const rowsIn = Array.isArray(t.rows) ? t.rows : (Array.isArray(t.rowData) ? t.rowData : null);
+        let cols = t && t.cols && typeof t.cols === 'object' ? t.cols : null;
+        if (!t || !Array.isArray(t.headers) || (!rowsIn && !cols)) {
+            throw new Error('Invalid table payload for ' + file + ' (expected headers + rows|cols)');
         }
-        const cols = {};
-        for (const h of t.headers) {
-            cols[h] = rows.map(r => r[h]);
+        if (!cols) {
+            cols = {};
+            for (const h of t.headers) {
+                cols[h] = rowsIn.map(r => r[h]);
+            }
         }
-        const cached = { file, headers: t.headers, rows, cols };
+        const rowCount = t.rowCount != null
+            ? t.rowCount
+            : (rowsIn ? rowsIn.length : (t.headers[0] && cols[t.headers[0]] ? cols[t.headers[0]].length : 0));
+        // Prefer columnar primary; keep rows only when the host already sent them (grids).
+        // Materialize lazily via ensureTableRows when a consumer needs row objects.
+        const cached = {
+            file,
+            headers: t.headers,
+            rows: rowsIn || null,
+            cols,
+            rowCount,
+            totalRows: t.totalRows != null ? t.totalRows : rowCount,
+            truncated: !!t.truncated,
+            numCols: {}
+        };
         // Only cache if this render is still current (live refresh may have cleared the cache)
         if (generation == null || generation === renderGeneration) {
             tableCache[file] = cached;
@@ -664,6 +733,7 @@
             dwell: (y, value) => A.dwell(defaultX, y, value),
             countWhere: (y, pred) => A.countWhere(y, pred),
             regions: (y, pred) => A.regions(defaultX, y, pred),
+            where: (y, pred) => A.where(defaultX, y, pred),
             firstWhere: (y, pred) => A.firstWhere(defaultX, y, pred),
             timeWhen: (y, pred) => A.timeWhen(defaultX, y, pred),
             maxDwell: (y, value) => A.maxDwell(defaultX, y, value),
@@ -685,16 +755,17 @@
 
     function buildSrcHandle(table) {
         const defaultXName = payload.x;
-        const defaultX = defaultXName && table.cols[defaultXName]
-            ? table.cols[defaultXName].map(toNum)
-            : null;
+        const defaultX = numericCol(table, defaultXName);
         const col = name => (table.cols[name] ? table.cols[name] : []);
         const stats = makeStats();
         const events = bindEvents(defaultX);
+        const rowCount = table.rowCount != null
+            ? table.rowCount
+            : (table.rows ? table.rows.length : 0);
         const handle = {
             col: col,
             file: { path: table.file, basename: basenameOf(table.file), dir: dirOf(table.file) },
-            data: { rowCount: table.rows.length, headers: table.headers },
+            data: { rowCount: rowCount, headers: table.headers },
             stats: stats,
             events: events,
             params: paramValues
@@ -713,24 +784,40 @@
     }
 
     /**
+     * X column for a plot widget: explicit widget.x, else dashboard payload.x when that
+     * column exists on *this* table (composite-safe — never borrow another file's series).
+     */
+    function effectivePlotX(widget, table) {
+        if (widget && widget.x && String(widget.x).length) {
+            return widget.x;
+        }
+        if (payload.x && table && table.cols[payload.x]) {
+            return payload.x;
+        }
+        return undefined;
+    }
+
+    /**
      * Expression context for a table. Optional `xOverride` (column name) binds detectors
-     * for events widgets; otherwise uses dashboard payload.x, then sample index.
+     * (events widgets and plot annotations); otherwise uses dashboard payload.x looked up
+     * on this table only, then sample index.
      */
     function buildCtx(table, xOverride) {
         const defaultXName = (xOverride && String(xOverride)) || payload.x;
-        const defaultX = defaultXName && table.cols[defaultXName]
-            ? table.cols[defaultXName].map(toNum)
-            : null;
+        const defaultX = numericCol(table, defaultXName);
         const col = name => (table.cols[name] ? table.cols[name] : []);
         const stats = makeStats();
         const events = bindEvents(defaultX);
         // Expression-style linfit: linfit(y) uses default X; linfit(x, y) when both series given.
         const linfitExpr = (a, b) => (b === undefined ? A.linfit(defaultX, a) : A.linfit(a, b));
+        const rowCount = table.rowCount != null
+            ? table.rowCount
+            : (table.rows ? table.rows.length : 0);
         const ctx = {
             col: col,
             x: col,
             file: { path: table.file, basename: basenameOf(table.file), dir: dirOf(table.file) },
-            data: { rowCount: table.rows.length, headers: table.headers },
+            data: { rowCount: rowCount, headers: table.headers },
             stats: stats,
             events: events,
             Math: Math,
@@ -856,7 +943,9 @@
             'file.path': table.file,
             'file.basename': basenameOf(table.file),
             'file.dir': dirOf(table.file),
-            'data.rowCount': table.rows.length,
+            'data.rowCount': table.rowCount != null
+                ? table.rowCount
+                : (table.rows ? table.rows.length : 0),
             'data.headers': table.headers.join(', ')
         };
         // Toolbar parameter values, e.g. `{{params.tempLimit}}` in text or attributes.
@@ -1599,12 +1688,29 @@
         return w;
     }
 
-    function renderEventsTable(events) {
+    function renderEventsTable(events, columnPrefs) {
         const scroll = el('div', 'events-scroll');
         const table = el('table', 'dash-table');
         const thead = el('thead');
         const isTransition = events.length > 0 && events[0] && events[0].kind === 'transition';
-        const cols = isTransition ? ['#', 'x', 'from', 'to'] : ['#', 'x', 'kind', 'y'];
+        let cols;
+        if (Array.isArray(columnPrefs) && columnPrefs.length) {
+            cols = columnPrefs.slice();
+        } else if (isTransition) {
+            cols = ['#', 'x', 'from', 'to'];
+        } else {
+            // Single-detector tables (where / pulses / peaks / …) repeat the same
+            // kind on every row — omit it unless kinds actually differ.
+            let uniformKind = true;
+            const k0 = events[0] && events[0].kind;
+            for (let i = 1; i < events.length; i++) {
+                if ((events[i] && events[i].kind) !== k0) {
+                    uniformKind = false;
+                    break;
+                }
+            }
+            cols = uniformKind ? ['#', 'x', 'y'] : ['#', 'x', 'kind', 'y'];
+        }
         const htr = el('tr');
         for (const c of cols) {
             htr.appendChild(el('th', null, c));
@@ -1614,16 +1720,24 @@
         const tbody = el('tbody');
         events.forEach((ev, i) => {
             const tr = el('tr');
-            if (isTransition) {
-                tr.appendChild(el('td', null, String(i + 1)));
-                tr.appendChild(el('td', null, formatValue(ev.x)));
-                tr.appendChild(el('td', null, String(ev.from)));
-                tr.appendChild(el('td', null, String(ev.to)));
-            } else {
-                tr.appendChild(el('td', null, String(i + 1)));
-                tr.appendChild(el('td', null, formatValue(ev.x)));
-                tr.appendChild(el('td', null, ev.kind || ''));
-                tr.appendChild(el('td', null, formatValue(ev.y)));
+            for (const c of cols) {
+                let cell = '';
+                if (c === '#') {
+                    cell = String(i + 1);
+                } else if (c === 'x') {
+                    cell = formatValue(ev.x);
+                } else if (c === 'y') {
+                    cell = formatValue(ev.y);
+                } else if (c === 'kind') {
+                    cell = ev.kind || '';
+                } else if (c === 'from') {
+                    cell = String(ev.from);
+                } else if (c === 'to') {
+                    cell = String(ev.to);
+                } else if (ev && ev[c] != null) {
+                    cell = formatValue(ev[c]);
+                }
+                tr.appendChild(el('td', null, cell));
             }
             tbody.appendChild(tr);
         });
@@ -1641,7 +1755,7 @@
             } else if (evs.length === 0) {
                 w.appendChild(el('div', 'stat-label', 'No events'));
             } else {
-                w.appendChild(renderEventsTable(evs));
+                w.appendChild(renderEventsTable(evs, widget.columns));
             }
         } catch (e) {
             w.appendChild(el('div', 'dash-error', 'err: ' + e.message));
@@ -1696,7 +1810,7 @@
                         }
                         return false;
                     };
-                    // ctx.regions binds the dashboard default X (same as annotations helpers).
+                    // ctx.regions binds the widget/dashboard X (same as annotations helpers).
                     const regions = (ctx.regions ? ctx.regions(vals, outOfSpec) : []) || [];
                     for (const ev of regions) {
                         failEvents.push({
@@ -1734,6 +1848,35 @@
         // The widget shell renders its own title, so drop uPlot's built-in title
         // to avoid a duplicated (and sometimes clipped) header above the chart.
         delete opts.title;
+        // CLI PDF capture: pin axis ink at mount time. Post-hoc stroke mutation +
+        // uPlot.redraw() clears series paths in headless Chromium; set colors here.
+        try {
+            const pdfOpts = window.__VSPLOTTER_PDF_OPTS__;
+            if (pdfOpts && pdfOpts.pdf && Array.isArray(opts.axes)) {
+                const darkPdf = pdfOpts.theme === 'dark';
+                const ink = darkPdf ? '#ffffff' : '#222222';
+                const grid = darkPdf ? '#b0b0b0' : '#cccccc';
+                // Bold + slightly larger ticks: thin 12px white anti-aliases to muddy gray in PDF.
+                const font = darkPdf ? 'bold 15px Arial' : '12px Arial';
+                for (let ai = 0; ai < opts.axes.length; ai++) {
+                    const ax = opts.axes[ai];
+                    if (!ax || typeof ax !== 'object') {
+                        continue;
+                    }
+                    ax.stroke = ink;
+                    ax.font = font;
+                    if (!ax.ticks || typeof ax.ticks !== 'object') {
+                        ax.ticks = {};
+                    }
+                    ax.ticks.stroke = ink;
+                    ax.ticks.font = font;
+                    if (!ax.grid || typeof ax.grid !== 'object') {
+                        ax.grid = {};
+                    }
+                    ax.grid.stroke = grid;
+                }
+            }
+        } catch (_) { /* ignore */ }
         if (resolved.enumAxisConfigs && Array.isArray(opts.axes)) {
             for (const cfg of resolved.enumAxisConfigs) {
                 for (const ax of opts.axes) {
@@ -1844,6 +1987,9 @@
                 // eslint-disable-next-line no-undef
                 chart = new uPlot(opts, data, host);
                 entry.chart = chart;
+                try {
+                    host._vsUPlot = chart;
+                } catch (_) { /* ignore */ }
                 if (syncCtx && syncCtx.peers) {
                     syncCtx.peers.push(chart);
                 }
@@ -1923,10 +2069,14 @@
         const w = widgetShell(widget, widget.title || null);
         try {
             let resolved;
+            const xTable = (!aggregate && ctx && ctx.file && tableCache[ctx.file.path])
+                || (files && files[0] && tableCache[files[0]])
+                || null;
+            const plotWidget = sanitizePlotWidget(widget, xTable);
             if (aggregate) {
-                resolved = await request('overlayPlot', { files: files, widget: sanitizePlotWidget(widget) });
+                resolved = await request('overlayPlot', { files: files, widget: plotWidget });
             } else {
-                resolved = await request('plot', { file: ctx.file.path, widget: sanitizePlotWidget(widget) });
+                resolved = await request('plot', { file: ctx.file.path, widget: plotWidget });
             }
             let annotations = [];
             let annotationError = null;
@@ -2036,9 +2186,10 @@
         return lines;
     }
 
-    function sanitizePlotWidget(widget) {
+    function sanitizePlotWidget(widget, table) {
         return {
-            x: widget.x,
+            // Prefer widget.x; else dashboard x only if present on this file (CLI parity).
+            x: effectivePlotX(widget, table),
             y: widget.y,
             opts: widget.opts,
             subplots: widget.subplots,
@@ -2121,6 +2272,85 @@
         return result;
     }
 
+    /** True when every rule value is a string (JSON-serializable for HTML export). */
+    function isStringCellClassRules(rules) {
+        if (!rules || typeof rules !== 'object' || typeof rules === 'function') {
+            return false;
+        }
+        const vals = Object.values(rules);
+        if (!vals.length) {
+            return false;
+        }
+        for (let i = 0; i < vals.length; i++) {
+            if (typeof vals[i] !== 'string') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Snapshot string cellClassRules per field (+ defaultColDef) for HTML export tables. */
+    function extractExportCellClassRules(gridInfo) {
+        const columnClassRules = {};
+        const defs = gridInfo.gridOptions && gridInfo.gridOptions.columnDefs;
+        if (defs && defs.length) {
+            for (let i = 0; i < defs.length; i++) {
+                const d = defs[i];
+                if (d && d.field && isStringCellClassRules(d.cellClassRules)) {
+                    columnClassRules[d.field] = Object.assign({}, d.cellClassRules);
+                }
+            }
+        }
+        const defRules =
+            gridInfo.gridOptions &&
+            gridInfo.gridOptions.defaultColDef &&
+            gridInfo.gridOptions.defaultColDef.cellClassRules;
+        const defaultClassRules = isStringCellClassRules(defRules)
+            ? Object.assign({}, defRules)
+            : undefined;
+        return { columnClassRules: columnClassRules, defaultClassRules: defaultClassRules };
+    }
+
+    function stylesObjectToCss(styles) {
+        if (!styles || typeof styles !== 'object') {
+            return '';
+        }
+        return Object.keys(styles).map(function (className) {
+            const styleObj = styles[className] || {};
+            const rules = Object.keys(styleObj).map(function (k) {
+                return toKebabCase(k) + ': ' + styleObj[k] + ';';
+            }).join(' ');
+            return '.' + className + ' { ' + rules + ' }';
+        }).join('\n');
+    }
+
+    /** Class names that match cellClassRules for one cell (same language as AG Grid). */
+    function evalCellClassNames(value, row, field, columnClassRules, defaultClassRules) {
+        const rules =
+            (columnClassRules && field && columnClassRules[field]) ||
+            defaultClassRules ||
+            null;
+        if (!rules) {
+            return '';
+        }
+        const compiled = buildCellClassRules(rules);
+        const params = { value: value, data: row, colDef: { field: field } };
+        const classes = [];
+        const entries = Object.entries(compiled);
+        for (let i = 0; i < entries.length; i++) {
+            const className = entries[i][0];
+            const pred = entries[i][1];
+            if (typeof pred === 'function') {
+                try {
+                    if (pred(params)) {
+                        classes.push(className);
+                    }
+                } catch (_) { /* ignore */ }
+            }
+        }
+        return classes.join(' ');
+    }
+
     function toKebabCase(str) {
         return String(str).replace(/([a-z])([A-Z])/g, '$1-$2').replace(/_/g, '-').toLowerCase();
     }
@@ -2137,14 +2367,7 @@
             styleTag.id = id;
             document.head.appendChild(styleTag);
         }
-        const cssText = Object.keys(styles).map(className => {
-            const styleObj = styles[className] || {};
-            const rules = Object.keys(styleObj).map(k =>
-                toKebabCase(k) + ': ' + styleObj[k] + ';'
-            ).join(' ');
-            return '.' + className + ' { ' + rules + ' }';
-        }).join('\n');
-        styleTag.textContent = cssText;
+        styleTag.textContent = stylesObjectToCss(styles);
     }
 
     // Match media/plot-standalone.js DEFAULT_USER_GRID_OPTIONS / src DEFAULT_GRID_OPTIONS.
@@ -2178,10 +2401,24 @@
         const fromHost = gridInfo.gridOptions || {};
         const headers = (gridInfo.data && gridInfo.data.headers) || [];
         const rowData = (gridInfo.data && gridInfo.data.rowData) || [];
-        const vis = gridInfo.userOptions && gridInfo.userOptions.visibleColumns;
+        const userOpts = gridInfo.userOptions || {};
+        const vis = userOpts.visibleColumns;
         const exportHeaders = vis && vis.length ? vis.slice() : headers.slice();
-        host._vsExportGrid = { headers: exportHeaders, rows: rowData };
-        injectGridUserStyles(gridInfo.userOptions && gridInfo.userOptions.styles);
+        const ruleSnap = extractExportCellClassRules(gridInfo);
+        const styles = userOpts.styles;
+        const columnFilters =
+            userOpts.columnFilters && typeof userOpts.columnFilters === 'object'
+                ? userOpts.columnFilters
+                : null;
+        host._vsExportGrid = {
+            headers: exportHeaders,
+            rows: rowData,
+            columnClassRules: ruleSnap.columnClassRules,
+            defaultClassRules: ruleSnap.defaultClassRules,
+            styles: styles && typeof styles === 'object' ? styles : undefined,
+            columnFilters: columnFilters || undefined
+        };
+        injectGridUserStyles(styles);
         const defaultColDef = Object.assign(
             {},
             DASH_GRID_DEFAULTS.defaultColDef,
@@ -2190,10 +2427,29 @@
         if (defaultColDef.cellClassRules) {
             defaultColDef.cellClassRules = buildCellClassRules(defaultColDef.cellClassRules);
         }
+        // Ensure column filters can run when a filter model is configured.
+        if (columnFilters && Object.keys(columnFilters).length > 0 && defaultColDef.filter === false) {
+            defaultColDef.filter = true;
+        }
+        const prevOnGridReady = fromHost.onGridReady;
         const options = Object.assign({}, DASH_GRID_DEFAULTS, fromHost, {
             columnDefs: compileColumnDefs(gridInfo),
             rowData: rowData,
-            defaultColDef: defaultColDef
+            defaultColDef: defaultColDef,
+            onGridReady: function (params) {
+                if (typeof prevOnGridReady === 'function') {
+                    try {
+                        prevOnGridReady(params);
+                    } catch (_) { /* ignore author handler errors */ }
+                }
+                if (columnFilters && Object.keys(columnFilters).length > 0 && params && params.api) {
+                    try {
+                        params.api.setFilterModel(columnFilters);
+                    } catch (e) {
+                        console.warn('Dashboard grid columnFilters failed:', e);
+                    }
+                }
+            }
         });
         const tracked = { host: host, api: null, timer: null, options: options };
         gridInstances.push(tracked);
@@ -2242,7 +2498,8 @@
                 return;
             }
             const tbl = resolved.table;
-            const ctx = buildCtx(tbl, widget.type === 'events' ? widget.x : undefined);
+            // Plot + events may set widget.x; look it up on *this* source table only.
+            const ctx = buildCtx(tbl, widget.x);
             let node;
             if (widget.type === 'markdown') {
                 node = widgetShell(widget);
@@ -2785,9 +3042,13 @@
             const title = node.getAttribute('title') || 'Events';
             const expr = node.getAttribute('expr') || node.getAttribute('value') || '';
             const xAttr = node.getAttribute('x') || undefined;
+            const colsAttr = node.getAttribute('columns');
             const evWidget = { type: 'events', title, value: expr };
             if (xAttr) {
                 evWidget.x = xAttr;
+            }
+            if (colsAttr) {
+                evWidget.columns = colsAttr.split(',').map(s => s.trim()).filter(Boolean);
             }
             node.textContent = '';
             node.appendChild(renderEvents(evWidget, buildCtx(resolved.table, xAttr)));
@@ -2958,7 +3219,7 @@
             }
             const rendered = await renderPlot(
                 widget,
-                aggregate ? null : buildCtx(resolved.table),
+                aggregate ? null : buildCtx(resolved.table, widget.x),
                 plotFiles,
                 aggregate
             );
@@ -3070,7 +3331,12 @@
             plot: async (widget) => {
                 const file = (widget && widget.file) || hookState.currentFile;
                 const table = await getTable(file);
-                const node = await renderPlot(widget || {}, buildCtx(table), [file], false);
+                const node = await renderPlot(
+                    widget || {},
+                    buildCtx(table, widget && widget.x),
+                    [file],
+                    false
+                );
                 layout.appendChild(node);
             },
             grid: async (widget) => {
@@ -3079,11 +3345,19 @@
                 const columns = (widget && (widget.columns ||
                     (widget.userOptions && widget.userOptions.visibleColumns))) || undefined;
                 const options = (widget && (widget.options || widget.gridOptions)) || undefined;
+                const userOptions = Object.assign(
+                    {},
+                    (widget && widget.userOptions) || {},
+                    columns ? { visibleColumns: columns } : {}
+                );
                 try {
                     const gridInfo = await request('grid', {
                         file: file,
-                        columns: columns,
-                        options: options
+                        widget: {
+                            gridOptions: options,
+                            userOptions: userOptions,
+                            title: widget && widget.title
+                        }
                     });
                     const node = renderGrid(widget || {}, gridInfo);
                     layout.appendChild(node);
@@ -3116,7 +3390,7 @@
         const makeLoadedTable = (f, t) => ({
             path: f,
             headers: t.headers,
-            rows: t.rows,
+            rows: ensureTableRows(t),
             col: n => t.cols[n] || []
         });
 
@@ -3124,9 +3398,7 @@
             load: async f => {
                 hookState.currentFile = f;
                 const t = await getTable(f);
-                exprDefaultX = defaultXName && t.cols[defaultXName]
-                    ? t.cols[defaultXName].map(toNum)
-                    : null;
+                exprDefaultX = numericCol(t, defaultXName);
                 return makeLoadedTable(f, t);
             },
             files: files,
@@ -3185,7 +3457,7 @@
                 crossings: A.crossings, firstCross: A.firstCross, lastCross: A.lastCross,
                 transitions: A.transitions, pulses: A.pulses, peaks: A.peaks,
                 plateaus: A.plateaus, outliers: A.outliers, dwell: A.dwell,
-                countWhere: A.countWhere, regions: A.regions,
+                countWhere: A.countWhere, regions: A.regions, where: A.where,
                 firstWhere: A.firstWhere, timeWhen: A.timeWhen,
                 maxDwell: A.maxDwell, maxRegionWidth: A.maxRegionWidth,
                 timeUntil: A.timeUntil, statePath: A.statePath,
@@ -3560,11 +3832,25 @@
         hideDashStatus();
         restoreInfoText();
         updateVerdictBanner();
-        try {
-            if (vscode) {
-                vscode.postMessage({ command: 'renderComplete' });
-            }
-        } catch (_) { /* ignore */ }
+        // Defer renderComplete one tick so scheduleGridInit / onGridReady can apply
+        // userOptions.columnFilters before the host kicks off a pending export.
+        setTimeout(function () {
+            try {
+                if (vscode) {
+                    vscode.postMessage({ command: 'renderComplete' });
+                }
+            } catch (_) { /* ignore */ }
+            // CLI PDF path also listens via acquireVsCodeApi stub; set a direct flag
+            // for hosts that poll window.__VSPLOTTER_PDF_READY__ without the stub.
+            try {
+                if (window.__VSPLOTTER_PDF_OPTS__ && window.__VSPLOTTER_PDF_OPTS__.pdf) {
+                    // Stub handles static flatten + ready; if stub absent, mark ready here.
+                    if (typeof window.acquireVsCodeApi !== 'function' || !window.__VSPLOTTER_CLI_KIND__) {
+                        window.__VSPLOTTER_PDF_READY__ = true;
+                    }
+                }
+            } catch (_) { /* ignore */ }
+        }, 0);
     }
 
     async function renderDashboard(keepCache) {
@@ -3732,55 +4018,132 @@
         }
     }
 
+    /** Fallback if dashboard-print.css cannot be read from the live document (CORS). */
+    var EXPORT_PRINT_CSS_FALLBACK =
+        '@media print{' +
+        '#dashboard-toolbar,#dashboard-fileinfo,#params-bar,.export-toolbar,.export-tip,' +
+        '.widget-actions,.report-toc,.back-top{display:none!important;}' +
+        'html,body,.export-doc,#dashboard-root,.dash-widget,.report-hero,.export-header,' +
+        '.markdown-body code,table.dash-table th,.vsp-export-table th{' +
+        'background:#fff!important;color:#111!important;' +
+        '-webkit-print-color-adjust:exact;print-color-adjust:exact;}' +
+        '.recipe,.gate-page,.gate-hero,.gate-hint,.report-header,.report-section,.export-page{' +
+        'background:#fff!important;color:#111!important;' +
+        '-webkit-print-color-adjust:exact;print-color-adjust:exact;}' +
+        '.uplot,.uplot .uplot-legend,.dash-plot,[data-vsp-plot],.export-plot-img{' +
+        'background:#1e1e1e!important;color:#d4d4d4!important;' +
+        '-webkit-print-color-adjust:exact;print-color-adjust:exact;}' +
+        '.widget-title,.stat-label,.check-label,.check-detail,.export-meta,.section-heading,' +
+        '.dash-section>.section-heading,.lead,.hero-sub,.hero-eyebrow,.report-subtitle,' +
+        '.report-runid{color:#333!important;}' +
+        '.uplot .uplot-title,.uplot .uplot-legend,.uplot .uplot-legend th,' +
+        '.uplot .uplot-legend td,.uplot .uplot-legend .series,.uplot .uplot-axis-label{' +
+        'color:#ccc!important;}' +
+        '.stat-value,.section-heading,.dash-section>.section-heading,.hero-eyebrow,' +
+        '.report-runid,table.dash-table th,.vsp-export-table th{color:#0a5a8a!important;}' +
+        '.stat-value.error,.dash-error{color:#a40000!important;}' +
+        '.dash-widget,.report-hero,.export-header,table.dash-table th,table.dash-table td,' +
+        '.vsp-export-table th,.vsp-export-table td{border-color:#ccc!important;}' +
+        'table.dash-table th,table.dash-table td:not([class*="cell-"]),' +
+        '.vsp-export-table th,.vsp-export-table td:not([class*="cell-"]){' +
+        'background:#fff!important;-webkit-print-color-adjust:exact;print-color-adjust:exact;}' +
+        'table.dash-table td[class*="cell-"],.vsp-export-table td[class*="cell-"]{' +
+        '-webkit-print-color-adjust:exact;print-color-adjust:exact;}' +
+        '.vsp-export-filter{background:#fff!important;color:#111!important;border-color:#ccc!important;}' +
+        '.export-header{border-bottom:1px solid #ccc;margin-bottom:16px;padding-bottom:8px;}' +
+        '.events-scroll,.dash-grid-host,.export-grid,[data-vsp-grid]{' +
+        'max-height:none!important;height:auto!important;overflow:visible!important;}' +
+        'table.dash-table.export-grid td,table.dash-table.export-grid th,' +
+        '.vsp-export-table td,.vsp-export-table th{font-size:11px!important;}' +
+        '.export-plot-img{width:100%;max-width:100%;height:auto;}' +
+        '.badge-pass,.badge-warn,.badge-fail,.badge-err,.dash-verdict{' +
+        '-webkit-print-color-adjust:exact;print-color-adjust:exact;}' +
+        '.dash-section,.dash-widget,.export-page,.report-hero,[data-vsp-plot],[data-vsp-grid]{' +
+        'page-break-inside:avoid;break-inside:avoid;}' +
+        '.export-page{page-break-after:always;break-after:page;}' +
+        '.export-page:last-child{page-break-after:auto;break-after:auto;}' +
+        '}';
+
     function collectExportCss() {
         let css = '';
+        let printCss = '';
         document.querySelectorAll('style').forEach(s => {
             css += s.textContent || '';
         });
         try {
             for (let i = 0; i < document.styleSheets.length; i++) {
                 const sheet = document.styleSheets[i];
-                if (
-                    sheet.href &&
-                    (sheet.href.indexOf('uPlot') >= 0 || sheet.href.indexOf('darktheme') >= 0)
-                ) {
-                    try {
-                        const rules = sheet.cssRules || sheet.rules;
-                        if (rules) {
-                            for (let j = 0; j < rules.length; j++) {
-                                css += rules[j].cssText || '';
-                            }
-                        }
-                    } catch (_) { /* CORS */ }
+                if (!sheet.href) {
+                    continue;
                 }
+                // Light print sheet only — never inline dashboard-print-dark.css
+                // (linked with media="not all") or static Export Print → PDF stays dark.
+                const href = sheet.href;
+                const isPrint =
+                    href.indexOf('dashboard-print.css') >= 0 &&
+                    href.indexOf('dashboard-print-dark') < 0;
+                const isPlotTheme =
+                    sheet.href.indexOf('uPlot') >= 0 || sheet.href.indexOf('darktheme') >= 0;
+                if (!isPrint && !isPlotTheme) {
+                    continue;
+                }
+                try {
+                    const rules = sheet.cssRules || sheet.rules;
+                    if (!rules) {
+                        continue;
+                    }
+                    let block = '';
+                    for (let j = 0; j < rules.length; j++) {
+                        block += rules[j].cssText || '';
+                    }
+                    if (isPrint) {
+                        printCss += block;
+                    } else {
+                        css += block;
+                    }
+                } catch (_) { /* CORS */ }
             }
         } catch (_) { /* ignore */ }
+        // Screen chrome for exported docs (dark). Print overrides must come after.
+        // Force full-width layout: replacing .dash-grid-host (width:100%) with
+        // .export-grid-root otherwise shrink-wraps the table to column content.
         css +=
-            '@media print{' +
-            'body{background:#fff;color:#111;}' +
-            '.export-header{border-bottom:1px solid #ccc;margin-bottom:16px;padding-bottom:8px;}' +
-            '.dash-section,.dash-widget,.export-page{page-break-inside:avoid;}' +
-            '.export-page{page-break-after:always;}' +
-            '.export-page:last-child{page-break-after:auto;}' +
-            '.widget-actions,#dashboard-toolbar,#dashboard-fileinfo{display:none!important;}' +
-            '}' +
-            '.export-doc{margin:0;padding:16px;font-family:system-ui,Segoe UI,sans-serif;' +
-            'background:#1e1e1e;color:#ccc;}' +
+            'html,body.export-doc{width:100%;box-sizing:border-box;}' +
+            '.export-doc{margin:0;padding:20px 28px;font-family:system-ui,Segoe UI,sans-serif;' +
+            'background:#1e1e1e;color:#ccc;box-sizing:border-box;}' +
+            '.export-doc #dashboard-root{width:100%;max-width:none;padding:0;box-sizing:border-box;}' +
+            '.export-doc .dash-grid-layout,.export-doc .dash-rows-layout,' +
+            '.export-doc .dash-columns-layout,.export-doc .dash-section,' +
+            '.export-doc .dash-widget,.export-doc .export-grid-root,' +
+            '.export-doc .events-scroll.export-grid,.export-doc .export-grid{' +
+            'width:100%;max-width:none;box-sizing:border-box;}' +
             '.export-header{margin-bottom:16px;}' +
             '.export-header h1{font-size:18px;margin:0 0 6px 0;}' +
             '.export-meta{font-size:12px;color:#999;}' +
             '.export-page{margin-bottom:24px;}' +
-            '.export-plot-img{display:block;max-width:100%;height:auto;background:#1e1e1e;}' +
+            '.export-plot-img{display:block;width:100%;max-width:100%;height:auto;background:#1e1e1e;}' +
             '.export-grid{max-height:none!important;overflow:visible!important;}' +
-            'table.dash-table.export-grid td,table.dash-table.export-grid th{font-size:10px;}' +
+            'table.dash-table.export-grid{width:100%;border-collapse:collapse;}' +
+            'table.dash-table.export-grid td,table.dash-table.export-grid th{' +
+            'font-size:12px;padding:6px 16px;}' +
             '.widget-actions{display:none!important;}';
+        css += printCss || EXPORT_PRINT_CSS_FALLBACK;
         return css;
     }
 
     function buildStaticGridHtml(info) {
         const headers = (info && info.headers) || [];
         const rows = (info && info.rows) || [];
-        let html = '<div class="events-scroll export-grid"><table class="dash-table export-grid"><thead><tr>';
+        const columnClassRules = (info && info.columnClassRules) || {};
+        const defaultClassRules = info && info.defaultClassRules;
+        const stylesCss = stylesObjectToCss(info && info.styles);
+        // Single root so flattenAndSerialize can replaceChild(firstChild) without
+        // dropping the table when a <style> precedes it.
+        let html = '<div class="export-grid-root">';
+        if (stylesCss) {
+            html += '<style>' + stylesCss + '</style>';
+        }
+        html += '<div class="events-scroll export-grid"><table class="dash-table export-grid"><thead><tr>';
         for (let i = 0; i < headers.length; i++) {
             html += '<th>' + escapeHtml(headers[i]) + '</th>';
         }
@@ -3788,12 +4151,25 @@
         for (let r = 0; r < rows.length; r++) {
             html += '<tr>';
             for (let c = 0; c < headers.length; c++) {
-                const v = rows[r][headers[c]];
-                html += '<td>' + escapeHtml(v == null ? '' : v) + '</td>';
+                const field = headers[c];
+                const v = rows[r][field];
+                const cls = evalCellClassNames(
+                    v,
+                    rows[r],
+                    field,
+                    columnClassRules,
+                    defaultClassRules
+                );
+                html +=
+                    '<td' +
+                    (cls ? ' class="' + escapeHtml(cls) + '"' : '') +
+                    '>' +
+                    escapeHtml(v == null ? '' : v) +
+                    '</td>';
             }
             html += '</tr>';
         }
-        html += '</tbody></table></div>';
+        html += '</tbody></table></div></div>';
         return html;
     }
 
@@ -3817,10 +4193,11 @@
         img.className = 'export-plot-img';
         img.alt = 'plot';
         img.src = canvas.toDataURL('image/png');
-        const rect = entry.host.getBoundingClientRect();
-        if (rect.width) {
-            img.style.width = Math.round(rect.width) + 'px';
-        }
+        // Fill the exported widget — do not lock to the IDE webview pixel width
+        // (that left a large empty gutter when the HTML is opened in a wide browser).
+        img.style.width = '100%';
+        img.style.height = 'auto';
+        img.style.display = 'block';
         return img;
     }
 
@@ -3889,6 +4266,12 @@
             }
             if (!info) {
                 info = liveHost._vsExportGrid;
+            } else if (liveHost._vsExportGrid) {
+                // Keep string cellClassRules / styles from the render-time snapshot.
+                info = Object.assign({}, liveHost._vsExportGrid, {
+                    headers: info.headers,
+                    rows: info.rows
+                });
             }
             const wrapper = document.createElement('div');
             wrapper.innerHTML = info
@@ -4180,19 +4563,16 @@
         }
         try {
             const rect = u.root && u.root.getBoundingClientRect ? u.root.getBoundingClientRect() : null;
-            if (rect && rect.width) {
-                out.width = Math.round(rect.width);
-            }
+            // Height is useful as a default; width must be remeasured in the browser
+            // so interactive exports fill the page (IDE panel width is often narrower).
             if (rect && rect.height) {
                 out.height = Math.round(rect.height);
             }
         } catch (_) { /* ignore */ }
-        if (typeof u.width === 'number') {
-            out.width = u.width;
-        }
         if (typeof u.height === 'number') {
             out.height = u.height;
         }
+        // Intentionally omit opts.width — export-runtime sizes to the host.
         return out;
     }
 
@@ -4221,8 +4601,14 @@
                 info = null;
             }
         }
+        const snap = liveHost._vsExportGrid || null;
         if (!info) {
-            info = liveHost._vsExportGrid || null;
+            info = snap;
+        } else if (snap) {
+            info = Object.assign({}, snap, {
+                headers: info.headers,
+                rows: info.rows
+            });
         }
         return info;
     }
@@ -4292,11 +4678,21 @@
             const placeholder = document.createElement('div');
             placeholder.setAttribute('data-vsp-grid', String(id));
             if (info) {
-                acc.grids.push({
+                const gridPayload = {
                     id: id,
                     headers: info.headers || [],
                     rows: info.rows || []
-                });
+                };
+                if (info.columnClassRules && Object.keys(info.columnClassRules).length) {
+                    gridPayload.columnClassRules = info.columnClassRules;
+                }
+                if (info.defaultClassRules) {
+                    gridPayload.defaultClassRules = info.defaultClassRules;
+                }
+                if (info.styles) {
+                    gridPayload.styles = info.styles;
+                }
+                acc.grids.push(gridPayload);
             } else {
                 acc.grids.push({ id: id, headers: [], rows: [] });
             }

@@ -834,13 +834,40 @@ export function pct(a: number, b: number): number {
 
 // ---- temporal / state helpers -----------------------------------------------
 
+/**
+ * Every sample where `pred(y[i], i)` is truthy (one {@link EventPoint} per match).
+ * Use for events tables: `where(col('Temp'), v => v > 110)`, or a different
+ * column via the index: `where(col('Temp'), (v, i) => col('State')[i] === 'RUN')`.
+ * Numeric `y` values are stored on each point; categoricals leave `y` undefined.
+ */
+export function where(
+    x: NumericSeries | undefined,
+    y: AnySeries,
+    pred: SeriesPredicate
+): EventPoint[] {
+    const out: EventPoint[] = [];
+    for (let i = 0; i < y.length; i++) {
+        if (pred(y[i], i)) {
+            const yi = y[i];
+            out.push({
+                index: i,
+                x: xAt(x, i),
+                y: isFiniteNum(yi) ? yi : undefined,
+                kind: 'where'
+            });
+        }
+    }
+    return out;
+}
+
 /** First sample where `pred(y[i], i)` is truthy, or null. */
 export function firstWhere(
     x: NumericSeries | undefined,
     y: AnySeries,
     pred: SeriesPredicate
 ): EventPoint | null {
-    for (let i = 0; i < y.length; i++) {
+    const n = y.length;
+    for (let i = 0; i < n; i++) {
         if (pred(y[i], i)) {
             const yi = y[i];
             return {

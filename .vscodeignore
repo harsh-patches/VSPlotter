@@ -17,6 +17,7 @@ node_modules/**
 docs/**
 scripts/**
 .gitignore
+.npmignore
 .gitlab-ci.yml
 .yarnrc
 .vscode-test.mjs
