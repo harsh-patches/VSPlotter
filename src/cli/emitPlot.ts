@@ -24,6 +24,7 @@ const PLOT_MEDIA_ROOT = [
     'computed-column-editor.css',
     'computed-column-editor.js',
     'computed-column-presets.js',
+    'print-uplot-theme.js',
     'cli-webview-boot.js'
 ];
 

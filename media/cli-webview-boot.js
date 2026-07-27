@@ -168,11 +168,46 @@
         } catch (_) { /* ignore */ }
     }
 
+    /**
+     * Dark-UI plots use white axis ink. For light PDF/print, recolor before capture.
+     */
+    function applyLightPdfAxisTheme() {
+        if (pdfOpts.theme !== 'light') {
+            return;
+        }
+        try {
+            var api = window.VSPlotterPrintUplotTheme;
+            if (!api || typeof api.applyLightPrintAxesAll !== 'function') {
+                return;
+            }
+            var charts = [];
+            if (typeof window.__vsplotterGetUplotCharts === 'function') {
+                charts = window.__vsplotterGetUplotCharts() || [];
+            }
+            if (!charts.length) {
+                // Standalone plot webview: walk .uplot roots via uPlot instances on hosts.
+                var hosts = document.querySelectorAll('.uplot');
+                for (var i = 0; i < hosts.length; i++) {
+                    var root = hosts[i];
+                    // chart.html / plot-standalone may stash the instance on the host.
+                    var u = root._uplot || (root.parentElement && root.parentElement._uplot);
+                    if (u && u.axes) {
+                        charts.push(u);
+                    }
+                }
+            }
+            if (charts.length) {
+                api.applyLightPrintAxesAll(charts);
+            }
+        } catch (_) { /* ignore */ }
+    }
+
     function afterDashboardRenderComplete() {
         if (!pdfOpts.pdf) {
             return;
         }
         var finish = function () {
+            applyLightPdfAxisTheme();
             if (pdfOpts.mode === 'static') {
                 flattenPlotsForStaticPdf();
                 // Allow images to decode
@@ -194,6 +229,7 @@
         var sel = kind === 'grid' ? '.ag-root, .ag-root-wrapper' : '.uplot';
         waitForSelector(sel, 60000).then(function () {
             requestAnimationFrame(function () {
+                applyLightPdfAxisTheme();
                 setTimeout(signalPdfReady, 150);
             });
         });

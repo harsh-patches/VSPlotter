@@ -1565,6 +1565,57 @@ suite('dashboard: report, params, baseline, compare', () => {
         assert.ok(formatExportByteSize(INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES).endsWith('MB'));
     });
 
+    test('print-uplot-theme remaps light axis ink for light print', () => {
+        const themePath = path.join(__dirname, '..', '..', 'media', 'print-uplot-theme.js');
+        const runtimePath = path.join(__dirname, '..', '..', 'media', 'export-runtime.js');
+        assert.ok(fs.existsSync(themePath));
+        const code = fs.readFileSync(themePath, 'utf8');
+        const sandbox: { window: Record<string, unknown>; globalThis: Record<string, unknown> } = {
+            window: {},
+            globalThis: {}
+        };
+        // eslint-disable-next-line no-new-func
+        const run = new Function('window', 'globalThis', code);
+        run(sandbox.window, sandbox.globalThis);
+        const api = sandbox.window.VSPlotterPrintUplotTheme as {
+            isLightCssColor: (c: string) => boolean;
+            applyLightPrintAxes: (u: any) => any;
+            restorePrintAxes: (u: any, snap: any) => void;
+            LIGHT_AXIS: string;
+        };
+        assert.ok(api);
+        assert.strictEqual(api.isLightCssColor('#fff'), true);
+        assert.strictEqual(api.isLightCssColor('#ffffff'), true);
+        assert.strictEqual(api.isLightCssColor('#ccc'), true);
+        assert.strictEqual(api.isLightCssColor('#333'), false);
+        assert.strictEqual(api.isLightCssColor('#000'), false);
+
+        let redrawn = 0;
+        const fake = {
+            axes: [
+                { stroke: '#fff', ticks: { stroke: '#fff' }, grid: { stroke: '#333' } },
+                { stroke: '#ccc', ticks: { stroke: 'white' }, grid: { stroke: 'rgba(255,255,255,0.2)' } }
+            ],
+            redraw: () => {
+                redrawn++;
+            }
+        };
+        const snap = api.applyLightPrintAxes(fake);
+        assert.strictEqual(fake.axes[0].stroke, api.LIGHT_AXIS);
+        assert.strictEqual(fake.axes[0].ticks.stroke, api.LIGHT_AXIS);
+        assert.strictEqual(fake.axes[0].grid.stroke, '#333');
+        assert.strictEqual(fake.axes[1].stroke, api.LIGHT_AXIS);
+        assert.ok(redrawn >= 1);
+        api.restorePrintAxes(fake, snap);
+        assert.strictEqual(fake.axes[0].stroke, '#fff');
+        assert.strictEqual(fake.axes[1].ticks.stroke, 'white');
+
+        const runtime = fs.readFileSync(runtimePath, 'utf8');
+        assert.ok(runtime.includes('beforeprint'));
+        assert.ok(runtime.includes('VSPlotterPrintUplotTheme'));
+        assert.ok(runtime.includes('applyLightPrintAxes'));
+    });
+
     test('HTML dashboard manifest round-trip (interactive + static) preserves html/hook/htmlBody', () => {
         const def = {
             name: 'Showcase',

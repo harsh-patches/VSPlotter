@@ -51,6 +51,7 @@ const DASH_MEDIA_ROOT = [
     'dashboard-hook-realm.js',
     'plot-decor.js',
     'export-uplot.js',
+    'print-uplot-theme.js',
     'cli-webview-boot.js',
     'cli-dashboard-provider.js'
 ];

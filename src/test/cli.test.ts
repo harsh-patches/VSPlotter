@@ -127,6 +127,8 @@ suite('VSPlotter CLI', () => {
         assert.ok(payloadsMatches.length >= 1);
         assert.ok(!fs.existsSync(path.join(outDir, 'data')), 'data/ copy is opt-in');
         assert.ok(fs.existsSync(path.join(outDir, 'dashboard-print-dark.css')));
+        assert.ok(fs.existsSync(path.join(outDir, 'print-uplot-theme.js')));
+        assert.ok(html.includes('print-uplot-theme.js'), 'shell loads light-print axis helper');
     });
 
     test('emitDashboard --copy-source writes data/', async function () {

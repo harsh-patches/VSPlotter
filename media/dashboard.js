@@ -138,6 +138,45 @@
     let exportOutputPath = null;
     /** @type {{ host: HTMLElement, chart: object, observer?: ResizeObserver }[]} */
     const plotCharts = [];
+    /** Snapshot from light-print axis recolor; restored on afterprint. */
+    let printAxisRestore = null;
+
+    function getMountedUplotCharts() {
+        const out = [];
+        for (let i = 0; i < plotCharts.length; i++) {
+            const c = plotCharts[i] && plotCharts[i].chart;
+            if (c) {
+                out.push(c);
+            }
+        }
+        return out;
+    }
+
+    function printThemeApi() {
+        return typeof window !== 'undefined' ? window.VSPlotterPrintUplotTheme : null;
+    }
+
+    function applyLightPrintAxesForPrint() {
+        const api = printThemeApi();
+        if (!api || printAxisRestore) {
+            return;
+        }
+        printAxisRestore = api.applyLightPrintAxesAll(getMountedUplotCharts());
+    }
+
+    function restoreAxesAfterPrint() {
+        const api = printThemeApi();
+        if (!api || !printAxisRestore) {
+            return;
+        }
+        api.restorePrintAxesAll(printAxisRestore);
+        printAxisRestore = null;
+    }
+
+    /** CLI / host can collect live uPlot instances (PDF light theme, tests). */
+    try {
+        window.__vsplotterGetUplotCharts = getMountedUplotCharts;
+    } catch (_) { /* ignore */ }
     /** @type {{ host: HTMLElement, api: object, timer?: ReturnType<typeof setTimeout> }[]} */
     const gridInstances = [];
     let dashSyncSeq = 0;
@@ -4831,6 +4870,9 @@
         vscode.postMessage(exportMsg);
         restoreInfoText();
     }
+
+    window.addEventListener('beforeprint', applyLightPrintAxesForPrint);
+    window.addEventListener('afterprint', restoreAxesAfterPrint);
 
     vscode.postMessage({ command: 'initComplete' });
 })();
