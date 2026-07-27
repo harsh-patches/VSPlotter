@@ -26,7 +26,7 @@ import {
 import { emitDashboard } from '../cli/emitDash';
 import { initCliFormats, parseCliFormatParams, loadFormatsConfigFile } from '../cli/initFormats';
 import { printDashboardPdf, printHtmlPdf, resolveChromeExecutable } from '../cli/printPdf';
-import { buildCliTablesBundle } from '../cli/cliTables';
+import { buildCliTablesBundle, plotFileDataToCliPayload } from '../cli/cliTables';
 import {
     getFormatRegistry,
     getFormatConversionHost,
@@ -151,6 +151,25 @@ suite('VSPlotter CLI', () => {
             copySource: true
         });
         assert.ok(fs.existsSync(path.join(outDir, 'data', 'sampledata.csv')));
+    });
+
+    test('plotFileDataToCliPayload is columnar-only (no rows dual-encode)', () => {
+        const headers = ['X', 'Y', 'Z'];
+        const rowData: Record<string, number>[] = [];
+        for (let i = 0; i < 200; i++) {
+            rowData.push({ X: i, Y: i * 2, Z: i * 3 });
+        }
+        const payload = plotFileDataToCliPayload({ headers, rowData, columnTypes: {} }, 0);
+        assert.ok(payload.cols);
+        assert.strictEqual(payload.rowCount, 200);
+        assert.strictEqual((payload as { rows?: unknown }).rows, undefined);
+        // Dual rows+cols roughly doubles JSON wire size (regression: IDE postMessage Invalid string length).
+        const columnar = JSON.stringify(payload);
+        const dual = JSON.stringify({ ...payload, rows: rowData });
+        assert.ok(
+            dual.length > columnar.length * 1.5,
+            `expected dual rows+cols much larger (got ${dual.length} vs ${columnar.length})`
+        );
     });
 
     test('buildCliTablesBundle aliases basename only when unique', () => {

@@ -4,6 +4,11 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.10.5] - 2026-07-27
+
+### Fixed
+- **Large dashboards (Invalid string length)**: IDE table RPC no longer dual-encodes both `rows` and `cols` in `postMessage` (a 1.10.4 regression). Host sends columnar-only payloads like the CLI embed; webview still materializes row objects lazily. Multi-include / large JSON dashboards that failed to load after 1.10.3 work again.
+
 ## [1.10.4] - 2026-07-26
 
 ### Added
