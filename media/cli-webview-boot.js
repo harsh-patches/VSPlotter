@@ -113,7 +113,18 @@
                 'html.vsp-pdf-theme-dark .recipe-kicker,html.vsp-pdf-theme-dark .gate-hero .eyebrow{' +
                 'color:#4fc1ff!important;}' +
                 '#dashboard-toolbar,#dashboard-fileinfo,#params-bar,.export-toolbar,' +
-                '.widget-actions,.report-toc,.back-top{display:none!important;}';
+                '.widget-actions,.report-toc,.back-top{display:none!important;}' +
+                /* Unlock scrollport so Page.printToPDF paginates the full document. */
+                'html.vsp-pdf,html.vsp-pdf body,html.vsp-pdf #dashboard-root,html.vsp-pdf .export-doc{' +
+                'height:auto!important;max-height:none!important;overflow:visible!important;min-height:0!important;}' +
+                'html.vsp-pdf body{display:block!important;}' +
+                /* Unlock static export tables only — NOT live .dash-grid-host (height:auto
+                   collapses virtualized AG Grid row viewports to empty pagination bars). */
+                'html.vsp-pdf .events-scroll,html.vsp-pdf .export-grid,html.vsp-pdf .export-grid-root{' +
+                'max-height:none!important;height:auto!important;overflow:visible!important;}' +
+                'html.vsp-pdf .export-page,html.vsp-pdf .report-hero{page-break-inside:avoid;break-inside:avoid;}' +
+                'html.vsp-pdf .export-page{page-break-after:always;break-after:page;}' +
+                'html.vsp-pdf .export-page:last-child{page-break-after:auto;break-after:auto;}';
         } else {
             // Light PDF: white page + white plot tiles; axes remapped to dark ink below.
             style.textContent =
@@ -143,7 +154,15 @@
                 'html.vsp-pdf-theme-light .recipe-kicker,html.vsp-pdf-theme-light .gate-hero .eyebrow{' +
                 'color:#0a5a8a!important;}' +
                 '#dashboard-toolbar,#dashboard-fileinfo,#params-bar,.export-toolbar,' +
-                '.widget-actions,.report-toc,.back-top{display:none!important;}';
+                '.widget-actions,.report-toc,.back-top{display:none!important;}' +
+                'html.vsp-pdf,html.vsp-pdf body,html.vsp-pdf #dashboard-root,html.vsp-pdf .export-doc{' +
+                'height:auto!important;max-height:none!important;overflow:visible!important;min-height:0!important;}' +
+                'html.vsp-pdf body{display:block!important;}' +
+                'html.vsp-pdf .events-scroll,html.vsp-pdf .export-grid,html.vsp-pdf .export-grid-root{' +
+                'max-height:none!important;height:auto!important;overflow:visible!important;}' +
+                'html.vsp-pdf .export-page,html.vsp-pdf .report-hero{page-break-inside:avoid;break-inside:avoid;}' +
+                'html.vsp-pdf .export-page{page-break-after:always;break-after:page;}' +
+                'html.vsp-pdf .export-page:last-child{page-break-after:auto;break-after:auto;}';
         }
     }
 
@@ -267,18 +286,72 @@
         } catch (_) { /* ignore */ }
     }
 
+    /** Replace live AG Grid with static tables (same as IDE export flatten). */
+    function flattenGridsForPdf() {
+        try {
+            if (typeof window.__vsplotterFlattenGridsForPdf === 'function') {
+                window.__vsplotterFlattenGridsForPdf(document);
+                return;
+            }
+        } catch (_) { /* fall through */ }
+        // Fallback: empty hosts if dashboard.js helper is unavailable.
+        try {
+            var hosts = document.querySelectorAll('.dash-grid-host');
+            for (var i = 0; i < hosts.length; i++) {
+                var h = hosts[i];
+                var snap = h._vsExportGrid;
+                if (!snap || !snap.headers) {
+                    continue;
+                }
+                var wrap = document.createElement('div');
+                wrap.className = 'export-grid-root';
+                var table = document.createElement('table');
+                table.className = 'dash-table export-grid';
+                var thead = document.createElement('thead');
+                var hr = document.createElement('tr');
+                for (var c = 0; c < snap.headers.length; c++) {
+                    var th = document.createElement('th');
+                    th.textContent = snap.headers[c];
+                    hr.appendChild(th);
+                }
+                thead.appendChild(hr);
+                table.appendChild(thead);
+                var tbody = document.createElement('tbody');
+                var rows = snap.rows || [];
+                for (var r = 0; r < rows.length; r++) {
+                    var tr = document.createElement('tr');
+                    for (var c2 = 0; c2 < snap.headers.length; c2++) {
+                        var td = document.createElement('td');
+                        var v = rows[r][snap.headers[c2]];
+                        td.textContent = v == null ? '' : String(v);
+                        tr.appendChild(td);
+                    }
+                    tbody.appendChild(tr);
+                }
+                table.appendChild(tbody);
+                wrap.appendChild(table);
+                if (h.parentNode) {
+                    h.parentNode.replaceChild(wrap, h);
+                }
+            }
+        } catch (_) { /* ignore */ }
+    }
+
     function afterDashboardRenderComplete() {
         if (!pdfOpts.pdf) {
             return;
         }
         var finish = function () {
             applyPdfAxisInk();
+            // Always flatten grids for PDF — live AG Grid + print CSS height:auto
+            // collapses the row viewport (pagination-only empty bars).
+            flattenGridsForPdf();
             if (pdfOpts.mode === 'static') {
                 flattenPlotsForStaticPdf();
                 // Allow images to decode
                 setTimeout(signalPdfReady, 100);
             } else {
-                // One more frame after axis remap so uPlot paints before CDP snapshots.
+                // One more frame after axis remap / grid flatten so layout settles.
                 requestAnimationFrame(function () {
                     setTimeout(signalPdfReady, 50);
                 });

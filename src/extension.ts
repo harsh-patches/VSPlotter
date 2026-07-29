@@ -77,6 +77,7 @@ import {
     DashboardParseCache,
     clonePlotFileData,
 } from './dashboardParseCache';
+import { buildDashboardColumnPlan } from './dashboardParseColumns';
 import { plotFileDataToCliPayload } from './cli/cliTables';
 import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
@@ -1019,6 +1020,8 @@ export async function activate(context: vscode.ExtensionContext) {
 
     /** Per-panel parsed-file cache (avoids re-parse across table/plot/grid RPCs). */
     const dashboardParseCaches = new WeakMap<vscode.WebviewPanel, DashboardParseCache>();
+    /** Column projection plan keyed by the panel's parse cache. */
+    const dashboardColumnPlans = new WeakMap<DashboardParseCache, Map<string, string[] | undefined>>();
 
     function getDashboardParseCache(panel: vscode.WebviewPanel): DashboardParseCache {
         let cache = dashboardParseCaches.get(panel);
@@ -1027,6 +1030,26 @@ export async function activate(context: vscode.ExtensionContext) {
             dashboardParseCaches.set(panel, cache);
         }
         return cache;
+    }
+
+    function columnsForDashboardFile(
+        cache: DashboardParseCache,
+        filePath: string
+    ): string[] | undefined {
+        const plan = dashboardColumnPlans.get(cache);
+        if (!plan) {
+            return undefined;
+        }
+        if (plan.has(filePath)) {
+            return plan.get(filePath);
+        }
+        const abs = path.resolve(filePath);
+        for (const [k, v] of plan) {
+            if (path.resolve(k) === abs) {
+                return v;
+            }
+        }
+        return undefined;
     }
 
     /**
@@ -1039,20 +1062,28 @@ export async function activate(context: vscode.ExtensionContext) {
      */
     function dashboardParseOptions(
         filePath: string,
-        extras?: { convertNumericColumns?: boolean; progressLabel?: string; quiet?: boolean }
+        extras?: {
+            convertNumericColumns?: boolean;
+            progressLabel?: string;
+            quiet?: boolean;
+            columnsToInclude?: string[];
+        }
     ): {
         allowPrompt: false;
         convertNumericColumns?: boolean;
         onProgress?: (progress: ParseProgress) => void;
+        columnsToInclude?: string[];
     } {
         const fileLabel = extras?.progressLabel ?? path.basename(filePath);
         const opts: {
             allowPrompt: false;
             convertNumericColumns?: boolean;
             onProgress?: (progress: ParseProgress) => void;
+            columnsToInclude?: string[];
         } = {
             allowPrompt: false,
-            convertNumericColumns: extras?.convertNumericColumns
+            convertNumericColumns: extras?.convertNumericColumns,
+            columnsToInclude: extras?.columnsToInclude
         };
         let size = 0;
         try {
@@ -1095,11 +1126,13 @@ export async function activate(context: vscode.ExtensionContext) {
             // Large files: attach onProgress during warm so in-flight RPC joiners still get
             // "Dashboard: parsing …". Small files stay quiet (aggregate warming message only).
             const quiet = !shouldUseDashboardParseProgress(size);
+            const columnsToInclude = columnsForDashboardFile(cache, file);
             void cache
                 .getOrParse(file, (fp) =>
                     parseFile(fp, dashboardParseOptions(fp, {
                         convertNumericColumns: true,
-                        quiet
+                        quiet,
+                        columnsToInclude
                     }))
                 )
                 .then(() => {
@@ -1124,12 +1157,25 @@ export async function activate(context: vscode.ExtensionContext) {
     async function loadDashboardFileData(
         file: string,
         cache: DashboardParseCache,
-        extras?: { convertNumericColumns?: boolean; quiet?: boolean }
+        extras?: {
+            convertNumericColumns?: boolean;
+            quiet?: boolean;
+            columnsToInclude?: string[];
+        }
     ): Promise<PlotFileData> {
+        const columnsToInclude =
+            extras?.columnsToInclude ?? columnsForDashboardFile(cache, file);
+        if (columnsToInclude && columnsToInclude.length > 0) {
+            console.log(
+                `✓ Dashboard parse optimization for ${path.basename(file)}: ` +
+                    `parsing ${columnsToInclude.length} columns`
+            );
+        }
         return cache.getOrParse(file, (fp) =>
             parseFile(fp, dashboardParseOptions(fp, {
                 convertNumericColumns: extras?.convertNumericColumns ?? true,
-                quiet: extras?.quiet
+                quiet: extras?.quiet,
+                columnsToInclude
             }))
         );
     }
@@ -1668,6 +1714,10 @@ export async function activate(context: vscode.ExtensionContext) {
 
         const baselineFile = resolveBaselineFile(def.baseline, files);
         const allowedRpcFiles = baselineFile ? [...files, baselineFile] : files.slice();
+
+        // Column projection plan for plot-heavy JSON dashboards (full parse when needed).
+        const parseCache = getDashboardParseCache(panel);
+        dashboardColumnPlans.set(parseCache, buildDashboardColumnPlan(def, allowedRpcFiles));
 
         // Multi-file dashboards: start parsing under a concurrency pool before RPC storms.
         warmDashboardParseCache(panel, allowedRpcFiles);
@@ -3780,6 +3830,8 @@ export async function activate(context: vscode.ExtensionContext) {
                     break;
                 case 'copyChartToClipboard':
                     try {
+                        // Prefer webview `navigator.clipboard.write(ClipboardItem PNG)`.
+                        // Host has no image clipboard API; toast only when webview fell back.
                         vscode.window.showInformationMessage('Chart copied to clipboard');
                     } catch (error) {
                         const errorMessage = error instanceof Error ? error.message : String(error);

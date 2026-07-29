@@ -255,7 +255,7 @@ For an **HTML shell** that mounts those same JSON packs with pretty section chro
 |---|---|
 | **`per-file`** (default) | One section at a time with a **File** switcher in the toolbar. Switcher labels use the shortest unique path suffix; hover the select for the full path. HTML templates shine here. |
 | **`aggregate`** | `plot` widgets overlay all files; `stat` / `events` / `check` collapse into a one-row-per-file **summary table**. File labels use the shortest unique path suffix (full path in the tooltip) so peer runs like `run1/data.csv` and `run2/data.csv` stay distinguishable. Strongest with JSON widgets. Peer runs with a **shared schema**. |
-| **`both`** | Aggregate section on top, plus the per-file switcher below. |
+| **`both`** | Aggregate section on top, plus the per-file switcher below. **`grid` widgets appear only in the per-file half** (selected file); the aggregate half shows plots / compare / summary only. Pure `aggregate` mode still previews grids against the first matched file. |
 | **`sections`** | Every matched file renders as its own stacked section (same widgets/HTML) on a **single pane** — no switcher. Each section heading shows the full file path. Peer runs you want to scan together. |
 | **`composite`** | One pane; each widget/tag binds to a CSV via optional **`source`**. A **single logical run** split across files with different columns — **no join required**. |
 

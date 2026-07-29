@@ -45,6 +45,7 @@ import {
     VSP_INCLUDE_ID_ATTR,
     parseHtmlTagAttributes,
     resolveBaselineFile,
+    resolveMatchedSource,
     paramDefaults,
     interpolateParamsInLimit,
     buildExportedDashboardManifestScript,
@@ -1439,6 +1440,31 @@ suite('dashboard: report, params, baseline, compare', () => {
         assert.strictEqual(resolveBaselineFile('run1.csv', files), '/data/runs/run1.csv');
         assert.strictEqual(resolveBaselineFile('/data/runs/run1.csv', files), '/data/runs/run1.csv');
         assert.strictEqual(resolveBaselineFile('missing.csv', files), undefined);
+    });
+
+    test('resolveMatchedSource stem suffix binds partial tags like data_002', () => {
+        const files = [
+            '/runs/run_20260729_data_001.csv',
+            '/runs/run_20260729_data_002.csv'
+        ];
+        assert.strictEqual(
+            resolveMatchedSource('data_002', files),
+            '/runs/run_20260729_data_002.csv'
+        );
+        assert.strictEqual(
+            resolveMatchedSource('data_002.csv', files),
+            '/runs/run_20260729_data_002.csv'
+        );
+        assert.strictEqual(
+            resolveMatchedSource('run_20260729_data_001.csv', files),
+            files[0]
+        );
+    });
+
+    test('resolveMatchedSource prefers exact stem over decoy suffix', () => {
+        const files = ['/data/not_run_001.csv', '/data/run_001.csv'];
+        assert.strictEqual(resolveMatchedSource('run_001.csv', files), '/data/run_001.csv');
+        assert.strictEqual(resolveMatchedSource('run_001', files), '/data/run_001.csv');
     });
 
     test('resolveBaselineFile matches market peer basenames', () => {

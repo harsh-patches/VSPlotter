@@ -43,7 +43,9 @@ Use `widgets: […]` when you want a fast grid layout without writing HTML. The 
 | `compare` | `columns`, `title?`, `limits?`, `span?` | **Aggregate/both only.** Per-file table of exprs with optional baseline deltas (JSON-only; see below). |
 | `grid` | `title?`, `gridOptions?`, `userOptions?`, `span?`, `source?` | Embedded AG Grid. `gridOptions` / `userOptions` merge on top of workspace `vsplotter.gridOptions.*` / `vsplotter.gridUserOptions.*` (auto-config file presets are skipped for embedded grids). String `columnDefs[].cellClassRules` / `defaultColDef.cellClassRules` compile like standalone grids (`value` + `params`); `userOptions.styles` inject as CSS; **`userOptions.columnFilters`** (AG Grid filter model) apply on mount via `setFilterModel`. HTML **Export** (static + interactive) re-applies string `cellClassRules` onto table cells, embeds styles, and respects the active filter/sort. |
 
-All widgets accept optional **`span`** (integer 1–4) for grid layout. `markdown` / `stat` / `check` / `events` / `plot` / `grid` also accept optional **`source`** (basename / path suffix / absolute path of a matched CSV). `compare` does not use `source` — it always walks every matched file. Use `layout` / `columns` on the dashboard def to control the overall grid.
+All widgets accept optional **`span`** (integer 1–4) for grid layout. `markdown` / `stat` / `check` / `events` / `plot` / `grid` also accept optional **`source`** (basename, path suffix, absolute path, or **filename-stem suffix** of a matched CSV — e.g. `"data_002"` binds `run_20260729_data_002.csv`). Matching is shared by the IDE webview, HTML export, and CLI `dash --check` / `src()`. `compare` does not use `source` — it always walks every matched file. Use `layout` / `columns` on the dashboard def to control the overall grid.
+
+In **`mode: "both"`**, `grid` widgets render only under the per-file switcher (not duplicated in the aggregate section). `compare` remains aggregate-only.
 
 ### Includes
 

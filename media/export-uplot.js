@@ -1,6 +1,7 @@
 /*
  * Shared uPlot → canvas export helper (used by dashboard HTML export).
- * Composites the plot canvas with legend / axis labels via SVG foreignObject.
+ * Draws the plot canvas and paints title/legend from series opts (Chromium
+ * often fails to rasterize SVG foreignObject HTML when loaded as an Image).
  */
 (function (global) {
     'use strict';
@@ -32,71 +33,120 @@
         return css;
     }
 
+    function paintUPlotLegend(ctx, u, topPx, canvasW, legendAreaH, pxRatio) {
+        const series = u.series || [];
+        const items = [];
+        for (let i = 1; i < series.length; i++) {
+            const s = series[i];
+            if (!s || s.show === false) {
+                continue;
+            }
+            const label = (s.label != null && String(s.label).length) ? String(s.label) : ('Y' + i);
+            let color = '#d4d4d4';
+            if (typeof s.stroke === 'string' && s.stroke) {
+                color = s.stroke;
+            } else if (s.stroke && typeof s.stroke === 'function') {
+                try {
+                    const c = s.stroke(u, i);
+                    if (typeof c === 'string' && c) {
+                        color = c;
+                    }
+                } catch (_) { /* ignore */ }
+            }
+            items.push({ label: label, color: color });
+        }
+        if (!items.length) {
+            return;
+        }
+        const fontPx = Math.round(13 * pxRatio);
+        const marker = Math.round(10 * pxRatio);
+        const gap = Math.round(14 * pxRatio);
+        const pad = Math.round(8 * pxRatio);
+        ctx.font = fontPx + 'px system-ui,sans-serif';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        let totalW = 0;
+        const widths = [];
+        for (let i = 0; i < items.length; i++) {
+            const tw = ctx.measureText(items[i].label).width;
+            widths.push(tw);
+            totalW += marker + Math.round(4 * pxRatio) + tw + (i ? gap : 0);
+        }
+        let x = Math.max(pad, (canvasW - totalW) / 2);
+        const y = topPx + legendAreaH / 2;
+        for (let i = 0; i < items.length; i++) {
+            ctx.fillStyle = items[i].color;
+            ctx.fillRect(x, y - marker / 2, marker, marker);
+            x += marker + Math.round(4 * pxRatio);
+            ctx.fillStyle = '#d4d4d4';
+            ctx.fillText(items[i].label, x, y);
+            x += widths[i] + gap;
+        }
+    }
+
     /**
-     * Export a single uPlot instance to a canvas (including legend and axis labels).
+     * Export a single uPlot instance to a canvas (including title + legend).
      * @param {uPlot} u
      * @returns {Promise<HTMLCanvasElement>}
      */
     function exportUPlotToCanvas(u) {
         return new Promise((resolve, reject) => {
-            if (!u || !u.root || !u.ctx || !u.ctx.canvas) {
-                reject(new Error('Invalid uPlot instance'));
-                return;
-            }
-            const pxRatio = window.devicePixelRatio || 1;
-            const rootRect = u.root.getBoundingClientRect();
-            const canvasRect = u.ctx.canvas.getBoundingClientRect();
-            const canvasOffsetY = canvasRect.top - rootRect.top;
-            const canvasOffsetX = canvasRect.left - rootRect.left;
+            try {
+                if (!u || !u.root || !u.ctx || !u.ctx.canvas) {
+                    reject(new Error('Invalid uPlot instance'));
+                    return;
+                }
+                const pxRatio = window.devicePixelRatio || 1;
+                const plotCanvas = u.ctx.canvas;
+                const canvasRect = plotCanvas.getBoundingClientRect();
+                const titleEl = u.root.querySelector('.u-title');
+                const legendEl = u.root.querySelector('.u-legend');
+                const titleVisible = titleEl && getComputedStyle(titleEl).display !== 'none'
+                    && (titleEl.textContent || '').trim().length > 0;
+                const legendVisible = legendEl && getComputedStyle(legendEl).display !== 'none';
+                const titleText = titleVisible ? (titleEl.textContent || '').trim() : '';
+                const titleH = titleVisible
+                    ? Math.max(22, Math.ceil(titleEl.getBoundingClientRect().height || 22))
+                    : 0;
+                const legendH = legendVisible
+                    ? Math.max(24, Math.ceil(legendEl.getBoundingClientRect().height || 24) + 4)
+                    : 0;
+                const plotW = Math.max(1, Math.ceil(canvasRect.width));
+                const plotH = Math.max(1, Math.ceil(canvasRect.height));
+                const w = Math.ceil(plotW * pxRatio);
+                const h = Math.ceil((titleH + plotH + legendH) * pxRatio);
 
-            const clone = u.root.cloneNode(true);
-            const origCanvas = u.ctx.canvas;
-            const cw = origCanvas.getBoundingClientRect().width;
-            const ch = origCanvas.getBoundingClientRect().height;
-            const canvases = clone.querySelectorAll('canvas');
-            canvases.forEach(cv => {
-                const placeholder = document.createElement('div');
-                placeholder.style.cssText =
-                    'display:block;width:' + cw + 'px;height:' + ch + 'px;min-width:' + cw +
-                    'px;min-height:' + ch + 'px;box-sizing:border-box;';
-                cv.parentNode.replaceChild(placeholder, cv);
-            });
+                const out = document.createElement('canvas');
+                out.width = w;
+                out.height = h;
+                const ctx = out.getContext('2d');
+                ctx.fillStyle = '#1e1e1e';
+                ctx.fillRect(0, 0, w, h);
 
-            // foreignObject requires well-formed XML; escape bare & in cloned HTML/CSS.
-            const xmlEscapeAmp = (s) => s.replace(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[\da-fA-F]+);)/g, '&amp;');
-            const htmlContent = xmlEscapeAmp(clone.innerHTML);
-            const cssContent = xmlEscapeAmp(getUPlotExportCss());
-            const w = Math.ceil(rootRect.width * pxRatio);
-            const h = Math.ceil(rootRect.height * pxRatio);
-            const svgNs = 'http://www.w3.org/2000/svg';
-            const xhtmlNs = 'http://www.w3.org/1999/xhtml';
+                let yCursor = 0;
+                if (titleH > 0 && titleText) {
+                    ctx.fillStyle = '#d4d4d4';
+                    ctx.font = '600 ' + Math.round(16 * pxRatio) + 'px system-ui,sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(titleText, w / 2, (titleH / 2) * pxRatio);
+                    yCursor = titleH * pxRatio;
+                }
 
-            const svg =
-                '<svg xmlns="' + svgNs + '" width="' + rootRect.width + '" height="' + rootRect.height +
-                '" viewBox="0 0 ' + rootRect.width + ' ' + rootRect.height + '">' +
-                '<defs><style>' + cssContent + '</style></defs>' +
-                '<foreignObject width="100%" height="100%" xmlns="' + xhtmlNs + '">' +
-                '<div xmlns="http://www.w3.org/1999/xhtml" style="width:' + rootRect.width +
-                'px;height:' + rootRect.height + 'px;background:#1e1e1e;font-family:system-ui,sans-serif;">' +
-                htmlContent +
-                '</div></foreignObject></svg>';
+                ctx.drawImage(
+                    plotCanvas,
+                    0, 0, plotCanvas.width, plotCanvas.height,
+                    0, yCursor, plotW * pxRatio, plotH * pxRatio
+                );
+                yCursor += plotH * pxRatio;
 
-            const out = document.createElement('canvas');
-            out.width = w;
-            out.height = h;
-            const ctx = out.getContext('2d');
-            ctx.fillStyle = '#1e1e1e';
-            ctx.fillRect(0, 0, w, h);
-
-            ctx.drawImage(u.ctx.canvas, canvasOffsetX * pxRatio, canvasOffsetY * pxRatio);
-
-            const img = new Image();
-            img.onload = () => {
-                ctx.drawImage(img, 0, 0, rootRect.width, rootRect.height, 0, 0, w, h);
+                if (legendH > 0) {
+                    paintUPlotLegend(ctx, u, yCursor, w, legendH * pxRatio, pxRatio);
+                }
                 resolve(out);
-            };
-            img.onerror = () => reject(new Error('SVG export failed'));
-            img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+            } catch (err) {
+                reject(err instanceof Error ? err : new Error(String(err)));
+            }
         });
     }
 

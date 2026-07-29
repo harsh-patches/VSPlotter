@@ -2903,45 +2903,90 @@ export function hasTemplatesSection(config: unknown): boolean {
     return isPlainObject(config) && isPlainObject(config[VS_TEMPLATES_CONFIG_KEY]);
 }
 
+/** Basename of a path (last `/` or `\` segment). */
+function pathBasename(p: string): string {
+    const slash = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+    return slash >= 0 ? p.slice(slash + 1) : p;
+}
+
+/** Strip a trailing file extension from a basename (keeps names with no dot unchanged). */
+function stripFileExtension(name: string): string {
+    const dot = name.lastIndexOf('.');
+    // Ignore leading-dot names (e.g. `.gitignore`) and trailing-dot edge cases.
+    if (dot <= 0) {
+        return name;
+    }
+    return name.slice(0, dot);
+}
+
 /**
- * Resolve a `baseline` designation (basename, path fragment, or absolute path) against a
- * matched file list. Mirrors the webview's `resolveFile` precedence: exact path, path suffix,
- * basename, then loose `endsWith`. Returns undefined when unresolved.
+ * Resolve a widget/check/`baseline`/`src()` designation against a matched file list.
+ * Precedence matches the webview `resolveFile`: exact path → path suffix → exact basename →
+ * loose `endsWith` → basename-stem suffix (so `data_002` binds `run_20260729_data_002.csv`).
+ * Returns undefined when unresolved.
+ */
+export function resolveMatchedSource(
+    source: string | undefined,
+    files: string[]
+): string | undefined {
+    if (!source || !files.length) {
+        return undefined;
+    }
+    for (const f of files) {
+        if (f === source) {
+            return f;
+        }
+    }
+    const normSource = source.replace(/\\/g, '/');
+    for (const f of files) {
+        const norm = f.replace(/\\/g, '/');
+        if (norm.endsWith('/' + normSource) || f.endsWith('\\' + source)) {
+            return f;
+        }
+    }
+    const srcBase = pathBasename(source);
+    for (const f of files) {
+        if (pathBasename(f) === srcBase) {
+            return f;
+        }
+    }
+    for (const f of files) {
+        if (f.endsWith(source) || f.replace(/\\/g, '/').endsWith(normSource)) {
+            return f;
+        }
+    }
+    // Stem matching: exact stem first (so "run_001" → "run_001.csv" beats
+    // "not_run_001.csv"), then suffix (so "data_002" → "run_…_data_002.csv").
+    const srcStem = stripFileExtension(srcBase);
+    if (srcStem) {
+        for (const f of files) {
+            if (stripFileExtension(pathBasename(f)) === srcStem) {
+                return f;
+            }
+        }
+        for (const f of files) {
+            const fStem = stripFileExtension(pathBasename(f));
+            if (fStem.length > srcStem.length && fStem.endsWith(srcStem)) {
+                // Require a non-alnum separator before the suffix (e.g. `_data_002`).
+                const before = fStem.charAt(fStem.length - srcStem.length - 1);
+                if (!/[A-Za-z0-9]/.test(before)) {
+                    return f;
+                }
+            }
+        }
+    }
+    return undefined;
+}
+
+/**
+ * Resolve a `baseline` designation against a matched file list.
+ * Alias of {@link resolveMatchedSource} (kept for call-site clarity).
  */
 export function resolveBaselineFile(
     baseline: string | undefined,
     files: string[]
 ): string | undefined {
-    if (!baseline || !files.length) {
-        return undefined;
-    }
-    for (const f of files) {
-        if (f === baseline) {
-            return f;
-        }
-    }
-    for (const f of files) {
-        if (f.endsWith('/' + baseline) || f.endsWith('\\' + baseline)) {
-            return f;
-        }
-    }
-    const base = (() => {
-        const slash = Math.max(baseline.lastIndexOf('/'), baseline.lastIndexOf('\\'));
-        return slash >= 0 ? baseline.slice(slash + 1) : baseline;
-    })();
-    for (const f of files) {
-        const slash = Math.max(f.lastIndexOf('/'), f.lastIndexOf('\\'));
-        const fBase = slash >= 0 ? f.slice(slash + 1) : f;
-        if (fBase === base) {
-            return f;
-        }
-    }
-    for (const f of files) {
-        if (f.endsWith(baseline)) {
-            return f;
-        }
-    }
-    return undefined;
+    return resolveMatchedSource(baseline, files);
 }
 
 /** Build a `{ name: default }` map from declared params (skips params without a default). */

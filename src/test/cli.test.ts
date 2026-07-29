@@ -301,6 +301,41 @@ suite('VSPlotter CLI', () => {
         );
     });
 
+    test('checkDashboard source stem suffix matches run_*_data_002', async function () {
+        this.timeout(30000);
+        const dir = path.join(tmpRoot, 'source-stem');
+        fs.mkdirSync(dir, { recursive: true });
+        const csv = path.join(dir, 'run_20260729_data_002.csv');
+        fs.writeFileSync(csv, 'Time,Temp\n0,10\n1,20\n');
+        const shell = path.join(dir, 'gate.json');
+        fs.writeFileSync(
+            shell,
+            JSON.stringify({
+                title: 'Stem gate',
+                mode: 'per-file',
+                x: 'Time',
+                files: [csv],
+                widgets: [
+                    {
+                        type: 'check',
+                        label: 'Temp band',
+                        source: 'data_002',
+                        limits: { column: 'Temp', max: 50 }
+                    }
+                ]
+            })
+        );
+        const r = resolveCliDashboard({ extensionRoot: root, ref: shell });
+        const result = await checkDashboard({
+            extensionRoot: root,
+            resolved: r,
+            fileOverrides: [csv]
+        });
+        const check = result.checks.find(c => c.label === 'Temp band');
+        assert.ok(check);
+        assert.strictEqual(check!.status, 'pass', 'must resolve source data_002 via stem suffix');
+    });
+
     test('resolveCliDashboardFiles match scan includes parquet when formats enabled', async function () {
         this.timeout(30000);
         const ws = path.join(tmpRoot, 'match-parquet-ws');
