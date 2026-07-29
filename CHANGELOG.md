@@ -14,7 +14,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **Plot Copy / Save PNG legend**: Export paints title + legend from series opts onto the canvas (Chromium often fails to rasterize SVG `foreignObject` HTML). Multi-subplot Copy/Save preserves on-screen layout (`grid` / horizontal / vertical) while keeping per-subplot legends.
 
 ### Changed
-- **Dashboard parse projection**: JSON dashboards whose widgets declare a known column set (plots, grids with `visibleColumns`, scannable `col("…")` exprs) parse only those columns — same optimization plots already used. HTML/hook dashboards and unscannable consumers still full-parse.
+- **Dashboard parse projection**: JSON dashboards whose widgets declare a known column set parse only those columns — plots (`x`/`y`, computed deps, `limits` / `sigmaBounds` / `referenceLines` columns, scannable annotation `col("…")`), grids with `visibleColumns`, and scannable `col("…")` exprs elsewhere. Same optimization standalone plots already used. HTML/hook dashboards and unscannable consumers still full-parse.
 
 ## [1.10.5] - 2026-07-27
 

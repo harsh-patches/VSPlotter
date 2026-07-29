@@ -49,12 +49,18 @@ function widgetAppliesToFile(
     return hit === file || hit === undefined;
 }
 
+/**
+ * Collect plot series columns plus auxiliary plot fields that need physical CSV
+ * columns (`limits`, `sigmaBounds`, `referenceLines`, string `annotations`).
+ * Returns true when string annotations exist but have no static `col()` refs
+ * (caller must full-parse).
+ */
 function addPlotColumns(
     cols: Set<string>,
     widget: PlotWidget,
     dashboardX: string | undefined,
     headers?: string[]
-): void {
+): boolean {
     const settings = {
         x: widget.x && widget.x.length ? widget.x : (dashboardX || ROW_NUM_NAME),
         y: Array.isArray(widget.y) ? widget.y : [],
@@ -89,6 +95,30 @@ function addPlotColumns(
             }
         }
     }
+    if (widget.sigmaBounds) {
+        const list = Array.isArray(widget.sigmaBounds)
+            ? widget.sigmaBounds
+            : [widget.sigmaBounds];
+        for (const sb of list) {
+            if (sb?.column) {
+                cols.add(sb.column);
+            }
+        }
+    }
+    if (widget.referenceLines) {
+        const list = Array.isArray(widget.referenceLines)
+            ? widget.referenceLines
+            : [widget.referenceLines];
+        for (const rl of list) {
+            if (rl?.column) {
+                cols.add(rl.column);
+            }
+        }
+    }
+    if (typeof widget.annotations === 'string') {
+        return addExprStrings(cols, widget.annotations);
+    }
+    return false;
 }
 
 function addExprStrings(cols: Set<string>, ...exprs: Array<string | undefined>): boolean {
@@ -141,7 +171,9 @@ export function collectDashboardColumnsToInclude(
             case 'markdown':
                 break;
             case 'plot':
-                addPlotColumns(cols, widget as PlotWidget, def.x, headers);
+                if (addPlotColumns(cols, widget as PlotWidget, def.x, headers)) {
+                    needsFull = true;
+                }
                 break;
             case 'grid': {
                 const g = widget as GridWidget;
