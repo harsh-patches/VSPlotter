@@ -21,6 +21,11 @@ import {
 } from '../dashboard';
 import { parseFile, UserSettings, type PlotFileData } from '../vsplotter';
 import {
+    cliInfoLog,
+    cliParseUsesProgress,
+    createCliParseProgressReporter
+} from './cliLog';
+import {
     buildDashExprCtx,
     evalDashExpr,
     exprResultToStatus,
@@ -58,6 +63,8 @@ export type CheckDashOptions = {
     strict?: boolean;
     /** Optional shared parse cache (abs path → PlotFileData). */
     parseCache?: Map<string, PlotFileData>;
+    /** Suppress progress lines (e.g. when stdout carries `--json`). */
+    quiet?: boolean;
 };
 
 type ParsedCheck = {
@@ -429,12 +436,31 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
     const tableCache = opts.parseCache || new Map<string, PlotFileData>();
     const maxTableRows = new UserSettings().dashboardMaxTableRows ?? 100000;
     const truncatedForCheck = new Set<string>();
-    const loadTable = async (filePath: string): Promise<PlotFileData> => {
+    const quiet = opts.quiet === true;
+    const fileTotal = files.length;
+    const loadTable = async (filePath: string, index?: number): Promise<PlotFileData> => {
         const abs = path.resolve(filePath);
         let t = tableCache.get(abs);
         if (!t) {
-            t = await parseFile(abs, { convertNumericColumns: true, allowPrompt: false });
+            const label = path.basename(abs);
+            const useProgress = cliParseUsesProgress(abs);
+            if (!quiet) {
+                const prefix =
+                    index !== undefined && fileTotal > 1 ? `${index + 1}/${fileTotal}: ` : '';
+                cliInfoLog('dash', `loading ${prefix}${label}…`);
+            }
+            t = await parseFile(abs, {
+                convertNumericColumns: true,
+                allowPrompt: false,
+                onProgress:
+                    !quiet && useProgress
+                        ? createCliParseProgressReporter(label)
+                        : undefined
+            });
             tableCache.set(abs, t);
+            if (!quiet && !useProgress) {
+                cliInfoLog('dash', `${label}: ${t.rowData.length} rows`);
+            }
         }
         // Match CLI embed / IDE dashboard table RPC: evaluate gates on the same
         // truncated prefix that offline HTML/PDF widgets will see.
@@ -497,8 +523,15 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
 
     // Prefetch all matched files so expr `src()` and when cross-file gates resolve.
     const tablesByAbs = new Map<string, ReturnType<typeof plotFileDataToExprTable>>();
-    for (const f of files) {
-        const data = await loadTable(f);
+    if (!quiet && files.length) {
+        cliInfoLog(
+            'dash',
+            `checking ${files.length} source file${files.length === 1 ? '' : 's'}…`
+        );
+    }
+    for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        const data = await loadTable(f, i);
         const abs = path.resolve(f);
         tablesByAbs.set(abs, plotFileDataToExprTable(abs, data));
     }

@@ -12,6 +12,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ### Changed
 - HTML `<vsp-plot>` hydration reads `x-column-type` and `datetime-timezone` (same fields as JSON plot widgets).
+- **CLI dashboard progress**: `vsplotter dash` logs cyan `[dash]` phase lines while loading sources (row counts; incremental % for files ≥ 5 MB), prebuilding plot widgets, and embedding output. Suppressed when `--json` owns stdout.
 
 ## [1.10.6] - 2026-07-29
 
