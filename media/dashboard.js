@@ -3177,6 +3177,14 @@
             if (overlayAlign) {
                 widget.overlayAlignMode = overlayAlign.trim();
             }
+            const xColumnType = node.getAttribute('x-column-type');
+            if (xColumnType) {
+                widget.xColumnType = xColumnType.trim();
+            }
+            const datetimeTimezone = node.getAttribute('datetime-timezone');
+            if (datetimeTimezone) {
+                widget.datetimeTimezone = datetimeTimezone.trim();
+            }
             const sigma = node.getAttribute('sigma');
             if (sigma != null && sigma !== '') {
                 const sigmaMode = node.getAttribute('sigma-mode');

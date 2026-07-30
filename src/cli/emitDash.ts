@@ -7,6 +7,10 @@ import {
 import { buildDashboardColumnPlan } from '../dashboardParseColumns';
 import { parseFile, UserSettings, type PlotFileData } from '../vsplotter';
 import {
+    buildCliDashPlotCache,
+    truncatePlotFileData
+} from './buildDashPlot';
+import {
     buildCliTablesBundle,
     plotFileDataToCliPayload,
     type CliTablePayload
@@ -156,6 +160,28 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
         htmlIncludes = extracted.htmlIncludes;
     }
 
+    const userSettings = new UserSettings();
+    const maxPlotPoints = userSettings.dashboardMaxPlotPoints || 50000;
+
+    // Truncated tables for plot building (same rows as the embedded CLI table bundle).
+    const plotByAbs = new Map<string, PlotFileData>();
+    for (const f of files) {
+        const abs = path.resolve(f);
+        const full = parseCache.get(abs);
+        if (full) {
+            plotByAbs.set(abs, truncatePlotFileData(full, maxTableRows));
+        }
+    }
+
+    const plotCache = await buildCliDashPlotCache({
+        def: defWithFiles,
+        files,
+        byAbs: plotByAbs,
+        htmlBody: htmlBody || undefined,
+        htmlIncludes,
+        maxPlotPoints
+    });
+
     const dashPayload = {
         name: defWithFiles.name,
         title,
@@ -176,7 +202,7 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
         params: defWithFiles.params,
         paramValues,
         workspaceTrusted: true,
-        maxPlotPoints: new UserSettings().dashboardMaxPlotPoints || 50000,
+        maxPlotPoints,
         liveRefreshEnabled: false,
         enumLegendShowIndex: true,
         interactiveExportSizeThresholdBytes: 8 * 1024 * 1024
@@ -214,12 +240,14 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
 
     const tablesJson = escapeJsonForScript(JSON.stringify(bundle));
     const payloadJson = escapeJsonForScript(JSON.stringify(dashPayload));
+    const plotCacheJson = escapeJsonForScript(JSON.stringify(plotCache));
     const boot = `
 <script src="./cli-webview-boot.js"></script>
 <script src="./cli-dashboard-provider.js"></script>
 <script>
 window.__VSPLOTTER_CLI_TABLES__ = ${tablesJson};
 window.__VSPLOTTER_CLI_PAYLOAD__ = ${payloadJson};
+window.__VSPLOTTER_CLI_PLOT_CACHE__ = ${plotCacheJson};
 window.__VSPLOTTER_CLI_KIND__ = 'dashboard';
 </script>
 `;

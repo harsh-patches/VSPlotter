@@ -24,6 +24,12 @@ import {
     catalogAssetBaseDir
 } from '../cli/resolveDash';
 import { emitDashboard } from '../cli/emitDash';
+import {
+    buildCliDashPlotCache,
+    cliDashPlotFingerprint,
+    truncatePlotFileData,
+    collectPlotWidgetsFromHtml
+} from '../cli/buildDashPlot';
 import { initCliFormats, parseCliFormatParams, loadFormatsConfigFile } from '../cli/initFormats';
 import { printDashboardPdf, printHtmlPdf, resolveChromeExecutable } from '../cli/printPdf';
 import { buildCliTablesBundle, plotFileDataToCliPayload } from '../cli/cliTables';
@@ -133,6 +139,158 @@ suite('VSPlotter CLI', () => {
         const boot = fs.readFileSync(path.join(outDir, 'cli-webview-boot.js'), 'utf8');
         assert.ok(boot.includes('vsp-pdf-theme-force'), 'PDF boot injects always-on theme CSS');
         assert.ok(boot.includes('applyLightPdfAxisInk'), 'PDF boot remaps light-theme axes');
+    });
+
+    test('emitDashboard plot cache honors subplots and datetime X', async function () {
+        this.timeout(60000);
+        const outDir = path.join(tmpRoot, 'plot-cache');
+        const sample = path.join(root, 'media/data/sampledata.csv');
+        const goog = path.join(root, 'media/data/finance/GOOG.csv');
+        const catalog = path.join(tmpRoot, 'plot-cache-dash.json');
+        fs.writeFileSync(
+            catalog,
+            JSON.stringify({
+                __dashboards__: {
+                    'CLI plot cache': {
+                        title: 'CLI plot cache',
+                        mode: 'per-file',
+                        x: 'X',
+                        files: [sample, goog],
+                        widgets: [
+                            {
+                                type: 'plot',
+                                title: 'Horizontal Sin|Cos',
+                                x: 'X',
+                                y: ['Sin(x)', 'Cos(x)'],
+                                subplots: 'horizontal',
+                                source: 'sampledata.csv'
+                            },
+                            {
+                                type: 'plot',
+                                title: 'GOOG close',
+                                x: 'Date',
+                                y: ['Adj Close'],
+                                source: 'GOOG.csv'
+                            },
+                            {
+                                type: 'plot',
+                                title: 'Forced numeric Date',
+                                x: 'Date',
+                                y: ['Adj Close'],
+                                xColumnType: 'number',
+                                source: 'GOOG.csv'
+                            }
+                        ]
+                    }
+                }
+            }),
+            'utf8'
+        );
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: catalog,
+            name: 'CLI plot cache'
+        });
+        const indexPath = await emitDashboard({
+            extensionRoot: root,
+            resolved,
+            outDir
+        });
+        const html = fs.readFileSync(indexPath, 'utf8');
+        assert.ok(
+            html.includes('__VSPLOTTER_CLI_PLOT_CACHE__'),
+            'offline shell must embed prebuilt plot cache'
+        );
+        const m = html.match(
+            /__VSPLOTTER_CLI_PLOT_CACHE__ = (.+?);\nwindow\.__VSPLOTTER_CLI_KIND__/s
+        );
+        assert.ok(m, 'plot cache script assignment');
+        const cache = JSON.parse(m![1]) as Record<
+            string,
+            {
+                subplotLayout?: string;
+                subplots?: unknown[];
+                xIsDatetime?: boolean;
+                opts?: { scales?: { x?: { time?: boolean } } };
+                data: number[][];
+            }
+        >;
+        const entries = Object.values(cache);
+        assert.ok(entries.length >= 3, `expected >=3 cached plots, got ${entries.length}`);
+
+        const horizontal = entries.find(e => e.subplotLayout === 'horizontal');
+        assert.ok(horizontal, 'horizontal subplot layout must be cached');
+        assert.strictEqual(horizontal!.subplots!.length, 2);
+
+        const datetime = entries.find(
+            e => e.xIsDatetime === true && e.opts?.scales?.x?.time === true
+        );
+        assert.ok(datetime, 'ISO Date column must enable time scale');
+        assert.ok(
+            typeof datetime!.data[0][0] === 'number' && datetime!.data[0][0] > 1e9,
+            'datetime X must be Unix seconds, not ISO strings'
+        );
+
+        const forcedKey = Object.keys(cache).find(k => {
+            const w = JSON.parse(k).w;
+            return w.xColumnType === 'number' && w.x === 'Date';
+        });
+        assert.ok(forcedKey, 'xColumnType:number plot must be cached under distinct fingerprint');
+        assert.notStrictEqual(
+            cache[forcedKey!].xIsDatetime,
+            true,
+            'xColumnType:number must not enable datetime axis'
+        );
+    });
+
+    test('buildCliDashPlotCache fingerprint matches provider lookup shape', async function () {
+        this.timeout(30000);
+        const csv = path.join(root, 'media/data/sampledata.csv');
+        const data = await parseFile(csv, { convertNumericColumns: true, allowPrompt: false });
+        const abs = path.resolve(csv);
+        const byAbs = new Map([[abs, truncatePlotFileData(data, 100000)]]);
+        const def = {
+            name: 'fp',
+            mode: 'per-file' as const,
+            x: 'X',
+            files: [abs],
+            widgets: [
+                {
+                    type: 'plot' as const,
+                    x: 'X',
+                    y: ['Sin(x)', 'Cos(x)'],
+                    subplots: 'vertical'
+                }
+            ]
+        };
+        const cache = await buildCliDashPlotCache({ def, files: [abs], byAbs });
+        const fp = cliDashPlotFingerprint('plot', [abs], {
+            x: 'X',
+            y: ['Sin(x)', 'Cos(x)'],
+            subplots: 'vertical'
+        });
+        assert.ok(cache[fp], 'fingerprint from sanitizePlotWidget-shaped request must hit cache');
+        assert.strictEqual(cache[fp].subplotLayout, 'vertical');
+        assert.strictEqual(cache[fp].subplots!.length, 2);
+    });
+
+    test('collectPlotWidgetsFromHtml reads subplots and x-column-type', () => {
+        const html = `
+          <vsp-plot x="Date" y="Adj Close" x-column-type="datetime" datetime-timezone="utc"></vsp-plot>
+          <vsp-plot
+            x="Time" y="Temp,Pressure"
+            subplots="grid"
+            subplot-groups="Temp|Pressure"
+            source="run_001.csv"></vsp-plot>
+        `;
+        const widgets = collectPlotWidgetsFromHtml(html);
+        assert.strictEqual(widgets.length, 2);
+        assert.strictEqual(widgets[0].xColumnType, 'datetime');
+        assert.strictEqual(widgets[0].datetimeTimezone, 'utc');
+        assert.deepStrictEqual(widgets[1].y, ['Temp', 'Pressure']);
+        assert.strictEqual(widgets[1].subplots, 'grid');
+        assert.deepStrictEqual(widgets[1].subplotGroups, [['Temp'], ['Pressure']]);
+        assert.strictEqual(widgets[1].source, 'run_001.csv');
     });
 
     test('emitDashboard --copy-source writes data/', async function () {

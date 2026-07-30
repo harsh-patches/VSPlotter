@@ -128,6 +128,7 @@ Worked recipe: [Cookbook Recipe H](dashboard-cookbook.md#recipe-h--market-compar
 | `<vsp-events>` | `{ "type": "events", … }` | optional `x` / `x="…"`; optional `columns` / `columns="#,x,y"` (default omits `kind` when uniform) |
 | `<vsp-plot y="A,B">` | `{ "type": "plot", "y": ["A","B"] }` | HTML uses comma-separated `y`; JSON uses an array; plot `x` also binds annotation detectors on that `source` table |
 | `<vsp-plot subplots="grid">` | `"subplots": "grid"` | Also `subplot-groups="A\|B"` → `subplotGroups` |
+| `<vsp-plot x-column-type="datetime">` | `"xColumnType": "datetime"` | Also `datetime-timezone="local"\|"utc"` → `datetimeTimezone` |
 | `<vsp-plot overlay-sources="a.csv,b.csv">` | Plot in `mode: "aggregate"`, or HTML-only `overlay-sources` on a single plot | Files must already be in the dashboard’s matched set / `files` list (`overlayFiles` is for Saved Plots / `__overlays__`, not dashboard widgets) |
 | `<vsp-plot sigma="2" sigma-column="Temp">` | `"sigmaBounds": { "column": "Temp", "k": 2 }` | omit `mode` / `sigma-mode` → horizontal control band |
 | `<vsp-plot sigma="2" sigma-mode="series">` | `"sigmaBounds": { "k": 2, "mode": "series" }` | curve-following y±kσ tube |
