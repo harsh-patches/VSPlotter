@@ -7,8 +7,8 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ## [1.10.7] - 2026-07-30
 
 ### Fixed
-- **CLI dashboard subplots**: Offline `vsplotter dash` plot widgets now honor `subplots` / `subplotGroups` (and HTML `subplots` / `subplot-groups`). Emit prebuilds plot RPC payloads with `createPlotInfo` / `createOverlayPlotInfo` and embeds `__VSPLOTTER_CLI_PLOT_CACHE__`; the browser provider prefers that cache over the simplified fallback builder.
-- **CLI dashboard datetime X**: The same prebuilt cache enables ISO/date `Date` columns on a uPlot time scale (`xIsDatetime`, `scales.x.time`), and respects per-widget `xColumnType` / `datetimeTimezone`. Numeric sample-index columns such as run `Time` stay linear. Fallback `buildPlot` also best-effort-parses datetime when a cache entry is missing.
+- **CLI dashboard subplots**: Offline `vsplotter dash` plot widgets honor `subplots` / `subplotGroups` (and HTML `subplots` / `subplot-groups`), matching IDE subplot layout instead of collapsing to a single chart.
+- **CLI dashboard datetime X**: Offline dashboards plot ISO/date columns on a uPlot time scale and respect per-widget `xColumnType` / `datetimeTimezone`. Numeric sample-index columns (e.g. run `Time`) stay on a linear axis.
 
 ### Changed
 - HTML `<vsp-plot>` hydration reads `x-column-type` and `datetime-timezone` (same fields as JSON plot widgets).
