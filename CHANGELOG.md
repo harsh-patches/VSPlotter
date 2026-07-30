@@ -4,6 +4,20 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.10.6] - 2026-07-29
+
+### Fixed
+- **CLI `--check` source matching**: Resolves widget/check/`src()` sources with the same precedence as the IDE webview and export (`resolveMatchedSource`): exact path → path suffix → basename → loose `endsWith` → basename-stem suffix (so `data_002` binds `run_20260729_data_002.csv`).
+- **PDF multi-page**: Print/PDF unlocks `html` / `body` / `#dashboard-root` height and overflow so Chromium paginates tall dashboards instead of capturing only the first scrollport. CLI injects the same layout rules when print stylesheets are disabled for theme capture.
+- **CLI PDF grids**: Flattens live AG Grid hosts to static HTML tables before `Page.printToPDF` (same as IDE export). Avoids `height:auto` on live `.dash-grid-host`, which collapsed virtualized row viewports to empty pagination bars.
+- **`both` mode grids**: Grid widgets no longer mount against the first file in the aggregate half; they appear only for the selected file in the per-file half. File-switch remounts call `flushDeferredMounts()` so deferred AG Grid inits run after the section is attached.
+- **Plot Copy / Save PNG legend**: Export paints title + legend from series opts onto the canvas (Chromium often fails to rasterize SVG `foreignObject` HTML). Multi-subplot Copy/Save preserves on-screen layout (`grid` / horizontal / vertical) while keeping per-subplot legends.
+
+### Changed
+- **Overlay wizard subplot layout**: **VSPlotter: Overlay Plot from Multiple Files** asks for subplot layout when 2+ Y columns are selected. The quick pick lists **`vsplotter.openInSubPlots`** first; choosing that default omits `subplots` from saved JSON (same inherit pattern as overlay alignment).
+- **CLI `list dashboards`**: Flat `|`-separated table (NAME | KIND | MODE | TITLE) with shell-quoted names for copy-paste into `vsplotter dash …`.
+- **Dashboard parse projection**: JSON dashboards whose widgets declare a known column set parse only those columns — plots (`x`/`y`, computed deps, `limits` / `sigmaBounds` / `referenceLines` columns, scannable annotation `col("…")`), grids with `visibleColumns`, and scannable `col("…")` exprs elsewhere. Same optimization standalone plots already used. HTML/hook dashboards and unscannable consumers still full-parse.
+
 ## [1.10.5] - 2026-07-27
 
 ### Fixed

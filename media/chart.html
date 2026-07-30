@@ -2720,59 +2720,189 @@
             return css;
         }
 
-        // Export a single uPlot instance to canvas (including legend, axis labels)
+        // Export a single uPlot instance to canvas (including title + legend).
+        // Chromium often fails to rasterize SVG foreignObject HTML when loaded as an
+        // Image, so we draw the plot canvas and paint title/legend from series opts/DOM.
         function exportUPlotToCanvas(u) {
             return new Promise((resolve, reject) => {
-                const pxRatio = window.devicePixelRatio || 1;
-                const rootRect = u.root.getBoundingClientRect();
-                const canvasRect = u.ctx.canvas.getBoundingClientRect();
-                const canvasOffsetY = canvasRect.top - rootRect.top;
-                const canvasOffsetX = canvasRect.left - rootRect.left;
+                try {
+                    if (!u || !u.root || !u.ctx || !u.ctx.canvas) {
+                        reject(new Error('Invalid uPlot instance'));
+                        return;
+                    }
+                    const pxRatio = window.devicePixelRatio || 1;
+                    const plotCanvas = u.ctx.canvas;
+                    const canvasRect = plotCanvas.getBoundingClientRect();
+                    const titleEl = u.root.querySelector('.u-title');
+                    const legendEl = u.root.querySelector('.u-legend');
+                    const titleVisible = titleEl && getComputedStyle(titleEl).display !== 'none'
+                        && (titleEl.textContent || '').trim().length > 0;
+                    const legendVisible = legendEl && getComputedStyle(legendEl).display !== 'none';
+                    const titleText = titleVisible ? (titleEl.textContent || '').trim() : '';
+                    const titleH = titleVisible ? Math.max(22, Math.ceil((titleEl.getBoundingClientRect().height || 22))) : 0;
+                    const legendH = legendVisible ? Math.max(24, Math.ceil((legendEl.getBoundingClientRect().height || 24)) + 4) : 0;
+                    const plotW = Math.max(1, Math.ceil(canvasRect.width));
+                    const plotH = Math.max(1, Math.ceil(canvasRect.height));
+                    const w = Math.ceil(plotW * pxRatio);
+                    const h = Math.ceil((titleH + plotH + legendH) * pxRatio);
 
-                const clone = u.root.cloneNode(true);
-                const origCanvas = u.ctx.canvas;
-                const cw = origCanvas.getBoundingClientRect().width;
-                const ch = origCanvas.getBoundingClientRect().height;
-                const canvases = clone.querySelectorAll('canvas');
-                canvases.forEach(cv => {
-                    const placeholder = document.createElement('div');
-                    placeholder.style.cssText = `display:block;width:${cw}px;height:${ch}px;min-width:${cw}px;min-height:${ch}px;box-sizing:border-box;`;
-                    cv.parentNode.replaceChild(placeholder, cv);
-                });
+                    const out = document.createElement('canvas');
+                    out.width = w;
+                    out.height = h;
+                    const ctx = out.getContext('2d');
+                    ctx.fillStyle = '#1e1e1e';
+                    ctx.fillRect(0, 0, w, h);
 
-                const htmlContent = clone.innerHTML;
-                const cssContent = getChartExportCss();
-                const w = Math.ceil(rootRect.width * pxRatio);
-                const h = Math.ceil(rootRect.height * pxRatio);
-                const svgNs = 'http://www.w3.org/2000/svg';
-                const xhtmlNs = 'http://www.w3.org/1999/xhtml';
+                    let yCursor = 0;
+                    if (titleH > 0 && titleText) {
+                        ctx.fillStyle = '#d4d4d4';
+                        ctx.font = '600 ' + Math.round(16 * pxRatio) + 'px system-ui,sans-serif';
+                        ctx.textAlign = 'center';
+                        ctx.textBaseline = 'middle';
+                        ctx.fillText(titleText, w / 2, (titleH / 2) * pxRatio);
+                        yCursor = titleH * pxRatio;
+                    }
 
-                const svg = `<svg xmlns="${svgNs}" width="${rootRect.width}" height="${rootRect.height}" viewBox="0 0 ${rootRect.width} ${rootRect.height}">
-<defs><style>${cssContent}</style></defs>
-<foreignObject width="100%" height="100%" xmlns="${xhtmlNs}">
-<div xmlns="http://www.w3.org/1999/xhtml" style="width:${rootRect.width}px;height:${rootRect.height}px;background:#1e1e1e;font-family:system-ui,sans-serif;">
-${htmlContent}
-</div>
-</foreignObject>
-</svg>`;
+                    ctx.drawImage(
+                        plotCanvas,
+                        0, 0, plotCanvas.width, plotCanvas.height,
+                        0, yCursor, plotW * pxRatio, plotH * pxRatio
+                    );
+                    yCursor += plotH * pxRatio;
 
-                const out = document.createElement('canvas');
-                out.width = w;
-                out.height = h;
-                const ctx = out.getContext('2d');
-                ctx.fillStyle = '#1e1e1e';
-                ctx.fillRect(0, 0, w, h);
-
-                ctx.drawImage(u.ctx.canvas, canvasOffsetX * pxRatio, canvasOffsetY * pxRatio);
-
-                const img = new Image();
-                img.onload = () => {
-                    ctx.drawImage(img, 0, 0, rootRect.width, rootRect.height, 0, 0, w, h);
+                    if (legendH > 0) {
+                        paintUPlotLegend(ctx, u, yCursor, w, legendH * pxRatio, pxRatio);
+                    }
                     resolve(out);
-                };
-                img.onerror = () => reject(new Error('SVG export failed'));
-                img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+                } catch (err) {
+                    reject(err instanceof Error ? err : new Error(String(err)));
+                }
             });
+        }
+
+        /** Paint inline legend entries (marker + label) under the plot canvas. */
+        function paintUPlotLegend(ctx, u, topPx, canvasW, legendAreaH, pxRatio) {
+            const series = u.series || [];
+            const items = [];
+            for (let i = 1; i < series.length; i++) {
+                const s = series[i];
+                if (!s || s.show === false) {
+                    continue;
+                }
+                const label = (s.label != null && String(s.label).length) ? String(s.label) : ('Y' + i);
+                let color = '#d4d4d4';
+                if (typeof s.stroke === 'string' && s.stroke) {
+                    color = s.stroke;
+                } else if (s.stroke && typeof s.stroke === 'function') {
+                    try {
+                        const c = s.stroke(u, i);
+                        if (typeof c === 'string' && c) {
+                            color = c;
+                        }
+                    } catch (_) { /* ignore */ }
+                }
+                items.push({ label: label, color: color });
+            }
+            if (!items.length) {
+                return;
+            }
+            const fontPx = Math.round(13 * pxRatio);
+            const marker = Math.round(10 * pxRatio);
+            const gap = Math.round(14 * pxRatio);
+            const pad = Math.round(8 * pxRatio);
+            ctx.font = fontPx + 'px system-ui,sans-serif';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            let totalW = 0;
+            const widths = [];
+            for (let i = 0; i < items.length; i++) {
+                const tw = ctx.measureText(items[i].label).width;
+                widths.push(tw);
+                totalW += marker + Math.round(4 * pxRatio) + tw + (i ? gap : 0);
+            }
+            let x = Math.max(pad, (canvasW - totalW) / 2);
+            const y = topPx + legendAreaH / 2;
+            for (let i = 0; i < items.length; i++) {
+                ctx.fillStyle = items[i].color;
+                ctx.fillRect(x, y - marker / 2, marker, marker);
+                x += marker + Math.round(4 * pxRatio);
+                ctx.fillStyle = '#d4d4d4';
+                ctx.fillText(items[i].label, x, y);
+                x += widths[i] + gap;
+            }
+        }
+
+        /**
+         * Composite subplot exports into one canvas using on-screen row/column
+         * placement (grid / horizontal / vertical), sized to each full
+         * plot+legend export so legends are not squashed.
+         */
+        function compositeSubplotExports(chartEntries, exportedCanvases) {
+            const chartDiv = document.getElementById('chart');
+            const chartRect = chartDiv.getBoundingClientRect();
+            const eps = 3;
+            const pad = 8;
+            const items = chartEntries.map((entry, i) => {
+                const r = entry.container.getBoundingClientRect();
+                return {
+                    left: r.left - chartRect.left,
+                    top: r.top - chartRect.top,
+                    canvas: exportedCanvases[i]
+                };
+            });
+
+            const rowTops = [];
+            const colLefts = [];
+            items.forEach(it => {
+                if (!rowTops.some(t => Math.abs(t - it.top) < eps)) {
+                    rowTops.push(it.top);
+                }
+                if (!colLefts.some(l => Math.abs(l - it.left) < eps)) {
+                    colLefts.push(it.left);
+                }
+            });
+            rowTops.sort((a, b) => a - b);
+            colLefts.sort((a, b) => a - b);
+
+            items.forEach(it => {
+                it.row = rowTops.findIndex(t => Math.abs(t - it.top) < eps);
+                it.col = colLefts.findIndex(l => Math.abs(l - it.left) < eps);
+            });
+
+            const nRows = rowTops.length;
+            const nCols = colLefts.length;
+            const rowHeights = new Array(nRows).fill(0);
+            const colWidths = new Array(nCols).fill(0);
+            items.forEach(it => {
+                rowHeights[it.row] = Math.max(rowHeights[it.row], it.canvas.height);
+                colWidths[it.col] = Math.max(colWidths[it.col], it.canvas.width);
+            });
+
+            const rowY = [];
+            let y = pad;
+            for (let r = 0; r < nRows; r++) {
+                rowY[r] = y;
+                y += rowHeights[r] + pad;
+            }
+            const colX = [];
+            let x = pad;
+            for (let c = 0; c < nCols; c++) {
+                colX[c] = x;
+                x += colWidths[c] + pad;
+            }
+
+            const composite = document.createElement('canvas');
+            composite.width = Math.max(1, x);
+            composite.height = Math.max(1, y);
+            const ctx = composite.getContext('2d');
+            ctx.fillStyle = '#1e1e1e';
+            ctx.fillRect(0, 0, composite.width, composite.height);
+            items.forEach(it => {
+                const dx = colX[it.col] + Math.floor((colWidths[it.col] - it.canvas.width) / 2);
+                const dy = rowY[it.row] + Math.floor((rowHeights[it.row] - it.canvas.height) / 2);
+                ctx.drawImage(it.canvas, dx, dy);
+            });
+            return composite;
         }
 
         function getChartCanvas() {
@@ -2780,23 +2910,9 @@ ${htmlContent}
                 return exportUPlotToCanvas(chart);
             }
             if (charts.length > 0) {
-                const chartDiv = document.getElementById('chart');
-                const chartRect = chartDiv.getBoundingClientRect();
-                return Promise.all(charts.map(c => exportUPlotToCanvas(c.chart))).then(exportedCanvases => {
-                    const composite = document.createElement('canvas');
-                    composite.width = chartRect.width;
-                    composite.height = chartRect.height;
-                    const ctx = composite.getContext('2d');
-                    ctx.fillStyle = '#1e1e1e';
-                    ctx.fillRect(0, 0, composite.width, composite.height);
-                    exportedCanvases.forEach((c, i) => {
-                        const subRect = charts[i].container.getBoundingClientRect();
-                        const dx = subRect.left - chartRect.left;
-                        const dy = subRect.top - chartRect.top;
-                        ctx.drawImage(c, 0, 0, c.width, c.height, dx, dy, subRect.width, subRect.height);
-                    });
-                    return composite;
-                });
+                return Promise.all(charts.map(c => exportUPlotToCanvas(c.chart))).then(exportedCanvases =>
+                    compositeSubplotExports(charts, exportedCanvases)
+                );
             }
             const canvases = document.querySelectorAll('#chart canvas, .subplot canvas');
             if (canvases.length === 0) return Promise.resolve(null);

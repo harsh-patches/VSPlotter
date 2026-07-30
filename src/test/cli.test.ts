@@ -301,6 +301,41 @@ suite('VSPlotter CLI', () => {
         );
     });
 
+    test('checkDashboard source stem suffix matches run_*_data_002', async function () {
+        this.timeout(30000);
+        const dir = path.join(tmpRoot, 'source-stem');
+        fs.mkdirSync(dir, { recursive: true });
+        const csv = path.join(dir, 'run_20260729_data_002.csv');
+        fs.writeFileSync(csv, 'Time,Temp\n0,10\n1,20\n');
+        const shell = path.join(dir, 'gate.json');
+        fs.writeFileSync(
+            shell,
+            JSON.stringify({
+                title: 'Stem gate',
+                mode: 'per-file',
+                x: 'Time',
+                files: [csv],
+                widgets: [
+                    {
+                        type: 'check',
+                        label: 'Temp band',
+                        source: 'data_002',
+                        limits: { column: 'Temp', max: 50 }
+                    }
+                ]
+            })
+        );
+        const r = resolveCliDashboard({ extensionRoot: root, ref: shell });
+        const result = await checkDashboard({
+            extensionRoot: root,
+            resolved: r,
+            fileOverrides: [csv]
+        });
+        const check = result.checks.find(c => c.label === 'Temp band');
+        assert.ok(check);
+        assert.strictEqual(check!.status, 'pass', 'must resolve source data_002 via stem suffix');
+    });
+
     test('resolveCliDashboardFiles match scan includes parquet when formats enabled', async function () {
         this.timeout(30000);
         const ws = path.join(tmpRoot, 'match-parquet-ws');
@@ -748,9 +783,21 @@ suite('VSPlotter CLI', () => {
         assert.ok((all.templates?.length || 0) >= 5, 'bundled templates');
         assert.ok(all.templates!.some(t => t.id === 'gate-card'));
         assert.ok((all.formats?.length || 0) >= 1, 'builtin parquet');
-        const text = formatListCatalogText(all);
+        const text = formatListCatalogText(all, root);
         assert.ok(text.includes('Dashboards'));
         assert.ok(text.includes('Templates'));
+        assert.ok(text.includes('vsplotter dash <name>'));
+        assert.ok(text.includes("'Runs (charts pack)'"), 'names with spaces/parens are shell-quoted');
+        assert.ok(text.includes('|'), 'columns delimited with |');
+        assert.ok(text.includes('KIND'), 'table header includes KIND');
+        assert.ok(!text.includes('From '), 'no per-catalog tree grouping');
+    });
+
+    test('shellQuote only quotes when needed', async () => {
+        const { shellQuote } = await import('../cli/listCatalog.js');
+        assert.strictEqual(shellQuote('gate-card'), 'gate-card');
+        assert.strictEqual(shellQuote('Runs (both)'), "'Runs (both)'");
+        assert.strictEqual(shellQuote("it's"), `'it'\\''s'`);
     });
 
     test('parseArgs list command', () => {

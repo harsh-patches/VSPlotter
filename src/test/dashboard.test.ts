@@ -45,6 +45,7 @@ import {
     VSP_INCLUDE_ID_ATTR,
     parseHtmlTagAttributes,
     resolveBaselineFile,
+    resolveMatchedSource,
     paramDefaults,
     interpolateParamsInLimit,
     buildExportedDashboardManifestScript,
@@ -67,6 +68,10 @@ import {
     shouldUseDashboardParseProgress,
     DASHBOARD_PARSE_PROGRESS_MIN_BYTES
 } from '../dashboard';
+import {
+    collectDashboardColumnsToInclude,
+    extractColRefsFromExpr
+} from '../dashboardParseColumns';
 import { parseFile } from '../vsplotter';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -1441,6 +1446,31 @@ suite('dashboard: report, params, baseline, compare', () => {
         assert.strictEqual(resolveBaselineFile('missing.csv', files), undefined);
     });
 
+    test('resolveMatchedSource stem suffix binds partial tags like data_002', () => {
+        const files = [
+            '/runs/run_20260729_data_001.csv',
+            '/runs/run_20260729_data_002.csv'
+        ];
+        assert.strictEqual(
+            resolveMatchedSource('data_002', files),
+            '/runs/run_20260729_data_002.csv'
+        );
+        assert.strictEqual(
+            resolveMatchedSource('data_002.csv', files),
+            '/runs/run_20260729_data_002.csv'
+        );
+        assert.strictEqual(
+            resolveMatchedSource('run_20260729_data_001.csv', files),
+            files[0]
+        );
+    });
+
+    test('resolveMatchedSource prefers exact stem over decoy suffix', () => {
+        const files = ['/data/not_run_001.csv', '/data/run_001.csv'];
+        assert.strictEqual(resolveMatchedSource('run_001.csv', files), '/data/run_001.csv');
+        assert.strictEqual(resolveMatchedSource('run_001', files), '/data/run_001.csv');
+    });
+
     test('resolveBaselineFile matches market peer basenames', () => {
         const files = [
             '/ext/media/data/finance/market/STEADY.csv',
@@ -1749,5 +1779,146 @@ suite('dashboard: parse status bar progress', () => {
             messages.some(m => m.includes('%') && m.includes('rows')),
             'messages should include percentage and row count'
         );
+    });
+});
+
+suite('dashboard: column parse projection', () => {
+    const file = '/data/run.csv';
+    const files = [file];
+
+    test('extractColRefsFromExpr finds quoted col() names', () => {
+        assert.deepStrictEqual(extractColRefsFromExpr('max(col("Temp"))'), ['Temp']);
+        assert.deepStrictEqual(
+            extractColRefsFromExpr("where(col('State'), col(\"Flag\") > 0)"),
+            ['State', 'Flag']
+        );
+        assert.deepStrictEqual(extractColRefsFromExpr('42'), []);
+    });
+
+    test('plot projection includes x/y/limits columns', () => {
+        const cols = collectDashboardColumnsToInclude(
+            {
+                name: 't',
+                title: 't',
+                x: 'Time',
+                widgets: [
+                    {
+                        type: 'plot',
+                        y: ['Temp'],
+                        limits: { column: 'Temp', max: 100 }
+                    }
+                ]
+            },
+            file,
+            files
+        );
+        assert.ok(cols);
+        assert.ok(cols!.includes('Time'));
+        assert.ok(cols!.includes('Temp'));
+    });
+
+    test('plot projection includes sigmaBounds and referenceLines columns', () => {
+        const cols = collectDashboardColumnsToInclude(
+            {
+                name: 't',
+                title: 't',
+                x: 'Time',
+                widgets: [
+                    {
+                        type: 'plot',
+                        y: ['Temp'],
+                        sigmaBounds: { column: 'Pressure', k: 2 },
+                        referenceLines: [
+                            { column: 'Setpoint', stat: 'mean' },
+                            { value: 42, label: 'const' }
+                        ]
+                    }
+                ]
+            },
+            file,
+            files
+        );
+        assert.ok(cols);
+        assert.ok(cols!.includes('Time'));
+        assert.ok(cols!.includes('Temp'));
+        assert.ok(cols!.includes('Pressure'), 'sigmaBounds.column');
+        assert.ok(cols!.includes('Setpoint'), 'referenceLines.column');
+    });
+
+    test('plot projection includes annotation col() refs', () => {
+        const cols = collectDashboardColumnsToInclude(
+            {
+                name: 't',
+                title: 't',
+                x: 'Time',
+                widgets: [
+                    {
+                        type: 'plot',
+                        y: ['Temp'],
+                        annotations: 'transitions(col("State"))'
+                    }
+                ]
+            },
+            file,
+            files
+        );
+        assert.ok(cols);
+        assert.ok(cols!.includes('State'));
+        assert.ok(cols!.includes('Temp'));
+    });
+
+    test('plot projection falls back to full parse for unscannable annotations', () => {
+        const cols = collectDashboardColumnsToInclude(
+            {
+                name: 't',
+                title: 't',
+                x: 'Time',
+                widgets: [
+                    {
+                        type: 'plot',
+                        y: ['Temp'],
+                        annotations: 'api.events("custom")'
+                    }
+                ]
+            },
+            file,
+            files
+        );
+        assert.strictEqual(cols, undefined);
+    });
+
+    test('grid without visibleColumns forces full parse', () => {
+        const cols = collectDashboardColumnsToInclude(
+            {
+                name: 't',
+                title: 't',
+                widgets: [{ type: 'grid', title: 'All' }]
+            },
+            file,
+            files
+        );
+        assert.strictEqual(cols, undefined);
+    });
+
+    test('grid visibleColumns projects only those columns plus dashboard x', () => {
+        const cols = collectDashboardColumnsToInclude(
+            {
+                name: 't',
+                title: 't',
+                x: 'Time',
+                widgets: [
+                    {
+                        type: 'grid',
+                        userOptions: { visibleColumns: ['Temp', 'State'] }
+                    }
+                ]
+            },
+            file,
+            files
+        );
+        assert.ok(cols);
+        assert.ok(cols!.includes('Time'));
+        assert.ok(cols!.includes('Temp'));
+        assert.ok(cols!.includes('State'));
     });
 });

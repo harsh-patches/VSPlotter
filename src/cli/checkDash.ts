@@ -12,6 +12,7 @@ import {
     paramDefaults,
     parseEmbeddedDashboardManifest,
     resolveCheckDetailExpr,
+    resolveMatchedSource,
     type CheckWidget,
     type DashboardWidget,
     type LimitSpec,
@@ -473,6 +474,8 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
      * Returns `undefined` when an explicit source cannot be matched (do not
      * silently fall back to files[0] — that evaluates the wrong CSV).
      * When `source` is omitted, uses the first matched file (IDE default).
+     * Matching mirrors webview `resolveFile` via {@link resolveMatchedSource}
+     * (exact → path suffix → basename → loose endsWith → stem suffix).
      */
     const resolveSource = (source?: string): string | undefined => {
         if (!source) {
@@ -481,32 +484,13 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
         if (byBasename.has(source)) {
             return byBasename.get(source);
         }
-        // Path-qualified sources only: require a separator so bare basenames
-        // (e.g. run_001.csv) go through the ambiguous-basename branch below.
-        const hasSep = source.includes('/') || source.includes('\\');
-        if (hasSep) {
-            for (const f of files) {
-                const norm = f.replace(/\\/g, '/');
-                if (norm.endsWith('/' + source.replace(/\\/g, '/'))) {
-                    return f;
-                }
-            }
-        }
         const abs = path.resolve(source);
         if (fs.existsSync(abs)) {
             return abs;
         }
-        // Exact basename among files — refuse silent ambiguity.
-        const basenameHits = files.filter(f => path.basename(f) === source);
-        if (basenameHits.length === 1) {
-            return basenameHits[0];
-        }
-        if (basenameHits.length > 1) {
-            console.warn(
-                `[vsplotter] Warning: ambiguous check source "${source}" matches ` +
-                    `${basenameHits.length} files; using ${basenameHits[0]}`
-            );
-            return basenameHits[0];
+        const hit = resolveMatchedSource(source, files);
+        if (hit) {
+            return hit;
         }
         return undefined;
     };

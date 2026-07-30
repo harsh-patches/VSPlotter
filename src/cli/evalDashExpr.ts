@@ -4,6 +4,7 @@
  */
 import * as path from 'path';
 import * as A from '../analysis';
+import { resolveMatchedSource } from '../dashboard';
 import type { PlotFileData } from '../vsplotter';
 import { rowsToCols } from './cliTables';
 
@@ -137,29 +138,11 @@ function resolveTableName(
     if (tablesByAbs.has(abs)) {
         return tablesByAbs.get(abs);
     }
-    const hasSep = name.includes('/') || name.includes('\\');
-    const want = name.replace(/\\/g, '/');
-    const hits: ExprTable[] = [];
-    for (const t of tablesByAbs.values()) {
-        const norm = t.file.replace(/\\/g, '/');
-        if (path.basename(t.file) === name) {
-            hits.push(t);
-            continue;
-        }
-        // Path-qualified sources only (same rule as checkDash.resolveSource).
-        if (hasSep && norm.endsWith('/' + want)) {
-            hits.push(t);
-        }
-    }
-    if (hits.length === 1) {
-        return hits[0];
-    }
-    if (hits.length > 1) {
-        console.warn(
-            `[vsplotter] Warning: ambiguous src('${name}') matches ` +
-                `${hits.length} files; using ${hits[0].file}`
-        );
-        return hits[0];
+    // Same precedence as checkDash / webview resolveFile (incl. stem suffix).
+    const files = Array.from(tablesByAbs.keys());
+    const matched = resolveMatchedSource(name, files);
+    if (matched) {
+        return tablesByAbs.get(path.resolve(matched));
     }
     return undefined;
 }

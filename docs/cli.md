@@ -180,9 +180,11 @@ Prints install / environment diagnostics: Node version, resolved root (+ how it 
 - `--pdf <file.pdf>` works on **`plot`**, **`grid`**, and **`dash`**: emits the offline HTML folder, serves it on localhost, and prints to PDF with a **system** Chrome / Chromium / Edge binary
 - Requires a browser on the machine (or in the CI image). Override discovery with `VSPLOTTER_CHROME` or `CHROME_PATH` pointing at the executable. Discovery also checks PATH, common install locations, and a local Playwright Chromium cache when present
 - Prefers **Chrome DevTools Protocol** print: waits for `window.__VSPLOTTER_PDF_READY__` (set after dashboard `renderComplete` / plot·grid paint), then `Page.printToPDF`. Falls back to `--print-to-pdf` + `--virtual-time-budget` when CDP is unavailable
+- **Multi-page**: PDF capture expands `html` / `body` / `#dashboard-root` (`height: auto; overflow: visible`) so Chromium paginates the full dashboard document instead of clipping to the first scrollport. Tall widgets may split across pages; `.export-page` sections still force page breaks
 - **Theme**: `--pdf-theme light` (default) forces white page/plot chrome and remaps white uPlot axis ink to dark for the disposable capture page; `--pdf-theme dark` forces dark chrome via always-on CSS + CDP background override (`print-color-adjust: exact`). Interactive HTML Ctrl+P still uses `media/dashboard-print.css` (dark plot tiles).
 - **Mode** (dashboards): `--pdf-mode live` (default) hydrates uPlot/AG Grid then prints; `--pdf-mode static` flattens chart canvases to PNG images first (closer to IDE static export)
 - **Page**: `--pdf-landscape`, `--pdf-paper-width` / `--pdf-paper-height` (inches, default letter 8.5×11), `--pdf-margin` (inches, default 0.4). Applied via CDP `Page.printToPDF`; the `--print-to-pdf` fallback injects matching `@page` CSS (best-effort — Chromium headless may still use letter sheet size)
+- Check / widget **`source`** strings use the same resolver as the IDE (exact path → path suffix → basename → loose `endsWith` → stem suffix), so `--check` with `--files …/run_20260729_data_002.csv` binds `source: "data_002"` the same way the GUI does
 - Dashboards use the **offline CLI dashboard HTML** (not the IDE interactive/static Export HTML)
 - Headless Chrome is launched with `--no-sandbox` / `--disable-dev-shm-usage` so Print → PDF works in containers running as root
 - For `dash`, implies emit even when combined with `--check` and no `--out` (default `out/<stem>-dash`)
@@ -225,8 +227,8 @@ vsplotter dash "CI Gate WARN" --settings examples/cli/ci-gates.json --check --al
 vsplotter dash examples/cli/ci-gate-expr.json --check --json
 vsplotter dash examples/cli/ci-gate-when.json --check --json
 
-# Discover what the CLI can open
-vsplotter list
+# Discover what the CLI can open (names are shell-quoted for copy-paste into `dash`)
+vsplotter list dashboards
 vsplotter list dashboards --json
 vsplotter list formats
 vsplotter list templates

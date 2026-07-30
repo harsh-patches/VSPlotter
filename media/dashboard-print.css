@@ -42,6 +42,21 @@
         print-color-adjust: exact;
     }
 
+    /* Expand the IDE webview shell so Chromium paginates the full document, not the scrollport. */
+    html,
+    body,
+    #dashboard-root,
+    .export-doc {
+        height: auto !important;
+        max-height: none !important;
+        overflow: visible !important;
+        min-height: 0 !important;
+    }
+
+    body {
+        display: block !important;
+    }
+
     /* Recipe / template chrome that is not .dash-widget — keep readable on light print. */
     .recipe,
     .gate-page,
@@ -152,8 +167,8 @@
     }
 
     .events-scroll,
-    .dash-grid-host,
     .export-grid,
+    .export-grid-root,
     [data-vsp-grid] {
         max-height: none !important;
         height: auto !important;
@@ -184,14 +199,19 @@
         print-color-adjust: exact;
     }
 
-    .dash-section,
-    .dash-widget,
+    /* Prefer keeping small chrome together; allow tall plots/sections to split across pages. */
     .export-page,
-    .report-hero,
-    [data-vsp-plot],
-    [data-vsp-grid] {
+    .report-hero {
         page-break-inside: avoid;
         break-inside: avoid;
+    }
+
+    .dash-section,
+    .dash-widget,
+    [data-vsp-plot],
+    [data-vsp-grid] {
+        page-break-inside: auto;
+        break-inside: auto;
     }
 
     .export-page {

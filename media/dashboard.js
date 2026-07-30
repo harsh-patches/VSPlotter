@@ -320,6 +320,13 @@
         tracked.timer = setTimeout(() => {
             tracked.timer = null;
             if (!tracked.host.isConnected) {
+                // Remount may still be attaching; retry once on the next macrotask.
+                tracked.timer = setTimeout(() => {
+                    tracked.timer = null;
+                    if (!tracked.api && tracked.host.isConnected) {
+                        initGridNow(tracked);
+                    }
+                }, 0);
                 return;
             }
             initGridNow(tracked);
@@ -551,7 +558,9 @@
 
     /**
      * Map a widget/tag `source` string to a matched file path.
-     * Tries exact path, then path suffix / endsWith, then basename.
+     * Precedence mirrors src/dashboard.ts resolveMatchedSource: exact path →
+     * path suffix → basename → loose endsWith → basename-stem suffix
+     * (so "data_002" binds "run_20260729_data_002.csv").
      */
     function resolveFile(source) {
         if (!source || !payload || !payload.files || !payload.files.length) {
@@ -578,6 +587,32 @@
         for (let i = 0; i < files.length; i++) {
             if (files[i].endsWith(source)) {
                 return files[i];
+            }
+        }
+        // Stem matching: exact stem first, then separator-bounded suffix
+        // (so "data_002" → "run_20260729_data_002.csv", but "run_001" does not
+        // prefer "not_run_001.csv" when "run_001.csv" exists).
+        const srcDot = srcBase.lastIndexOf('.');
+        const srcStem = srcDot > 0 ? srcBase.slice(0, srcDot) : srcBase;
+        if (srcStem) {
+            for (let i = 0; i < files.length; i++) {
+                const fBase = basenameOf(files[i]);
+                const fDot = fBase.lastIndexOf('.');
+                const fStem = fDot > 0 ? fBase.slice(0, fDot) : fBase;
+                if (fStem === srcStem) {
+                    return files[i];
+                }
+            }
+            for (let i = 0; i < files.length; i++) {
+                const fBase = basenameOf(files[i]);
+                const fDot = fBase.lastIndexOf('.');
+                const fStem = fDot > 0 ? fBase.slice(0, fDot) : fBase;
+                if (fStem.length > srcStem.length && fStem.endsWith(srcStem)) {
+                    const before = fStem.charAt(fStem.length - srcStem.length - 1);
+                    if (!/[A-Za-z0-9]/.test(before)) {
+                        return files[i];
+                    }
+                }
             }
         }
         return null;
@@ -2658,6 +2693,9 @@
         let heavyTotal = 0;
         for (const w of payload.widgets || []) {
             if (w && (w.type === 'plot' || w.type === 'grid')) {
+                if (w.type === 'grid' && payload.mode === 'both') {
+                    continue;
+                }
                 heavyTotal++;
             }
         }
@@ -2672,6 +2710,11 @@
             } else if (widget.type === 'compare') {
                 container.appendChild(renderCompareWidget(widget, tables));
             } else if (widget.type === 'plot' || widget.type === 'grid') {
+                // In `both` mode, grids belong only in the per-file half (selected file).
+                // Aggregate still shows first-file grids in pure `aggregate` mode.
+                if (widget.type === 'grid' && payload.mode === 'both') {
+                    continue;
+                }
                 if (!yieldedForHeavy && heavyTotal > 0) {
                     setDashStatus('Rendering ' + heavyTotal + ' chart(s)/grid(s)…', generation);
                     await yieldToUi();
@@ -3547,6 +3590,10 @@
             return;
         }
         holder.appendChild(section);
+        // File-switch remounts build into a detached section; grid init timeouts
+        // no-op while disconnected. Flush now that the section is live (same as
+        // renderDashboard staging swap). Plots often self-heal via ResizeObserver.
+        flushDeferredMounts();
         if (!nested) {
             finishRender();
         }
@@ -4051,15 +4098,19 @@
         '-webkit-print-color-adjust:exact;print-color-adjust:exact;}' +
         '.vsp-export-filter{background:#fff!important;color:#111!important;border-color:#ccc!important;}' +
         '.export-header{border-bottom:1px solid #ccc;margin-bottom:16px;padding-bottom:8px;}' +
-        '.events-scroll,.dash-grid-host,.export-grid,[data-vsp-grid]{' +
+        '.events-scroll,.export-grid,.export-grid-root,[data-vsp-grid]{' +
         'max-height:none!important;height:auto!important;overflow:visible!important;}' +
         'table.dash-table.export-grid td,table.dash-table.export-grid th,' +
         '.vsp-export-table td,.vsp-export-table th{font-size:11px!important;}' +
         '.export-plot-img{width:100%;max-width:100%;height:auto;}' +
         '.badge-pass,.badge-warn,.badge-fail,.badge-err,.dash-verdict{' +
         '-webkit-print-color-adjust:exact;print-color-adjust:exact;}' +
-        '.dash-section,.dash-widget,.export-page,.report-hero,[data-vsp-plot],[data-vsp-grid]{' +
-        'page-break-inside:avoid;break-inside:avoid;}' +
+        'html,body,#dashboard-root,.export-doc{height:auto!important;max-height:none!important;' +
+        'overflow:visible!important;min-height:0!important;}' +
+        'body{display:block!important;}' +
+        '.export-page,.report-hero{page-break-inside:avoid;break-inside:avoid;}' +
+        '.dash-section,.dash-widget,[data-vsp-plot],[data-vsp-grid]{' +
+        'page-break-inside:auto;break-inside:auto;}' +
         '.export-page{page-break-after:always;break-after:page;}' +
         '.export-page:last-child{page-break-after:auto;break-after:auto;}' +
         '}';
@@ -4173,6 +4224,74 @@
         return html;
     }
 
+    /**
+     * Snapshot live AG Grid export info (displayed columns + filtered/sorted rows),
+     * falling back to the render-time `_vsExportGrid` snapshot.
+     */
+    function snapshotGridExportInfo(liveHost) {
+        let info = null;
+        const tracked = gridInstances.find(g => g.host === liveHost);
+        if (tracked && tracked.api) {
+            try {
+                const api = tracked.api;
+                const cols = api.getAllDisplayedColumns ? api.getAllDisplayedColumns() : [];
+                const headers = cols
+                    .map(c => c.getColDef().field || c.getColDef().headerName)
+                    .filter(Boolean);
+                const rows = [];
+                api.forEachNodeAfterFilterAndSort(node => {
+                    if (node.data) {
+                        rows.push(node.data);
+                    }
+                });
+                info = { headers: headers, rows: rows };
+            } catch (_) {
+                info = null;
+            }
+        }
+        if (!info) {
+            info = liveHost._vsExportGrid || null;
+        } else if (liveHost._vsExportGrid) {
+            info = Object.assign({}, liveHost._vsExportGrid, {
+                headers: info.headers,
+                rows: info.rows
+            });
+        }
+        return info;
+    }
+
+    /**
+     * Replace live AG Grid hosts with static HTML tables in the document (CLI PDF).
+     * Virtualized AG Grid + `height:auto` print CSS collapses the row viewport to empty
+     * bars with only pagination visible; static tables paginate correctly.
+     */
+    function flattenLiveGridsForPdf(root) {
+        const scope = root || document;
+        const liveGrids = scope.querySelectorAll
+            ? scope.querySelectorAll('.dash-grid-host')
+            : [];
+        for (let i = 0; i < liveGrids.length; i++) {
+            const liveHost = liveGrids[i];
+            if (!liveHost || !liveHost.parentNode) {
+                continue;
+            }
+            const info = snapshotGridExportInfo(liveHost);
+            const wrapper = document.createElement('div');
+            wrapper.innerHTML = info
+                ? buildStaticGridHtml(info)
+                : '<div class="dash-error">Grid data unavailable for PDF</div>';
+            const replacement = wrapper.firstChild;
+            if (replacement) {
+                liveHost.parentNode.replaceChild(replacement, liveHost);
+            }
+        }
+        return liveGrids.length;
+    }
+
+    try {
+        window.__vsplotterFlattenGridsForPdf = flattenLiveGridsForPdf;
+    } catch (_) { /* ignore */ }
+
     async function plotHostToImg(entry) {
         const Exp = window.VSPlotterExportUPlot;
         let canvas = null;
@@ -4244,35 +4363,7 @@
             }
             // Prefer live AG Grid state (respects current column order / filter / sort);
             // fall back to the raw export snapshot captured at render time.
-            let info = null;
-            const tracked = gridInstances.find(g => g.host === liveHost);
-            if (tracked && tracked.api) {
-                try {
-                    const api = tracked.api;
-                    const cols = api.getAllDisplayedColumns ? api.getAllDisplayedColumns() : [];
-                    const headers = cols
-                        .map(c => c.getColDef().field || c.getColDef().headerName)
-                        .filter(Boolean);
-                    const rows = [];
-                    api.forEachNodeAfterFilterAndSort(node => {
-                        if (node.data) {
-                            rows.push(node.data);
-                        }
-                    });
-                    info = { headers: headers, rows: rows };
-                } catch (_) {
-                    info = null;
-                }
-            }
-            if (!info) {
-                info = liveHost._vsExportGrid;
-            } else if (liveHost._vsExportGrid) {
-                // Keep string cellClassRules / styles from the render-time snapshot.
-                info = Object.assign({}, liveHost._vsExportGrid, {
-                    headers: info.headers,
-                    rows: info.rows
-                });
-            }
+            const info = snapshotGridExportInfo(liveHost);
             const wrapper = document.createElement('div');
             wrapper.innerHTML = info
                 ? buildStaticGridHtml(info)

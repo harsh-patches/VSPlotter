@@ -4,6 +4,7 @@ import {
     extractAndResolveHtmlIncludes,
     paramDefaults
 } from '../dashboard';
+import { buildDashboardColumnPlan } from '../dashboardParseColumns';
 import { parseFile, UserSettings, type PlotFileData } from '../vsplotter';
 import {
     buildCliTablesBundle,
@@ -107,12 +108,18 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
     const parseCache = opts.parseCache || new Map<string, PlotFileData>();
     const byAbs = new Map<string, CliTablePayload>();
     const truncatedFiles: string[] = [];
+    const columnPlan = buildDashboardColumnPlan(def, files);
 
     for (const f of files) {
         const abs = path.resolve(f);
         let data = parseCache.get(abs);
         if (!data) {
-            data = await parseFile(f, { convertNumericColumns: true, allowPrompt: false });
+            const columnsToInclude = columnPlan.get(f) ?? columnPlan.get(abs);
+            data = await parseFile(f, {
+                convertNumericColumns: true,
+                allowPrompt: false,
+                columnsToInclude
+            });
             parseCache.set(abs, data);
         }
         const payload = plotFileDataToCliPayload(data, maxTableRows);

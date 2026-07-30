@@ -881,6 +881,27 @@ async function printViaCdp(opts: {
                 }
                 await new Promise(r => setTimeout(r, 100));
 
+                // Expand the layout viewport to the full document height so print
+                // pagination sees the unlocked scrollport (not a 1600px clip).
+                try {
+                    const hEv = (await cdp.send('Runtime.evaluate', {
+                        expression:
+                            'Math.max(document.documentElement.scrollHeight||0,' +
+                            'document.body&&document.body.scrollHeight||0,1600)',
+                        returnByValue: true
+                    })) as { result?: { value?: number } };
+                    const fullH = Math.max(1600, Math.ceil(Number(hEv?.result?.value) || 1600));
+                    await cdp.send('Emulation.setDeviceMetricsOverride', {
+                        width: 1200,
+                        height: Math.min(fullH, 16384),
+                        deviceScaleFactor: 2,
+                        mobile: false
+                    });
+                    await new Promise(r => setTimeout(r, 80));
+                } catch {
+                    /* older Chromium */
+                }
+
                 // Margins must be numbers — string values make Chromium return Invalid parameters.
                 const m = opts.marginIn;
                 const result = (await cdp.send('Page.printToPDF', {
