@@ -434,6 +434,19 @@
     function resolvePlot(kind, files, widget) {
         var cached = lookupPlotCache(kind, files, widget);
         if (cached) {
+            // Older caches / partial payloads may omit subplotLayout while still
+            // shipping panel arrays — defaulting that to vertical in dashboard.js
+            // made horizontal/grid widgets look stacked. Recover from the widget.
+            if (
+                cached.subplots &&
+                cached.subplots.length &&
+                !cached.subplotLayout &&
+                widget &&
+                widget.subplots &&
+                widget.subplots !== 'none'
+            ) {
+                cached.subplotLayout = widget.subplots;
+            }
             return cached;
         }
         if (kind === 'overlayPlot') {

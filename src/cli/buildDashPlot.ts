@@ -174,11 +174,17 @@ export function serializeDashPlotInfo(
             data: spd.data
         };
     });
+    // Always emit subplotLayout when panels exist — dashboard.js defaults a missing
+    // layout to "vertical", which made horizontal/grid CLI caches look stacked.
+    const subplotLayout =
+        subplots && subplots.length
+            ? info.subplotLayout || 'vertical'
+            : info.subplotLayout;
     return {
         data: ds.data,
         opts: info.opts,
         subplots,
-        subplotLayout: info.subplotLayout,
+        subplotLayout,
         enumAxisConfigs: info.enumAxisConfigs,
         xIsDatetime: info.xIsDatetime,
         datetimeTimezone: info.datetimeTimezone,

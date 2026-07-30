@@ -12,6 +12,7 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, cre
          OVERLAY_ALIGN_INDEX, OVERLAY_ALIGN_INTERPOLATE, resolveOverlayAlignMode,
          plotSettingsSupportSubplotLayout, plotSettingsWithSubplotLayout, SUBPLOT_LAYOUT_QUICK_PICK_OPTIONS,
          subplotLayoutQuickPickItems,
+         isValidPlotEnumMap,
          applyColumnTypesToPlotFileData,
          VS_OVERLAYS_CONFIG_KEY,
          VS_FORMATS_CONFIG_KEY,
@@ -25,6 +26,7 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, cre
          folderFilterFromOpenDashboardArg,
          type OverlayAlignMode,
          type PlotComputedColumnDef,
+         type PlotEnumMap,
          type XColumnType,
          type DatetimeTimezone } from './vsplotter';
 import {
@@ -1200,7 +1202,8 @@ export async function activate(context: vscode.ExtensionContext) {
             plotComputedColumnPrefix: widget.plotComputedColumnPrefix,
             overlayAlignMode: widget.overlayAlignMode as OverlayAlignMode | undefined,
             xColumnType: widget.xColumnType as XColumnType | undefined,
-            datetimeTimezone: widget.datetimeTimezone as DatetimeTimezone | undefined
+            datetimeTimezone: widget.datetimeTimezone as DatetimeTimezone | undefined,
+            enumMap: widget.enumMap as PlotEnumMap | undefined
         });
     }
 
@@ -5413,6 +5416,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 xColumnType?: XColumnType;
                 datetimeFormat?: string;
                 datetimeTimezone?: DatetimeTimezone;
+                enumMap?: PlotEnumMap;
             };
             let hasChanges = false;
 
@@ -5445,6 +5449,11 @@ export async function activate(context: vscode.ExtensionContext) {
                     currentSettings.datetimeTimezone = j.datetimeTimezone;
                 } else {
                     delete currentSettings.datetimeTimezone;
+                }
+                if (j.enumMap) {
+                    currentSettings.enumMap = j.enumMap;
+                } else {
+                    delete currentSettings.enumMap;
                 }
             };
 
@@ -5547,6 +5556,14 @@ export async function activate(context: vscode.ExtensionContext) {
                             value: 'opts', 
                             description: 'Advanced plot configuration',
                             detail: 'Edit advanced uPlot options (JSON)'
+                        },
+                        {
+                            label: '$(list-ordered) Enum map',
+                            value: 'enumMap',
+                            description: currentSettings.enumMap
+                                ? `${Object.keys(currentSettings.enumMap).length} column(s)`
+                                : '<Not set>',
+                            detail: 'Integer → string axis maps per column (JSON); optional default fallback'
                         },
                         ...(!isFullOverlay
                             ? [
@@ -5986,10 +6003,53 @@ export async function activate(context: vscode.ExtensionContext) {
                                 }
                             }
                             break;
+
+                        case 'enumMap': {
+                            const currentEnum = JSON.stringify(currentSettings.enumMap || {}, null, 2);
+                            const newEnumJson = await vscode.window.showInputBox({
+                                prompt: '$(list-ordered) Edit enumMap JSON (column → { values, default? }; empty object clears)',
+                                value: currentEnum,
+                                validateInput: (value) => {
+                                    try {
+                                        const parsed = JSON.parse(value);
+                                        if (
+                                            parsed &&
+                                            typeof parsed === 'object' &&
+                                            !Array.isArray(parsed) &&
+                                            Object.keys(parsed).length === 0
+                                        ) {
+                                            return null;
+                                        }
+                                        if (!isValidPlotEnumMap(parsed)) {
+                                            return 'Invalid enumMap (need column → { values: { "0": "LABEL", ... }, default?: string })';
+                                        }
+                                        return null;
+                                    } catch {
+                                        return 'Invalid JSON format';
+                                    }
+                                }
+                            });
+                            if (newEnumJson !== undefined) {
+                                try {
+                                    const parsed = JSON.parse(newEnumJson);
+                                    newValue =
+                                        parsed &&
+                                        typeof parsed === 'object' &&
+                                        !Array.isArray(parsed) &&
+                                        Object.keys(parsed).length === 0
+                                            ? undefined
+                                            : parsed;
+                                } catch (error) {
+                                    vscode.window.showErrorMessage(`Invalid JSON: ${error}`);
+                                    continue;
+                                }
+                            }
+                            break;
+                        }
                     }
 
                     // Update the current settings if a new value was provided
-                    if (newValue !== null || newValue === undefined || selectedOption.value === 'title' || selectedOption.value === 'width' || selectedOption.value === 'height' || selectedOption.value === 'subplots' || selectedOption.value === 'subplotGroups') {
+                    if (newValue !== null || newValue === undefined || selectedOption.value === 'title' || selectedOption.value === 'width' || selectedOption.value === 'height' || selectedOption.value === 'subplots' || selectedOption.value === 'subplotGroups' || selectedOption.value === 'enumMap') {
                         switch (selectedOption.value) {
                             case 'x': {
                                 const prev = PlotSettings.fromJSON(
@@ -6043,6 +6103,14 @@ export async function activate(context: vscode.ExtensionContext) {
                                 break;
                             case 'opts':
                                 currentSettings.opts = newValue;
+                                hasChanges = true;
+                                break;
+                            case 'enumMap':
+                                if (newValue === undefined) {
+                                    delete currentSettings.enumMap;
+                                } else {
+                                    currentSettings.enumMap = newValue;
+                                }
                                 hasChanges = true;
                                 break;
                         }

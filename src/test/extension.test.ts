@@ -135,6 +135,104 @@ suite('VSPlotter Test Suite', () => {
 		assert.deepStrictEqual((options.scales?.Status as any).range, [0, 2]);
 	});
 
+	test('PlotSettings enumMap round-trips toJSON/fromJSON', () => {
+		const enumMap: vsplotter.PlotEnumMap = {
+			State: { values: { '0': 'IDLE', '1': 'RUN', '10': 'FAULT' }, default: 'UNKNOWN' }
+		};
+		const s = new vsplotter.PlotSettings(
+			'Time',
+			['State', 'Temp'],
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			false,
+			'auto',
+			undefined,
+			'utc',
+			enumMap
+		);
+		assert.ok(vsplotter.PlotSettings.isValid(s));
+		const j = s.toJSON();
+		assert.ok(j.enumMap);
+		assert.strictEqual(j.enumMap!.State.values['10'], 'FAULT');
+		assert.strictEqual(j.enumMap!.State.default, 'UNKNOWN');
+		const back = vsplotter.PlotSettings.fromJSON(j);
+		assert.deepStrictEqual(back.enumMap, enumMap);
+	});
+
+	test('PlotSettings.isValid rejects empty enumMap values', () => {
+		assert.ok(
+			!vsplotter.PlotSettings.isValid({
+				x: 'Time',
+				y: ['State'],
+				enumMap: { State: { values: {} } }
+			})
+		);
+		assert.ok(
+			!vsplotter.isValidPlotEnumMap({ State: { values: { '0': 1 as any } } })
+		);
+	});
+
+	test('enumTickLabelFromConfig sparse map uses default', () => {
+		const cfg = {
+			labels: ['IDLE', 'RUN'],
+			valueLabels: { '0': 'IDLE', '1': 'RUN' },
+			defaultLabel: 'UNKNOWN'
+		};
+		assert.strictEqual(vsplotter.enumTickLabelFromConfig(cfg, 0), 'IDLE');
+		assert.strictEqual(vsplotter.enumTickLabelFromConfig(cfg, 1.9), 'RUN');
+		assert.strictEqual(vsplotter.enumTickLabelFromConfig(cfg, 99), 'UNKNOWN');
+		assert.strictEqual(
+			vsplotter.enumTickLabelFromConfig({ labels: [], valueLabels: { '0': 'A' } }, 7),
+			'7'
+		);
+	});
+
+	test('createPlotInfo applies enumMap to integral column', async () => {
+		const csvPath = path.join(testDataDir, 'enum_map_state.csv');
+		fs.writeFileSync(csvPath, 'Time,State,Temp\n0,0,10\n1,1,11\n2,10,12\n3,99,13\n');
+		const settings = new vsplotter.PlotSettings(
+			'Time',
+			['State', 'Temp'],
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			false,
+			'auto',
+			undefined,
+			'utc',
+			{
+				State: {
+					values: { '0': 'IDLE', '1': 'RUN', '10': 'FAULT' },
+					default: 'UNKNOWN'
+				}
+			}
+		);
+		const info = await vsplotter.createPlotInfo(csvPath, settings, true, undefined, undefined, true);
+		assert.ok(info.enumAxisConfigs);
+		const stateCfg = info.enumAxisConfigs!.find(c => c.axisName === 'State');
+		assert.ok(stateCfg);
+		assert.ok(stateCfg!.valueLabels);
+		assert.strictEqual(stateCfg!.valueLabels!['10'], 'FAULT');
+		assert.strictEqual(stateCfg!.defaultLabel, 'UNKNOWN');
+		assert.strictEqual(vsplotter.enumTickLabelFromConfig(stateCfg!, 99), 'UNKNOWN');
+		// Data stays as integral codes (not dense 0..n-1 remap)
+		const stateSeries = info.data[1] as number[];
+		assert.deepStrictEqual(Array.from(stateSeries), [0, 1, 10, 99]);
+		assert.strictEqual(info.opts.series?.[1]?.scale, 'State');
+		assert.strictEqual(info.opts.series?.[2]?.scale, 'numeric');
+		assert.ok(info.opts.scales?.State);
+		assert.deepStrictEqual((info.opts.scales?.State as any).range, [0, 99]);
+	});
+
 	/**
 	 * Tests the toPlotOptions function with multiple enumerated series.
 	 */

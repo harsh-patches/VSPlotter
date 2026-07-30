@@ -97,6 +97,21 @@ suite('dashboard: widget validation', () => {
         assert.ok(!isValidWidget({ type: 'events', title: 'x', value: 'transitions(col("S"))', x: '' }));
         assert.ok(!isValidWidget({ type: 'events', title: 'x', value: 'transitions(col("S"))', x: 1 as unknown as string }));
         assert.ok(isValidWidget({ type: 'plot', x: 'T', y: ['A'] }));
+        assert.ok(
+            isValidWidget({
+                type: 'plot',
+                x: 'T',
+                y: ['State'],
+                enumMap: { State: { values: { '0': 'IDLE', '1': 'RUN' }, default: 'UNK' } }
+            })
+        );
+        assert.ok(
+            !isValidWidget({
+                type: 'plot',
+                y: ['State'],
+                enumMap: { State: { values: {} } }
+            })
+        );
         assert.ok(isValidWidget({ type: 'grid', userOptions: {} }));
         assert.ok(isValidWidget({
             type: 'grid',

@@ -1913,13 +1913,44 @@
             }
         } catch (_) { /* ignore */ }
         if (resolved.enumAxisConfigs && Array.isArray(opts.axes)) {
+            const enumTickLabel = (cfg, v) => {
+                if (v == null || v === undefined) {
+                    return '';
+                }
+                const num = typeof v === 'number' ? v : Number(v);
+                if (!Number.isFinite(num)) {
+                    return '';
+                }
+                if (cfg && cfg.valueLabels) {
+                    const key = String(Math.trunc(num));
+                    if (Object.prototype.hasOwnProperty.call(cfg.valueLabels, key)) {
+                        return cfg.valueLabels[key];
+                    }
+                    return cfg.defaultLabel != null ? cfg.defaultLabel : key;
+                }
+                const labels = cfg && cfg.labels;
+                if (!labels) {
+                    return String(v);
+                }
+                const i = Math.round(num);
+                return labels[i] != null ? labels[i] : v;
+            };
             for (const cfg of resolved.enumAxisConfigs) {
                 for (const ax of opts.axes) {
-                    if (ax && ax.scale === cfg.axisName) {
-                        ax.values = (u, splits) => splits.map(v => (cfg.labels[v] != null ? cfg.labels[v] : v));
+                    if (ax && (ax.scale === cfg.axisName || (ax.scale === 'y' && opts.axes.length === 2))) {
+                        if (ax.scale === cfg.axisName || (resolved.enumAxisConfigs.length === 1 && ax.scale === 'y')) {
+                            ax.values = (u, splits) => splits.map(v => enumTickLabel(cfg, v));
+                            if (cfg.valueLabels && cfg.range && opts.scales) {
+                                const sk = ax.scale || cfg.axisName;
+                                if (!opts.scales[sk]) {
+                                    opts.scales[sk] = {};
+                                }
+                                opts.scales[sk].range = cfg.range;
+                            }
+                        }
                     }
                 }
-                if (Array.isArray(opts.series) && cfg.labels) {
+                if (Array.isArray(opts.series) && (cfg.labels || cfg.valueLabels)) {
                     const showIndex = !payload || payload.enumLegendShowIndex !== false;
                     const valueFmt = (u, v, si, idx) => {
                         if (idx == null) {
@@ -1928,11 +1959,11 @@
                         if (v == null || v === undefined) {
                             return '';
                         }
-                        const i = Math.round(v);
-                        const label = cfg.labels[i];
+                        const label = enumTickLabel(cfg, v);
                         if (label == null || label === '') {
                             return String(v);
                         }
+                        const i = Math.round(Number(v));
                         if (showIndex) {
                             return label + ' (' + i + ')';
                         }
@@ -1940,7 +1971,7 @@
                     };
                     for (let i = 1; i < opts.series.length; i++) {
                         const s = opts.series[i];
-                        if (s && typeof s === 'object' && s.scale === cfg.axisName) {
+                        if (s && typeof s === 'object' && (s.scale === cfg.axisName || s.scale === 'y')) {
                             s.value = valueFmt;
                         }
                     }
@@ -1982,7 +2013,10 @@
                 return;
             }
             const rect = host.getBoundingClientRect();
-            const width = Math.max(220, Math.floor(rect.width || host.clientWidth || 600) - 2);
+            // Prefer the laid-out host width (critical for horizontal/grid subplot panels).
+            // Only fall back to 220 when the host has not been measured yet.
+            const measured = Math.floor(rect.width || host.clientWidth || 0);
+            const width = Math.max(80, (measured > 0 ? measured : 220) - 2);
             if (chart) {
                 if (Math.abs(chart.width - width) > 1) {
                     chart.setSize({ width: width, height: chart.height });
@@ -2044,12 +2078,51 @@
         plotCharts.push(entry);
     }
 
+    /**
+     * Resolve subplot arrangement for dashboard panels.
+     * Prefer RPC `subplotLayout`; fall back to settings.subplots (IDE payloads).
+     * Always normalize — unknown values must not produce a dead CSS class (which
+     * stacks panels like vertical via `.dash-plot { width:100% }`).
+     */
+    function resolveDashSubplotLayout(resolved) {
+        const raw =
+            (resolved && resolved.subplotLayout) ||
+            (resolved && resolved.settings && resolved.settings.subplots) ||
+            'vertical';
+        const layout = String(raw).toLowerCase().trim();
+        if (layout === 'horizontal' || layout === 'grid' || layout === 'vertical' || layout === 'none') {
+            return layout;
+        }
+        return 'vertical';
+    }
+
     function renderPlotInto(w, resolved, annotations, bands, refLines, limitOverlays) {
         const subplots = resolved.subplots;
         if (subplots && subplots.length) {
             // Match chart.html createSubplots: honor subplotLayout (vertical | horizontal | grid).
-            const layout = resolved.subplotLayout || 'vertical';
+            const layout = resolveDashSubplotLayout(resolved);
             const wrap = el('div', 'dash-subplots dash-subplots-' + layout);
+            // Inline flex so horizontal/grid still arrange if stylesheet rules are missing
+            // (without them, `.dash-plot { width:100% }` stacks every panel = always-vertical).
+            if (layout === 'horizontal') {
+                wrap.style.display = 'flex';
+                wrap.style.flexDirection = 'row';
+                wrap.style.flexWrap = 'nowrap';
+                wrap.style.gap = '4px';
+                wrap.style.width = '100%';
+            } else if (layout === 'grid') {
+                wrap.style.display = 'flex';
+                wrap.style.flexDirection = 'row';
+                wrap.style.flexWrap = 'wrap';
+                wrap.style.gap = '4px';
+                wrap.style.width = '100%';
+                wrap.style.alignItems = 'flex-start';
+            } else {
+                wrap.style.display = 'flex';
+                wrap.style.flexDirection = 'column';
+                wrap.style.gap = '4px';
+                wrap.style.width = '100%';
+            }
             w.appendChild(wrap);
 
             // eslint-disable-next-line no-undef
@@ -2069,18 +2142,30 @@
             // Dashboards grow with content (unlike the fixed chart webview viewport), so keep
             // a readable per-panel height instead of dividing a shared fixed height by N.
             const panelHeight = layout === 'grid' ? Math.max(180, Math.floor(baseH * 0.9)) : baseH;
+            const gapPx = 4;
 
             for (let i = 0; i < n; i++) {
                 const sp = subplots[i];
                 const host = el('div', 'dash-plot');
-                if (layout === 'grid') {
-                    // flex-basis accounts for gap so N columns fit one row
-                    const gapPx = 4;
+                if (layout === 'horizontal' || layout === 'grid') {
+                    // Explicit flex-basis so N columns share one row (do not rely on CSS alone).
                     host.style.flex = '0 0 calc(' + (100 / cols) + '% - ' + gapPx + 'px)';
                     host.style.width = 'calc(' + (100 / cols) + '% - ' + gapPx + 'px)';
                     host.style.maxWidth = 'calc(' + (100 / cols) + '% - ' + gapPx + 'px)';
+                    host.style.minWidth = '0';
+                    host.style.boxSizing = 'border-box';
+                } else {
+                    host.style.width = '100%';
                 }
-                const opts = Object.assign({}, sp.opts || {}, { height: panelHeight });
+                // Drop null width/height from CLI createPlotInfo stubs so measured size wins.
+                const spOpts = Object.assign({}, sp.opts || {});
+                if (spOpts.width == null) {
+                    delete spOpts.width;
+                }
+                if (spOpts.height == null) {
+                    delete spOpts.height;
+                }
+                const opts = Object.assign({}, spOpts, { height: panelHeight });
                 wrap.appendChild(host);
                 mountUplot(
                     host,
@@ -2112,6 +2197,18 @@
                 resolved = await request('overlayPlot', { files: files, widget: plotWidget });
             } else {
                 resolved = await request('plot', { file: ctx.file.path, widget: plotWidget });
+            }
+            // If the host omitted subplotLayout but the widget declared one, keep layout
+            // (CLI caches / older RPC). Missing layout otherwise defaults to vertical.
+            if (
+                resolved &&
+                resolved.subplots &&
+                resolved.subplots.length &&
+                !resolved.subplotLayout &&
+                plotWidget.subplots &&
+                plotWidget.subplots !== 'none'
+            ) {
+                resolved.subplotLayout = plotWidget.subplots;
             }
             let annotations = [];
             let annotationError = null;

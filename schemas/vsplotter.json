@@ -122,6 +122,31 @@
         { "required": ["source"] }
       ]
     },
+    "PlotEnumColumnMap": {
+      "type": "object",
+      "description": "Integer code → display string map for one plot column (sparse; data stays numeric).",
+      "required": ["values"],
+      "additionalProperties": false,
+      "properties": {
+        "values": {
+          "type": "object",
+          "description": "Map of integral codes (JSON string keys) to tick/legend labels",
+          "minProperties": 1,
+          "additionalProperties": { "type": "string" },
+          "examples": [{ "0": "IDLE", "1": "RUN", "2": "COOLDOWN" }]
+        },
+        "default": {
+          "type": "string",
+          "description": "Fallback label when a plotted value is not in values. If omitted, the raw number is shown."
+        }
+      }
+    },
+    "PlotEnumMap": {
+      "type": "object",
+      "description": "Per-column integer→string maps (PlotSettings.enumMap). Column name → PlotEnumColumnMap.",
+      "minProperties": 1,
+      "additionalProperties": { "$ref": "#/definitions/PlotEnumColumnMap" }
+    },
     "PlotSettings": {
       "type": "object",
       "description": "Plot configuration with x-axis, y-axis columns, and optional uPlot options",
@@ -155,6 +180,9 @@
           "enum": ["utc", "local"],
           "default": "utc",
           "description": "Display timezone for time-axis tick labels (values stored as UTC epoch seconds)."
+        },
+        "enumMap": {
+          "$ref": "#/definitions/PlotEnumMap"
         },
         "plotComputedColumnPrefix": {
           "type": "string",
@@ -1271,6 +1299,9 @@
           "type": "string",
           "enum": ["utc", "local"],
           "default": "utc"
+        },
+        "enumMap": {
+          "$ref": "#/definitions/PlotEnumMap"
         },
         "annotations": {
           "description": "Expression returning EventPoint[], or a literal event array (vertical markers / shaded bands)",

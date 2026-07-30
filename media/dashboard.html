@@ -191,7 +191,7 @@
         table.dash-table th { color: #4FC1FF; position: sticky; top: 0; background: var(--vscode-editor-background, #1e1e1e); }
         table.dash-table th:first-child, table.dash-table td:first-child { text-align: left; }
         .events-scroll { max-height: 240px; overflow: auto; }
-        .dash-plot { width: 100%; }
+        .dash-plot { width: 100%; box-sizing: border-box; }
         .dash-subplots { width: 100%; }
         .dash-subplots-vertical {
             display: flex;
@@ -206,14 +206,17 @@
             flex-wrap: nowrap;
             gap: 4px;
             width: 100%;
+            align-items: flex-start;
         }
         .dash-subplots-horizontal > .dash-plot {
             flex: 1 1 0;
             min-width: 0;
             width: auto;
+            max-width: 100%;
         }
         .dash-subplots-grid {
             display: flex;
+            flex-direction: row;
             flex-wrap: wrap;
             gap: 4px;
             width: 100%;

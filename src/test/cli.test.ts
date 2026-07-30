@@ -291,6 +291,12 @@ suite('VSPlotter CLI', () => {
         assert.strictEqual(widgets[1].subplots, 'grid');
         assert.deepStrictEqual(widgets[1].subplotGroups, [['Temp'], ['Pressure']]);
         assert.strictEqual(widgets[1].source, 'run_001.csv');
+
+        const horizontalWidgets = collectPlotWidgetsFromHtml(
+            '<vsp-plot x="X" y="Sin(x),Cos(x)" subplots="horizontal"></vsp-plot>'
+        );
+        assert.strictEqual(horizontalWidgets.length, 1);
+        assert.strictEqual(horizontalWidgets[0].subplots, 'horizontal');
     });
 
     test('emitDashboard --copy-source writes data/', async function () {
