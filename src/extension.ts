@@ -11,6 +11,7 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, cre
          analyzePlotComputedExprForBridge,
          OVERLAY_ALIGN_INDEX, OVERLAY_ALIGN_INTERPOLATE, resolveOverlayAlignMode,
          plotSettingsSupportSubplotLayout, plotSettingsWithSubplotLayout, SUBPLOT_LAYOUT_QUICK_PICK_OPTIONS,
+         subplotLayoutQuickPickItems,
          applyColumnTypesToPlotFileData,
          VS_OVERLAYS_CONFIG_KEY,
          VS_FORMATS_CONFIG_KEY,
@@ -6175,6 +6176,26 @@ export async function activate(context: vscode.ExtensionContext) {
                 );
                 if (!yColumns || yColumns.length === 0) { return; }
 
+                let subplots: SubplotLayout | undefined;
+                if (yColumns.length > 1) {
+                    const workspaceSubplotDefault = userSettings.openInSubPlots;
+                    const layoutPick = await vscode.window.showQuickPick(
+                        subplotLayoutQuickPickItems(workspaceSubplotDefault),
+                        {
+                            placeHolder: `Subplot layout (omit subplots in JSON → ${workspaceSubplotDefault} via vsplotter.openInSubPlots)`,
+                            matchOnDescription: true
+                        }
+                    );
+                    if (!layoutPick) {
+                        return;
+                    }
+                    // Match workspace default → omit from JSON (same pattern as overlayAlignMode).
+                    subplots =
+                        layoutPick.value === workspaceSubplotDefault
+                            ? undefined
+                            : layoutPick.value;
+                }
+
                 const extensionDefaultAlign = resolveOverlayAlignMode({}, userSettings.defaultOverlayAlignMode);
                 const alignPick = await vscode.window.showQuickPick(
                     overlayAlignModeQuickPickItems(extensionDefaultAlign, true),
@@ -6205,7 +6226,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     xColumn,
                     yColumns,
                     { title: plotTitle } as uPlot.Options,
-                    undefined,
+                    subplots,
                     undefined,
                     overlayPaths,
                     undefined,

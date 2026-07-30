@@ -451,6 +451,19 @@ suite('VSPlotter Test Suite', () => {
 		);
 	});
 
+	test('subplotLayoutQuickPickItems puts workspace default first', () => {
+		const verticalFirst = vsplotter.subplotLayoutQuickPickItems('vertical');
+		assert.strictEqual(verticalFirst[0].value, 'vertical');
+		assert.ok(verticalFirst[0].description?.includes('openInSubPlots'));
+		assert.deepStrictEqual(
+			verticalFirst.map(i => i.value).sort(),
+			['grid', 'horizontal', 'none', 'vertical']
+		);
+		const noneFirst = vsplotter.subplotLayoutQuickPickItems('none');
+		assert.strictEqual(noneFirst[0].value, 'none');
+		assert.strictEqual(noneFirst.length, 4);
+	});
+
 	test('resolveOverlayAlignMode whenOmitted applies only if align not set in JSON', () => {
 		assert.strictEqual(
 			vsplotter.resolveOverlayAlignMode({}, vsplotter.OVERLAY_ALIGN_INDEX),

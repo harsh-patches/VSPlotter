@@ -342,8 +342,9 @@ Compare data from different files side-by-side on a single chart:
 1. Run the command `VSPlotter: Overlay Plot from Multiple Files` from the Command Palette (or click the inline **+** action on **Saved Plots → Overlays** or **Saved Plot Settings → Overlays** in the VSPlotter Plots tree).
 2. Select 2 or more files from your workspace.
 3. Choose the X-axis column and one or more Y-axis columns.
-4. Choose **overlay X alignment** for this plot: the quick pick reflects **`vsplotter.defaultOverlayAlignMode`** when `overlayAlignMode` would be omitted from saved JSON, explains **interpolate** vs **row index**, and stores a per-plot choice (you can change it later in chart **Settings → Data** or **Edit Plot Settings**).
-5. Each file's data is plotted as a separate series, with the filename prefix in the legend for easy identification.
+4. When two or more Y columns are selected, choose **subplot layout**: the quick pick lists **`vsplotter.openInSubPlots`** first (workspace default). Matching that setting omits `subplots` from saved JSON so the workspace default still applies; picking another value stores an explicit `subplots` (horizontal / vertical / grid / none). Skipped for a single Y column.
+5. Choose **overlay X alignment** for this plot: the quick pick reflects **`vsplotter.defaultOverlayAlignMode`** when `overlayAlignMode` would be omitted from saved JSON, explains **interpolate** vs **row index**, and stores a per-plot choice (you can change it later in chart **Settings → Data** or **Edit Plot Settings**).
+6. Each file's data is plotted as a separate series, with the filename prefix in the legend for easy identification.
 
 **Overlay alignment** (chart **Settings → Data**, **Edit Plot Settings**, or JSON `overlayAlignMode`):
 

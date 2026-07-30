@@ -276,6 +276,53 @@ export const SUBPLOT_LAYOUT_QUICK_PICK_OPTIONS: ReadonlyArray<{
     { label: '$(settings-gear) Use Default', value: undefined, description: 'Use global vsplotter.openInSubPlots setting' }
 ];
 
+type SubplotLayoutQuickPickItem = {
+    label: string;
+    value: SubplotLayout;
+    description?: string;
+};
+
+/**
+ * Overlay / create-plot wizard quick pick for subplot layout.
+ * Puts `workspaceDefault` first; its description notes that omitting `subplots` in plot JSON
+ * follows `vsplotter.openInSubPlots`.
+ */
+export function subplotLayoutQuickPickItems(
+    workspaceDefault: SubplotLayout
+): SubplotLayoutQuickPickItem[] {
+    const base: SubplotLayoutQuickPickItem[] = [
+        {
+            label: '$(split-horizontal) Horizontal',
+            value: 'horizontal',
+            description: 'Arrange subplots side-by-side'
+        },
+        {
+            label: '$(split-vertical) Vertical',
+            value: 'vertical',
+            description: 'Stack subplots vertically'
+        },
+        {
+            label: '$(layout) Grid',
+            value: 'grid',
+            description: 'Arrange subplots in a grid'
+        },
+        {
+            label: '$(close) None',
+            value: 'none',
+            description: 'Overlay all Y-axes on the same plot'
+        }
+    ];
+    const preferred = base.find(i => i.value === workspaceDefault) ?? base.find(i => i.value === 'none')!;
+    const rest = base.filter(i => i.value !== preferred.value);
+    return [
+        {
+            ...preferred,
+            description: `Workspace default (vsplotter.openInSubPlots) — omit subplots in plot JSON to use this`
+        },
+        ...rest
+    ];
+}
+
 /** Returns new {@link PlotSettings} with `subplots` set or cleared (`default` → inherit workspace). */
 export function plotSettingsWithSubplotLayout(
     settings: PlotSettings,
