@@ -7,15 +7,13 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ## [1.10.7] - 2026-07-30
 
 ### Added
-- **PlotSettings `enumMap`**: Map integral column codes to axis/legend strings (optional `default` fallback). Sparse lookup keeps numeric data; works in chart Settings → Data, Edit Plot Settings (JSON), saved plot JSON, and dashboard plot widgets. Schema: `PlotEnumMap`.
+- **PlotSettings `enumMap`**: Map integral column codes to axis/legend strings (optional `default` fallback). Sparse lookup keeps numeric data; available in chart Settings → Data, Edit Plot Settings (JSON), saved plot JSON, and dashboard plot widgets (`PlotEnumMap` schema).
 
 ### Fixed
-- **CLI dashboard subplots**: Offline `vsplotter dash` plot widgets honor `subplots` / `subplotGroups` (and HTML `subplots` / `subplot-groups`), matching IDE subplot layout instead of collapsing to a single chart.
-- **CLI / dashboard subplot orientation**: Horizontal (and grid) subplot panels now get the same explicit flex sizing as grid layouts, instead of relying only on CSS. A missing `subplotLayout` on a multi-panel payload no longer silently stacks as vertical — the widget’s `subplots` value is restored. Feature Showcase adds a horizontal example.
-- **CLI dashboard datetime X**: Offline dashboards plot ISO/date columns on a uPlot time scale and respect per-widget `xColumnType` / `datetimeTimezone`. Numeric sample-index columns (e.g. run `Time`) stay on a linear axis.
+- **CLI dashboard subplots**: Offline `vsplotter dash` honors `subplots` / `subplotGroups` (and HTML attrs) with the same layout as the IDE — including horizontal/grid flex sizing and restoring a missing `subplotLayout` from the widget’s `subplots` (no silent vertical stack). Feature Showcase adds a horizontal example.
+- **CLI dashboard datetime X**: Offline dashboards plot ISO/date columns on a uPlot time scale and honor per-widget `xColumnType` / `datetimeTimezone` (HTML: `x-column-type` / `datetime-timezone`). Numeric sample-index columns (e.g. run `Time`) stay linear.
 
 ### Changed
-- HTML `<vsp-plot>` hydration reads `x-column-type` and `datetime-timezone` (same fields as JSON plot widgets).
 - **CLI dashboard progress**: `vsplotter dash` logs cyan `[dash]` phase lines while loading sources (row counts; incremental % for files ≥ 5 MB), prebuilding plot widgets, and embedding output. Suppressed when `--json` owns stdout.
 
 ## [1.10.6] - 2026-07-29
