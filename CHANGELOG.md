@@ -15,6 +15,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ### Changed
 - **Overlay wizard subplot layout**: **VSPlotter: Overlay Plot from Multiple Files** asks for subplot layout when 2+ Y columns are selected. The quick pick lists **`vsplotter.openInSubPlots`** first; choosing that default omits `subplots` from saved JSON (same inherit pattern as overlay alignment).
+- **CLI `list dashboards`**: Flat `|`-separated table (NAME | KIND | MODE | TITLE) with shell-quoted names for copy-paste into `vsplotter dash …`.
 - **Dashboard parse projection**: JSON dashboards whose widgets declare a known column set parse only those columns — plots (`x`/`y`, computed deps, `limits` / `sigmaBounds` / `referenceLines` columns, scannable annotation `col("…")`), grids with `visibleColumns`, and scannable `col("…")` exprs elsewhere. Same optimization standalone plots already used. HTML/hook dashboards and unscannable consumers still full-parse.
 
 ## [1.10.5] - 2026-07-27

@@ -305,7 +305,7 @@ async function main(): Promise<number> {
             if (flagBool(parsed.flags, 'json')) {
                 console.log(JSON.stringify(result, null, 2));
             } else {
-                process.stdout.write(formatListCatalogText(result));
+                process.stdout.write(formatListCatalogText(result, process.cwd()));
             }
             return 0;
         }

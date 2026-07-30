@@ -235,45 +235,106 @@ export function listCatalog(opts: ListCatalogOptions): ListCatalogResult {
 }
 
 /** Human-readable listing for stdout. */
-export function formatListCatalogText(result: ListCatalogResult): string {
+export function formatListCatalogText(result: ListCatalogResult, cwd?: string): string {
     const lines: string[] = [];
+    const base = cwd || process.cwd();
+
     if (result.dashboards) {
-        lines.push(`Dashboards (${result.dashboards.length}):`);
+        lines.push(`Dashboards (${result.dashboards.length}) — vsplotter dash <name>`);
         if (!result.dashboards.length) {
-            lines.push('  (none — pass --settings or use the bundled example catalog)');
-        }
-        for (const d of result.dashboards) {
-            const title = d.title && d.title !== d.name ? ` — ${d.title}` : '';
-            const mode = d.mode ? ` [${d.mode}]` : '';
-            lines.push(`  ${d.name}${title}${mode}  (${d.authoring})`);
-            lines.push(`      ${d.source}`);
-        }
-        lines.push('');
-    }
-    if (result.formats) {
-        lines.push(`Formats (${result.formats.length}):`);
-        if (!result.formats.length) {
-            lines.push('  (none — Parquet builtin disabled or --no-formats)');
-        }
-        for (const f of result.formats) {
-            const ext = f.extensions.map(e => (e.startsWith('.') ? e : `.${e}`)).join(', ');
-            const how = f.module ? `module ${f.module}` : f.command ? `cmd ${f.command}` : '';
-            lines.push(`  ${f.name}  ${ext}  (${f.source}${how ? '; ' + how : ''})`);
-        }
-        lines.push('');
-    }
-    if (result.templates) {
-        lines.push(`Templates (${result.templates.length}):`);
-        if (!result.templates.length) {
-            lines.push('  (none)');
-        }
-        for (const t of result.templates) {
-            lines.push(`  ${t.id}  — ${t.label}  [${t.category}/${t.origin}]`);
-            if (t.description) {
-                lines.push(`      ${t.description}`);
+            lines.push('(none — pass --settings or use the bundled example catalog)');
+        } else {
+            const rows = result.dashboards.map(d => ({
+                name: shellQuote(d.name),
+                kind: d.authoring,
+                mode: d.mode || '',
+                title: d.title && d.title !== d.name ? d.title : ''
+            }));
+            const wName = Math.max(4, ...rows.map(r => r.name.length));
+            const wKind = Math.max(4, ...rows.map(r => r.kind.length));
+            const wMode = Math.max(4, ...rows.map(r => r.mode.length));
+            lines.push(
+                `${pad('NAME', wName)} | ${pad('KIND', wKind)} | ${pad('MODE', wMode)} | TITLE`
+            );
+            for (const r of rows) {
+                lines.push(
+                    `${pad(r.name, wName)} | ${pad(r.kind, wKind)} | ${pad(r.mode, wMode)} | ${r.title}`
+                );
             }
         }
         lines.push('');
     }
+
+    if (result.formats) {
+        lines.push(`Formats (${result.formats.length})`);
+        if (!result.formats.length) {
+            lines.push('(none — Parquet builtin disabled or --no-formats)');
+        } else {
+            const rows = result.formats.map(f => ({
+                name: f.name,
+                ext: f.extensions.map(e => (e.startsWith('.') ? e : `.${e}`)).join(', '),
+                source: f.source,
+                how: f.module
+                    ? `module ${displayPath(f.module, base)}`
+                    : f.command
+                      ? `cmd ${f.command}`
+                      : ''
+            }));
+            const wName = Math.max(4, ...rows.map(r => r.name.length));
+            const wExt = Math.max(3, ...rows.map(r => r.ext.length));
+            const wSrc = Math.max(6, ...rows.map(r => r.source.length));
+            lines.push(
+                `${pad('NAME', wName)} | ${pad('EXT', wExt)} | ${pad('SOURCE', wSrc)} | DETAIL`
+            );
+            for (const r of rows) {
+                lines.push(
+                    `${pad(r.name, wName)} | ${pad(r.ext, wExt)} | ${pad(r.source, wSrc)} | ${r.how}`
+                );
+            }
+        }
+        lines.push('');
+    }
+
+    if (result.templates) {
+        lines.push(`Templates (${result.templates.length}) — vsplotter dash <id>`);
+        if (!result.templates.length) {
+            lines.push('(none)');
+        } else {
+            const rows = result.templates.map(t => ({
+                id: shellQuote(t.id),
+                category: t.category || '',
+                label: t.label || ''
+            }));
+            const wId = Math.max(2, ...rows.map(r => r.id.length));
+            const wCat = Math.max(8, ...rows.map(r => r.category.length));
+            lines.push(`${pad('ID', wId)} | ${pad('CATEGORY', wCat)} | LABEL`);
+            for (const r of rows) {
+                lines.push(`${pad(r.id, wId)} | ${pad(r.category, wCat)} | ${r.label}`);
+            }
+        }
+        lines.push('');
+    }
+
     return lines.join('\n').replace(/\n+$/, '\n');
+}
+
+function pad(s: string, width: number): string {
+    return s.length >= width ? s : s + ' '.repeat(width - s.length);
+}
+
+/** Quote a catalog name/id for safe shell copy-paste into `vsplotter dash …`. */
+export function shellQuote(s: string): string {
+    if (/^[A-Za-z0-9._:/-]+$/.test(s)) {
+        return s;
+    }
+    return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+function displayPath(p: string, cwd: string): string {
+    const abs = path.resolve(p);
+    const rel = path.relative(cwd, abs);
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+        return rel;
+    }
+    return abs;
 }

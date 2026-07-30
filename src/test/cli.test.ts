@@ -783,9 +783,21 @@ suite('VSPlotter CLI', () => {
         assert.ok((all.templates?.length || 0) >= 5, 'bundled templates');
         assert.ok(all.templates!.some(t => t.id === 'gate-card'));
         assert.ok((all.formats?.length || 0) >= 1, 'builtin parquet');
-        const text = formatListCatalogText(all);
+        const text = formatListCatalogText(all, root);
         assert.ok(text.includes('Dashboards'));
         assert.ok(text.includes('Templates'));
+        assert.ok(text.includes('vsplotter dash <name>'));
+        assert.ok(text.includes("'Runs (charts pack)'"), 'names with spaces/parens are shell-quoted');
+        assert.ok(text.includes('|'), 'columns delimited with |');
+        assert.ok(text.includes('KIND'), 'table header includes KIND');
+        assert.ok(!text.includes('From '), 'no per-catalog tree grouping');
+    });
+
+    test('shellQuote only quotes when needed', async () => {
+        const { shellQuote } = await import('../cli/listCatalog.js');
+        assert.strictEqual(shellQuote('gate-card'), 'gate-card');
+        assert.strictEqual(shellQuote('Runs (both)'), "'Runs (both)'");
+        assert.strictEqual(shellQuote("it's"), `'it'\\''s'`);
     });
 
     test('parseArgs list command', () => {

@@ -227,8 +227,8 @@ vsplotter dash "CI Gate WARN" --settings examples/cli/ci-gates.json --check --al
 vsplotter dash examples/cli/ci-gate-expr.json --check --json
 vsplotter dash examples/cli/ci-gate-when.json --check --json
 
-# Discover what the CLI can open
-vsplotter list
+# Discover what the CLI can open (names are shell-quoted for copy-paste into `dash`)
+vsplotter list dashboards
 vsplotter list dashboards --json
 vsplotter list formats
 vsplotter list templates
