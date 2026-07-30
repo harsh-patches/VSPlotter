@@ -12,6 +12,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ### Fixed
 - **CLI dashboard subplots**: Offline `vsplotter dash` honors `subplots` / `subplotGroups` (and HTML attrs) with the same layout as the IDE — including horizontal/grid flex sizing and restoring a missing `subplotLayout` from the widget’s `subplots` (no silent vertical stack). Feature Showcase adds a horizontal example.
 - **CLI dashboard datetime X**: Offline dashboards plot ISO/date columns on a uPlot time scale and honor per-widget `xColumnType` / `datetimeTimezone` (HTML: `x-column-type` / `datetime-timezone`). Numeric sample-index columns (e.g. run `Time`) stay linear.
+- **Dashboard plot host width**: Plot-only dashboards no longer freeze subplot canvases at ~90px. Heavy widgets mount into live grid placeholders, horizontal panels use growable flex, uPlot sizing floors against `window.innerWidth`, and `html`/`body`/`#dashboard-root` stay `width: 100%` so uPlot `min-content` cannot shrink-wrap the page. Widget `span` is clamped to the dashboard `columns` count.
 
 ### Changed
 - **CLI dashboard progress**: `vsplotter dash` logs cyan `[dash]` phase lines while loading sources (row counts; incremental % for files ≥ 5 MB), prebuilding plot widgets, and embedding output. Suppressed when `--json` owns stdout.

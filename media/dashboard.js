@@ -1065,7 +1065,12 @@
 
     function widgetShell(widget, titleText) {
         const w = el('div', 'dash-widget');
-        const span = widget && widget.span ? Math.min(4, Math.max(1, widget.span)) : 1;
+        // Clamp span to the active column count. span:4 with default columns:2 creates
+        // implicit auto tracks that collapse full-bleed plot hosts (horizontal subplots
+        // then measure ~90px). Shipped samples pair span:N with columns:N.
+        const cols = Math.max(1, (payload && payload.columns) || 2);
+        const rawSpan = widget && widget.span ? Math.min(4, Math.max(1, widget.span)) : 1;
+        const span = Math.min(rawSpan, cols);
         if (span > 1) {
             w.classList.add('span-' + span);
         }
@@ -2015,7 +2020,35 @@
             const rect = host.getBoundingClientRect();
             // Prefer the laid-out host width (critical for horizontal/grid subplot panels).
             // Only fall back to 220 when the host has not been measured yet.
-            const measured = Math.floor(rect.width || host.clientWidth || 0);
+            let measured = Math.floor(rect.width || host.clientWidth || 0);
+            // Detached→live swaps and plot-only dashboards can first layout at ~90px;
+            // uPlot's width:min-content then freezes that size. Floor against the
+            // dashboard root (or widget) so panels expand to the real editor width.
+            if (measured < 200) {
+                const widget = host.closest('.dash-widget');
+                const root = document.getElementById('dashboard-root');
+                const widgetW = widget ? Math.floor(widget.getBoundingClientRect().width) : 0;
+                const rootW = root ? Math.floor(root.getBoundingClientRect().width) : 0;
+                // window.innerWidth is the real webview size even when body/root
+                // shrink-wrap to uPlot min-content.
+                const winW = Math.floor(
+                    (typeof window !== 'undefined' && window.innerWidth) ||
+                    (document.documentElement && document.documentElement.clientWidth) ||
+                    0
+                );
+                const refW = Math.max(widgetW, rootW, winW > 40 ? winW - 24 : 0);
+                if (refW > measured + 20) {
+                    const wrap = host.parentElement;
+                    let peers = 1;
+                    if (wrap && wrap.classList.contains('dash-subplots')) {
+                        peers = Math.max(1, wrap.querySelectorAll(':scope > .dash-plot').length);
+                        if (wrap.classList.contains('dash-subplots-grid')) {
+                            peers = Math.ceil(Math.sqrt(peers));
+                        }
+                    }
+                    measured = Math.max(measured, Math.floor(refW / peers) - 8);
+                }
+            }
             const width = Math.max(80, (measured > 0 ? measured : 220) - 2);
             if (chart) {
                 if (Math.abs(chart.width - width) > 1) {
@@ -2147,10 +2180,16 @@
             for (let i = 0; i < n; i++) {
                 const sp = subplots[i];
                 const host = el('div', 'dash-plot');
-                if (layout === 'horizontal' || layout === 'grid') {
-                    // Explicit flex-basis so N columns share one row (do not rely on CSS alone).
-                    host.style.flex = '0 0 calc(' + (100 / cols) + '% - ' + gapPx + 'px)';
-                    host.style.width = 'calc(' + (100 / cols) + '% - ' + gapPx + 'px)';
+                if (layout === 'horizontal') {
+                    // Grow into the widget width — do NOT use flex-basis % of an indefinite
+                    // parent (detached mount / empty dashboard) or uPlot min-content locks
+                    // panels at ~90px forever.
+                    host.style.flex = '1 1 0';
+                    host.style.minWidth = '0';
+                    host.style.width = 'auto';
+                    host.style.boxSizing = 'border-box';
+                } else if (layout === 'grid') {
+                    host.style.flex = '1 1 calc(' + (100 / cols) + '% - ' + gapPx + 'px)';
                     host.style.maxWidth = 'calc(' + (100 / cols) + '% - ' + gapPx + 'px)';
                     host.style.minWidth = '0';
                     host.style.boxSizing = 'border-box';
@@ -2698,15 +2737,27 @@
                 heavyJobs.push(
                     (async function (ph, w) {
                         try {
-                            const holder = el('div');
-                            await mountOne(w, holder);
-                            const built = holder.firstChild;
-                            if (built) {
+                            // Mount into a live in-grid shell so subplot hosts inherit a
+                            // definite width (detached holders measure ~0 and collapse).
+                            ph.innerHTML = '';
+                            await mountOne(w, ph);
+                            const built = ph.firstElementChild;
+                            if (built && built !== ph) {
+                                // mountOne appends a new widget shell inside ph — promote it.
                                 ph.replaceWith(built);
-                            } else {
-                                ph.innerHTML = '';
+                            } else if (!ph.querySelector('.dash-plot, .dash-grid-host, .dash-error, .stat-card, .check-card, .markdown-body, .events-scroll, table')) {
                                 ph.appendChild(el('div', 'dash-error', 'widget failed to render'));
                             }
+                            flushDeferredMounts();
+                            requestAnimationFrame(function () {
+                                flushDeferredMounts();
+                                for (let pi = 0; pi < plotCharts.length; pi++) {
+                                    const e = plotCharts[pi];
+                                    if (e && e.host && e.host.isConnected && typeof e.build === 'function') {
+                                        try { e.build(); } catch (_) { /* ignore */ }
+                                    }
+                                }
+                            });
                         } catch (e) {
                             ph.innerHTML = '';
                             ph.appendChild(
@@ -2850,6 +2901,16 @@
                             }
                             if (node) {
                                 ph.replaceWith(node);
+                                flushDeferredMounts();
+                                requestAnimationFrame(function () {
+                                    flushDeferredMounts();
+                                    for (let pi = 0; pi < plotCharts.length; pi++) {
+                                        const e = plotCharts[pi];
+                                        if (e && e.host && e.host.isConnected && typeof e.build === 'function') {
+                                            try { e.build(); } catch (_) { /* ignore */ }
+                                        }
+                                    }
+                                });
                             }
                         } catch (e) {
                             ph.innerHTML = '';
@@ -3984,25 +4045,21 @@
         hideDashStatus();
         restoreInfoText();
         updateVerdictBanner();
-        // Defer renderComplete one tick so scheduleGridInit / onGridReady can apply
-        // userOptions.columnFilters before the host kicks off a pending export.
-        setTimeout(function () {
+        // Resize plots to the webview width, then notify host (pending export / tests).
+        settleLayout().then(function () {
             try {
                 if (vscode) {
                     vscode.postMessage({ command: 'renderComplete' });
                 }
             } catch (_) { /* ignore */ }
-            // CLI PDF path also listens via acquireVsCodeApi stub; set a direct flag
-            // for hosts that poll window.__VSPLOTTER_PDF_READY__ without the stub.
             try {
                 if (window.__VSPLOTTER_PDF_OPTS__ && window.__VSPLOTTER_PDF_OPTS__.pdf) {
-                    // Stub handles static flatten + ready; if stub absent, mark ready here.
                     if (typeof window.acquireVsCodeApi !== 'function' || !window.__VSPLOTTER_CLI_KIND__) {
                         window.__VSPLOTTER_PDF_READY__ = true;
                     }
                 }
             } catch (_) { /* ignore */ }
-        }, 0);
+        });
     }
 
     async function renderDashboard(keepCache) {
@@ -4153,12 +4210,32 @@
     }
 
     // ---- export (self-contained HTML / print-to-PDF) -------------------------
+    function resizeAllPlots() {
+        for (let i = 0; i < plotCharts.length; i++) {
+            const e = plotCharts[i];
+            if (e && e.host && e.host.isConnected && typeof e.build === 'function') {
+                try {
+                    e.build();
+                } catch (_) { /* ignore */ }
+            }
+        }
+    }
+
+    /**
+     * Resize plots after layout. Uses window.innerWidth as a floor so shrink-wrapped
+     * roots still expand subplot canvases to the webview width.
+     */
     function settleLayout() {
         return new Promise(resolve => {
-            requestAnimationFrame(() => {
+            const run = () => {
+                resizeAllPlots();
                 requestAnimationFrame(() => {
+                    resizeAllPlots();
                     setTimeout(resolve, 80);
                 });
+            };
+            requestAnimationFrame(() => {
+                requestAnimationFrame(run);
             });
         });
     }
