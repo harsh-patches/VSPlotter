@@ -190,9 +190,41 @@ suite('VSPlotter Test Suite', () => {
 			vsplotter.enumTickLabelFromConfig({ labels: [], valueLabels: { '0': 'A' } }, 7),
 			'7'
 		);
+		assert.strictEqual(
+			vsplotter.enumTickLabelFromConfig({ labels: ['IDLE', 'RUN', 'FAULT', 'UNKNOWN'] }, 3),
+			'UNKNOWN'
+		);
 	});
 
-	test('createPlotInfo applies enumMap to integral column', async () => {
+	test('enumMapKnownCodes sorts finite integral keys', () => {
+		assert.deepStrictEqual(
+			vsplotter.enumMapKnownCodes({ '10': 'FAULT', '0': 'IDLE', '1': 'RUN' }),
+			[0, 1, 10]
+		);
+		assert.deepStrictEqual(vsplotter.enumMapKnownCodes({}), []);
+	});
+
+	test('rangeForPlotEnumMapColumn is dense 0…n-1 including default', () => {
+		const colMap = { values: { '0': 'IDLE', '1': 'RUN', '10': 'FAULT' }, default: 'UNKNOWN' };
+		assert.deepStrictEqual(vsplotter.rangeForPlotEnumMapColumn(colMap, [0, 1, 10, 99]), [0, 3]);
+		assert.deepStrictEqual(
+			vsplotter.rangeForPlotEnumMapColumn({ values: { '0': 'IDLE', '1': 'RUN', '10': 'FAULT' } }),
+			[0, 2]
+		);
+	});
+
+	test('buildValueEnumAxisConfig dense-remaps labels and range', () => {
+		const cfg = vsplotter.buildValueEnumAxisConfig(
+			'State',
+			{ values: { '10': 'FAULT', '0': 'IDLE', '1': 'RUN' }, default: 'UNKNOWN' },
+			[0, 1, 10, 99]
+		);
+		assert.deepStrictEqual(cfg.labels, ['IDLE', 'RUN', 'FAULT', 'UNKNOWN']);
+		assert.deepStrictEqual(cfg.range, [0, 3]);
+		assert.strictEqual(cfg.valueLabels, undefined);
+	});
+
+	test('createPlotInfo applies enumMap with dense remap', async () => {
 		const csvPath = path.join(testDataDir, 'enum_map_state.csv');
 		fs.writeFileSync(csvPath, 'Time,State,Temp\n0,0,10\n1,1,11\n2,10,12\n3,99,13\n');
 		const settings = new vsplotter.PlotSettings(
@@ -220,17 +252,16 @@ suite('VSPlotter Test Suite', () => {
 		assert.ok(info.enumAxisConfigs);
 		const stateCfg = info.enumAxisConfigs!.find(c => c.axisName === 'State');
 		assert.ok(stateCfg);
-		assert.ok(stateCfg!.valueLabels);
-		assert.strictEqual(stateCfg!.valueLabels!['10'], 'FAULT');
-		assert.strictEqual(stateCfg!.defaultLabel, 'UNKNOWN');
-		assert.strictEqual(vsplotter.enumTickLabelFromConfig(stateCfg!, 99), 'UNKNOWN');
-		// Data stays as integral codes (not dense 0..n-1 remap)
+		assert.strictEqual(stateCfg!.valueLabels, undefined);
+		assert.deepStrictEqual(stateCfg!.labels, ['IDLE', 'RUN', 'FAULT', 'UNKNOWN']);
+		assert.strictEqual(vsplotter.enumTickLabelFromConfig(stateCfg!, 3), 'UNKNOWN');
+		// Sparse codes remapped to dense indices (99 → default index 3)
 		const stateSeries = info.data[1] as number[];
-		assert.deepStrictEqual(Array.from(stateSeries), [0, 1, 10, 99]);
+		assert.deepStrictEqual(Array.from(stateSeries), [0, 1, 2, 3]);
 		assert.strictEqual(info.opts.series?.[1]?.scale, 'State');
 		assert.strictEqual(info.opts.series?.[2]?.scale, 'numeric');
 		assert.ok(info.opts.scales?.State);
-		assert.deepStrictEqual((info.opts.scales?.State as any).range, [0, 99]);
+		assert.deepStrictEqual((info.opts.scales?.State as any).range, [0, 3]);
 	});
 
 	/**

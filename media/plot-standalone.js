@@ -3894,6 +3894,35 @@ function applyEnumAxisConfigs(opts, enumAxisConfigs, xName) {
     opts.axes = opts.axes || [];
     opts.series = opts.series || [];
 
+    function knownCodes(config) {
+        if (!config || !config.valueLabels) {
+            return [];
+        }
+        const codes = [];
+        for (const k of Object.keys(config.valueLabels)) {
+            const n = Number(k);
+            if (Number.isFinite(n)) {
+                codes.push(Math.trunc(n));
+            }
+        }
+        codes.sort(function (a, b) { return a - b; });
+        return codes;
+    }
+
+    function denseSplits(config) {
+        const labels = (config && config.labels) || [];
+        const n = labels.length;
+        return function (_u, _axisIdx, scaleMin, scaleMax) {
+            const out = [];
+            for (let i = 0; i < n; i++) {
+                if (i >= scaleMin - 1e-9 && i <= scaleMax + 1e-9) {
+                    out.push(i);
+                }
+            }
+            return out;
+        };
+    }
+
     enumAxisConfigs.forEach(config => {
         const convertFunc = function (_u, vals) {
             return vals.map(v => enumTickLabelFromConfig(config, v));
@@ -3914,6 +3943,18 @@ function applyEnumAxisConfigs(opts, enumAxisConfigs, xName) {
         if (axisIndex !== -1) {
             opts.axes[axisIndex].size = config.size;
             opts.axes[axisIndex].values = convertFunc;
+            if (config.valueLabels) {
+                const known = knownCodes(config);
+                if (known.length > 0) {
+                    opts.axes[axisIndex].splits = function (_u, _axisIdx, scaleMin, scaleMax) {
+                        return known.filter(function (v) {
+                            return v >= scaleMin - 1e-9 && v <= scaleMax + 1e-9;
+                        });
+                    };
+                }
+            } else if (config.labels && config.labels.length > 0) {
+                opts.axes[axisIndex].splits = denseSplits(config);
+            }
         }
 
         if (!opts.scales[scaleKey]) {
@@ -3955,6 +3996,17 @@ function applyXEnumAxis(opts, xName, enumLabels, enumAxisConfigs) {
     if (opts.axes && opts.axes[0]) {
         opts.axes[0].values = convertFunc;
         opts.axes[0].size = Math.max(40, ...labels.map(v => String(v).length * 8));
+        if (labels.length > 0) {
+            opts.axes[0].splits = function (_u, _axisIdx, scaleMin, scaleMax) {
+                const out = [];
+                for (let i = 0; i < labels.length; i++) {
+                    if (i >= scaleMin - 1e-9 && i <= scaleMax + 1e-9) {
+                        out.push(i);
+                    }
+                }
+                return out;
+            };
+        }
     }
     if (opts.scales && opts.scales.x) {
         opts.scales.x.values = convertFunc;
@@ -3971,59 +4023,59 @@ function buildStandalonePlotModel(fileData, settings) {
     const data = [];
     const enumMap = settings.enumMap && typeof settings.enumMap === 'object' ? settings.enumMap : null;
 
-    function coerceIntegralColumn(vals) {
-        return vals.map(raw => {
+    function denseRemapEnumMapColumn(col, colMap) {
+        const known = Object.keys(colMap.values || {})
+            .map(function (k) { return Number(k); })
+            .filter(function (n) { return Number.isFinite(n); })
+            .map(function (n) { return Math.trunc(n); })
+            .sort(function (a, b) { return a - b; });
+        const codeToIdx = new Map();
+        const labels = [];
+        for (let i = 0; i < known.length; i++) {
+            codeToIdx.set(known[i], i);
+            labels.push(colMap.values[String(known[i])]);
+        }
+        let defaultIdx;
+        if (colMap.default !== undefined) {
+            defaultIdx = labels.length;
+            labels.push(colMap.default);
+        }
+        const series = rows.map(function (row) {
+            const raw = row[col];
             if (raw === null || raw === undefined || raw === '') {
                 return null;
             }
             const num = typeof raw === 'number' ? raw : Number(raw);
-            return Number.isFinite(num) ? num : null;
-        });
-    }
-
-    function rangeForSeries(series) {
-        let min = Infinity;
-        let max = -Infinity;
-        for (let i = 0; i < series.length; i++) {
-            const v = series[i];
-            if (typeof v === 'number' && Number.isFinite(v)) {
-                if (v < min) { min = v; }
-                if (v > max) { max = v; }
+            if (!Number.isFinite(num)) {
+                return null;
             }
-        }
-        if (!Number.isFinite(min) || !Number.isFinite(max)) {
-            return [0, 1];
-        }
-        if (min === max) {
-            return [min, min + 1];
-        }
-        return [min, max];
+            const code = Math.trunc(num);
+            if (codeToIdx.has(code)) {
+                return codeToIdx.get(code);
+            }
+            if (defaultIdx !== undefined) {
+                return defaultIdx;
+            }
+            return null;
+        });
+        return { series: series, labels: labels };
     }
 
-    function buildValueEnumConfig(axisName, colMap, series) {
-        const valueLabels = Object.assign({}, colMap.values || {});
-        const labels = Object.keys(valueLabels).map(k => valueLabels[k]);
-        const size = Math.max(
-            40,
-            ...labels.map(v => String(v).length * 10),
-            colMap.default ? String(colMap.default).length * 10 : 0
-        );
+    function buildDenseEnumConfig(axisName, labels) {
         return {
             axisName: axisName,
             labels: labels,
-            size: size,
-            range: rangeForSeries(series),
-            valueLabels: valueLabels,
-            defaultLabel: colMap.default
+            size: Math.max(40, ...labels.map(v => String(v).length * 10)),
+            range: [0, Math.max(1, labels.length - 1)]
         };
     }
 
     if (settings.x === ROW_NUM_NAME) {
         data.push(rows.map((_, i) => i));
     } else if (enumMap && enumMap[settings.x] && enumMap[settings.x].values) {
-        const series = coerceIntegralColumn(rows.map(row => row[settings.x]));
-        data.push(series);
-        enumLabels[settings.x] = Object.keys(enumMap[settings.x].values).map(k => enumMap[settings.x].values[k]);
+        const built = denseRemapEnumMapColumn(settings.x, enumMap[settings.x]);
+        data.push(built.series);
+        enumLabels[settings.x] = built.labels;
     } else {
         const xVals = rows.map(row => row[settings.x]);
         const built = enumerateColumnValues(xVals);
@@ -4035,9 +4087,9 @@ function buildStandalonePlotModel(fileData, settings) {
 
     (settings.y || []).forEach(name => {
         if (enumMap && enumMap[name] && enumMap[name].values) {
-            const series = coerceIntegralColumn(rows.map(row => row[name]));
-            data.push(series);
-            enumLabels[name] = Object.keys(enumMap[name].values).map(k => enumMap[name].values[k]);
+            const built = denseRemapEnumMapColumn(name, enumMap[name]);
+            data.push(built.series);
+            enumLabels[name] = built.labels;
         } else {
             const built = enumerateColumnValues(rows.map(row => row[name]));
             data.push(built.data);
@@ -4050,21 +4102,13 @@ function buildStandalonePlotModel(fileData, settings) {
     const opts = toPlotOptions(settings, enumLabels);
     const enumAxisConfigs = [];
     const yNames = settings.y || [];
-    yNames.forEach((name, yi) => {
-        if (enumMap && enumMap[name] && enumMap[name].values) {
-            enumAxisConfigs.push(buildValueEnumConfig(name, enumMap[name], data[yi + 1] || []));
-        } else if (enumLabels[name]) {
-            const labels = enumLabels[name];
-            enumAxisConfigs.push({
-                axisName: name,
-                labels: labels,
-                size: Math.max(40, ...labels.map(v => String(v).length * 10)),
-                range: [0, Math.max(1, labels.length - 1)]
-            });
+    yNames.forEach((name) => {
+        if (enumLabels[name]) {
+            enumAxisConfigs.push(buildDenseEnumConfig(name, enumLabels[name]));
         }
     });
-    if (settings.x !== ROW_NUM_NAME && enumMap && enumMap[settings.x] && enumMap[settings.x].values) {
-        enumAxisConfigs.push(buildValueEnumConfig(settings.x, enumMap[settings.x], data[0] || []));
+    if (settings.x !== ROW_NUM_NAME && enumLabels[settings.x]) {
+        enumAxisConfigs.push(buildDenseEnumConfig(settings.x, enumLabels[settings.x]));
     }
 
     applyEnumAxisConfigs(opts, enumAxisConfigs.filter(c => c.axisName !== settings.x), settings.x);

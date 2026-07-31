@@ -204,8 +204,9 @@ When a column is already numeric (state codes, mode bits, etc.), add an **`enumM
 }
 ```
 
-- Data stays as integers (sparse lookup; no remap to `0…n-1`).
-- Unmapped values use `default` when set, otherwise the raw number.
+- Data is dense-remapped to `0…n-1` for plotting (even spacing like string enums); JSON still declares original codes.
+- Axis ticks are placed only at those dense indices (unique labels; no mid-scale duplicates).
+- Unmapped values use `default` when set (last tick), otherwise they are omitted (`null`).
 - Edit in chart **Settings → Data → Enum maps**, or **Edit Plot Settings → Enum map** (JSON). Dashboard plot widgets accept the same field.
 
 ---

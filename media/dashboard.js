@@ -1940,12 +1940,51 @@
                 const i = Math.round(num);
                 return labels[i] != null ? labels[i] : v;
             };
+            const enumMapKnownCodes = (cfg) => {
+                if (!cfg || !cfg.valueLabels) {
+                    return [];
+                }
+                const codes = [];
+                for (const k of Object.keys(cfg.valueLabels)) {
+                    const n = Number(k);
+                    if (Number.isFinite(n)) {
+                        codes.push(Math.trunc(n));
+                    }
+                }
+                codes.sort((a, b) => a - b);
+                return codes;
+            };
+            const denseEnumSplits = (cfg) => {
+                const labels = (cfg && cfg.labels) || [];
+                const n = labels.length;
+                return function (_u, _axisIdx, scaleMin, scaleMax) {
+                    const out = [];
+                    for (let i = 0; i < n; i++) {
+                        if (i >= scaleMin - 1e-9 && i <= scaleMax + 1e-9) {
+                            out.push(i);
+                        }
+                    }
+                    return out;
+                };
+            };
             for (const cfg of resolved.enumAxisConfigs) {
                 for (const ax of opts.axes) {
                     if (ax && (ax.scale === cfg.axisName || (ax.scale === 'y' && opts.axes.length === 2))) {
                         if (ax.scale === cfg.axisName || (resolved.enumAxisConfigs.length === 1 && ax.scale === 'y')) {
                             ax.values = (u, splits) => splits.map(v => enumTickLabel(cfg, v));
-                            if (cfg.valueLabels && cfg.range && opts.scales) {
+                            if (cfg.valueLabels) {
+                                const known = enumMapKnownCodes(cfg);
+                                if (known.length > 0) {
+                                    ax.splits = function (_u, _axisIdx, scaleMin, scaleMax) {
+                                        return known.filter(function (v) {
+                                            return v >= scaleMin - 1e-9 && v <= scaleMax + 1e-9;
+                                        });
+                                    };
+                                }
+                            } else if (cfg.labels && cfg.labels.length > 0) {
+                                ax.splits = denseEnumSplits(cfg);
+                            }
+                            if (cfg.range && opts.scales) {
                                 const sk = ax.scale || cfg.axisName;
                                 if (!opts.scales[sk]) {
                                     opts.scales[sk] = {};

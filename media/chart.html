@@ -2626,6 +2626,68 @@
             return label != null && label !== '' ? label : '';
         }
 
+        /** Legacy sparse enumMap configs (pre dense-remap); prefer labels[]. */
+        function enumMapKnownCodes(config) {
+            if (!config || !config.valueLabels) {
+                return [];
+            }
+            const codes = [];
+            for (const k of Object.keys(config.valueLabels)) {
+                const n = Number(k);
+                if (Number.isFinite(n)) {
+                    codes.push(Math.trunc(n));
+                }
+            }
+            codes.sort(function (a, b) { return a - b; });
+            return codes;
+        }
+
+        /** Integer-only ticks at 0…n-1 so dense enum labels stay unique (no mid-scale duplicates). */
+        function applyDenseEnumAxisTicks(axis, scaleObj, config) {
+            const labels = (config && config.labels) || [];
+            const n = labels.length;
+            const convertFunc = (u, vals) => vals.map(v => enumTickLabelFromConfig(config, v));
+            axis.size = config.size;
+            axis.values = convertFunc;
+            if (n > 0) {
+                axis.splits = function (_u, _axisIdx, scaleMin, scaleMax) {
+                    const out = [];
+                    for (let i = 0; i < n; i++) {
+                        if (i >= scaleMin - 1e-9 && i <= scaleMax + 1e-9) {
+                            out.push(i);
+                        }
+                    }
+                    return out;
+                };
+            }
+            if (scaleObj) {
+                scaleObj.values = convertFunc;
+                if (config.range) {
+                    scaleObj.range = config.range;
+                }
+            }
+        }
+
+        function applySparseEnumAxisTicks(axis, scaleObj, config) {
+            const known = enumMapKnownCodes(config);
+            const convertFunc = (u, vals) => vals.map(v => enumTickLabelFromConfig(config, v));
+            axis.size = config.size;
+            axis.values = convertFunc;
+            if (known.length > 0) {
+                axis.splits = function (_u, _axisIdx, scaleMin, scaleMax) {
+                    return known.filter(function (v) {
+                        return v >= scaleMin - 1e-9 && v <= scaleMax + 1e-9;
+                    });
+                };
+            }
+            if (scaleObj) {
+                scaleObj.values = convertFunc;
+                if (config.range) {
+                    scaleObj.range = config.range;
+                }
+            }
+        }
+
         function formatEnumLegendValue(configOrLabels) {
             const config = Array.isArray(configOrLabels)
                 ? { labels: configOrLabels }
@@ -2670,8 +2732,6 @@
             const xName = info.settings && info.settings.x;
             
             info.enumAxisConfigs.forEach(config => {
-                const convertFunc = (u, vals) => vals.map(v => enumTickLabelFromConfig(config, v));
-                
                 // Find and configure the axis (Y uses column scale; X uses axes[0] / scales.x)
                 let axisIndex = info.opts.axes.findIndex(axis => axis.scale === config.axisName);
                 let scaleKey = config.axisName;
@@ -2680,18 +2740,23 @@
                     scaleKey = 'x';
                 }
                 if (axisIndex !== -1) {
-                    info.opts.axes[axisIndex].size = config.size;
-                    info.opts.axes[axisIndex].values = convertFunc;
-                    
-                    // Ensure the scale exists before setting values on it
                     if (!info.opts.scales[scaleKey]) {
                         info.opts.scales[scaleKey] = {
                             range: config.range
                         };
                     }
-                    info.opts.scales[scaleKey].values = convertFunc;
-                    if (config.valueLabels && config.range) {
-                        info.opts.scales[scaleKey].range = config.range;
+                    if (config.valueLabels) {
+                        applySparseEnumAxisTicks(
+                            info.opts.axes[axisIndex],
+                            info.opts.scales[scaleKey],
+                            config
+                        );
+                    } else {
+                        applyDenseEnumAxisTicks(
+                            info.opts.axes[axisIndex],
+                            info.opts.scales[scaleKey],
+                            config
+                        );
                     }
                 }
                 applyEnumLegendToSeries(info.opts.series, [config.axisName, scaleKey], config);
@@ -2710,7 +2775,6 @@
             const axes = subplotConfig.opts.axes;
             const scales = subplotConfig.opts.scales;
             list.forEach(config => {
-                const convertFunc = (u, vals) => vals.map(v => enumTickLabelFromConfig(config, v));
                 let axisIndex = axes.findIndex(axis => axis.scale === config.axisName);
                 if (axisIndex === -1 && axes.length === 2) {
                     axisIndex = 1;
@@ -2719,14 +2783,13 @@
                     return;
                 }
                 const scaleKey = axes[axisIndex].scale;
-                axes[axisIndex].size = config.size;
-                axes[axisIndex].values = convertFunc;
                 if (!scales[scaleKey]) {
                     scales[scaleKey] = { range: config.range };
                 }
-                scales[scaleKey].values = convertFunc;
-                if (config.valueLabels && config.range) {
-                    scales[scaleKey].range = config.range;
+                if (config.valueLabels) {
+                    applySparseEnumAxisTicks(axes[axisIndex], scales[scaleKey], config);
+                } else {
+                    applyDenseEnumAxisTicks(axes[axisIndex], scales[scaleKey], config);
                 }
                 applyEnumLegendToSeries(
                     subplotConfig.opts.series,
