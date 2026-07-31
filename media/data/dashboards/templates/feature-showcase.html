@@ -1000,6 +1000,16 @@
         subplots="grid"
         title="Temp | Pressure — grid layout (linked cursor + zoom)"></vsp-plot>
     </div>
+    <details class="showcase-fold">
+      <summary>Horizontal side-by-side <span class="fold-hint">subplots=horizontal</span></summary>
+      <div class="showcase-fold-body">
+        <div class="report-block">
+          <vsp-plot source="run_001.csv" x="Time" y="Temp,Pressure"
+            subplots="horizontal"
+            title="Temp | Pressure — horizontal (linked cursor + zoom)"></vsp-plot>
+        </div>
+      </div>
+    </details>
     <details class="showcase-fold" open>
       <summary>Vertical stack with explicit groups <span class="fold-hint">subplot-groups</span></summary>
       <div class="showcase-fold-body">

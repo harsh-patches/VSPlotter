@@ -187,6 +187,28 @@ String data is automatically detected and enumerated for plotting. Axis ticks sh
 
 ![Plot enumerated data](media/gifs/create-plot-enum.gif)
 
+### Integer codes via `enumMap`
+
+When a column is already numeric (state codes, mode bits, etc.), add an **`enumMap`** on plot settings to label those integers without converting the CSV to strings:
+
+```json
+{
+  "x": "Time",
+  "y": ["State", "Temp"],
+  "enumMap": {
+    "State": {
+      "values": { "0": "IDLE", "1": "RUN", "2": "COOLDOWN" },
+      "default": "UNKNOWN"
+    }
+  }
+}
+```
+
+- Data is dense-remapped to `0…n-1` for plotting (even spacing like string enums); JSON still declares original codes.
+- Axis ticks are placed only at those dense indices (unique labels; no mid-scale duplicates).
+- Unmapped values use `default` when set (last tick), otherwise they are omitted (`null`).
+- Edit in chart **Settings → Data → Enum maps**, or **Edit Plot Settings → Enum map** (JSON). Dashboard plot widgets accept the same field.
+
 ---
 
 > Reusing Saved Plot Settings

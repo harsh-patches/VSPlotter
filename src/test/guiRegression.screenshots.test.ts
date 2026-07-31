@@ -508,6 +508,9 @@ suite('GUI regression screenshots', function () {
                     title: 'Subplot Layouts',
                     mode: 'per-file',
                     x: 'X',
+                    // Match shipped samples: span:4 needs columns:4 (default columns:2
+                    // collapses full-bleed widgets and starves horizontal subplot hosts).
+                    columns: 4,
                     files: [SAMPLE_CSV],
                     widgets: [
                         {
@@ -1085,6 +1088,14 @@ suite('GUI regression screenshots', function () {
         await dismissNotifications();
 
         // Dashboard subplot layouts must match chart.html (not always-vertical stacks).
+        // Widen the editor so horizontal/grid panels are readable in the PNG.
+        await vscode.commands.executeCommand('workbench.action.closeSidebar').then(
+            () => undefined, () => undefined
+        );
+        await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar').then(
+            () => undefined, () => undefined
+        );
+        await sleep(600);
         const subplotHtml = await exportRenderedDashboard(
             'Subplot Layouts',
             'subplot-layouts.html',
@@ -1109,6 +1120,20 @@ suite('GUI regression screenshots', function () {
             subplotHtml.includes('dash-subplots-vertical'),
             'vertical layout must emit dash-subplots-vertical wrapper'
         );
+        // Export PNGs must not be the collapsed ~90px hosts from span>columns.
+        const subplotPngWidths = [...subplotHtml.matchAll(
+            /data:image\/png;base64,([A-Za-z0-9+/=]+)/g
+        )].map((m) => {
+            const buf = Buffer.from(m[1].slice(0, 96), 'base64');
+            return buf.readUInt32BE(16);
+        });
+        assert.ok(subplotPngWidths.length >= 4, 'subplot export must embed plot PNGs');
+        for (const w of subplotPngWidths) {
+            assert.ok(
+                w >= 280,
+                `subplot export PNG width ${w}px is too narrow (span/columns collapse?)`
+            );
+        }
         shot('08d-dashboard-subplot-layouts');
         await closePanels();
         await dismissNotifications();

@@ -3863,7 +3863,30 @@ function buildEnumAxisConfigs(enumLabels) {
 }
 
 /** Attach uPlot axis/scale/legend value formatters (functions — not JSON-serializable). */
-function applyEnumAxisConfigs(opts, enumAxisConfigs) {
+function enumTickLabelFromConfig(config, v) {
+    if (v == null || v === undefined) {
+        return '';
+    }
+    const num = typeof v === 'number' ? v : Number(v);
+    if (!Number.isFinite(num)) {
+        return '';
+    }
+    if (config && config.valueLabels) {
+        const key = String(Math.trunc(num));
+        if (Object.prototype.hasOwnProperty.call(config.valueLabels, key)) {
+            return config.valueLabels[key];
+        }
+        return config.defaultLabel != null ? config.defaultLabel : key;
+    }
+    const labels = config && config.labels;
+    if (!labels) {
+        return '';
+    }
+    const label = labels[Math.round(num)];
+    return label != null ? String(label) : '';
+}
+
+function applyEnumAxisConfigs(opts, enumAxisConfigs, xName) {
     if (!opts || !enumAxisConfigs || enumAxisConfigs.length === 0) {
         return opts;
     }
@@ -3871,39 +3894,79 @@ function applyEnumAxisConfigs(opts, enumAxisConfigs) {
     opts.axes = opts.axes || [];
     opts.series = opts.series || [];
 
+    function knownCodes(config) {
+        if (!config || !config.valueLabels) {
+            return [];
+        }
+        const codes = [];
+        for (const k of Object.keys(config.valueLabels)) {
+            const n = Number(k);
+            if (Number.isFinite(n)) {
+                codes.push(Math.trunc(n));
+            }
+        }
+        codes.sort(function (a, b) { return a - b; });
+        return codes;
+    }
+
+    function denseSplits(config) {
+        const labels = (config && config.labels) || [];
+        const n = labels.length;
+        return function (_u, _axisIdx, scaleMin, scaleMax) {
+            const out = [];
+            for (let i = 0; i < n; i++) {
+                if (i >= scaleMin - 1e-9 && i <= scaleMax + 1e-9) {
+                    out.push(i);
+                }
+            }
+            return out;
+        };
+    }
+
     enumAxisConfigs.forEach(config => {
         const convertFunc = function (_u, vals) {
-            return vals.map(v => {
-                if (v == null || !Number.isFinite(Number(v))) {
-                    return '';
-                }
-                return config.labels[Math.round(Number(v))] || '';
-            });
+            return vals.map(v => enumTickLabelFromConfig(config, v));
         };
-        const legendFmt = function (_u, _s, idx) {
-            if (idx == null || !Number.isFinite(Number(idx))) {
+        const legendFmt = function (_u, v, _si, idx) {
+            if (idx == null) {
                 return '';
             }
-            const label = config.labels[Math.round(Number(idx))];
-            return label != null ? String(label) : '';
+            return enumTickLabelFromConfig(config, v);
         };
 
-        const axisIndex = opts.axes.findIndex(axis => axis && axis.scale === config.axisName);
+        let axisIndex = opts.axes.findIndex(axis => axis && axis.scale === config.axisName);
+        let scaleKey = config.axisName;
+        if (axisIndex === -1 && xName && config.axisName === xName) {
+            axisIndex = 0;
+            scaleKey = 'x';
+        }
         if (axisIndex !== -1) {
             opts.axes[axisIndex].size = config.size;
             opts.axes[axisIndex].values = convertFunc;
+            if (config.valueLabels) {
+                const known = knownCodes(config);
+                if (known.length > 0) {
+                    opts.axes[axisIndex].splits = function (_u, _axisIdx, scaleMin, scaleMax) {
+                        return known.filter(function (v) {
+                            return v >= scaleMin - 1e-9 && v <= scaleMax + 1e-9;
+                        });
+                    };
+                }
+            } else if (config.labels && config.labels.length > 0) {
+                opts.axes[axisIndex].splits = denseSplits(config);
+            }
         }
 
-        if (!opts.scales[config.axisName]) {
-            opts.scales[config.axisName] = { range: config.range };
+        if (!opts.scales[scaleKey]) {
+            opts.scales[scaleKey] = { range: config.range };
         } else {
-            opts.scales[config.axisName].range = config.range;
+            opts.scales[scaleKey].range = config.range;
         }
-        opts.scales[config.axisName].values = convertFunc;
+        opts.scales[scaleKey].values = convertFunc;
 
         for (let i = 1; i < opts.series.length; i++) {
             const s = opts.series[i];
-            if (s && s.scale === config.axisName) {
+            if (s && (s.scale === config.axisName || s.scale === scaleKey)) {
                 s.value = legendFmt;
             }
         }
@@ -3912,7 +3975,12 @@ function applyEnumAxisConfigs(opts, enumAxisConfigs) {
     return opts;
 }
 
-function applyXEnumAxis(opts, xName, enumLabels) {
+function applyXEnumAxis(opts, xName, enumLabels, enumAxisConfigs) {
+    const sparse = enumAxisConfigs && enumAxisConfigs.find(c => c.axisName === xName && c.valueLabels);
+    if (sparse) {
+        applyEnumAxisConfigs(opts, [sparse], xName);
+        return;
+    }
     if (!opts || !enumLabels || !enumLabels[xName]) {
         return;
     }
@@ -3928,6 +3996,17 @@ function applyXEnumAxis(opts, xName, enumLabels) {
     if (opts.axes && opts.axes[0]) {
         opts.axes[0].values = convertFunc;
         opts.axes[0].size = Math.max(40, ...labels.map(v => String(v).length * 8));
+        if (labels.length > 0) {
+            opts.axes[0].splits = function (_u, _axisIdx, scaleMin, scaleMax) {
+                const out = [];
+                for (let i = 0; i < labels.length; i++) {
+                    if (i >= scaleMin - 1e-9 && i <= scaleMax + 1e-9) {
+                        out.push(i);
+                    }
+                }
+                return out;
+            };
+        }
     }
     if (opts.scales && opts.scales.x) {
         opts.scales.x.values = convertFunc;
@@ -3942,9 +4021,61 @@ function buildStandalonePlotModel(fileData, settings) {
     const rows = fileData.rowData || [];
     const enumLabels = {};
     const data = [];
+    const enumMap = settings.enumMap && typeof settings.enumMap === 'object' ? settings.enumMap : null;
+
+    function denseRemapEnumMapColumn(col, colMap) {
+        const known = Object.keys(colMap.values || {})
+            .map(function (k) { return Number(k); })
+            .filter(function (n) { return Number.isFinite(n); })
+            .map(function (n) { return Math.trunc(n); })
+            .sort(function (a, b) { return a - b; });
+        const codeToIdx = new Map();
+        const labels = [];
+        for (let i = 0; i < known.length; i++) {
+            codeToIdx.set(known[i], i);
+            labels.push(colMap.values[String(known[i])]);
+        }
+        let defaultIdx;
+        if (colMap.default !== undefined) {
+            defaultIdx = labels.length;
+            labels.push(colMap.default);
+        }
+        const series = rows.map(function (row) {
+            const raw = row[col];
+            if (raw === null || raw === undefined || raw === '') {
+                return null;
+            }
+            const num = typeof raw === 'number' ? raw : Number(raw);
+            if (!Number.isFinite(num)) {
+                return null;
+            }
+            const code = Math.trunc(num);
+            if (codeToIdx.has(code)) {
+                return codeToIdx.get(code);
+            }
+            if (defaultIdx !== undefined) {
+                return defaultIdx;
+            }
+            return null;
+        });
+        return { series: series, labels: labels };
+    }
+
+    function buildDenseEnumConfig(axisName, labels) {
+        return {
+            axisName: axisName,
+            labels: labels,
+            size: Math.max(40, ...labels.map(v => String(v).length * 10)),
+            range: [0, Math.max(1, labels.length - 1)]
+        };
+    }
 
     if (settings.x === ROW_NUM_NAME) {
         data.push(rows.map((_, i) => i));
+    } else if (enumMap && enumMap[settings.x] && enumMap[settings.x].values) {
+        const built = denseRemapEnumMapColumn(settings.x, enumMap[settings.x]);
+        data.push(built.series);
+        enumLabels[settings.x] = built.labels;
     } else {
         const xVals = rows.map(row => row[settings.x]);
         const built = enumerateColumnValues(xVals);
@@ -3955,19 +4086,33 @@ function buildStandalonePlotModel(fileData, settings) {
     }
 
     (settings.y || []).forEach(name => {
-        const built = enumerateColumnValues(rows.map(row => row[name]));
-        data.push(built.data);
-        if (built.labels) {
+        if (enumMap && enumMap[name] && enumMap[name].values) {
+            const built = denseRemapEnumMapColumn(name, enumMap[name]);
+            data.push(built.series);
             enumLabels[name] = built.labels;
+        } else {
+            const built = enumerateColumnValues(rows.map(row => row[name]));
+            data.push(built.data);
+            if (built.labels) {
+                enumLabels[name] = built.labels;
+            }
         }
     });
 
     const opts = toPlotOptions(settings, enumLabels);
-    const enumAxisConfigs = buildEnumAxisConfigs(
-        Object.fromEntries(Object.entries(enumLabels).filter(([k]) => k !== settings.x))
-    );
-    applyEnumAxisConfigs(opts, enumAxisConfigs);
-    applyXEnumAxis(opts, settings.x, enumLabels);
+    const enumAxisConfigs = [];
+    const yNames = settings.y || [];
+    yNames.forEach((name) => {
+        if (enumLabels[name]) {
+            enumAxisConfigs.push(buildDenseEnumConfig(name, enumLabels[name]));
+        }
+    });
+    if (settings.x !== ROW_NUM_NAME && enumLabels[settings.x]) {
+        enumAxisConfigs.push(buildDenseEnumConfig(settings.x, enumLabels[settings.x]));
+    }
+
+    applyEnumAxisConfigs(opts, enumAxisConfigs.filter(c => c.axisName !== settings.x), settings.x);
+    applyXEnumAxis(opts, settings.x, enumLabels, enumAxisConfigs);
 
     return {
         data: data,
@@ -4335,17 +4480,25 @@ function openPlotInNewTab(xAxisColumn, columns, xLabel, yLabels, dataToPlot = nu
                     o.scales = o.scales || {};
                     o.axes = o.axes || [];
                     o.series = o.series || [];
+                    function tickLabel(config, v) {
+                        if (v == null || !isFinite(Number(v))) return '';
+                        var num = Number(v);
+                        if (config.valueLabels) {
+                            var key = String(Math.trunc(num));
+                            if (Object.prototype.hasOwnProperty.call(config.valueLabels, key)) {
+                                return config.valueLabels[key];
+                            }
+                            return config.defaultLabel != null ? config.defaultLabel : key;
+                        }
+                        return config.labels[Math.round(num)] || '';
+                    }
                     configs.forEach(function (config) {
                         var convertFunc = function (_u, vals) {
-                            return vals.map(function (v) {
-                                if (v == null || !isFinite(Number(v))) return '';
-                                return config.labels[Math.round(Number(v))] || '';
-                            });
+                            return vals.map(function (v) { return tickLabel(config, v); });
                         };
-                        var legendFmt = function (_u, _s, idx) {
-                            if (idx == null || !isFinite(Number(idx))) return '';
-                            var label = config.labels[Math.round(Number(idx))];
-                            return label != null ? String(label) : '';
+                        var legendFmt = function (_u, v, _si, idx) {
+                            if (idx == null) return '';
+                            return tickLabel(config, v);
                         };
                         var axisIndex = o.axes.findIndex(function (axis) { return axis && axis.scale === config.axisName; });
                         if (axisIndex !== -1) {

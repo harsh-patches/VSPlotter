@@ -200,6 +200,20 @@ export type EnumMap = {
 };
 
 /**
+ * Per-column integer → label map in saved plot / dashboard JSON (`PlotSettings.enumMap`).
+ * Distinct from runtime {@link EnumMap} (dense `string[]` auto-derived from string columns).
+ */
+export type PlotEnumColumnMap = {
+    /** Integral code → display string. JSON keys are strings (`"0"`, `"1"`). */
+    values: Record<string, string>;
+    /** Fallback when a plotted value is not in `values`. If omitted, show the raw number. */
+    default?: string;
+};
+
+/** column name → integer/string map (X or Y). */
+export type PlotEnumMap = Record<string, PlotEnumColumnMap>;
+
+/**
  * Defines the structure for enumerated plot data.
  * @property data - Parsed and potentially enumerated data for each column.
  * @property labels - Optional enumeration maps for non-numeric columns.
@@ -1081,7 +1095,12 @@ export class PlotSettings {
         /** Optional strptime-style hint when datetime auto-detect is ambiguous. */
         public readonly datetimeFormat?: string,
         /** Display timezone for time-axis labels (values stored as UTC epoch seconds). */
-        public readonly datetimeTimezone: DatetimeTimezone = 'utc'
+        public readonly datetimeTimezone: DatetimeTimezone = 'utc',
+        /**
+         * Optional integer → string maps for X/Y columns (sparse codes kept as numeric data).
+         * See {@link PlotEnumMap}.
+         */
+        public readonly enumMap?: PlotEnumMap
     ) {
         this.x = x;
         this.y = Array.isArray(y) ? y : [y];
@@ -1314,6 +1333,9 @@ ${alignHint}`
                 }
             }
         }
+        if (settings.enumMap !== undefined && !isValidPlotEnumMap(settings.enumMap)) {
+            return false;
+        }
         return true;
     }
 
@@ -1336,6 +1358,7 @@ ${alignHint}`
         xColumnType?: XColumnType;
         datetimeFormat?: string;
         datetimeTimezone?: DatetimeTimezone;
+        enumMap?: PlotEnumMap;
     } {
         const result: {
             x: string;
@@ -1351,6 +1374,7 @@ ${alignHint}`
             xColumnType?: XColumnType;
             datetimeFormat?: string;
             datetimeTimezone?: DatetimeTimezone;
+            enumMap?: PlotEnumMap;
         } = {
             x: this.x,
             y: this.y
@@ -1391,6 +1415,9 @@ ${alignHint}`
         if (this.datetimeTimezone !== 'utc') {
             result.datetimeTimezone = this.datetimeTimezone;
         }
+        if (this.enumMap && Object.keys(this.enumMap).length > 0) {
+            result.enumMap = JSON.parse(JSON.stringify(this.enumMap)) as PlotEnumMap;
+        }
         return result;
     }
 
@@ -1412,6 +1439,7 @@ ${alignHint}`
         xColumnType?: XColumnType;
         datetimeFormat?: string;
         datetimeTimezone?: DatetimeTimezone;
+        enumMap?: PlotEnumMap;
     }): PlotSettings {
         const wf = getDefaultPlotComputedPrefixFromWorkspace();
         const prefix = resolvePlotComputedColumnPrefix(obj.plotComputedColumnPrefix, wf);
@@ -1426,6 +1454,7 @@ ${alignHint}`
                 ? obj.xColumnType
                 : 'auto';
         const tz: DatetimeTimezone = obj.datetimeTimezone === 'local' ? 'local' : 'utc';
+        const enumMap = isValidPlotEnumMap(obj.enumMap) ? obj.enumMap : undefined;
         return new PlotSettings(
             obj.x,
             obj.y,
@@ -1439,7 +1468,8 @@ ${alignHint}`
             obj.overlayTemplate === true,
             xColType,
             obj.datetimeFormat,
-            tz
+            tz,
+            enumMap
         );
     }
 };
@@ -1653,7 +1683,324 @@ export type EnumAxisConfig = {
     labels: string[];
     size: number;
     range: [number, number];
+    /** Legacy sparse integral map; new enumMap path dense-remaps and uses labels[index] only. */
+    valueLabels?: Record<string, string>;
+    defaultLabel?: string;
 };
+
+/** True when `v` is a valid {@link PlotEnumColumnMap}. */
+export function isValidPlotEnumColumnMap(v: unknown): v is PlotEnumColumnMap {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) {
+        return false;
+    }
+    const obj = v as Record<string, unknown>;
+    if (!obj.values || typeof obj.values !== 'object' || Array.isArray(obj.values)) {
+        return false;
+    }
+    const entries = Object.entries(obj.values as Record<string, unknown>);
+    if (entries.length === 0) {
+        return false;
+    }
+    for (const [k, label] of entries) {
+        if (typeof k !== 'string' || typeof label !== 'string') {
+            return false;
+        }
+    }
+    if (obj.default !== undefined && typeof obj.default !== 'string') {
+        return false;
+    }
+    return true;
+}
+
+/** True when `v` is a valid non-empty {@link PlotEnumMap}. */
+export function isValidPlotEnumMap(v: unknown): v is PlotEnumMap {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) {
+        return false;
+    }
+    const entries = Object.entries(v as Record<string, unknown>);
+    if (entries.length === 0) {
+        return false;
+    }
+    for (const [col, map] of entries) {
+        if (typeof col !== 'string' || !col.length || !isValidPlotEnumColumnMap(map)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * Tick / legend label for an enum axis value.
+ * Dense enums (string auto-enum and enumMap after remap) use {@link EnumAxisConfig.labels}[index].
+ * Legacy sparse configs may still carry {@link EnumAxisConfig.valueLabels}.
+ */
+export function enumTickLabelFromConfig(
+    config: Pick<EnumAxisConfig, 'labels' | 'valueLabels' | 'defaultLabel'>,
+    v: unknown
+): string {
+    if (v == null || v === undefined) {
+        return '';
+    }
+    const num = typeof v === 'number' ? v : Number(v);
+    if (!Number.isFinite(num)) {
+        return '';
+    }
+    if (config.valueLabels) {
+        const key = String(Math.trunc(num));
+        if (Object.prototype.hasOwnProperty.call(config.valueLabels, key)) {
+            return config.valueLabels[key];
+        }
+        return config.defaultLabel != null ? config.defaultLabel : key;
+    }
+    const i = Math.round(num);
+    const label = config.labels[i];
+    return label != null && label !== '' ? label : '';
+}
+
+/** Finite min/max for a series; degenerate → `[min, min+1]` or `[0,1]` when empty. */
+export function numericRangeForEnumSeries(series: Array<number | null | undefined>): [number, number] {
+    let min = Infinity;
+    let max = -Infinity;
+    for (const v of series) {
+        if (typeof v === 'number' && Number.isFinite(v)) {
+            if (v < min) {
+                min = v;
+            }
+            if (v > max) {
+                max = v;
+            }
+        }
+    }
+    if (!Number.isFinite(min) || !Number.isFinite(max)) {
+        return [0, 1];
+    }
+    if (min === max) {
+        return [min, min + 1];
+    }
+    return [min, max];
+}
+
+/**
+ * Sorted finite integral codes from an {@link PlotEnumColumnMap} / valueLabels map
+ * (declaration order for dense remap).
+ */
+export function enumMapKnownCodes(
+    values: Record<string, string> | undefined | null
+): number[] {
+    if (!values || typeof values !== 'object') {
+        return [];
+    }
+    const codes: number[] = [];
+    for (const k of Object.keys(values)) {
+        const n = Number(k);
+        if (Number.isFinite(n)) {
+            codes.push(Math.trunc(n));
+        }
+    }
+    codes.sort((a, b) => a - b);
+    return codes;
+}
+
+/**
+ * Dense scale range for an enumMap column after remap: `0…n-1` for known codes
+ * (+ optional `default` as the last index).
+ */
+export function rangeForPlotEnumMapColumn(
+    colMap: PlotEnumColumnMap,
+    _series?: Array<number | null | undefined>
+): [number, number] {
+    const known = enumMapKnownCodes(colMap.values);
+    let n = known.length;
+    if (colMap.default !== undefined) {
+        n += 1;
+    }
+    return [0, Math.max(1, n - 1)];
+}
+
+/**
+ * For columns in {@link PlotSettings.enumMap}, coerce codes and **dense-remap** to
+ * `0…n-1` like string enumerations so axis ticks are unique and evenly spaced.
+ * Known codes keep declaration order by numeric key; optional `default` is the last label
+ * for unmapped values. JSON still declares sparse codes → labels.
+ */
+export function applyPlotEnumMapToEnumeratedData(
+    enumData: EnumeratedData,
+    fileData: PlotFileData,
+    settings: PlotSettings
+): void {
+    const map = settings.enumMap;
+    if (!map) {
+        return;
+    }
+    const plotKeys = new Set([settings.x, ...settings.y]);
+    for (const [col, colMap] of Object.entries(map)) {
+        if (!plotKeys.has(col) || !isValidPlotEnumColumnMap(colMap)) {
+            continue;
+        }
+        const known = enumMapKnownCodes(colMap.values);
+        const codeToIdx = new Map<number, number>();
+        const labels: string[] = [];
+        for (let i = 0; i < known.length; i++) {
+            const code = known[i];
+            codeToIdx.set(code, i);
+            labels.push(colMap.values[String(code)]);
+        }
+        let defaultIdx: number | undefined;
+        if (colMap.default !== undefined) {
+            defaultIdx = labels.length;
+            labels.push(colMap.default);
+        }
+
+        const n = fileData.rowData.length;
+        const series: Array<number | null> = new Array(n);
+        let anyFromRows = false;
+        for (let i = 0; i < n; i++) {
+            const raw = fileData.rowData[i]?.[col];
+            if (raw === null || raw === undefined || raw === '') {
+                series[i] = null;
+                continue;
+            }
+            anyFromRows = true;
+            const num = typeof raw === 'number' ? raw : Number(raw);
+            if (!Number.isFinite(num)) {
+                series[i] = null;
+                continue;
+            }
+            const code = Math.trunc(num);
+            if (codeToIdx.has(code)) {
+                series[i] = codeToIdx.get(code)!;
+            } else if (defaultIdx !== undefined) {
+                series[i] = defaultIdx;
+            } else {
+                series[i] = null;
+            }
+        }
+        if (!anyFromRows && enumData.data[col]) {
+            const prev = enumData.data[col];
+            for (let i = 0; i < prev.length; i++) {
+                const raw = prev[i];
+                if (raw === null || raw === undefined) {
+                    series[i] = null;
+                } else {
+                    const num = typeof raw === 'number' ? raw : Number(raw);
+                    if (!Number.isFinite(num)) {
+                        series[i] = null;
+                    } else {
+                        const code = Math.trunc(num);
+                        if (codeToIdx.has(code)) {
+                            series[i] = codeToIdx.get(code)!;
+                        } else if (defaultIdx !== undefined) {
+                            series[i] = defaultIdx;
+                        } else {
+                            series[i] = null;
+                        }
+                    }
+                }
+            }
+        }
+        enumData.data[col] = series;
+        enumData.labels[col] = labels;
+    }
+}
+
+/**
+ * Build a dense {@link EnumAxisConfig} for an enumMap column (after dense remap).
+ * No `valueLabels` — ticks use `labels[i]` like string enums.
+ */
+export function buildValueEnumAxisConfig(
+    axisName: string,
+    colMap: PlotEnumColumnMap,
+    _series?: Array<number | null | undefined>
+): EnumAxisConfig {
+    const known = enumMapKnownCodes(colMap.values);
+    const labels = known.map(c => colMap.values[String(c)]);
+    if (colMap.default !== undefined) {
+        labels.push(colMap.default);
+    }
+    const size = Math.max(40, ...labels.map(v => String(v).length * 10), 40);
+    return {
+        axisName,
+        labels,
+        size,
+        range: [0, Math.max(1, labels.length - 1)]
+    };
+}
+
+/**
+ * Merge dense auto-enum configs with {@link PlotSettings.enumMap} configs (enumMap wins).
+ * enumMap columns use the same dense label/range model as string enumerations.
+ */
+export function mergeEnumAxisConfigsWithPlotEnumMap(
+    settings: PlotSettings,
+    enumLabels: EnumMap,
+    _seriesByColumn?: (col: string) => Array<number | null | undefined>
+): { enumLabels: EnumMap; enumAxisConfigs: EnumAxisConfig[] } {
+    const plotKeys = new Set([settings.x, ...settings.y]);
+    const configs: EnumAxisConfig[] = [];
+    const labelsOut: EnumMap = { ...enumLabels };
+
+    if (settings.enumMap) {
+        for (const [col, colMap] of Object.entries(settings.enumMap)) {
+            if (!plotKeys.has(col) || !isValidPlotEnumColumnMap(colMap)) {
+                continue;
+            }
+            // Prefer labels already written by applyPlotEnumMapToEnumeratedData.
+            if (!labelsOut[col]?.length) {
+                const known = enumMapKnownCodes(colMap.values);
+                const labels = known.map(c => colMap.values[String(c)]);
+                if (colMap.default !== undefined) {
+                    labels.push(colMap.default);
+                }
+                labelsOut[col] = labels;
+            }
+            configs.push({
+                axisName: col,
+                labels: labelsOut[col],
+                size: Math.max(40, ...labelsOut[col].map(v => String(v).length * 10)),
+                range: [0, Math.max(1, labelsOut[col].length - 1)]
+            });
+        }
+    }
+
+    for (const [axisName, labels] of Object.entries(labelsOut)) {
+        if (settings.enumMap && settings.enumMap[axisName]) {
+            continue; // already added
+        }
+        if (!plotKeys.has(axisName) || !labels?.length) {
+            continue;
+        }
+        configs.push({
+            axisName,
+            labels,
+            size: Math.max(...labels.map(v => v.length * 10)),
+            range: [0, Math.max(1, labels.length - 1)]
+        });
+    }
+
+    return {
+        enumLabels: labelsOut,
+        enumAxisConfigs: configs
+    };
+}
+
+/** After toPlotOptions, apply enum axis ranges onto `opts.scales` (dense enums). */
+export function applyEnumAxisConfigRangesToScales(
+    options: uPlot.Options,
+    enumAxisConfigs: EnumAxisConfig[],
+    xColumn?: string
+): void {
+    if (!options.scales) {
+        options.scales = {} as any;
+    }
+    const scales = options.scales as ScalesConfig;
+    for (const cfg of enumAxisConfigs) {
+        const scaleKey = xColumn && cfg.axisName === xColumn ? 'x' : cfg.axisName;
+        const prev = scales[scaleKey];
+        const base =
+            prev && typeof prev === 'object' && !Array.isArray(prev) ? { ...(prev as object) } : {};
+        scales[scaleKey] = { ...base, range: cfg.range } as uPlot.Scale;
+    }
+}
 
 /**
  * Contains all information required to pass to uPlot for rendering.
@@ -6440,7 +6787,8 @@ export function generateSubplotConfigs(
     plotData: uPlot.AlignedData,
     settings: PlotSettings,
     options: uPlot.Options,
-    enumLabels?: EnumMap
+    enumLabels?: EnumMap,
+    enumAxisConfigs?: EnumAxisConfig[]
 ): SubplotConfig[] {
     const userSettings = new UserSettings();
     const pfx = settings.plotComputedColumnPrefix;
@@ -6450,6 +6798,28 @@ export function generateSubplotConfigs(
     // grouped panels rebuild their options and must inherit it or ticks fall back to
     // raw epoch-second numbers.
     const xIsDatetime = ((options.scales as ScalesConfig | undefined)?.x as uPlot.Scale | undefined)?.time === true;
+    const enumCfgByName = new Map<string, EnumAxisConfig>();
+    if (enumAxisConfigs) {
+        for (const c of enumAxisConfigs) {
+            enumCfgByName.set(c.axisName, c);
+        }
+    }
+
+    const enumCfgForColumn = (yAxis: string): EnumAxisConfig | undefined => {
+        const fromList = enumCfgByName.get(yAxis);
+        if (fromList) {
+            return fromList;
+        }
+        if (!enumLabels?.[yAxis]) {
+            return undefined;
+        }
+        return {
+            axisName: yAxis,
+            labels: enumLabels[yAxis],
+            size: Math.max(...enumLabels[yAxis].map(v => v.length * 10)),
+            range: [0, Math.max(1, enumLabels[yAxis].length - 1)] as [number, number]
+        };
+    };
 
     // Determine groups: use subplotGroups if defined, otherwise one series per subplot
     const hasGroups = settings.subplotGroups && settings.subplotGroups.length > 0;
@@ -6508,14 +6878,7 @@ export function generateSubplotConfigs(
             };
 
             const subplotData: uPlot.AlignedData = [plotData[0], plotData[index + 1]];
-            const enumCfg = enumLabels?.[yAxis]
-                ? {
-                    axisName: yAxis,
-                    labels: enumLabels[yAxis],
-                    size: Math.max(...enumLabels[yAxis].map(v => v.length * 10)),
-                    range: [0, Math.max(1, enumLabels[yAxis].length - 1)] as [number, number]
-                  }
-                : undefined;
+            const enumCfg = enumCfgForColumn(yAxis);
 
             subplotConfigs.push({
                 data: subplotData,
@@ -6570,7 +6933,17 @@ export function generateSubplotConfigs(
             undefined,
             undefined,
             settings.plotComputedColumns,
-            settings.plotComputedColumnPrefix
+            settings.plotComputedColumnPrefix,
+            undefined,
+            false,
+            settings.xColumnType,
+            settings.datetimeFormat,
+            settings.datetimeTimezone,
+            settings.enumMap
+                ? Object.fromEntries(
+                      Object.entries(settings.enumMap).filter(([k]) => group.includes(k) || k === settings.x)
+                  )
+                : undefined
         );
         const groupOpts = toPlotOptions(groupSettings, groupEnumOrUndefined, { xIsDatetime });
 
@@ -6612,19 +6985,15 @@ export function generateSubplotConfigs(
             })
         ];
 
-        // Build enum axis configs for this group
+        // Build enum axis configs for this group (dense enum / enumMap)
         const groupEnumAxisConfigs: EnumAxisConfig[] = [];
-        if (groupEnumOrUndefined) {
-            for (const col of group) {
-                if (groupEnumOrUndefined[col]) {
-                    groupEnumAxisConfigs.push({
-                        axisName: col, labels: groupEnumOrUndefined[col],
-                        size: Math.max(...groupEnumOrUndefined[col].map(v => v.length * 10)),
-                        range: [0, Math.max(1, groupEnumOrUndefined[col].length - 1)]
-                    });
-                }
+        for (const col of group) {
+            const cfg = enumCfgForColumn(col);
+            if (cfg) {
+                groupEnumAxisConfigs.push(cfg);
             }
         }
+        applyEnumAxisConfigRangesToScales(groupOpts, groupEnumAxisConfigs, settings.x);
 
         subplotConfigs.push({
             data: groupData,
@@ -7091,7 +7460,8 @@ export async function createOverlayPlotInfo(
             false,
             settings.xColumnType,
             settings.datetimeFormat,
-            settings.datetimeTimezone
+            settings.datetimeTimezone,
+            settings.enumMap
         );
         const enumData = processFileData(
             fileData,
@@ -7100,6 +7470,7 @@ export async function createOverlayPlotInfo(
             userSettings.datetimeColumnsEnabled
         );
         evaluateAndMergePlotComputedColumns(enumData, fileData, perFileSettings);
+        applyPlotEnumMapToEnumeratedData(enumData, fileData, perFileSettings);
         const xData = (enumData.data[xColumn] ?? []) as (number | null)[];
         const yMap = new Map<string, (number | null)[]>();
         for (let yi = 0; yi < yColumns.length; yi++) {
@@ -7288,14 +7659,22 @@ export async function createPlotInfo(
     );
     hydrateGridDerivedColumnsIfMissing(enumData, fileData, settings);
     evaluateAndMergePlotComputedColumns(enumData, fileData, settings);
+    applyPlotEnumMapToEnumeratedData(enumData, fileData, settings);
 
     const plotKeys = [settings.x, ...settings.y];
-    const enumLabels: EnumMap = Object.fromEntries(
+    const autoEnumLabels: EnumMap = Object.fromEntries(
         Object.entries(enumData.labels).filter(([key]) => plotKeys.includes(key)));
 
+    const seriesByColumn = (col: string): Array<number | null | undefined> =>
+        (enumData.data[col] ?? []) as Array<number | null | undefined>;
+    const merged = mergeEnumAxisConfigsWithPlotEnumMap(settings, autoEnumLabels, seriesByColumn);
+    const enumLabelsOrUndefined =
+        Object.keys(merged.enumLabels).length > 0 ? merged.enumLabels : undefined;
+    const enumAxisConfigs = merged.enumAxisConfigs;
+
     // Generate plot options with enum information
-    const enumLabelsOrUndefined = (Object.keys(enumLabels).length > 0) ? enumLabels : undefined;
     const options: uPlot.Options = toPlotOptions(settings, enumLabelsOrUndefined, { xIsDatetime });
+    applyEnumAxisConfigRangesToScales(options, enumAxisConfigs, settings.x);
 
     const xArr = (enumData.data[settings.x] ?? []) as PlotSeries;
     let plotData: uPlot.AlignedData = [
@@ -7307,27 +7686,13 @@ export async function createPlotInfo(
         plotData = sortAlignedDataByX(plotData);
     }
 
-    // Pre-calculate enum axis configurations
-    const enumAxisConfigs: EnumAxisConfig[] = [];
-    if (enumLabelsOrUndefined) {
-        Object.entries(enumLabelsOrUndefined).forEach(([axisName, labels]) => {
-            enumAxisConfigs.push({
-                axisName: axisName,
-                labels: labels,
-                size: Math.max(...labels.map(v => v.length * 10)),
-                // For single values, use range [0, 1] instead of [0, 0] to ensure axis renders
-                range: [0, Math.max(1, labels.length - 1)]
-            });
-        });
-    }
-
     // Generate subplot configurations if enabled
     // Check settings.subplots first, then fall back to userSettings.openInSubPlots
     const subplotLayout = settings.subplots !== undefined 
         ? settings.subplots 
         : userSettings.openInSubPlots;
     const subplotConfigs = (subplotLayout !== 'none' && settings.y.length > 1)
-        ? generateSubplotConfigs(plotData, settings, options, enumLabelsOrUndefined)
+        ? generateSubplotConfigs(plotData, settings, options, enumLabelsOrUndefined, enumAxisConfigs)
         : undefined;
 
     if (!subplotConfigs || subplotConfigs.length === 0) {

@@ -1065,7 +1065,12 @@
 
     function widgetShell(widget, titleText) {
         const w = el('div', 'dash-widget');
-        const span = widget && widget.span ? Math.min(4, Math.max(1, widget.span)) : 1;
+        // Clamp span to the active column count. span:4 with default columns:2 creates
+        // implicit auto tracks that collapse full-bleed plot hosts (horizontal subplots
+        // then measure ~90px). Shipped samples pair span:N with columns:N.
+        const cols = Math.max(1, (payload && payload.columns) || 2);
+        const rawSpan = widget && widget.span ? Math.min(4, Math.max(1, widget.span)) : 1;
+        const span = Math.min(rawSpan, cols);
         if (span > 1) {
             w.classList.add('span-' + span);
         }
@@ -1913,13 +1918,83 @@
             }
         } catch (_) { /* ignore */ }
         if (resolved.enumAxisConfigs && Array.isArray(opts.axes)) {
-            for (const cfg of resolved.enumAxisConfigs) {
-                for (const ax of opts.axes) {
-                    if (ax && ax.scale === cfg.axisName) {
-                        ax.values = (u, splits) => splits.map(v => (cfg.labels[v] != null ? cfg.labels[v] : v));
+            const enumTickLabel = (cfg, v) => {
+                if (v == null || v === undefined) {
+                    return '';
+                }
+                const num = typeof v === 'number' ? v : Number(v);
+                if (!Number.isFinite(num)) {
+                    return '';
+                }
+                if (cfg && cfg.valueLabels) {
+                    const key = String(Math.trunc(num));
+                    if (Object.prototype.hasOwnProperty.call(cfg.valueLabels, key)) {
+                        return cfg.valueLabels[key];
+                    }
+                    return cfg.defaultLabel != null ? cfg.defaultLabel : key;
+                }
+                const labels = cfg && cfg.labels;
+                if (!labels) {
+                    return String(v);
+                }
+                const i = Math.round(num);
+                return labels[i] != null ? labels[i] : v;
+            };
+            const enumMapKnownCodes = (cfg) => {
+                if (!cfg || !cfg.valueLabels) {
+                    return [];
+                }
+                const codes = [];
+                for (const k of Object.keys(cfg.valueLabels)) {
+                    const n = Number(k);
+                    if (Number.isFinite(n)) {
+                        codes.push(Math.trunc(n));
                     }
                 }
-                if (Array.isArray(opts.series) && cfg.labels) {
+                codes.sort((a, b) => a - b);
+                return codes;
+            };
+            const denseEnumSplits = (cfg) => {
+                const labels = (cfg && cfg.labels) || [];
+                const n = labels.length;
+                return function (_u, _axisIdx, scaleMin, scaleMax) {
+                    const out = [];
+                    for (let i = 0; i < n; i++) {
+                        if (i >= scaleMin - 1e-9 && i <= scaleMax + 1e-9) {
+                            out.push(i);
+                        }
+                    }
+                    return out;
+                };
+            };
+            for (const cfg of resolved.enumAxisConfigs) {
+                for (const ax of opts.axes) {
+                    if (ax && (ax.scale === cfg.axisName || (ax.scale === 'y' && opts.axes.length === 2))) {
+                        if (ax.scale === cfg.axisName || (resolved.enumAxisConfigs.length === 1 && ax.scale === 'y')) {
+                            ax.values = (u, splits) => splits.map(v => enumTickLabel(cfg, v));
+                            if (cfg.valueLabels) {
+                                const known = enumMapKnownCodes(cfg);
+                                if (known.length > 0) {
+                                    ax.splits = function (_u, _axisIdx, scaleMin, scaleMax) {
+                                        return known.filter(function (v) {
+                                            return v >= scaleMin - 1e-9 && v <= scaleMax + 1e-9;
+                                        });
+                                    };
+                                }
+                            } else if (cfg.labels && cfg.labels.length > 0) {
+                                ax.splits = denseEnumSplits(cfg);
+                            }
+                            if (cfg.range && opts.scales) {
+                                const sk = ax.scale || cfg.axisName;
+                                if (!opts.scales[sk]) {
+                                    opts.scales[sk] = {};
+                                }
+                                opts.scales[sk].range = cfg.range;
+                            }
+                        }
+                    }
+                }
+                if (Array.isArray(opts.series) && (cfg.labels || cfg.valueLabels)) {
                     const showIndex = !payload || payload.enumLegendShowIndex !== false;
                     const valueFmt = (u, v, si, idx) => {
                         if (idx == null) {
@@ -1928,11 +2003,11 @@
                         if (v == null || v === undefined) {
                             return '';
                         }
-                        const i = Math.round(v);
-                        const label = cfg.labels[i];
+                        const label = enumTickLabel(cfg, v);
                         if (label == null || label === '') {
                             return String(v);
                         }
+                        const i = Math.round(Number(v));
                         if (showIndex) {
                             return label + ' (' + i + ')';
                         }
@@ -1940,7 +2015,7 @@
                     };
                     for (let i = 1; i < opts.series.length; i++) {
                         const s = opts.series[i];
-                        if (s && typeof s === 'object' && s.scale === cfg.axisName) {
+                        if (s && typeof s === 'object' && (s.scale === cfg.axisName || s.scale === 'y')) {
                             s.value = valueFmt;
                         }
                     }
@@ -1982,7 +2057,38 @@
                 return;
             }
             const rect = host.getBoundingClientRect();
-            const width = Math.max(220, Math.floor(rect.width || host.clientWidth || 600) - 2);
+            // Prefer the laid-out host width (critical for horizontal/grid subplot panels).
+            // Only fall back to 220 when the host has not been measured yet.
+            let measured = Math.floor(rect.width || host.clientWidth || 0);
+            // Detached→live swaps and plot-only dashboards can first layout at ~90px;
+            // uPlot's width:min-content then freezes that size. Floor against the
+            // dashboard root (or widget) so panels expand to the real editor width.
+            if (measured < 200) {
+                const widget = host.closest('.dash-widget');
+                const root = document.getElementById('dashboard-root');
+                const widgetW = widget ? Math.floor(widget.getBoundingClientRect().width) : 0;
+                const rootW = root ? Math.floor(root.getBoundingClientRect().width) : 0;
+                // window.innerWidth is the real webview size even when body/root
+                // shrink-wrap to uPlot min-content.
+                const winW = Math.floor(
+                    (typeof window !== 'undefined' && window.innerWidth) ||
+                    (document.documentElement && document.documentElement.clientWidth) ||
+                    0
+                );
+                const refW = Math.max(widgetW, rootW, winW > 40 ? winW - 24 : 0);
+                if (refW > measured + 20) {
+                    const wrap = host.parentElement;
+                    let peers = 1;
+                    if (wrap && wrap.classList.contains('dash-subplots')) {
+                        peers = Math.max(1, wrap.querySelectorAll(':scope > .dash-plot').length);
+                        if (wrap.classList.contains('dash-subplots-grid')) {
+                            peers = Math.ceil(Math.sqrt(peers));
+                        }
+                    }
+                    measured = Math.max(measured, Math.floor(refW / peers) - 8);
+                }
+            }
+            const width = Math.max(80, (measured > 0 ? measured : 220) - 2);
             if (chart) {
                 if (Math.abs(chart.width - width) > 1) {
                     chart.setSize({ width: width, height: chart.height });
@@ -2044,12 +2150,51 @@
         plotCharts.push(entry);
     }
 
+    /**
+     * Resolve subplot arrangement for dashboard panels.
+     * Prefer RPC `subplotLayout`; fall back to settings.subplots (IDE payloads).
+     * Always normalize — unknown values must not produce a dead CSS class (which
+     * stacks panels like vertical via `.dash-plot { width:100% }`).
+     */
+    function resolveDashSubplotLayout(resolved) {
+        const raw =
+            (resolved && resolved.subplotLayout) ||
+            (resolved && resolved.settings && resolved.settings.subplots) ||
+            'vertical';
+        const layout = String(raw).toLowerCase().trim();
+        if (layout === 'horizontal' || layout === 'grid' || layout === 'vertical' || layout === 'none') {
+            return layout;
+        }
+        return 'vertical';
+    }
+
     function renderPlotInto(w, resolved, annotations, bands, refLines, limitOverlays) {
         const subplots = resolved.subplots;
         if (subplots && subplots.length) {
             // Match chart.html createSubplots: honor subplotLayout (vertical | horizontal | grid).
-            const layout = resolved.subplotLayout || 'vertical';
+            const layout = resolveDashSubplotLayout(resolved);
             const wrap = el('div', 'dash-subplots dash-subplots-' + layout);
+            // Inline flex so horizontal/grid still arrange if stylesheet rules are missing
+            // (without them, `.dash-plot { width:100% }` stacks every panel = always-vertical).
+            if (layout === 'horizontal') {
+                wrap.style.display = 'flex';
+                wrap.style.flexDirection = 'row';
+                wrap.style.flexWrap = 'nowrap';
+                wrap.style.gap = '4px';
+                wrap.style.width = '100%';
+            } else if (layout === 'grid') {
+                wrap.style.display = 'flex';
+                wrap.style.flexDirection = 'row';
+                wrap.style.flexWrap = 'wrap';
+                wrap.style.gap = '4px';
+                wrap.style.width = '100%';
+                wrap.style.alignItems = 'flex-start';
+            } else {
+                wrap.style.display = 'flex';
+                wrap.style.flexDirection = 'column';
+                wrap.style.gap = '4px';
+                wrap.style.width = '100%';
+            }
             w.appendChild(wrap);
 
             // eslint-disable-next-line no-undef
@@ -2069,18 +2214,36 @@
             // Dashboards grow with content (unlike the fixed chart webview viewport), so keep
             // a readable per-panel height instead of dividing a shared fixed height by N.
             const panelHeight = layout === 'grid' ? Math.max(180, Math.floor(baseH * 0.9)) : baseH;
+            const gapPx = 4;
 
             for (let i = 0; i < n; i++) {
                 const sp = subplots[i];
                 const host = el('div', 'dash-plot');
-                if (layout === 'grid') {
-                    // flex-basis accounts for gap so N columns fit one row
-                    const gapPx = 4;
-                    host.style.flex = '0 0 calc(' + (100 / cols) + '% - ' + gapPx + 'px)';
-                    host.style.width = 'calc(' + (100 / cols) + '% - ' + gapPx + 'px)';
+                if (layout === 'horizontal') {
+                    // Grow into the widget width — do NOT use flex-basis % of an indefinite
+                    // parent (detached mount / empty dashboard) or uPlot min-content locks
+                    // panels at ~90px forever.
+                    host.style.flex = '1 1 0';
+                    host.style.minWidth = '0';
+                    host.style.width = 'auto';
+                    host.style.boxSizing = 'border-box';
+                } else if (layout === 'grid') {
+                    host.style.flex = '1 1 calc(' + (100 / cols) + '% - ' + gapPx + 'px)';
                     host.style.maxWidth = 'calc(' + (100 / cols) + '% - ' + gapPx + 'px)';
+                    host.style.minWidth = '0';
+                    host.style.boxSizing = 'border-box';
+                } else {
+                    host.style.width = '100%';
                 }
-                const opts = Object.assign({}, sp.opts || {}, { height: panelHeight });
+                // Drop null width/height from CLI createPlotInfo stubs so measured size wins.
+                const spOpts = Object.assign({}, sp.opts || {});
+                if (spOpts.width == null) {
+                    delete spOpts.width;
+                }
+                if (spOpts.height == null) {
+                    delete spOpts.height;
+                }
+                const opts = Object.assign({}, spOpts, { height: panelHeight });
                 wrap.appendChild(host);
                 mountUplot(
                     host,
@@ -2112,6 +2275,18 @@
                 resolved = await request('overlayPlot', { files: files, widget: plotWidget });
             } else {
                 resolved = await request('plot', { file: ctx.file.path, widget: plotWidget });
+            }
+            // If the host omitted subplotLayout but the widget declared one, keep layout
+            // (CLI caches / older RPC). Missing layout otherwise defaults to vertical.
+            if (
+                resolved &&
+                resolved.subplots &&
+                resolved.subplots.length &&
+                !resolved.subplotLayout &&
+                plotWidget.subplots &&
+                plotWidget.subplots !== 'none'
+            ) {
+                resolved.subplotLayout = plotWidget.subplots;
             }
             let annotations = [];
             let annotationError = null;
@@ -2601,15 +2776,27 @@
                 heavyJobs.push(
                     (async function (ph, w) {
                         try {
-                            const holder = el('div');
-                            await mountOne(w, holder);
-                            const built = holder.firstChild;
-                            if (built) {
+                            // Mount into a live in-grid shell so subplot hosts inherit a
+                            // definite width (detached holders measure ~0 and collapse).
+                            ph.innerHTML = '';
+                            await mountOne(w, ph);
+                            const built = ph.firstElementChild;
+                            if (built && built !== ph) {
+                                // mountOne appends a new widget shell inside ph — promote it.
                                 ph.replaceWith(built);
-                            } else {
-                                ph.innerHTML = '';
+                            } else if (!ph.querySelector('.dash-plot, .dash-grid-host, .dash-error, .stat-card, .check-card, .markdown-body, .events-scroll, table')) {
                                 ph.appendChild(el('div', 'dash-error', 'widget failed to render'));
                             }
+                            flushDeferredMounts();
+                            requestAnimationFrame(function () {
+                                flushDeferredMounts();
+                                for (let pi = 0; pi < plotCharts.length; pi++) {
+                                    const e = plotCharts[pi];
+                                    if (e && e.host && e.host.isConnected && typeof e.build === 'function') {
+                                        try { e.build(); } catch (_) { /* ignore */ }
+                                    }
+                                }
+                            });
                         } catch (e) {
                             ph.innerHTML = '';
                             ph.appendChild(
@@ -2753,6 +2940,16 @@
                             }
                             if (node) {
                                 ph.replaceWith(node);
+                                flushDeferredMounts();
+                                requestAnimationFrame(function () {
+                                    flushDeferredMounts();
+                                    for (let pi = 0; pi < plotCharts.length; pi++) {
+                                        const e = plotCharts[pi];
+                                        if (e && e.host && e.host.isConnected && typeof e.build === 'function') {
+                                            try { e.build(); } catch (_) { /* ignore */ }
+                                        }
+                                    }
+                                });
                             }
                         } catch (e) {
                             ph.innerHTML = '';
@@ -3176,6 +3373,14 @@
             const overlayAlign = node.getAttribute('overlay-align-mode') || node.getAttribute('overlay-align');
             if (overlayAlign) {
                 widget.overlayAlignMode = overlayAlign.trim();
+            }
+            const xColumnType = node.getAttribute('x-column-type');
+            if (xColumnType) {
+                widget.xColumnType = xColumnType.trim();
+            }
+            const datetimeTimezone = node.getAttribute('datetime-timezone');
+            if (datetimeTimezone) {
+                widget.datetimeTimezone = datetimeTimezone.trim();
             }
             const sigma = node.getAttribute('sigma');
             if (sigma != null && sigma !== '') {
@@ -3879,25 +4084,21 @@
         hideDashStatus();
         restoreInfoText();
         updateVerdictBanner();
-        // Defer renderComplete one tick so scheduleGridInit / onGridReady can apply
-        // userOptions.columnFilters before the host kicks off a pending export.
-        setTimeout(function () {
+        // Resize plots to the webview width, then notify host (pending export / tests).
+        settleLayout().then(function () {
             try {
                 if (vscode) {
                     vscode.postMessage({ command: 'renderComplete' });
                 }
             } catch (_) { /* ignore */ }
-            // CLI PDF path also listens via acquireVsCodeApi stub; set a direct flag
-            // for hosts that poll window.__VSPLOTTER_PDF_READY__ without the stub.
             try {
                 if (window.__VSPLOTTER_PDF_OPTS__ && window.__VSPLOTTER_PDF_OPTS__.pdf) {
-                    // Stub handles static flatten + ready; if stub absent, mark ready here.
                     if (typeof window.acquireVsCodeApi !== 'function' || !window.__VSPLOTTER_CLI_KIND__) {
                         window.__VSPLOTTER_PDF_READY__ = true;
                     }
                 }
             } catch (_) { /* ignore */ }
-        }, 0);
+        });
     }
 
     async function renderDashboard(keepCache) {
@@ -4048,12 +4249,32 @@
     }
 
     // ---- export (self-contained HTML / print-to-PDF) -------------------------
+    function resizeAllPlots() {
+        for (let i = 0; i < plotCharts.length; i++) {
+            const e = plotCharts[i];
+            if (e && e.host && e.host.isConnected && typeof e.build === 'function') {
+                try {
+                    e.build();
+                } catch (_) { /* ignore */ }
+            }
+        }
+    }
+
+    /**
+     * Resize plots after layout. Uses window.innerWidth as a floor so shrink-wrapped
+     * roots still expand subplot canvases to the webview width.
+     */
     function settleLayout() {
         return new Promise(resolve => {
-            requestAnimationFrame(() => {
+            const run = () => {
+                resizeAllPlots();
                 requestAnimationFrame(() => {
+                    resizeAllPlots();
                     setTimeout(resolve, 80);
                 });
+            };
+            requestAnimationFrame(() => {
+                requestAnimationFrame(run);
             });
         });
     }

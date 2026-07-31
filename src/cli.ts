@@ -246,7 +246,8 @@ async function main(): Promise<number> {
                     fileOverrides: fileOverrides.length ? fileOverrides : undefined,
                     allowWarn,
                     strict,
-                    parseCache
+                    parseCache,
+                    quiet: asJson
                 });
                 if (asJson) {
                     const { parseCache: _pc, ...rest } = checkResult;
@@ -271,7 +272,8 @@ async function main(): Promise<number> {
                     fileOverrides: fileOverrides.length ? fileOverrides : undefined,
                     title: flagString(parsed.flags, 'title'),
                     copySource: flagBool(parsed.flags, 'copy-source'),
-                    parseCache
+                    parseCache,
+                    quiet: asJson
                 });
                 console.log(`Wrote dashboard → ${indexPath}`);
             }

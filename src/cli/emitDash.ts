@@ -7,6 +7,10 @@ import {
 import { buildDashboardColumnPlan } from '../dashboardParseColumns';
 import { parseFile, UserSettings, type PlotFileData } from '../vsplotter';
 import {
+    buildCliDashPlotCache,
+    truncatePlotFileData
+} from './buildDashPlot';
+import {
     buildCliTablesBundle,
     plotFileDataToCliPayload,
     type CliTablePayload
@@ -16,6 +20,7 @@ import {
     resolveCliDashboardFiles,
     type ResolvedCliDashboard
 } from './resolveDash';
+import { cliInfoLog, cliParseUsesProgress, createCliParseProgressReporter } from './cliLog';
 import { escapeJsonForScript } from './serialize';
 
 export type EmitDashOptions = {
@@ -35,6 +40,8 @@ export type EmitDashOptions = {
     parseCache?: Map<string, PlotFileData>;
     /** When true, do not throw on basename collisions — warn via returned meta. */
     allowBasenameCollision?: boolean;
+    /** Suppress progress lines (e.g. when stdout carries `--json`). */
+    quiet?: boolean;
 };
 
 export type EmitDashResult = {
@@ -109,18 +116,34 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
     const byAbs = new Map<string, CliTablePayload>();
     const truncatedFiles: string[] = [];
     const columnPlan = buildDashboardColumnPlan(def, files);
+    const quiet = opts.quiet === true;
+    const fileTotal = files.length;
 
-    for (const f of files) {
+    for (let i = 0; i < files.length; i++) {
+        const f = files[i];
         const abs = path.resolve(f);
         let data = parseCache.get(abs);
         if (!data) {
+            const label = path.basename(f);
             const columnsToInclude = columnPlan.get(f) ?? columnPlan.get(abs);
+            const useProgress = cliParseUsesProgress(f);
+            if (!quiet) {
+                const prefix =
+                    fileTotal > 1 ? `${i + 1}/${fileTotal}: ` : '';
+                cliInfoLog('dash', `loading ${prefix}${label}…`);
+            }
             data = await parseFile(f, {
                 convertNumericColumns: true,
                 allowPrompt: false,
-                columnsToInclude
+                columnsToInclude,
+                onProgress: !quiet && useProgress
+                    ? createCliParseProgressReporter(label)
+                    : undefined
             });
             parseCache.set(abs, data);
+            if (!quiet && !useProgress) {
+                cliInfoLog('dash', `${label}: ${data.rowData.length} rows`);
+            }
         }
         const payload = plotFileDataToCliPayload(data, maxTableRows);
         if (payload.truncated) {
@@ -156,6 +179,35 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
         htmlIncludes = extracted.htmlIncludes;
     }
 
+    const userSettings = new UserSettings();
+    const maxPlotPoints = userSettings.dashboardMaxPlotPoints || 50000;
+
+    // Truncated tables for plot building (same rows as the embedded CLI table bundle).
+    const plotByAbs = new Map<string, PlotFileData>();
+    for (const f of files) {
+        const abs = path.resolve(f);
+        const full = parseCache.get(abs);
+        if (full) {
+            plotByAbs.set(abs, truncatePlotFileData(full, maxTableRows));
+        }
+    }
+
+    if (!quiet) {
+        cliInfoLog('dash', 'prebuilding plot widgets…');
+    }
+    const plotCache = await buildCliDashPlotCache({
+        def: defWithFiles,
+        files,
+        byAbs: plotByAbs,
+        htmlBody: htmlBody || undefined,
+        htmlIncludes,
+        maxPlotPoints
+    });
+    if (!quiet) {
+        const n = Object.keys(plotCache).length;
+        cliInfoLog('dash', n ? `plot cache ready (${n} chart${n === 1 ? '' : 's'})` : 'no plot widgets to prebuild');
+    }
+
     const dashPayload = {
         name: defWithFiles.name,
         title,
@@ -176,7 +228,7 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
         params: defWithFiles.params,
         paramValues,
         workspaceTrusted: true,
-        maxPlotPoints: new UserSettings().dashboardMaxPlotPoints || 50000,
+        maxPlotPoints,
         liveRefreshEnabled: false,
         enumLegendShowIndex: true,
         interactiveExportSizeThresholdBytes: 8 * 1024 * 1024
@@ -212,14 +264,19 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
         }
     }
 
+    if (!quiet) {
+        cliInfoLog('dash', 'embedding tables and writing output…');
+    }
     const tablesJson = escapeJsonForScript(JSON.stringify(bundle));
     const payloadJson = escapeJsonForScript(JSON.stringify(dashPayload));
+    const plotCacheJson = escapeJsonForScript(JSON.stringify(plotCache));
     const boot = `
 <script src="./cli-webview-boot.js"></script>
 <script src="./cli-dashboard-provider.js"></script>
 <script>
 window.__VSPLOTTER_CLI_TABLES__ = ${tablesJson};
 window.__VSPLOTTER_CLI_PAYLOAD__ = ${payloadJson};
+window.__VSPLOTTER_CLI_PLOT_CACHE__ = ${plotCacheJson};
 window.__VSPLOTTER_CLI_KIND__ = 'dashboard';
 </script>
 `;

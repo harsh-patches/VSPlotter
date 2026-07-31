@@ -95,6 +95,11 @@ export interface PlotWidget {
     overlayAlignMode?: string;
     xColumnType?: string;
     datetimeTimezone?: string;
+    /**
+     * Integer → string maps for X/Y columns (sparse codes kept as numeric data).
+     * Same shape as PlotSettings.enumMap.
+     */
+    enumMap?: Record<string, { values: Record<string, string>; default?: string }>;
     /** Expression returning EventPoint[] or a literal array; rendered as vertical lines / bands. */
     annotations?: string | EventPoint[];
     /** Shade a ±k·σ band around a column (defaults k=2, column=first y; see {@link SigmaBounds.mode}). */
@@ -1212,6 +1217,38 @@ function isValidAnnotations(v: unknown): boolean {
     return typeof v === 'string' || Array.isArray(v);
 }
 
+function isValidPlotEnumMapLocal(v: unknown): boolean {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) {
+        return false;
+    }
+    const entries = Object.entries(v as Record<string, unknown>);
+    if (entries.length === 0) {
+        return false;
+    }
+    for (const [col, map] of entries) {
+        if (typeof col !== 'string' || !col.length || !map || typeof map !== 'object' || Array.isArray(map)) {
+            return false;
+        }
+        const m = map as Record<string, unknown>;
+        if (!m.values || typeof m.values !== 'object' || Array.isArray(m.values)) {
+            return false;
+        }
+        const vals = Object.entries(m.values as Record<string, unknown>);
+        if (vals.length === 0) {
+            return false;
+        }
+        for (const [, label] of vals) {
+            if (typeof label !== 'string') {
+                return false;
+            }
+        }
+        if (m.default !== undefined && typeof m.default !== 'string') {
+            return false;
+        }
+    }
+    return true;
+}
+
 function validatePlotOverlays(w: Record<string, unknown>): boolean {
     if (w.sigmaBounds !== undefined) {
         const list = Array.isArray(w.sigmaBounds) ? w.sigmaBounds : [w.sigmaBounds];
@@ -1226,6 +1263,9 @@ function validatePlotOverlays(w: Record<string, unknown>): boolean {
         }
     }
     if (w.annotations !== undefined && !isValidAnnotations(w.annotations)) {
+        return false;
+    }
+    if (w.enumMap !== undefined && !isValidPlotEnumMapLocal(w.enumMap)) {
         return false;
     }
     return true;

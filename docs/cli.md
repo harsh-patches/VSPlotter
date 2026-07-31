@@ -316,7 +316,7 @@ argv → out/cli.js
 | `media/chart.html`, `grid.html`, `dashboard.js` | Forking uPlot option builders in the CLI |
 | Thin `cli-webview-boot.js` / `cli-dashboard-provider.js` | `pack-dashboard.sh` (not used; killed in favor of this CLI) |
 
-Dashboard offline **widget** plots use a **local browser provider** for RPC (`table` / `plot` / `grid`). Tables are embedded from Node `parseFile`. That local plot builder is still simpler than full `createPlotInfo` (datetime / computed columns are best-effort). CLI **grid → Plot** and true standalone grids **do** enumerate string columns (axis labels). For IDE-parity single charts, prefer `vsplotter plot`.
+Dashboard offline **widget** plots use a **local browser provider** for RPC (`table` / `plot` / `grid`). Tables are embedded from Node `parseFile`. At emit time, plot/overlay responses are **prebuilt** with `createPlotInfo` / `createOverlayPlotInfo` (subplots, `subplotGroups`, datetime X, enums) and embedded as `__VSPLOTTER_CLI_PLOT_CACHE__`; the provider looks up that cache first. A simplified in-browser `buildPlot` remains only as a fallback for uncached widgets. CLI **grid → Plot** and true standalone grids **do** enumerate string columns (axis labels). For standalone single charts outside a dashboard, prefer `vsplotter plot`.
 
 ## Exit codes
 
