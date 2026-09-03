@@ -134,9 +134,19 @@ Break-even, derived from measured ratios for this fixture shape:
 | `grid-info.json`, `JSON.stringify(…, null, 2)` | 4.4× | ~116 MB |
 | `index.html` inlined payload | 2.8× | ~183 MB |
 
-So `grid` fails somewhere between ~116 MB and ~183 MB depending on how wide and
-how numeric the rows are — which matches the observed pass at 50 MB and fail at
-150 MB.
+So the pretty-printed sidecar — a debug artifact nothing reads at runtime — was
+the binding constraint, failing ~60 % earlier than the file that actually matters.
+
+One non-obvious contributor to that 2.8×: `escapeJsonForScript` grows the payload
+by **10 characters per row**, because `parseCSVHeaders` prepends a synthetic
+`<Row>` column and its name is a key in every row object. At 200 MB that is
+6.6 M occurrences of `<` and `>` and 33 MB of pure escape growth on a 528 MB
+payload — enough to be the step that crosses the cap. Measured directly:
+
+```
+{ "rows": 3317043, "jsonLen": 528095822, "maxLen": 536870888,
+  "escapeChars": 6634090, "growthFromEscaping": 33170450, "wouldOverflow": true }
+```
 
 ### Sites that serialize the whole dataset
 
@@ -308,9 +318,22 @@ Small, local, no architecture change.
 - **Align the uncapped dashboard grid RPC** (`buildDashboardGrid`) with the
   capped table RPC.
 
-This buys roughly 4× headroom on `grid` (the sidecar stops being the binding
-constraint) and turns the remaining failures into diagnosable ones. It does not
-raise the fundamental ceiling.
+Measured after Phase 0, same fixtures and machine:
+
+| Input | `grid` before | `grid` after |
+|---|---|---|
+| 150 MB | **FAIL** `Invalid string length` | **ok**, 18.2 s, `index.html` 421 MB |
+| 175 MB | (not previously reached) | **ok**, 21.5 s, `index.html` 491 MB |
+| 200 MB | **FAIL**, bare V8 message | **FAIL**, names the file, 3,317,043 rows, the 512 MB cap, and `--max-rows` |
+| 300 MB | **FAIL**, bare V8 message | **ok with `--max-rows 500000`**, 10.9 s, peak RSS 2413 MB |
+
+So the ceiling moves from ~116 MB to ~180 MB — about 1.5×, not a fix — and past
+it there is now a usable escape hatch instead of a dead end. `plot` on a 300 MB
+file with 5 y-columns drops from 3796 MB peak RSS (92 % of the heap limit) to
+2096 MB with `--max-points 50000`, and its `index.html` from 160 MB to 2.6 MB.
+
+Phase 0 deliberately does not raise the fundamental ceiling; it makes the failure
+honest and survivable.
 
 ### Phase 1 — columnar host representation (fixes 2)
 

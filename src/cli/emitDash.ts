@@ -21,7 +21,12 @@ import {
     type ResolvedCliDashboard
 } from './resolveDash';
 import { cliInfoLog, cliParseUsesProgress, createCliParseProgressReporter } from './cliLog';
-import { escapeJsonForScript, stringifyForEmit, stringifySidecar } from './serialize';
+import {
+    escapeJsonForScript,
+    stringifyForEmit,
+    stringifySidecar,
+    withStringCapContext
+} from './serialize';
 
 export type EmitDashOptions = {
     extensionRoot: string;
@@ -272,16 +277,19 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
     }
     const rowCount = Object.values(bundle.payloads).reduce((n, p) => n + p.rowCount, 0);
     const remedyFlag = '--max-rows';
-    const tablesJson = escapeJsonForScript(
-        stringifyForEmit(bundle, { what: `Dashboard tables for "${defWithFiles.name}"`, rowCount, remedyFlag })
-    );
-    const payloadJson = escapeJsonForScript(
-        stringifyForEmit(dashPayload, { what: `Dashboard payload for "${defWithFiles.name}"`, remedyFlag })
-    );
-    const plotCacheJson = escapeJsonForScript(
-        stringifyForEmit(plotCache, { what: `Dashboard plot cache for "${defWithFiles.name}"`, remedyFlag: '--max-points' })
-    );
-    const boot = `
+    const emitCtx = { what: `Dashboard "${defWithFiles.name}"`, rowCount, remedyFlag };
+    const shellHtml = shell;
+    shell = withStringCapContext(emitCtx, () => {
+        const tablesJson = escapeJsonForScript(
+            stringifyForEmit(bundle, { what: `Dashboard tables for "${defWithFiles.name}"`, rowCount, remedyFlag })
+        );
+        const payloadJson = escapeJsonForScript(
+            stringifyForEmit(dashPayload, { what: `Dashboard payload for "${defWithFiles.name}"`, remedyFlag })
+        );
+        const plotCacheJson = escapeJsonForScript(
+            stringifyForEmit(plotCache, { what: `Dashboard plot cache for "${defWithFiles.name}"`, remedyFlag: '--max-points' })
+        );
+        const boot = `
 <script src="./cli-webview-boot.js"></script>
 <script src="./cli-dashboard-provider.js"></script>
 <script>
@@ -291,10 +299,11 @@ window.__VSPLOTTER_CLI_PLOT_CACHE__ = ${plotCacheJson};
 window.__VSPLOTTER_CLI_KIND__ = 'dashboard';
 </script>
 `;
-    shell = shell.replace(
-        '<script src="./lib/ag-grid-community.min.js"></script>',
-        `${boot}\n    <script src="./lib/ag-grid-community.min.js"></script>`
-    );
+        return shellHtml.replace(
+            '<script src="./lib/ag-grid-community.min.js"></script>',
+            `${boot}\n    <script src="./lib/ag-grid-community.min.js"></script>`
+        );
+    });
 
     const indexPath = path.join(outDir, 'index.html');
     fs.writeFileSync(indexPath, shell, 'utf8');

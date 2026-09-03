@@ -18,7 +18,8 @@ import {
     escapeJsonForScript,
     serializeGridInfoForCli,
     stringifyForEmit,
-    stringifySidecar
+    stringifySidecar,
+    withStringCapContext
 } from './serialize';
 
 export type EmitGridOptions = {
@@ -137,18 +138,21 @@ export async function emitGrid(opts: EmitGridOptions): Promise<string> {
         rowCount: fileData.rowData.length,
         remedyFlag: '--max-rows'
     };
-    const payloadJson = escapeJsonForScript(stringifyForEmit(payload, stringifyCtx));
-    const boot = `
+    const shellHtml = html;
+    html = withStringCapContext(stringifyCtx, () => {
+        const payloadJson = escapeJsonForScript(stringifyForEmit(payload, stringifyCtx));
+        const boot = `
 <script src="./cli-webview-boot.js"></script>
 <script>
 window.__VSPLOTTER_CLI_PAYLOAD__ = ${payloadJson};
 window.__VSPLOTTER_CLI_KIND__ = 'grid';
 </script>
 `;
-    html = html.replace(
-        '<script src="./computed-column-presets.js"></script>',
-        `${boot}\n    <script src="./computed-column-presets.js"></script>`
-    );
+        return shellHtml.replace(
+            '<script src="./computed-column-presets.js"></script>',
+            `${boot}\n    <script src="./computed-column-presets.js"></script>`
+        );
+    });
 
     const indexPath = path.join(outDir, 'index.html');
     fs.writeFileSync(indexPath, html, 'utf8');

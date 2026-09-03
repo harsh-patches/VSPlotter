@@ -11,6 +11,7 @@ Navigation index for authoring guides and contributor docs. Product overview and
 ## Data ingestion
 
 - [Custom file formats](custom-formats.md) — Parquet, HDF5, subprocess / JS converters, freshness, trust
+- [Large files](large-files.md) — where grids / dashboards / CLI hit limits, measurements, and design options
 
 ## Dashboards
 
@@ -36,6 +37,7 @@ Navigation index for authoring guides and contributor docs. Product overview and
 
 - [cli.md](cli.md) — `vsplotter` plot / grid / dash / `--check` user guide
 - [cli-plan.md](cli-plan.md) — direction and deferred items
+- Harnesses: [`scripts/large-file-bench.js`](../scripts/large-file-bench.js), [`scripts/large-file-spike/`](../scripts/large-file-spike/)
 - Examples: [`examples/cli/`](../examples/cli/)
 
 ## Contributor / release
