@@ -15,6 +15,8 @@ src/test/*
 !src/test/cli.test.ts
 !src/test/dashboardHookRealm.test.ts
 !src/test/dashboardParseCache.test.ts
+!src/test/csvRowIndex.test.ts
+!src/test/lazyGridHost.test.ts
 !media/data
 docs/reports/
 media/gifs/gui-regression-shots/*.png
