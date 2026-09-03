@@ -6,8 +6,15 @@ import {
     PlotSettings,
     UserSettings
 } from '../vsplotter';
+import { downsamplePlotData } from './buildDashPlot';
+import { cliInfoLog } from './cliLog';
 import { copyDirContents, copyFile, ensureDir, mediaDir } from './paths';
-import { escapeJsonForScript, serializePlotInfoForCli } from './serialize';
+import {
+    escapeJsonForScript,
+    serializePlotInfoForCli,
+    stringifyForEmit,
+    stringifySidecar
+} from './serialize';
 
 export type EmitPlotOptions = {
     extensionRoot: string;
@@ -17,6 +24,10 @@ export type EmitPlotOptions = {
     outDir: string;
     settingsJson?: string;
     title?: string;
+    /** Cap embedded points per series (0 / undefined = all). See docs/large-files.md. */
+    maxPoints?: number;
+    /** Suppress the downsample notice when stdout belongs to another consumer. */
+    quiet?: boolean;
 };
 
 const PLOT_MEDIA_ROOT = [
@@ -84,7 +95,31 @@ export async function emitPlot(opts: EmitPlotOptions): Promise<string> {
     }
 
     const payload = serializePlotInfoForCli(info);
-    const payloadJson = escapeJsonForScript(JSON.stringify(payload));
+    const maxPoints = opts.maxPoints && opts.maxPoints > 0 ? opts.maxPoints : 0;
+    if (maxPoints > 0) {
+        const ds = downsamplePlotData(payload.data as unknown as (number | null)[][], maxPoints);
+        payload.data = ds.data;
+        payload.subplots = info.subplots?.map(sp => ({
+            ...sp,
+            data: downsamplePlotData(sp.data as unknown as (number | null)[][], maxPoints).data
+        }));
+        payload.downsampled = ds.downsampled;
+        payload.totalPoints = ds.totalPoints;
+        if (ds.downsampled && !opts.quiet) {
+            cliInfoLog(
+                'plot',
+                `embedding ${ds.data[0].length.toLocaleString()} of ` +
+                `${ds.totalPoints.toLocaleString()} points per series (--max-points)`
+            );
+        }
+    }
+
+    const stringifyCtx = {
+        what: `Plot payload for ${files.map(f => path.basename(f)).join(', ')}`,
+        rowCount: info.rowCount,
+        remedyFlag: '--max-points'
+    };
+    const payloadJson = escapeJsonForScript(stringifyForEmit(payload, stringifyCtx));
     const boot = `
 <script src="./cli-webview-boot.js"></script>
 <script>
@@ -113,7 +148,7 @@ window.__VSPLOTTER_CLI_KIND__ = 'plot';
 
     const indexPath = path.join(outDir, 'index.html');
     fs.writeFileSync(indexPath, html, 'utf8');
-    fs.writeFileSync(path.join(outDir, 'plot-info.json'), JSON.stringify(payload, null, 2), 'utf8');
+    fs.writeFileSync(path.join(outDir, 'plot-info.json'), stringifySidecar(payload, stringifyCtx), 'utf8');
     copyFile(path.join(media, 'cli-webview-boot.js'), path.join(outDir, 'cli-webview-boot.js'));
     return indexPath;
 }

@@ -11,8 +11,15 @@ import {
     parseGridSettingsFile,
     UserSettings
 } from '../vsplotter';
+import { truncatePlotFileData } from './buildDashPlot';
+import { cliInfoLog } from './cliLog';
 import { copyDirContents, copyFile, ensureDir, mediaDir } from './paths';
-import { escapeJsonForScript, serializeGridInfoForCli } from './serialize';
+import {
+    escapeJsonForScript,
+    serializeGridInfoForCli,
+    stringifyForEmit,
+    stringifySidecar
+} from './serialize';
 
 export type EmitGridOptions = {
     extensionRoot: string;
@@ -20,6 +27,10 @@ export type EmitGridOptions = {
     outDir: string;
     settingsJson?: string;
     title?: string;
+    /** Cap embedded rows (0 / undefined = all rows). See docs/large-files.md. */
+    maxRows?: number;
+    /** Suppress the truncation notice when stdout belongs to another consumer. */
+    quiet?: boolean;
 };
 
 const GRID_MEDIA_ROOT = [
@@ -53,11 +64,23 @@ export async function emitGrid(opts: EmitGridOptions): Promise<string> {
     }
 
     const columnsToInclude = gridSettings?.getColumnsToInclude();
-    const fileData = await parseFile(file, {
+    const parsed = await parseFile(file, {
         convertNumericColumns: true,
         allowPrompt: false,
         columnsToInclude
     });
+
+    const maxRows = opts.maxRows && opts.maxRows > 0 ? opts.maxRows : 0;
+    const totalRows = parsed.rowData.length;
+    const fileData = truncatePlotFileData(parsed, maxRows);
+    const truncated = fileData.rowData.length < totalRows;
+    if (truncated && !opts.quiet) {
+        cliInfoLog(
+            'grid',
+            `embedding first ${fileData.rowData.length.toLocaleString()} of ` +
+            `${totalRows.toLocaleString()} rows (--max-rows)`
+        );
+    }
 
     const gridOptions = {
         ...userSettings.gridOptions,
@@ -105,9 +128,16 @@ export async function emitGrid(opts: EmitGridOptions): Promise<string> {
             gridUserOptions: userSettings.gridUserOptions
         },
         statistics,
-        liveRefreshEnabled: false
+        liveRefreshEnabled: false,
+        totalRows,
+        truncated
     };
-    const payloadJson = escapeJsonForScript(JSON.stringify(payload));
+    const stringifyCtx = {
+        what: `Grid payload for ${path.basename(file)}`,
+        rowCount: fileData.rowData.length,
+        remedyFlag: '--max-rows'
+    };
+    const payloadJson = escapeJsonForScript(stringifyForEmit(payload, stringifyCtx));
     const boot = `
 <script src="./cli-webview-boot.js"></script>
 <script>
@@ -122,7 +152,7 @@ window.__VSPLOTTER_CLI_KIND__ = 'grid';
 
     const indexPath = path.join(outDir, 'index.html');
     fs.writeFileSync(indexPath, html, 'utf8');
-    fs.writeFileSync(path.join(outDir, 'grid-info.json'), JSON.stringify(payload, null, 2), 'utf8');
+    fs.writeFileSync(path.join(outDir, 'grid-info.json'), stringifySidecar(payload, stringifyCtx), 'utf8');
     copyFile(path.join(media, 'cli-webview-boot.js'), path.join(outDir, 'cli-webview-boot.js'));
     return indexPath;
 }
