@@ -87,6 +87,23 @@ For data grid visualizations, [AG Grid](https://www.ag-grid.com/) is used for a 
 - **Cached cell rules**: Cell class rule functions are pre-compiled once rather than re-created on every cell render.
 - **Row buffer**: 20 rows are pre-rendered above/below the viewport for smoother scrolling.
 
+### Current limits
+
+Grids and plots load the whole file into memory, so very large inputs have a hard
+ceiling that more RAM does not lift:
+
+- **Dashboards** cap tables at `vsplotter.dashboard.maxTableRows` (100,000) and
+  plots at `vsplotter.dashboard.maxPlotPoints` (50,000), so they stay bounded
+  whatever the input size.
+- **Grids and standalone plots** are uncapped in the IDE. Expect roughly 3–4× the
+  file size in memory while parsing.
+- **CLI emits** must fit the payload into one JavaScript string, which V8 caps at
+  ~512 MB. Use `vsplotter grid --max-rows <n>` or `vsplotter plot --max-points <n>`
+  to bound the output; the CLI reports the limit and the flag when it is exceeded.
+
+Measurements, the reasoning, and the design options for removing these limits are
+in [`docs/large-files.md`](docs/large-files.md).
+
 ## Requirements
 
 - Visual Studio Code v1.60.0 or higher

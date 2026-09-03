@@ -88,12 +88,13 @@ Open `index.html` in a browser (`file://` or any static file server). CLI **plot
 ### `vsplotter plot`
 
 ```bash
-vsplotter plot <file> [file...] --x <col> --y <col> [col...] [--out dir] [--title text] [--settings plot.json] [--pdf file.pdf]
+vsplotter plot <file> [file...] --x <col> --y <col> [col...] [--out dir] [--title text] [--settings plot.json] [--max-points n] [--pdf file.pdf]
 ```
 
 - One file → single plot via `createPlotInfo`
 - Two or more files → overlay via `createOverlayPlotInfo`
 - `--settings` accepts saved plot JSON (`x`, `y`, `opts`, `subplots`, …) — same shape as Saved Plot Settings
+- `--max-points <n>` caps embedded points per series (stride downsampling, keeping the last point; `0` = all). Default is all — see [Large inputs](#large-inputs)
 
 Examples:
 
@@ -115,14 +116,19 @@ vsplotter plot media/data/sampledata.csv --settings examples/cli/plot-settings.j
 ### `vsplotter grid`
 
 ```bash
-vsplotter grid <file> [--out dir] [--settings grid.json] [--title text] [--pdf file.pdf]
+vsplotter grid <file> [--out dir] [--settings grid.json] [--title text] [--max-rows n] [--pdf file.pdf]
 ```
+
+- `--max-rows <n>` caps embedded rows (`0` = all). Default is all — see [Large inputs](#large-inputs)
 
 Examples:
 
 ```bash
 vsplotter grid media/data/sampledata.csv --out out/sample-grid
 vsplotter grid media/data/dashboards/runs/run_001.csv --settings examples/cli/grid-settings.json --out out/run-grid
+
+# Bound a very large input so the payload fits in one HTML file
+vsplotter grid /data/telemetry-300mb.csv --max-rows 500000 --out out/telemetry-grid
 ```
 
 ### `vsplotter dash`
@@ -132,8 +138,12 @@ vsplotter dash <template-id|path.html|path.json|name> \
   [--settings catalog.json] [--name Name] [--out dir] [--files csv...] \
   [--pdf file.pdf] [--pdf-theme light|dark] [--pdf-mode live|static] \
   [--pdf-landscape] [--pdf-paper-width in] [--pdf-paper-height in] [--pdf-margin in] \
+  [--max-rows n] [--max-points n] \
   [--copy-source] [--check] [--allow-warn] [--strict] [--json]
 ```
+
+`--max-rows` / `--max-points` override `vsplotter.dashboard.maxTableRows` (100,000)
+and `vsplotter.dashboard.maxPlotPoints` (50,000) for this emit; `0` means unlimited.
 
 **What `<ref>` can be**
 
@@ -318,6 +328,36 @@ argv → out/cli.js
 
 Dashboard offline **widget** plots use a **local browser provider** for RPC (`table` / `plot` / `grid`). Tables are embedded from Node `parseFile`. At emit time, plot/overlay responses are **prebuilt** with `createPlotInfo` / `createOverlayPlotInfo` (subplots, `subplotGroups`, datetime X, enums) and embedded as `__VSPLOTTER_CLI_PLOT_CACHE__`; the provider looks up that cache first. A simplified in-browser `buildPlot` remains only as a fallback for uncached widgets. CLI **grid → Plot** and true standalone grids **do** enumerate string columns (axis labels). For standalone single charts outside a dashboard, prefer `vsplotter plot`.
 
+## Large inputs
+
+Each command emits a self-contained folder, so the whole payload has to fit in a
+single JavaScript string — and V8 caps strings at **~512 MB**
+(`buffer.constants.MAX_STRING_LENGTH`) regardless of how much RAM the machine has.
+Past that limit the emit fails with a message naming the file, the row count, and
+the flag to use:
+
+```
+$ vsplotter grid /data/telemetry-300mb.csv --out out/g
+Grid payload for telemetry-300mb.csv (4,966,842 rows) is too large to serialize:
+it exceeds the 512 MB maximum length of a single JavaScript string.
+Re-run with --max-rows <n> to cap the embedded rows. See docs/large-files.md.
+```
+
+Guidance by command:
+
+| Command | Default | Knob | Notes |
+|---|---|---|---|
+| `grid` | all rows | `--max-rows <n>` | The heaviest path: rows are embedded verbatim. Roughly 2–3 MB of HTML per MB of CSV |
+| `plot` | all points | `--max-points <n>` | Only the X/Y columns are parsed, so plots tolerate much larger inputs |
+| `dash` | 100,000 rows / 50,000 points | `--max-rows`, `--max-points` | Already bounded by `vsplotter.dashboard.max*`; truncation is reported per file |
+
+Emitted output also has to be *loadable*. A grid built from a 150 MB CSV produces
+a ~400 MB `index.html` that takes ~50 s to hydrate in a browser; capping rows
+keeps the result interactive as well as writable.
+
+For the analysis behind these limits, measured numbers, and the design options for
+removing them, see [`docs/large-files.md`](large-files.md).
+
 ## Exit codes
 
 | Code | Meaning |
@@ -333,6 +373,7 @@ Shell scripts and sample JSON live under [`examples/cli/`](../examples/cli/).
 ## Related
 
 - Plan notes: [`docs/cli-plan.md`](cli-plan.md) (direction / non-goals)
+- Large files: [`docs/large-files.md`](large-files.md) (limits, measurements, design options)
 - Dashboard authoring: [`docs/html-dashboards.md`](html-dashboards.md)
 - Custom formats: [`docs/custom-formats.md`](custom-formats.md)
 - Extension README: [`README.md`](../README.md)

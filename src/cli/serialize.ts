@@ -65,17 +65,25 @@ function formatMb(bytes: number): string {
     return `${(bytes / (1024 * 1024)).toFixed(0)} MB`;
 }
 
+function isStringCapError(err: unknown): boolean {
+    const msg = err instanceof Error ? err.message : String(err);
+    return /Invalid string length|string longer than|ERR_STRING_TOO_LONG/i.test(msg);
+}
+
 /**
- * `JSON.stringify` with a diagnosable failure. V8 throws a bare
- * `RangeError: Invalid string length` with no clue about which file, how many
- * rows, or what to do about it.
+ * Run an emit step, translating V8's opaque `RangeError: Invalid string length`
+ * into a message that names the file, the row count, and the flag to use.
+ *
+ * Wrap the whole payload → HTML assembly, not just `JSON.stringify`: escaping and
+ * template concatenation each build another full-size string, and any of them can
+ * be the step that crosses the cap. Escaping is not free either — the synthetic
+ * `<Row>` column name appears in every row object and grows by 10 characters.
  */
-export function stringifyForEmit(value: unknown, ctx: StringifyContext, space?: number): string {
+export function withStringCapContext<T>(ctx: StringifyContext, fn: () => T): T {
     try {
-        return JSON.stringify(value, null, space) as string;
+        return fn();
     } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (!/Invalid string length|string longer than|ERR_STRING_TOO_LONG/i.test(msg)) {
+        if (!isStringCapError(err)) {
             throw err;
         }
         const rows = ctx.rowCount !== undefined ? ` (${ctx.rowCount.toLocaleString()} rows)` : '';
@@ -88,6 +96,11 @@ export function stringifyForEmit(value: unknown, ctx: StringifyContext, space?: 
             `${remedy} See docs/large-files.md.`
         );
     }
+}
+
+/** `JSON.stringify` with a diagnosable failure past the string cap. */
+export function stringifyForEmit(value: unknown, ctx: StringifyContext, space?: number): string {
+    return withStringCapContext(ctx, () => JSON.stringify(value, null, space) as string);
 }
 
 /**

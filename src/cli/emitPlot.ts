@@ -13,7 +13,8 @@ import {
     escapeJsonForScript,
     serializePlotInfoForCli,
     stringifyForEmit,
-    stringifySidecar
+    stringifySidecar,
+    withStringCapContext
 } from './serialize';
 
 export type EmitPlotOptions = {
@@ -119,32 +120,36 @@ export async function emitPlot(opts: EmitPlotOptions): Promise<string> {
         rowCount: info.rowCount,
         remedyFlag: '--max-points'
     };
-    const payloadJson = escapeJsonForScript(stringifyForEmit(payload, stringifyCtx));
-    const boot = `
+    const shellHtml = html;
+    html = withStringCapContext(stringifyCtx, () => {
+        const payloadJson = escapeJsonForScript(stringifyForEmit(payload, stringifyCtx));
+        const boot = `
 <script src="./cli-webview-boot.js"></script>
 <script>
 window.__VSPLOTTER_CLI_PAYLOAD__ = ${payloadJson};
 window.__VSPLOTTER_CLI_KIND__ = 'plot';
 </script>
 `;
-    // Inject boot before first chart script so acquireVsCodeApi exists.
-    html = html.replace(
-        '<script src="./computed-column-presets.js"></script>',
-        `${boot}\n    <script src="./computed-column-presets.js"></script>`
-    );
-    // chart.html uses {{MEDIA_URI}} which we already replaced with .
-    if (!html.includes('cli-webview-boot.js')) {
-        html = html.replace(
+        // Inject boot before first chart script so acquireVsCodeApi exists.
+        let out = shellHtml.replace(
             '<script src="./computed-column-presets.js"></script>',
             `${boot}\n    <script src="./computed-column-presets.js"></script>`
         );
-    }
-    // After MEDIA_URI → ., scripts look like src="./computed-column-presets.js" — good.
-    // Original was {{MEDIA_URI}}/computed… → ./computed…
-    if (!html.includes('__VSPLOTTER_CLI_PAYLOAD__')) {
-        // Fallback: prepend into <head>
-        html = html.replace('<head>', `<head>\n${boot}`);
-    }
+        // chart.html uses {{MEDIA_URI}} which we already replaced with .
+        if (!out.includes('cli-webview-boot.js')) {
+            out = out.replace(
+                '<script src="./computed-column-presets.js"></script>',
+                `${boot}\n    <script src="./computed-column-presets.js"></script>`
+            );
+        }
+        // After MEDIA_URI → ., scripts look like src="./computed-column-presets.js" — good.
+        // Original was {{MEDIA_URI}}/computed… → ./computed…
+        if (!out.includes('__VSPLOTTER_CLI_PAYLOAD__')) {
+            // Fallback: prepend into <head>
+            out = out.replace('<head>', `<head>\n${boot}`);
+        }
+        return out;
+    });
 
     const indexPath = path.join(outDir, 'index.html');
     fs.writeFileSync(indexPath, html, 'utf8');

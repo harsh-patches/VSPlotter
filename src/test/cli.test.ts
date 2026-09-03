@@ -7,6 +7,7 @@ import {
     escapeJsonForScript,
     stringifyForEmit,
     stringifySidecar,
+    withStringCapContext,
     PRETTY_SIDECAR_MAX_BYTES
 } from '../cli/serialize';
 import { checkDashboard, checkExitCode, parseJsonChecks } from '../cli/checkDash';
@@ -1178,6 +1179,29 @@ suite('VSPlotter CLI', () => {
         // Unrelated failures must not be relabelled as a size problem.
         const boom = { toJSON() { throw new TypeError('nope'); } };
         assert.throws(() => stringifyForEmit(boom, { what: 'x' }), /nope/);
+    });
+
+    test('withStringCapContext covers escaping and HTML assembly, not just stringify', () => {
+        assert.strictEqual(withStringCapContext({ what: 'x' }, () => 'ok'), 'ok');
+
+        // Escaping and template concatenation each build another full-size string,
+        // so the cap can be crossed after JSON.stringify already succeeded.
+        assert.throws(
+            () => withStringCapContext(
+                { what: 'Grid payload for run.csv', rowCount: 10, remedyFlag: '--max-rows' },
+                () => { throw new RangeError('Invalid string length'); }
+            ),
+            /Grid payload for run\.csv \(10 rows\) is too large to serialize.*--max-rows/s
+        );
+        assert.throws(
+            () => withStringCapContext({ what: 'x' }, () => { throw new TypeError('unrelated'); }),
+            /unrelated/
+        );
+        // Without a remedy flag the message must still say what to do.
+        assert.throws(
+            () => withStringCapContext({ what: 'x' }, () => { throw new RangeError('Invalid string length'); }),
+            /Reduce the number of rows or columns/
+        );
     });
 
     test('stringifySidecar pretty-prints small payloads and compacts large ones', () => {

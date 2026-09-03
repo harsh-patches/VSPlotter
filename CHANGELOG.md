@@ -4,6 +4,17 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.10.8] - 2026-09-03
+
+### Added
+- **Large-file analysis**: New [`docs/large-files.md`](docs/large-files.md) documents where grids, dashboards, and the CLI hit limits on hundred-MB inputs, with measured numbers and the design options for removing them. Includes the finding that AG Grid's DOM virtualization is already working (42 row elements at 2.5M rows) and that the ceiling is host-side serialization, not rendering.
+- **CLI `--max-rows` / `--max-points`**: Bound the embedded payload for `vsplotter grid` (rows) and `vsplotter plot` (points per series); both also override `vsplotter.dashboard.maxTableRows` / `maxPlotPoints` for `vsplotter dash`. `0` means unlimited. Truncation is reported on stdout, and the grid payload records `totalRows` / `truncated`.
+- **Reproducible harnesses**: [`scripts/large-file-bench.js`](scripts/large-file-bench.js) generates fixtures and reports wall time, peak RSS, and the failure signature for every CLI command; [`scripts/large-file-spike/`](scripts/large-file-spike/) prototypes a host-side byte-offset row index (8 bytes/row, 0.74 s to index a 300 MB CSV) feeding an AG Grid Community `rowModelType: 'infinite'` datasource (0.16 s first paint over 5M rows, ~10 MB page heap).
+
+### Fixed
+- **CLI emits past the 512 MB string cap**: `vsplotter grid` on a ~150 MB CSV failed with a bare `RangeError: Invalid string length` after already writing an orphaned 400 MB `index.html`. The pretty-printed `grid-info.json` / `plot-info.json` / `dashboard-payload.json` sidecars inflate the payload ~1.6x and were the first thing to fail, so sidecars above 32 MB are now written compact. `escapeJsonForScript` also runs in a single pass instead of three chained `.replace()` calls, each of which allocated another full-size copy. A 150 MB CSV grid now emits successfully; the ceiling moves from ~116 MB to ~180 MB.
+- **Diagnosable emit failures**: Payloads that still exceed the cap now report the file, the row count, the 512 MB limit, and the flag to use, instead of `Invalid string length`. The guard wraps the whole payload → HTML assembly, since escaping and template concatenation each build another full-size string and any of them can be the step that overflows.
+
 ## [1.10.7] - 2026-07-30
 
 ### Added
