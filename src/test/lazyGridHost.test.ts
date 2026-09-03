@@ -81,7 +81,9 @@ suite('lazyGridHost', () => {
         });
         assert.strictEqual(decision.mode, 'refuse');
         if (decision.mode === 'refuse') {
-            assert.ok(/5000/.test(decision.reason));
+            // toLocaleString() may insert separators (5,000); match digits loosely.
+            assert.ok(/5[,.]?000/.test(decision.reason), decision.reason);
+            assert.ok(/maxClientSideRows/.test(decision.reason));
         }
     });
 

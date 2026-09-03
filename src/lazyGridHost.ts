@@ -168,7 +168,9 @@ export function serveLazyGridRows(
             lazy.permutation = undefined;
             lazy.permutationKey = key;
         } else {
-            vscode.window.setStatusBarMessage('VSPlotter: indexing rows for sort/filter…', 5000);
+            try {
+                vscode.window.setStatusBarMessage?.('VSPlotter: indexing rows for sort/filter…', 5000);
+            } catch { /* CLI / stub hosts may omit status bar */ }
             lazy.permutation = buildRowPermutation(lazy.index, {
                 sortCol: sort?.colId,
                 sortDir: sort?.sort,
