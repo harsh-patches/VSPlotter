@@ -204,6 +204,30 @@ export function parsePdfNumber(
     return n;
 }
 
+/**
+ * Parse a row/point cap flag. `0` means unlimited, matching the
+ * `vsplotter.dashboard.max*` settings. Undefined when the flag is absent.
+ */
+export function parseCountFlag(
+    flags: ParsedArgs['flags'],
+    name: string
+): number | undefined {
+    if (flags[name] === undefined) {
+        return undefined;
+    }
+    // A leading '-' makes takeValues() treat the value as the next flag, so
+    // `--max-rows -5` arrives as `true`. Reject rather than silently uncapping.
+    const raw = flagString(flags, name);
+    if (raw === undefined) {
+        throw new Error(`Missing value for --${name} (expected a non-negative integer; 0 = unlimited)\n`);
+    }
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < 0) {
+        throw new Error(`Invalid --${name} "${raw}" (expected a non-negative integer; 0 = unlimited)\n`);
+    }
+    return n;
+}
+
 export const HELP_TEXT = `vsplotter — lightweight CLI for plots, grids, and dashboards
 
 Usage:
@@ -244,15 +268,19 @@ Common options:
 plot options:
   --x <column>             X column (required unless --settings)
   --y <col> [col...]       Y column(s) (required unless --settings)
+  --max-points <n>         Cap embedded points per series (0 = all; default all)
   Multiple files → overlay plot (createOverlayPlotInfo)
 
 grid options:
   --settings <file.json>   Optional gridOptions / userOptions JSON
+  --max-rows <n>           Cap embedded rows (0 = all; default all)
 
 dash options:
   --settings <file.json>   .vscode/vsplotter.json or __dashboards__ catalog (name lookup)
   --name <Name>            Dashboard map key when the positional arg is a .json catalog
   --files <csv...>         Override / supply source CSVs
+  --max-rows <n>           Cap embedded table rows (default vsplotter.dashboard.maxTableRows)
+  --max-points <n>         Cap plot points per series (default vsplotter.dashboard.maxPlotPoints)
   --copy-source            Also copy source CSVs into out/data/ (unused at runtime)
   --check                  Evaluate when/timing/limits/expr gates (HTML <vsp-check> + JSON)
   --allow-warn             Exit 0 when verdict is WARN
@@ -286,6 +314,10 @@ Examples:
   vsplotter list templates
   vsplotter doctor
   vsplotter doctor --json
+
+Large inputs: a single JavaScript string cannot exceed ~512 MB, so very large
+grids/plots cannot be fully embedded. Use --max-rows / --max-points to bound the
+output; see docs/large-files.md.
 
 Open the generated folder's index.html in a browser (file:// or a static server).
 CLI plots: Save as PNG downloads in the browser; Settings/Refresh/Live are hidden.

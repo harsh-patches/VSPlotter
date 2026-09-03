@@ -38,6 +38,7 @@ async function main(): Promise<number> {
         flagStrings,
         HELP_TEXT,
         parseArgs,
+        parseCountFlag,
         parsePdfMode,
         parsePdfNumber,
         parsePdfTheme
@@ -170,7 +171,8 @@ async function main(): Promise<number> {
                 y: y.length ? y : ['Y'],
                 outDir,
                 settingsJson,
-                title: flagString(parsed.flags, 'title')
+                title: flagString(parsed.flags, 'title'),
+                maxPoints: parseCountFlag(parsed.flags, 'max-points')
             });
             console.log(`Wrote plot → ${indexPath}`);
             if (pdfPath) {
@@ -199,7 +201,8 @@ async function main(): Promise<number> {
                 file,
                 outDir,
                 settingsJson: flagString(parsed.flags, 'settings'),
-                title: flagString(parsed.flags, 'title')
+                title: flagString(parsed.flags, 'title'),
+                maxRows: parseCountFlag(parsed.flags, 'max-rows')
             });
             console.log(`Wrote grid → ${indexPath}`);
             if (pdfPath) {
@@ -272,6 +275,8 @@ async function main(): Promise<number> {
                     fileOverrides: fileOverrides.length ? fileOverrides : undefined,
                     title: flagString(parsed.flags, 'title'),
                     copySource: flagBool(parsed.flags, 'copy-source'),
+                    maxTableRows: parseCountFlag(parsed.flags, 'max-rows'),
+                    maxPlotPoints: parseCountFlag(parsed.flags, 'max-points'),
                     parseCache,
                     quiet: asJson
                 });

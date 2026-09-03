@@ -21,7 +21,7 @@ import {
     type ResolvedCliDashboard
 } from './resolveDash';
 import { cliInfoLog, cliParseUsesProgress, createCliParseProgressReporter } from './cliLog';
-import { escapeJsonForScript } from './serialize';
+import { escapeJsonForScript, stringifyForEmit, stringifySidecar } from './serialize';
 
 export type EmitDashOptions = {
     extensionRoot: string;
@@ -33,6 +33,8 @@ export type EmitDashOptions = {
     copySource?: boolean;
     /** Cap embedded table rows (default: UserSettings.dashboardMaxTableRows). */
     maxTableRows?: number;
+    /** Cap plot points per series (default: UserSettings.dashboardMaxPlotPoints). */
+    maxPlotPoints?: number;
     /**
      * Optional shared parse cache (abs path → PlotFileData). When provided (e.g. after
      * --check), avoids re-parsing the same files for emit.
@@ -180,7 +182,8 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
     }
 
     const userSettings = new UserSettings();
-    const maxPlotPoints = userSettings.dashboardMaxPlotPoints || 50000;
+    const maxPlotPoints =
+        opts.maxPlotPoints ?? (userSettings.dashboardMaxPlotPoints || 50000);
 
     // Truncated tables for plot building (same rows as the embedded CLI table bundle).
     const plotByAbs = new Map<string, PlotFileData>();
@@ -267,9 +270,17 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
     if (!quiet) {
         cliInfoLog('dash', 'embedding tables and writing output…');
     }
-    const tablesJson = escapeJsonForScript(JSON.stringify(bundle));
-    const payloadJson = escapeJsonForScript(JSON.stringify(dashPayload));
-    const plotCacheJson = escapeJsonForScript(JSON.stringify(plotCache));
+    const rowCount = Object.values(bundle.payloads).reduce((n, p) => n + p.rowCount, 0);
+    const remedyFlag = '--max-rows';
+    const tablesJson = escapeJsonForScript(
+        stringifyForEmit(bundle, { what: `Dashboard tables for "${defWithFiles.name}"`, rowCount, remedyFlag })
+    );
+    const payloadJson = escapeJsonForScript(
+        stringifyForEmit(dashPayload, { what: `Dashboard payload for "${defWithFiles.name}"`, remedyFlag })
+    );
+    const plotCacheJson = escapeJsonForScript(
+        stringifyForEmit(plotCache, { what: `Dashboard plot cache for "${defWithFiles.name}"`, remedyFlag: '--max-points' })
+    );
     const boot = `
 <script src="./cli-webview-boot.js"></script>
 <script src="./cli-dashboard-provider.js"></script>
@@ -289,7 +300,7 @@ window.__VSPLOTTER_CLI_KIND__ = 'dashboard';
     fs.writeFileSync(indexPath, shell, 'utf8');
     fs.writeFileSync(
         path.join(outDir, 'dashboard-payload.json'),
-        JSON.stringify(dashPayload, null, 2),
+        stringifySidecar(dashPayload, { what: `Dashboard payload for "${defWithFiles.name}"`, remedyFlag }),
         'utf8'
     );
     return { indexPath, basenameCollisions, truncatedFiles };
