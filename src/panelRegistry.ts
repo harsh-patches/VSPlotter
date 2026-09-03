@@ -1,5 +1,6 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
+import type { CsvRowIndex } from './csvRowIndex';
 import type { GridSettings, PlotInfo, UserSettings } from './vsplotter';
 
 /** Normalize paths for registry lookups (absolute, platform separators). */
@@ -22,12 +23,27 @@ export type RegisteredChart = {
     userSettings: UserSettings;
 };
 
+/** Host-side state for a threshold-switched infinite (lazy) grid. */
+export type LazyGridState = {
+    index: CsvRowIndex;
+    /** Absolute path actually indexed (may be a converted temp CSV). */
+    indexedPath: string;
+    columnsToInclude?: string[];
+    blockSize: number;
+    /** File-ordinal permutation under the active sort/filter; identity when unset. */
+    permutation?: Uint32Array;
+    /** Cache key for the current permutation. */
+    permutationKey?: string;
+};
+
 export type RegisteredGrid = {
     panel: vscode.WebviewPanel;
     filePath: string;
     gridSettings?: GridSettings;
     rowCount: number;
     liveRefreshEnabled?: boolean;
+    /** Present when the grid is backed by an offset index instead of full rowData. */
+    lazy?: LazyGridState;
 };
 
 export type RegisteredDashboard = {
@@ -73,6 +89,14 @@ export class OpenPanelRegistry {
         this._grids.add(entry);
         entry.panel.onDidDispose(() => {
             this._grids.delete(entry);
+            if (entry.lazy) {
+                try {
+                    entry.lazy.index.close();
+                } catch {
+                    /* ignore */
+                }
+                entry.lazy = undefined;
+            }
         });
     }
 

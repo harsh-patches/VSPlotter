@@ -7,6 +7,12 @@
 let gridInstance = null;
 let gridOptions = null;
 let gridData = null;
+/** When set, the grid uses AG Grid infinite row model + host block fetches. */
+let lazyGridConfig = null;
+let _lazyGetRowsSeq = 0;
+let _lazyPendingQuickFilter = '';
+/** requestId → { successCallback, failCallback } for in-flight lazy block fetches. */
+const _lazyGetRowsPending = new Map();
 let selectedColumns = new Set();
 let enableColumnQuickFilter = false;
 let enableAutofitOnLoad = true;
@@ -1084,7 +1090,7 @@ function buildCellClassRules(rulesObj) {
  * @param {Object} parsedData - The parsed CSV content with headers and rows.
  * @param {string} containerId - The ID of the HTML element to render the grid.
  */
-function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, containerId = 'grid-container') {
+function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, containerId = 'grid-container', lazyOpts = null) {
     const gridContainer = document.getElementById(containerId);
     if (!gridContainer) {
         console.error(`Container with ID '${containerId}' not found.`);
@@ -1096,6 +1102,14 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
         gridInstance.destroy();
         gridInstance = null;
     }
+
+    lazyGridConfig = lazyOpts && lazyOpts.enabled
+        ? {
+            enabled: true,
+            blockSize: Math.max(10, lazyOpts.blockSize || 100),
+            totalRows: lazyOpts.totalRows || 0
+        }
+        : null;
 
     // Save reference to grid data
     gridData = parsedData;
@@ -1202,59 +1216,113 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
     // Create sidebar based on final merged column definitions
     createSidebarControls(userOptions.columnDefs);
 
-    // Grid options
-    gridOptions = {
-        rowData: parsedData.rowData,
-        ...userOptions,
-        onGridReady: (params) => {
-            // Apply visible columns setting if specified. Ignore a list that does not
-            // intersect this file's columns (e.g. a global "" preset built for a different
-            // dataset) so we do not hide every real column and show an empty grid.
-            if (visibleColumns !== null && Array.isArray(visibleColumns) && visibleColumns.length > 0) {
-                const fileFields = new Set(userOptions.columnDefs.map(col => col.field));
-                const relevantVisible = visibleColumns.filter(name => fileFields.has(name));
-                if (relevantVisible.length > 0) {
-                    const columnStates = userOptions.columnDefs.map(col => ({
-                        colId: col.field,
-                        hide: !relevantVisible.includes(col.field)
-                    }));
-                    params.api.applyColumnState({ state: columnStates, applyOrder: false });
+    // Grid options — client-side (default) or infinite row model (lazy / large files)
+    if (lazyGridConfig) {
+        const lazyColDefs = (userOptions.columnDefs || []).map(col => Object.assign({}, col, {
+            filter: false,
+            sortable: true
+        }));
+        const blockSize = lazyGridConfig.blockSize;
+        gridOptions = Object.assign({}, userOptions, {
+            columnDefs: lazyColDefs,
+            defaultColDef: Object.assign({}, userOptions.defaultColDef || {}, {
+                filter: false,
+                sortable: true
+            }),
+            rowModelType: 'infinite',
+            cacheBlockSize: blockSize,
+            maxBlocksInCache: 20,
+            infiniteInitialRowCount: Math.min(blockSize, lazyGridConfig.totalRows || blockSize),
+            pagination: false,
+            rowData: undefined,
+            datasource: {
+                getRows: function (params) {
+                    const seq = ++_lazyGetRowsSeq;
+                    _lazyGetRowsPending.set(seq, {
+                        success: params.successCallback,
+                        fail: params.failCallback
+                    });
+                    vscode.postMessage({
+                        command: 'vsplotterGridGetRows',
+                        requestId: seq,
+                        startRow: params.startRow,
+                        endRow: params.endRow,
+                        sortModel: params.sortModel || [],
+                        quickFilterText: _lazyPendingQuickFilter || ''
+                    });
                 }
-            }
-            
-            // Apply AG Grid column filters if specified
-            if (columnFilters && typeof columnFilters === 'object' && Object.keys(columnFilters).length > 0) {
-                try {
-                    params.api.setFilterModel(columnFilters);
-                    console.log('Applied column filters:', columnFilters);
-                } catch (error) {
-                    console.error('Failed to apply column filters:', error);
+            },
+            onGridReady: (params) => {
+                if (visibleColumns !== null && Array.isArray(visibleColumns) && visibleColumns.length > 0) {
+                    const fileFields = new Set(lazyColDefs.map(col => col.field));
+                    const relevantVisible = visibleColumns.filter(name => fileFields.has(name));
+                    if (relevantVisible.length > 0) {
+                        params.api.applyColumnState({
+                            state: lazyColDefs.map(col => ({
+                                colId: col.field,
+                                hide: !relevantVisible.includes(col.field)
+                            })),
+                            applyOrder: false
+                        });
+                    }
                 }
-            }
-            
-            if (enableAutofitOnLoad) {
-                autofitVisibleColumns(params.api);
-            }
-            
-            // Apply filter text settings if specified
-            if (rowFilterText && rowFilterText.length > 0) {
-                const rowSearchInput = document.getElementById('row-search');
-                if (rowSearchInput) {
-                    rowSearchInput.value = rowFilterText;
-                    filterGridRows(rowFilterText);
+                if (enableAutofitOnLoad) {
+                    autofitVisibleColumns(params.api);
                 }
-            }
-            
-            if (columnFilterText && columnFilterText.length > 0) {
-                const columnSearchInput = document.getElementById('column-search');
-                if (columnSearchInput) {
-                    columnSearchInput.value = columnFilterText;
-                    filterColumnList(columnFilterText);
+                if (rowFilterText && rowFilterText.length > 0) {
+                    const rowSearchInput = document.getElementById('row-search');
+                    if (rowSearchInput) {
+                        rowSearchInput.value = rowFilterText;
+                        filterGridRows(rowFilterText);
+                    }
                 }
-            }
-        },
-        onColumnHeaderClicked: handleColumnHeaderClicked
-    };
+            },
+            onColumnHeaderClicked: handleColumnHeaderClicked
+        });
+    } else {
+        gridOptions = {
+            rowData: parsedData.rowData,
+            ...userOptions,
+            onGridReady: (params) => {
+                if (visibleColumns !== null && Array.isArray(visibleColumns) && visibleColumns.length > 0) {
+                    const fileFields = new Set(userOptions.columnDefs.map(col => col.field));
+                    const relevantVisible = visibleColumns.filter(name => fileFields.has(name));
+                    if (relevantVisible.length > 0) {
+                        const columnStates = userOptions.columnDefs.map(col => ({
+                            colId: col.field,
+                            hide: !relevantVisible.includes(col.field)
+                        }));
+                        params.api.applyColumnState({ state: columnStates, applyOrder: false });
+                    }
+                }
+                if (columnFilters && typeof columnFilters === 'object' && Object.keys(columnFilters).length > 0) {
+                    try {
+                        params.api.setFilterModel(columnFilters);
+                    } catch (error) {
+                        console.error('Failed to apply column filters:', error);
+                    }
+                }
+                if (enableAutofitOnLoad) {
+                    autofitVisibleColumns(params.api);
+                }
+                if (rowFilterText && rowFilterText.length > 0) {
+                    const rowSearchInput = document.getElementById('row-search');
+                    if (rowSearchInput) {
+                        rowSearchInput.value = rowFilterText;
+                        filterGridRows(rowFilterText);
+                    }
+                }
+                if (columnFilterText && columnFilterText.length > 0) {
+                    const columnSearchInput = document.getElementById('column-search');
+                    if (columnSearchInput) {
+                        columnSearchInput.value = columnFilterText;
+                        filterColumnList(columnFilterText);
+                    }
+                }
+            },
+            onColumnHeaderClicked: handleColumnHeaderClicked
+        };
+    }
 
     // Pagination and paginationPageSize come only from VS Code settings, merged grid JSON,
     // and defaults — do not override based on row count (disabled pagination must stay off).
@@ -1277,12 +1345,17 @@ function debouncedFilterColumnList(filterText) {
 
 // Function to apply the quick filter on the grid
 function filterGridRows(filterText) {
-    if (gridInstance) {
-        gridInstance.setGridOption("quickFilterText", filterText);
-    }
-    else {
+    if (!gridInstance) {
         console.error("Grid instance is null");
+        return;
     }
+    if (lazyGridConfig) {
+        // Infinite model: quick filter is applied host-side on the next getRows.
+        _lazyPendingQuickFilter = filterText || '';
+        gridInstance.purgeInfiniteCache();
+        return;
+    }
+    gridInstance.setGridOption("quickFilterText", filterText);
 }
 
 function filterGridColumns(filterText) {
@@ -3364,6 +3437,26 @@ function updateGridLiveRefreshUi() {
 function handleVSCodeMessage(message) {
 
     if (isVsCodeEnvironment()) {
+        if (message.command === 'vsplotterGridGetRowsResult') {
+            const pending = _lazyGetRowsPending.get(message.requestId);
+            if (pending) {
+                _lazyGetRowsPending.delete(message.requestId);
+                if (message.error) {
+                    console.error('Lazy grid block fetch failed:', message.error);
+                    pending.fail();
+                } else {
+                    if (lazyGridConfig && typeof message.totalRows === 'number') {
+                        lazyGridConfig.totalRows = message.totalRows;
+                        const el = document.getElementById('row-count-text');
+                        if (el) {
+                            el.textContent = message.totalRows.toLocaleString() + ' (lazy)';
+                        }
+                    }
+                    pending.success(message.rows || [], message.lastRow);
+                }
+            }
+            return;
+        }
         switch (message.command) {
             case 'createGrid':
                 // Update file info display
@@ -3373,7 +3466,11 @@ function handleVSCodeMessage(message) {
                     el.title = message.data.filename;
                 }
                 if (message.data.rowCount !== undefined) {
-                    document.getElementById('row-count-text').textContent = message.data.rowCount.toLocaleString();
+                    const suffix = message.data.truncatedPreview && message.data.totalRows
+                        ? ` of ${Number(message.data.totalRows).toLocaleString()} (preview)`
+                        : '';
+                    document.getElementById('row-count-text').textContent =
+                        message.data.rowCount.toLocaleString() + suffix;
                 }
                 if (message.data.userSettings) {
                     message.data.gridOptions = deepMerge(message.data.userSettings.gridOptions, message.data.gridOptions);
@@ -3388,6 +3485,38 @@ function handleVSCodeMessage(message) {
                 syncLiveRefreshFromPayload(message.data);
                 updateGridLiveRefreshUi();
                 break;
+            case 'createGridInfinite': {
+                if (message.data.filename) {
+                    const el = document.getElementById('file-path-text');
+                    el.textContent = message.data.filename;
+                    el.title = message.data.filename;
+                }
+                if (message.data.rowCount !== undefined) {
+                    document.getElementById('row-count-text').textContent =
+                        message.data.rowCount.toLocaleString() + ' (lazy)';
+                }
+                if (message.data.userSettings) {
+                    message.data.gridOptions = deepMerge(message.data.userSettings.gridOptions, message.data.gridOptions);
+                    message.data.userOptions = deepMerge(message.data.userSettings.gridUserOptions, message.data.userOptions);
+                }
+                applyUserOptions(message.data.userOptions);
+                _lazyPendingQuickFilter = '';
+                createGrid(message.data.data, message.data.gridOptions, 'grid-container', {
+                    enabled: true,
+                    blockSize: message.data.lazyBlockSize || 100,
+                    totalRows: message.data.rowCount || 0
+                });
+                const loadingEl = document.getElementById('loading-status');
+                if (loadingEl) {
+                    loadingEl.style.display = 'inline';
+                    loadingEl.textContent = 'Lazy mode — rows load as you scroll';
+                    setTimeout(() => { loadingEl.textContent = ''; loadingEl.style.display = 'none'; }, 4000);
+                }
+                syncRegexModeUiFromToggle();
+                syncLiveRefreshFromPayload(message.data);
+                updateGridLiveRefreshUi();
+                break;
+            }
             case 'createGridInit': {
                 // Progressive loading: create grid with metadata immediately
                 _pendingGridInit = message.data;

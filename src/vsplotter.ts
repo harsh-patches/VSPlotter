@@ -5143,6 +5143,20 @@ export class UserSettings {
     public readonly dashboardMaxTableRows: number;
     /** Max points per series rendered in dashboard plots (0 = no limit). */
     public readonly dashboardMaxPlotPoints: number;
+    /**
+     * CSV/TSV grids at or above this file size (MB) use an offset index + infinite
+     * row model. 0 = always lazy for CSV-like grids.
+     */
+    public readonly lazyGridThresholdMb: number;
+    /** Rows per block in lazy (infinite) grids. */
+    public readonly lazyGridBlockSize: number;
+    /**
+     * Refuse a full in-memory grid open above this row count (0 = no limit).
+     * Lazy CSV grids ignore this.
+     */
+    public readonly maxClientSideRows: number;
+    /** Preview size offered when a full in-memory open is refused. */
+    public readonly clientSidePreviewRows: number;
     /** Raw `vsplotter.formatHandlers` object from settings (same shape as `__formats__`). */
     public readonly formatHandlers: Record<string, unknown>;
     /** Global default for deleting converted outputs after parse. */
@@ -5231,6 +5245,10 @@ export class UserSettings {
         this.liveRefreshMaxFileSizeMb = this.getConfigurationValue(vscode, 'liveRefresh.maxFileSizeMb', 50);
         this.dashboardMaxTableRows = this.getConfigurationValue(vscode, 'dashboard.maxTableRows', 100000);
         this.dashboardMaxPlotPoints = this.getConfigurationValue(vscode, 'dashboard.maxPlotPoints', 50000);
+        this.lazyGridThresholdMb = this.getConfigurationValue(vscode, 'largeFiles.lazyGridThresholdMb', 25);
+        this.lazyGridBlockSize = this.getConfigurationValue(vscode, 'largeFiles.gridBlockSize', 100);
+        this.maxClientSideRows = this.getConfigurationValue(vscode, 'largeFiles.maxClientSideRows', 2000000);
+        this.clientSidePreviewRows = this.getConfigurationValue(vscode, 'largeFiles.clientSidePreviewRows', 100000);
         const formatHandlersRaw = this.getConfigurationValue(vscode, 'formatHandlers', {});
         this.formatHandlers =
             formatHandlersRaw && typeof formatHandlersRaw === 'object' && !Array.isArray(formatHandlersRaw)
