@@ -48,6 +48,7 @@ import {
     hyparquetEntryPath
 } from '../formats';
 import { parseFile } from '../vsplotter';
+import * as vscode from 'vscode';
 
 suite('VSPlotter CLI', () => {
     const root = resolveExtensionRoot();
@@ -1250,6 +1251,43 @@ suite('VSPlotter CLI', () => {
         const sidecar = JSON.parse(fs.readFileSync(path.join(outDir, 'grid-info.json'), 'utf8'));
         assert.strictEqual(sidecar.truncated, false);
         assert.strictEqual(sidecar.data.rowData.length, sidecar.totalRows);
+    });
+
+    test('emitGrid refuses when rows exceed maxClientSideRows without --max-rows', async function () {
+        this.timeout(20000);
+        const cfg = vscode.workspace.getConfiguration('vsplotter');
+        const prev = cfg.inspect('largeFiles.maxClientSideRows')?.globalValue;
+        await cfg.update('largeFiles.maxClientSideRows', 3, vscode.ConfigurationTarget.Global);
+        try {
+            await assert.rejects(
+                () => emitGrid({
+                    extensionRoot: root,
+                    file: path.join(root, 'media/data/sampledata.csv'),
+                    outDir: path.join(tmpRoot, 'grid-refuse'),
+                    quiet: true
+                }),
+                /maxClientSideRows|--max-rows/
+            );
+            // Explicit --max-rows still works under the same cap.
+            await emitGrid({
+                extensionRoot: root,
+                file: path.join(root, 'media/data/sampledata.csv'),
+                outDir: path.join(tmpRoot, 'grid-refuse-ok'),
+                maxRows: 2,
+                quiet: true
+            });
+            const sidecar = JSON.parse(
+                fs.readFileSync(path.join(tmpRoot, 'grid-refuse-ok', 'grid-info.json'), 'utf8')
+            );
+            assert.strictEqual(sidecar.data.rowData.length, 2);
+            assert.strictEqual(sidecar.truncated, true);
+        } finally {
+            await cfg.update(
+                'largeFiles.maxClientSideRows',
+                prev === undefined ? undefined : prev,
+                vscode.ConfigurationTarget.Global
+            );
+        }
     });
 
     test('emitPlot --max-points downsamples every series to the cap', async function () {

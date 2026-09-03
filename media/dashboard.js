@@ -2605,7 +2605,19 @@
     };
 
     function renderGrid(widget, gridInfo) {
-        const w = widgetShell(widget, widget.title || null);
+        const title = widget.title || null;
+        const w = widgetShell(widget, title);
+        if (gridInfo && gridInfo.truncated && gridInfo.totalRows != null) {
+            const note = el('div', 'dash-truncate-note');
+            note.textContent =
+                `Showing first ${(gridInfo.rowCount != null ? gridInfo.rowCount : (gridInfo.data && gridInfo.data.rowData ? gridInfo.data.rowData.length : 0)).toLocaleString()} ` +
+                `of ${Number(gridInfo.totalRows).toLocaleString()} rows ` +
+                `(vsplotter.dashboard.maxTableRows)`;
+            note.style.cssText =
+                'font-size:12px;opacity:0.85;padding:4px 8px;margin:0 0 4px;' +
+                'border-left:3px solid var(--vscode-editorWarning-foreground,#cca700);';
+            w.appendChild(note);
+        }
         const host = el('div', 'dash-grid-host ag-theme-alpine-dark');
         w.appendChild(host);
         const fromHost = gridInfo.gridOptions || {};
