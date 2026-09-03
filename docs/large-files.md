@@ -60,7 +60,7 @@ node scripts/large-file-bench.js --sizes 50,150,300
 
 | Input | Command | Result | Peak RSS | `index.html` |
 |---|---|---|---|---|
-| 50 MB | `grid` | ok, 6.2 s | 1852 MB | 134 MB (+ 220 MB sidecar) |
+| 50 MB | `grid` | ok, 6.2 s | 1852 MB | 134 MB (+ 210 MB sidecar) |
 | 50 MB | `plot` (3 y-cols) | ok, 1.9 s | 519 MB | 27 MB |
 | 50 MB | `dash` | ok, 1.5 s | 353 MB | 6.8 MB |
 | 150 MB | `grid` | **FAIL** — `Invalid string length` | 4475 MB | 402 MB (orphaned) |
@@ -120,28 +120,30 @@ the proof that AG Grid's row virtualization is already doing its job.
 4. Template literal + `html.replace(…)` → two more full-size copies.
 5. `fs.writeFileSync(index.html)` → 402 MB written. **Succeeds.**
 6. `JSON.stringify(payload, null, 2)` for `grid-info.json` → indentation inflates
-   the same data to ~660 MB. **`RangeError: Invalid string length`.**
+   the same data to ~630 MB. **`RangeError: Invalid string length`.**
 
 That is why the 150 MB run leaves a complete-but-orphaned 402 MB `index.html`
 behind and then exits 1. At 300 MB even step 2 exceeds the cap, so nothing is
 written. The error surfaces as a bare `Invalid string length` with no file name,
 no row count, and no suggested remedy.
 
-Break-even, derived from measured ratios for this fixture shape:
+Break-even, from ratios measured on this fixture shape:
 
 | Serialization | Ratio to input | Fails above |
 |---|---|---|
-| `grid-info.json`, `JSON.stringify(…, null, 2)` | 4.4× | ~116 MB |
-| `index.html` inlined payload | 2.8× | ~183 MB |
+| `grid-info.json`, `JSON.stringify(…, null, 2)` | 4.19× | ~122 MB |
+| `index.html` inlined payload (JSON + escaping) | 2.68× | ~190 MB |
 
 So the pretty-printed sidecar — a debug artifact nothing reads at runtime — was
-the binding constraint, failing ~60 % earlier than the file that actually matters.
+the binding constraint, failing at roughly half the input size of the file that
+actually matters.
 
-One non-obvious contributor to that 2.8×: `escapeJsonForScript` grows the payload
+One non-obvious contributor to that 2.68×: `escapeJsonForScript` grows the payload
 by **10 characters per row**, because `parseCSVHeaders` prepends a synthetic
-`<Row>` column and its name is a key in every row object. At 200 MB that is
-6.6 M occurrences of `<` and `>` and 33 MB of pure escape growth on a 528 MB
-payload — enough to be the step that crosses the cap. Measured directly:
+`<Row>` column (`ROW_NUM_NAME`) and its name is a key in every row object. At
+200 MB that is 6.6 M occurrences of `<` and `>` and 33 MB of pure escape growth on
+a 528 MB payload — which makes escaping, not `JSON.stringify`, the step that
+crosses the cap. Measured directly:
 
 ```
 { "rows": 3317043, "jsonLen": 528095822, "maxLen": 536870888,
@@ -306,15 +308,17 @@ Small, local, no architecture change.
 
 - ✅ **Single-pass `escapeJsonForScript`.** One regex with a replacer instead of
   three chained `.replace()` calls removes two full-size string copies.
-- ✅ **Stop pretty-printing large sidecars.** `grid-info.json` /
-  `plot-info.json` at `JSON.stringify(…, null, 2)` is 4.4× the input and is the
-  *first* thing to fail. Compact above a threshold, pretty below, so small-file
+- ✅ **Stop pretty-printing large sidecars.** `grid-info.json` / `plot-info.json` /
+  `dashboard-payload.json` at `JSON.stringify(…, null, 2)` is 4.19× the input and
+  is the *first* thing to fail. Compact above 32 MB, pretty below, so small-file
   DX is unchanged.
 - ✅ **Actionable errors instead of `Invalid string length`.** Name the file, the
-  row count, the measured payload size, the 512 MB cap, and the flag to use.
-- ✅ **`--max-rows` on `grid` and `plot`**, matching what `dash` already does via
-  `maxTableRows`, plus an explicit truncation notice. Gives users a way through
-  today instead of a dead end.
+  row count, the 512 MB cap, and the flag to use. The guard wraps the whole
+  payload → HTML assembly, not just `JSON.stringify`, since escaping and template
+  concatenation each build another full-size string and any of them can overflow.
+- ✅ **`--max-rows` on `grid` and `--max-points` on `plot`** (both also override
+  `dash`'s `maxTableRows` / `maxPlotPoints`), plus an explicit truncation notice.
+  Gives users a way through today instead of a dead end.
 - **Align the uncapped dashboard grid RPC** (`buildDashboardGrid`) with the
   capped table RPC.
 
@@ -327,10 +331,11 @@ Measured after Phase 0, same fixtures and machine:
 | 200 MB | **FAIL**, bare V8 message | **FAIL**, names the file, 3,317,043 rows, the 512 MB cap, and `--max-rows` |
 | 300 MB | **FAIL**, bare V8 message | **ok with `--max-rows 500000`**, 10.9 s, peak RSS 2413 MB |
 
-So the ceiling moves from ~116 MB to ~180 MB — about 1.5×, not a fix — and past
-it there is now a usable escape hatch instead of a dead end. `plot` on a 300 MB
-file with 5 y-columns drops from 3796 MB peak RSS (92 % of the heap limit) to
-2096 MB with `--max-points 50000`, and its `index.html` from 160 MB to 2.6 MB.
+So the ceiling moves from ~122 MB to somewhere between 175 MB and 200 MB — about
+1.5×, not a fix — and past it there is now a usable escape hatch instead of a dead
+end. `plot` on a 300 MB file with 5 y-columns drops from 3796 MB peak RSS (92 % of
+the heap limit) to 2096 MB with `--max-points 50000`, and its `index.html` from
+241 MB to 2.5 MB.
 
 Phase 0 deliberately does not raise the fundamental ceiling; it makes the failure
 honest and survivable.
@@ -389,9 +394,9 @@ increasing order of effort:
 
 Plots have a different shape of problem: the output is *points*, not rows.
 
-- `plot` currently has **no point cap**, while dashboard plots have
-  `maxPlotPoints` (50 k). Applying the existing `downsamplePlotData` to standalone
-  plots would bound output immediately.
+- Standalone plots are **uncapped by default** — Phase 0 added `--max-points`, but
+  the user has to ask for it, while dashboard plots get `maxPlotPoints` (50 k)
+  automatically. Defaulting standalone plots to a cap would bound them too.
 - Stride sampling (what `downsamplePlotData` does) can hide spikes. For a plot
   that is honest at any zoom level, min/max decimation per pixel bucket is the
   standard answer: for each output column keep both extremes of the bucket, so
@@ -489,6 +494,6 @@ The spike probe prefers Playwright (already used by
 
 ## See also
 
-- [CLI guide](cli.md) — `--max-rows` and the emitted folder layout
+- [CLI guide](cli.md) — `--max-rows` / `--max-points` and the emitted folder layout
 - [Dashboard configuration](dashboard-configuration.md) — `maxTableRows` / `maxPlotPoints`
 - [CLI direction and deferred items](cli-plan.md)

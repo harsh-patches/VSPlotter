@@ -82,6 +82,8 @@ function generateCsv(outPath, targetMb, numCols) {
 }
 
 const FAILURE_PATTERNS = [
+    // The CLI's own message; matched first so it wins over the raw V8 wording.
+    [/too large to serialize/i, 'string cap exceeded (reported, with remedy)'],
     [/Invalid string length/i, 'V8 max string length (512 MB) exceeded'],
     [/Cannot create a string longer than/i, 'V8 max string length (512 MB) exceeded'],
     [/ERR_STRING_TOO_LONG/i, 'V8 max string length (512 MB) exceeded'],
