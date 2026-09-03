@@ -71,8 +71,20 @@ export async function emitGrid(opts: EmitGridOptions): Promise<string> {
         columnsToInclude
     });
 
-    const maxRows = opts.maxRows && opts.maxRows > 0 ? opts.maxRows : 0;
     const totalRows = parsed.rowData.length;
+    const explicitMax = opts.maxRows !== undefined;
+    const settingsCap = userSettings.maxClientSideRows;
+    // Refuse-with-opt-in: without an explicit --max-rows, refuse to embed tables
+    // larger than vsplotter.largeFiles.maxClientSideRows (same ceiling as the IDE).
+    if (!explicitMax && settingsCap > 0 && totalRows > settingsCap) {
+        throw new Error(
+            `File has ${totalRows.toLocaleString()} rows, which exceeds ` +
+            `vsplotter.largeFiles.maxClientSideRows (${settingsCap.toLocaleString()}). ` +
+            `Pass --max-rows N to embed a preview, or --max-rows 0 to embed everything ` +
+            `(may hit the ~512 MB JavaScript string cap; see docs/large-files.md).`
+        );
+    }
+    const maxRows = opts.maxRows && opts.maxRows > 0 ? opts.maxRows : 0;
     const fileData = truncatePlotFileData(parsed, maxRows);
     const truncated = fileData.rowData.length < totalRows;
     if (truncated && !opts.quiet) {

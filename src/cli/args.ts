@@ -273,7 +273,8 @@ plot options:
 
 grid options:
   --settings <file.json>   Optional gridOptions / userOptions JSON
-  --max-rows <n>           Cap embedded rows (0 = all; default all)
+  --max-rows <n>           Cap embedded rows (required when rows exceed
+                           vsplotter.largeFiles.maxClientSideRows; 0 = all)
 
 dash options:
   --settings <file.json>   .vscode/vsplotter.json or __dashboards__ catalog (name lookup)
@@ -316,8 +317,9 @@ Examples:
   vsplotter doctor --json
 
 Large inputs: a single JavaScript string cannot exceed ~512 MB, so very large
-grids/plots cannot be fully embedded. Use --max-rows / --max-points to bound the
-output; see docs/large-files.md.
+grids/plots cannot be fully embedded. Without --max-rows, grid refuses files
+above vsplotter.largeFiles.maxClientSideRows. Use --max-rows / --max-points to
+bound the output; see docs/large-files.md.
 
 Open the generated folder's index.html in a browser (file:// or a static server).
 CLI plots: Save as PNG downloads in the browser; Settings/Refresh/Live are hidden.
