@@ -89,20 +89,22 @@ For data grid visualizations, [AG Grid](https://www.ag-grid.com/) is used for a 
 
 ### Current limits
 
-Grids and plots load the whole file into memory, so very large inputs have a hard
-ceiling that more RAM does not lift:
+Very large inputs used to crash both the IDE and the CLI. Phase 0 + Phase 2
+mitigations (see [`docs/large-files.md`](docs/large-files.md)):
 
+- **IDE CSV/TSV grids** at or above `vsplotter.largeFiles.lazyGridThresholdMb`
+  (25 MB) use an offset index + AG Grid infinite row model — scroll arbitrarily
+  large files without loading every row into memory.
+- **Oversized client-side opens** (JSON, or CSV under the threshold) refuse when
+  rows exceed `vsplotter.largeFiles.maxClientSideRows`, offering a preview or
+  lazy loading instead of a silent full load.
 - **Dashboards** cap tables at `vsplotter.dashboard.maxTableRows` (100,000) and
-  plots at `vsplotter.dashboard.maxPlotPoints` (50,000), so they stay bounded
-  whatever the input size.
-- **Grids and standalone plots** are uncapped in the IDE. Expect roughly 3–4× the
-  file size in memory while parsing.
-- **CLI emits** must fit the payload into one JavaScript string, which V8 caps at
-  ~512 MB. Use `vsplotter grid --max-rows <n>` or `vsplotter plot --max-points <n>`
-  to bound the output; the CLI reports the limit and the flag when it is exceeded.
-
-Measurements, the reasoning, and the design options for removing these limits are
-in [`docs/large-files.md`](docs/large-files.md).
+  plots at `vsplotter.dashboard.maxPlotPoints` (50,000), with a visible note when
+  a grid widget is truncated.
+- **CLI emits** must still fit the payload into one JavaScript string (~512 MB
+  V8 cap). `vsplotter grid` without `--max-rows` refuses above
+  `maxClientSideRows`; pass `--max-rows N` (or `0`) / `--max-points` to bound
+  output.
 
 ## Requirements
 
