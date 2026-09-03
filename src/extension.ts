@@ -41,6 +41,17 @@ import {
 import { OpenPanelRegistry, type ChartPanelState, type RegisteredChart, type RegisteredGrid, type RegisteredDashboard, normalizePanelFilePath } from './panelRegistry';
 import { LiveRefreshService } from './liveRefresh';
 import {
+    decideGridLoadMode,
+    fileSizeMb,
+    lazyGridShellData,
+    openLazyIndex,
+    promptClientSideRefuse,
+    resolveIndexableCsvPath,
+    serveLazyGridRows,
+    truncateToPreview
+} from './lazyGridHost';
+import { isCsvLikePath } from './csvRowIndex';
+import {
     type DashboardDef,
     type PlotWidget,
     type GridWidget,
@@ -888,6 +899,40 @@ export async function activate(context: vscode.ExtensionContext) {
         const headers = await parseCSVHeadersOnly(filePath);
         const effectiveSettings = new GridSettings(undefined, gridUserOptions);
         const columnsToInclude = effectiveSettings.getColumnsToInclude(headers);
+
+        // Lazy grids: rebuild the offset index instead of a full parse.
+        if (entry.lazy || (isCsvLikePath(filePath) && (userSettings.lazyGridThresholdMb <= 0 || fileSizeMb(filePath) >= userSettings.lazyGridThresholdMb))) {
+            if (entry.lazy) {
+                try { entry.lazy.index.close(); } catch { /* ignore */ }
+                entry.lazy = undefined;
+            }
+            const resolvedPath = await resolveIndexableCsvPath(filePath, false);
+            if (resolvedPath?.format === 'csv') {
+                entry.lazy = openLazyIndex(
+                    resolvedPath.path,
+                    userSettings,
+                    columnsToInclude,
+                    userSettings.csvDelimiter
+                );
+                entry.rowCount = entry.lazy.index.rowCount;
+                const shell = lazyGridShellData(entry.lazy.index, columnsToInclude);
+                applyColumnTypesToPlotFileData(shell, gridUserOptions.columnTypes, true);
+                const gridInfo = withGridLiveRefreshPayload({
+                    data: shell,
+                    gridOptions,
+                    userOptions: gridUserOptions,
+                    filename: filePath,
+                    rowCount: entry.rowCount,
+                    userSettings,
+                    lazy: true,
+                    lazyBlockSize: entry.lazy.blockSize
+                }, userSettings, entry);
+                entry.panel.webview.postMessage({ command: 'createGridInfinite', data: gridInfo });
+                notifyGridLiveRefreshStatus(entry.panel, { ok: true });
+                return;
+            }
+        }
+
         const fileData = await parseFile(filePath, {
             convertNumericColumns: true,
             columnsToInclude,
@@ -900,6 +945,9 @@ export async function activate(context: vscode.ExtensionContext) {
         });
         applyColumnTypesToPlotFileData(fileData, gridUserOptions.columnTypes, true);
         entry.rowCount = fileData.rowData.length;
+        // Any prior lazy index was already closed above when we entered the lazy branch
+        // but failed to re-index; otherwise we never had one.
+        entry.lazy = undefined;
         const statistics = userSettings.computeColumnStatistics
             ? buildGridStatisticsPresentation(fileData, computeColumnStatistics(fileData), gridOptions)
             : undefined;
@@ -1332,14 +1380,28 @@ export async function activate(context: vscode.ExtensionContext) {
         );
         const fileData = await loadDashboardFileData(file, cache, { convertNumericColumns: true });
         // Copy before column-type mutation so the panel parse cache stays pristine for plots/tables.
-        const gridData = clonePlotFileData(fileData);
+        let gridData = clonePlotFileData(fileData);
         applyColumnTypesToPlotFileData(gridData, resolved.userOptions.columnTypes, true);
+        const totalRows = gridData.rowData.length;
+        const maxRows = userSettings.dashboardMaxTableRows;
+        let truncated = false;
+        if (maxRows > 0 && totalRows > maxRows) {
+            gridData = truncateToPreview(gridData, maxRows);
+            truncated = true;
+            vscode.window.setStatusBarMessage(
+                `Dashboard grid ${path.basename(file)}: showing first ${maxRows.toLocaleString()} of ` +
+                    `${totalRows.toLocaleString()} rows (vsplotter.dashboard.maxTableRows)`,
+                8000
+            );
+        }
         return {
             data: gridData,
             gridOptions: resolved.gridOptions,
             userOptions: resolved.userOptions,
             filename: file,
-            rowCount: gridData.rowData.length
+            rowCount: gridData.rowData.length,
+            totalRows,
+            truncated
         };
     }
 
@@ -4294,20 +4356,101 @@ export async function activate(context: vscode.ExtensionContext) {
                 }
             }
         }
-        
-        const fileData = existingData ? existingData : (filePath.length > 1) ? await parseFile(filePath, {
-            onProgress: (progress: ParseProgress) => {
-                vscode.window.setStatusBarMessage(
-                    `Parsing ${path.basename(filePath)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,
-                    1000
-                );
-            },
-            convertNumericColumns: true,  // Grids display all columns, so convert during parsing
-            columnsToInclude: columnsToInclude  // Only parse visible columns if specified
-        }) : undefined;
 
-        if (fileData) {
+        // Threshold-switched lazy path: CSV at/above lazyGridThresholdMb uses an
+        // offset index + infinite row model instead of materializing every row.
+        let lazyState: import('./panelRegistry').LazyGridState | undefined;
+        let fileData: PlotFileData | undefined = existingData;
+        let truncatedPreview = false;
+        let previewTotalRows: number | undefined;
+
+        if (!existingData && filePath.length > 1) {
+            const resolvedPath = await resolveIndexableCsvPath(filePath, true);
+            if (resolvedPath?.format === 'csv') {
+                const decision = decideGridLoadMode(userSettings, {
+                    sourcePath: filePath,
+                    indexedPath: resolvedPath.path,
+                    format: 'csv'
+                });
+                if (decision.mode === 'lazy') {
+                    vscode.window.setStatusBarMessage(
+                        `Indexing ${path.basename(filePath)} for lazy grid…`,
+                        5000
+                    );
+                    lazyState = openLazyIndex(
+                        decision.indexedPath,
+                        userSettings,
+                        columnsToInclude,
+                        userSettings.csvDelimiter
+                    );
+                    if (resolvedPath.deleteAfter) {
+                        // Index holds the converted file open; delete on panel dispose.
+                        const toDelete = resolvedPath.deleteAfter;
+                        const prevClose = lazyState.index.close.bind(lazyState.index);
+                        lazyState.index.close = () => {
+                            prevClose();
+                            try { fs.unlinkSync(toDelete); } catch { /* ignore */ }
+                        };
+                    }
+                    fileData = lazyGridShellData(lazyState.index, columnsToInclude);
+                    applyColumnTypesToPlotFileData(fileData, gridUserOptions.columnTypes, true);
+                }
+            }
+        }
+
+        if (!fileData && !lazyState && filePath.length > 1) {
+            fileData = await parseFile(filePath, {
+                onProgress: (progress: ParseProgress) => {
+                    vscode.window.setStatusBarMessage(
+                        `Parsing ${path.basename(filePath)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,
+                        1000
+                    );
+                },
+                convertNumericColumns: true,
+                columnsToInclude
+            });
+        }
+
+        if (fileData && !lazyState) {
             applyColumnTypesToPlotFileData(fileData, gridUserOptions.columnTypes, true);
+            const decision = decideGridLoadMode(userSettings, {
+                sourcePath: filePath,
+                indexedPath: filePath,
+                format: path.extname(filePath).toLowerCase() === '.json' ? 'json' : (isCsvLikePath(filePath) ? 'csv' : 'other'),
+                rowCount: fileData.rowData.length
+            });
+            if (decision.mode === 'refuse') {
+                const canLazy = isCsvLikePath(filePath);
+                const choice = await promptClientSideRefuse(userSettings, {
+                    filePath,
+                    rowCount: fileData.rowData.length,
+                    reason: decision.reason,
+                    canLazy
+                });
+                if (!choice) {
+                    return;
+                }
+                if (choice === 'lazy' && canLazy) {
+                    const resolvedPath = await resolveIndexableCsvPath(filePath, true);
+                    if (resolvedPath?.format === 'csv') {
+                        lazyState = openLazyIndex(
+                            resolvedPath.path,
+                            userSettings,
+                            columnsToInclude,
+                            userSettings.csvDelimiter
+                        );
+                        fileData = lazyGridShellData(lazyState.index, columnsToInclude);
+                        applyColumnTypesToPlotFileData(fileData, gridUserOptions.columnTypes, true);
+                    }
+                } else if (typeof choice === 'object') {
+                    previewTotalRows = fileData.rowData.length;
+                    fileData = truncateToPreview(fileData, choice.previewRows);
+                    truncatedPreview = true;
+                }
+            } else if (decision.mode === 'lazy' && !lazyState) {
+                // Size crossed the threshold but we already fully parsed (e.g. JSON
+                // converter). Keep the client-side data we have.
+            }
         }
 
         if (fileData) { 
@@ -4344,22 +4487,28 @@ export async function activate(context: vscode.ExtensionContext) {
                     panel,
                     filePath,
                     gridSettings,
-                    rowCount: fileData.rowData.length
+                    rowCount: lazyState ? lazyState.index.rowCount : fileData.rowData.length,
+                    lazy: lazyState
                 });
                 liveRefreshService.onConfigurationOrPanelsChanged();
             }
             
-            const statistics = userSettings.computeColumnStatistics
+            const statistics = (!lazyState && userSettings.computeColumnStatistics)
                 ? buildGridStatisticsPresentation(fileData, computeColumnStatistics(fileData), gridOptions)
                 : undefined;
+            const rowCount = lazyState ? lazyState.index.rowCount : fileData.rowData.length;
             const gridInfo = withGridLiveRefreshPayload({
                 data : fileData,
                 gridOptions : gridOptions,
                 userOptions : gridUserOptions,
                 filename : filePath,
-                rowCount : fileData.rowData.length,
+                rowCount,
                 userSettings : userSettings,
-                statistics : statistics
+                statistics : statistics,
+                lazy: !!lazyState,
+                lazyBlockSize: lazyState?.blockSize,
+                truncatedPreview: truncatedPreview || undefined,
+                totalRows: truncatedPreview ? previewTotalRows : rowCount
             }, userSettings, panelRegistry.findGridByPanel(panel));
 
             panel.webview.onDidReceiveMessage(async message => {
@@ -4396,7 +4545,12 @@ export async function activate(context: vscode.ExtensionContext) {
                     }
                     case 'initComplete':
                         try {
-                            if (fileData.rowData.length > 50000) {
+                            if (lazyState) {
+                                panel.webview.postMessage({
+                                    command: 'createGridInfinite',
+                                    data: gridInfo
+                                });
+                            } else if (fileData.rowData.length > 50000) {
                                 await sendGridDataChunked(panel, gridInfo);
                             } else {
                                 panel.webview.postMessage({ command: 'createGrid', data: gridInfo });
@@ -4406,6 +4560,46 @@ export async function activate(context: vscode.ExtensionContext) {
                             vscode.window.showErrorMessage(`Error loading Grid: ${errorMessage}`);
                         }
                         break;
+                    case 'vsplotterGridGetRows': {
+                        const gridEntry = panelRegistry.findGridByPanel(panel);
+                        const requestId = message.requestId;
+                        try {
+                            if (!gridEntry?.lazy) {
+                                throw new Error('Grid is not in lazy mode');
+                            }
+                            const resolvedOpts = plotTreeDataProvider.resolveEffectiveGridSettings(
+                                gridEntry.filePath,
+                                new UserSettings(),
+                                gridEntry.gridSettings
+                            );
+                            const typed = serveLazyGridRows(
+                                gridEntry.lazy,
+                                {
+                                    startRow: Number(message.startRow) || 0,
+                                    endRow: Number(message.endRow) || 0,
+                                    sortModel: Array.isArray(message.sortModel) ? message.sortModel : undefined,
+                                    quickFilterText: typeof message.quickFilterText === 'string'
+                                        ? message.quickFilterText
+                                        : undefined
+                                },
+                                resolvedOpts.userOptions
+                            );
+                            panel.webview.postMessage({
+                                command: 'vsplotterGridGetRowsResult',
+                                requestId,
+                                rows: typed.rows,
+                                lastRow: typed.lastRow,
+                                totalRows: typed.totalRows
+                            });
+                        } catch (err) {
+                            panel.webview.postMessage({
+                                command: 'vsplotterGridGetRowsResult',
+                                requestId,
+                                error: err instanceof Error ? err.message : String(err)
+                            });
+                        }
+                        break;
+                    }
                     case 'plotFromGrid':
                         try {
                             // Build opts with custom labels if provided

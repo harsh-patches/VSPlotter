@@ -1096,6 +1096,31 @@
           "default": 50000,
           "minimum": 0,
           "description": "Maximum number of points per series rendered in dashboard plots. Larger series are downsampled (stride). Set to 0 for no limit."
+        },
+        "vsplotter.largeFiles.lazyGridThresholdMb": {
+          "type": "number",
+          "default": 25,
+          "minimum": 0,
+          "description": "CSV/TSV grids at or above this file size (MB) use an offset index + AG Grid infinite row model instead of loading every row into memory. Set to 0 to always use lazy loading for CSV-like grids. JSON and other fully-parsed formats ignore this and use the client-side path (see maxClientSideRows)."
+        },
+        "vsplotter.largeFiles.gridBlockSize": {
+          "type": "number",
+          "default": 100,
+          "minimum": 10,
+          "maximum": 5000,
+          "description": "Rows fetched per block when a grid is in lazy (infinite) mode."
+        },
+        "vsplotter.largeFiles.maxClientSideRows": {
+          "type": "number",
+          "default": 2000000,
+          "minimum": 0,
+          "description": "Refuse a full in-memory grid open when the parsed row count would exceed this (JSON files, or CSV below the lazy threshold). Offers Open first N rows / Cancel. Set to 0 for no limit. Lazy CSV grids ignore this — they can scroll arbitrarily large files."
+        },
+        "vsplotter.largeFiles.clientSidePreviewRows": {
+          "type": "number",
+          "default": 100000,
+          "minimum": 1,
+          "description": "When a full in-memory grid open is refused, 'Open first N rows' uses this many rows."
         }
       }
     }
