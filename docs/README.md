@@ -45,3 +45,5 @@ Navigation index for authoring guides and contributor docs. Product overview and
 - [Releasing](releasing.md) — Marketplace VSIX + optional npm CLI publish
 - [Agent GUI regression](agent-gui-regression.md)
 - [GUI regression prompt](prompts/gui-regression-run.md)
+- [fix-plan-2026-09.md](fix-plan-2026-09.md) — diagnosed fix plan: dashboard file binding, grid formula chaining, tree-view refresh
+- Offline webview probe: [`scripts/offline-dash-probe.js`](../scripts/offline-dash-probe.js) — inspect a CLI-emitted dashboard/grid page in headless Chrome (no Playwright)
