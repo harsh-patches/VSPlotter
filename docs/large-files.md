@@ -1,7 +1,7 @@
 # Large files: what breaks, and the options for fixing it
 
-Status: **exploration / design**. Nothing in this document is implemented except
-the Phase 0 items marked ✅. Numbers come from the harnesses in
+Status: **Phase 0 ✅ and Phase 2 ✅ implemented** (Phase 1 skipped; Phase 3 CLI
+sidecar emit still deferred). Numbers come from the harnesses in
 [`scripts/large-file-bench.js`](../scripts/large-file-bench.js) and
 [`scripts/large-file-spike/`](../scripts/large-file-spike/), which are checked in so
 every claim here is reproducible.
@@ -13,6 +13,7 @@ every claim here is reproducible.
 - [Spike results](#spike-results)
 - [Options](#options)
 - [Recommendation](#recommendation)
+- [Implemented behaviour](#implemented-behaviour)
 - [Reproducing](#reproducing)
 
 ---
@@ -463,6 +464,46 @@ Two things worth deciding early, because they shape the design:
   truncation on a grid whose whole purpose is inspecting raw data seems worse
   than a clear message plus a `--max-rows` opt-in. Phase 0 takes the explicit
   route.
+
+---
+
+## Implemented behaviour
+
+### Phase 0 — string-cap guards (CLI)
+
+- Single-pass `escapeJsonForScript`; compact sidecars above 32 MB
+- Actionable errors when a payload still exceeds the 512 MB string cap
+- `--max-rows` / `--max-points` on `grid` / `plot` / `dash`
+
+### Phase 2 — threshold-switched lazy grids (IDE)
+
+CSV/TSV grids at or above `vsplotter.largeFiles.lazyGridThresholdMb` (default
+**25 MB**) open with a host-side byte-offset index (`src/csvRowIndex.ts`) and AG
+Grid Community `rowModelType: 'infinite'`. The webview requests blocks over
+`vsplotterGridGetRows`; the host serves them via `readCsvRowBlock` (and a
+permutation for sort / quick filter). Smaller files keep the classic client-side
+row model.
+
+| Setting | Default | Role |
+|---|---|---|
+| `vsplotter.largeFiles.lazyGridThresholdMb` | `25` | Size switch; `0` = always lazy for CSV |
+| `vsplotter.largeFiles.gridBlockSize` | `100` | Rows per infinite-model block |
+| `vsplotter.largeFiles.maxClientSideRows` | `2_000_000` | Refuse full in-memory opens above this |
+| `vsplotter.largeFiles.clientSidePreviewRows` | `100_000` | Preview size offered on refuse |
+
+**Refuse with opt-in (not silent truncate):**
+
+- **IDE grids** over `maxClientSideRows` (JSON, or CSV under the lazy threshold)
+  show a modal: *Open with lazy loading* (CSV) / *Open first N rows* / *Cancel*.
+- **CLI `grid`** without `--max-rows` refuses when rows exceed
+  `maxClientSideRows`; pass `--max-rows N` (or `0` for all) to opt in.
+- **Dashboard grids** (IDE + CLI) still honour `vsplotter.dashboard.maxTableRows`
+  and show a visible truncation notice rather than refusing the whole dashboard.
+
+Lazy-mode limits today: column filters are disabled in the infinite path; sort
+and quick filter run host-side via a row permutation. Column statistics are
+skipped for lazy grids. Phase 3 (chunked sidecars for offline `vsplotter grid`)
+is not implemented yet — use `--max-rows` for large CLI emits.
 
 ---
 

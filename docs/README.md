@@ -11,7 +11,7 @@ Navigation index for authoring guides and contributor docs. Product overview and
 ## Data ingestion
 
 - [Custom file formats](custom-formats.md) — Parquet, HDF5, subprocess / JS converters, freshness, trust
-- [Large files](large-files.md) — where grids / dashboards / CLI hit limits, measurements, and design options
+- [Large files](large-files.md) — Phase 0 string-cap guards + Phase 2 lazy grids; measurements and deferred Phase 3
 
 ## Dashboards
 

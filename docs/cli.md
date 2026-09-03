@@ -119,7 +119,8 @@ vsplotter plot media/data/sampledata.csv --settings examples/cli/plot-settings.j
 vsplotter grid <file> [--out dir] [--settings grid.json] [--title text] [--max-rows n] [--pdf file.pdf]
 ```
 
-- `--max-rows <n>` caps embedded rows (`0` = all). Default is all — see [Large inputs](#large-inputs)
+- `--max-rows <n>` caps embedded rows (`0` = all). Without the flag, `grid` refuses
+  when rows exceed `vsplotter.largeFiles.maxClientSideRows` — see [Large inputs](#large-inputs)
 
 Examples:
 
@@ -347,9 +348,13 @@ Guidance by command:
 
 | Command | Default | Knob | Notes |
 |---|---|---|---|
-| `grid` | all rows | `--max-rows <n>` | The heaviest path: rows are embedded verbatim. Roughly 2–3 MB of HTML per MB of CSV |
+| `grid` | all rows up to `maxClientSideRows`; refuse above | `--max-rows <n>` | Required when rows exceed `vsplotter.largeFiles.maxClientSideRows`. `0` embeds everything (may still hit the string cap) |
 | `plot` | all points | `--max-points <n>` | Only the X/Y columns are parsed, so plots tolerate much larger inputs |
 | `dash` | 100,000 rows / 50,000 points | `--max-rows`, `--max-points` | Already bounded by `vsplotter.dashboard.max*`; truncation is reported per file |
+
+IDE CSV grids above `vsplotter.largeFiles.lazyGridThresholdMb` use lazy
+(infinite) loading instead of embedding — see [`docs/large-files.md`](large-files.md).
+Offline `vsplotter grid` still embeds rows (Phase 3 sidecars deferred).
 
 Emitted output also has to be *loadable*. A grid built from a 150 MB CSV produces
 a ~400 MB `index.html` that takes ~50 s to hydrate in a browser; capping rows
