@@ -2,7 +2,13 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { parseArgs, flagStrings, flagBool } from '../cli/args';
+import { parseArgs, flagStrings, flagBool, parseCountFlag } from '../cli/args';
+import {
+    escapeJsonForScript,
+    stringifyForEmit,
+    stringifySidecar,
+    PRETTY_SIDECAR_MAX_BYTES
+} from '../cli/serialize';
 import { checkDashboard, checkExitCode, parseJsonChecks } from '../cli/checkDash';
 import { listCatalog, parseListKind, formatListCatalogText } from '../cli/listCatalog';
 import { evalDashExpr, buildDashExprCtx, plotFileDataToExprTable } from '../cli/evalDashExpr';
@@ -1113,6 +1119,139 @@ suite('VSPlotter CLI', () => {
         const html = fs.readFileSync(indexPath, 'utf8');
         assert.ok(html.includes('__VSPLOTTER_CLI_KIND__'));
         assert.ok(fs.existsSync(path.join(outDir, 'grid-info.json')));
+    });
+
+    test('parseCountFlag accepts 0/positive and rejects the rest', () => {
+        assert.strictEqual(parseCountFlag(parseArgs(['grid', 'a.csv']).flags, 'max-rows'), undefined);
+        assert.strictEqual(parseCountFlag(parseArgs(['grid', 'a.csv', '--max-rows', '0']).flags, 'max-rows'), 0);
+        assert.strictEqual(
+            parseCountFlag(parseArgs(['grid', 'a.csv', '--max-rows', '5000']).flags, 'max-rows'),
+            5000
+        );
+        for (const bad of ['abc', '1.5', '-5']) {
+            assert.throws(
+                () => parseCountFlag(parseArgs(['grid', 'a.csv', `--max-rows=${bad}`]).flags, 'max-rows'),
+                /Invalid --max-rows/,
+                `expected --max-rows=${bad} to be rejected`
+            );
+        }
+        // `--max-rows -5` and a bare `--max-rows` both arrive as `true`; uncapping
+        // silently would run the very load the user asked to bound.
+        assert.throws(
+            () => parseCountFlag(parseArgs(['grid', 'a.csv', '--max-rows', '-5']).flags, 'max-rows'),
+            /Missing value for --max-rows/
+        );
+    });
+
+    test('escapeJsonForScript neutralizes script-breaking characters in one pass', () => {
+        assert.strictEqual(
+            escapeJsonForScript('{"a":"</script><b>&x"}'),
+            '{"a":"\\u003c/script\\u003e\\u003cb\\u003e\\u0026x"}'
+        );
+        // Idempotence matters: the output is embedded verbatim into HTML.
+        assert.ok(!escapeJsonForScript('<>&').includes('<'));
+    });
+
+    test('stringifyForEmit reports the string cap with file, rows, and remedy', () => {
+        assert.strictEqual(stringifyForEmit({ a: 1 }, { what: 'x' }), '{"a":1}');
+
+        // Force the RangeError V8 raises past MAX_STRING_LENGTH without allocating 512 MB.
+        const exploding = {
+            toJSON() {
+                throw new RangeError('Invalid string length');
+            }
+        };
+        assert.throws(
+            () => stringifyForEmit(exploding, {
+                what: 'Grid payload for run.csv',
+                rowCount: 4966842,
+                remedyFlag: '--max-rows'
+            }),
+            (err: Error) =>
+                /Grid payload for run\.csv/.test(err.message) &&
+                /4,966,842 rows/.test(err.message) &&
+                /512 MB/.test(err.message) &&
+                /--max-rows/.test(err.message) &&
+                /docs\/large-files\.md/.test(err.message)
+        );
+
+        // Unrelated failures must not be relabelled as a size problem.
+        const boom = { toJSON() { throw new TypeError('nope'); } };
+        assert.throws(() => stringifyForEmit(boom, { what: 'x' }), /nope/);
+    });
+
+    test('stringifySidecar pretty-prints small payloads and compacts large ones', () => {
+        const small = stringifySidecar({ a: 1, b: [1, 2] }, { what: 'small' });
+        assert.ok(small.includes('\n'), 'small sidecars stay readable');
+        assert.deepStrictEqual(JSON.parse(small), { a: 1, b: [1, 2] });
+
+        const large = stringifySidecar(
+            { blob: 'x'.repeat(PRETTY_SIDECAR_MAX_BYTES + 1024) },
+            { what: 'large' }
+        );
+        assert.ok(large.length > PRETTY_SIDECAR_MAX_BYTES, 'fixture must exceed the threshold');
+        assert.ok(!large.includes('\n'), 'large sidecars are emitted compact');
+        assert.strictEqual(
+            JSON.parse(large).blob.length,
+            PRETTY_SIDECAR_MAX_BYTES + 1024,
+            'compacting must not lose data'
+        );
+    });
+
+    test('emitGrid --max-rows caps embedded rows and records the total', async function () {
+        this.timeout(20000);
+        const outDir = path.join(tmpRoot, 'grid-max-rows');
+        await emitGrid({
+            extensionRoot: root,
+            file: path.join(root, 'media/data/sampledata.csv'),
+            outDir,
+            maxRows: 5,
+            quiet: true
+        });
+        const sidecar = JSON.parse(fs.readFileSync(path.join(outDir, 'grid-info.json'), 'utf8'));
+        assert.strictEqual(sidecar.data.rowData.length, 5);
+        assert.strictEqual(sidecar.truncated, true);
+        assert.ok(sidecar.totalRows > 5, 'totalRows keeps the untruncated count');
+    });
+
+    test('emitGrid embeds every row when uncapped', async function () {
+        this.timeout(20000);
+        const outDir = path.join(tmpRoot, 'grid-uncapped');
+        await emitGrid({
+            extensionRoot: root,
+            file: path.join(root, 'media/data/sampledata.csv'),
+            outDir,
+            quiet: true
+        });
+        const sidecar = JSON.parse(fs.readFileSync(path.join(outDir, 'grid-info.json'), 'utf8'));
+        assert.strictEqual(sidecar.truncated, false);
+        assert.strictEqual(sidecar.data.rowData.length, sidecar.totalRows);
+    });
+
+    test('emitPlot --max-points downsamples every series to the cap', async function () {
+        this.timeout(20000);
+        const outDir = path.join(tmpRoot, 'plot-max-points');
+        await emitPlot({
+            extensionRoot: root,
+            files: [path.join(root, 'media/data/sampledata.csv')],
+            x: 'X',
+            y: ['Sin(x)', 'Cos(x)'],
+            outDir,
+            maxPoints: 10,
+            quiet: true
+        });
+        const sidecar = JSON.parse(fs.readFileSync(path.join(outDir, 'plot-info.json'), 'utf8'));
+        assert.strictEqual(sidecar.downsampled, true);
+        assert.ok(sidecar.totalPoints > 10, 'totalPoints keeps the pre-downsample count');
+        for (const series of sidecar.data) {
+            assert.ok(
+                series.length <= 11,
+                `series length ${series.length} must stay at the cap (+1 for the retained last point)`
+            );
+        }
+        // All series must stay aligned or uPlot renders garbage.
+        const lengths = new Set(sidecar.data.map((s: unknown[]) => s.length));
+        assert.strictEqual(lengths.size, 1, 'downsampling must keep series aligned');
     });
 
     test('parseCliFormatParams parses key=value', () => {
