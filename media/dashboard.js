@@ -20,6 +20,12 @@
     let reqSeq = 0;
     const pending = {};
     const tableCache = {};
+    /**
+     * Column count for the layout currently being filled (main grid or `<vsp-include>`
+     * island). When set, widget `span` clamps to this instead of `payload.columns`
+     * so include packs with `columns="4"` keep `span:4` full-bleed.
+     */
+    let activeLayoutColumns = null;
 
     function hostPost(msg) {
         if (
@@ -1063,13 +1069,21 @@
         return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     }
 
+    /** Active grid column count for span clamping (include island or payload). */
+    function layoutColumnCount() {
+        if (activeLayoutColumns != null && Number.isFinite(activeLayoutColumns) && activeLayoutColumns >= 1) {
+            return Math.max(1, activeLayoutColumns);
+        }
+        return Math.max(1, (payload && payload.columns) || 2);
+    }
+
     function widgetShell(widget, titleText) {
         const w = el('div', 'dash-widget');
-        // Clamp span to the active column count. span:4 with default columns:2 creates
-        // implicit auto tracks that collapse full-bleed plot hosts (horizontal subplots
-        // then measure ~90px). Shipped samples pair span:N with columns:N.
-        const cols = Math.max(1, (payload && payload.columns) || 2);
-        const rawSpan = widget && widget.span ? Math.min(4, Math.max(1, widget.span)) : 1;
+        // Clamp span to the active layout column count. span:4 with columns:2 creates
+        // implicit auto tracks that collapse full-bleed plot hosts (~90px). Include
+        // islands set activeLayoutColumns from their own `columns` attr (not payload).
+        const cols = layoutColumnCount();
+        const rawSpan = widget && widget.span ? Math.min(4, Math.max(1, Number(widget.span))) : 1;
         const span = Math.min(rawSpan, cols);
         if (span > 1) {
             w.classList.add('span-' + span);
@@ -2693,7 +2707,16 @@
         const rejectCompare = opts && opts.rejectCompare;
         const generation = opts && opts.generation;
         const list = widgets || [];
+        const prevLayoutCols = activeLayoutColumns;
+        const fromOpt = opts && opts.layoutColumns;
+        const fromCss =
+            container && container.style && container.style.getPropertyValue('--dash-cols');
+        const parsed = Number(fromOpt != null && fromOpt !== '' ? fromOpt : fromCss);
+        if (Number.isFinite(parsed) && parsed >= 1) {
+            activeLayoutColumns = parsed;
+        }
 
+        try {
         async function mountOne(widget, into) {
             if (rejectCompare && widget.type === 'compare') {
                 const stub = el('div', 'dash-error');
@@ -2812,6 +2835,9 @@
         if (heavyJobs.length) {
             await Promise.all(heavyJobs);
         }
+        } finally {
+            activeLayoutColumns = prevLayoutCols;
+        }
     }
 
     async function hydrateHtmlIncludes(container, table, generation) {
@@ -2834,15 +2860,20 @@
             }
             const layout = node.getAttribute('layout') || 'grid';
             const columns = node.getAttribute('columns');
+            const islandCols = Number(columns || (payload && payload.columns) || 2);
             const inner = el('div', 'dash-' + layout + '-layout vsp-include-island');
             if (layout === 'grid') {
-                inner.style.setProperty('--dash-cols', String(columns || payload.columns || 2));
+                inner.style.setProperty(
+                    '--dash-cols',
+                    String(Number.isFinite(islandCols) && islandCols >= 1 ? islandCols : 2)
+                );
             }
             node.innerHTML = '';
             node.appendChild(inner);
             await appendWidgetsToContainer(inner, includes[id], table, {
                 rejectCompare: true,
-                generation: generation
+                generation: generation,
+                layoutColumns: Number.isFinite(islandCols) && islandCols >= 1 ? islandCols : 2
             });
         }
     }

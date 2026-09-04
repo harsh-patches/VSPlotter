@@ -4,6 +4,11 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.10.8] - 2026-07-31
+
+### Fixed
+- **HTML `<vsp-include>` widget span**: Span clamping uses the include island’s `columns` (not the parent dashboard’s default `columns: 2`), so packs with `span: 4` inside `columns="4"` stay full-bleed again (1.10.7 regression).
+
 ## [1.10.7] - 2026-07-30
 
 ### Added
