@@ -100,6 +100,20 @@
             border-bottom: 1px solid var(--vscode-panel-border, #454545);
             overflow-wrap: anywhere;
         }
+        .dash-sections-toc {
+            font-size: 12px;
+            margin: 0 0 16px 0;
+            padding: 8px 12px;
+            border: 1px solid var(--vscode-panel-border, #454545);
+            border-radius: 4px;
+        }
+        .dash-sections-toc-title { font-weight: 600; margin: 0 0 6px 0; }
+        .dash-sections-toc a {
+            color: var(--vscode-textLink-foreground, #4FC1FF);
+            text-decoration: none;
+        }
+        .dash-sections-toc a:hover { text-decoration: underline; }
+        .dash-sections-toc ol { margin: 0; padding-left: 1.4em; }
         .dash-grid-layout {
             display: grid;
             grid-template-columns: repeat(var(--dash-cols, 2), minmax(0, 1fr));

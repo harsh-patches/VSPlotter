@@ -77,17 +77,24 @@
     const refreshBtn = document.getElementById('refresh-btn');
     const liveBtn = document.getElementById('live-btn');
 
+    let lastDashStatusText = '';
+
     /** Toolbar + banner status — visible even while content builds in a detached staging tree. */
     function setDashStatus(text, generation) {
         if (generation !== undefined && generation !== renderGeneration) {
             return;
         }
+        const next = text || '';
+        if (next === lastDashStatusText) {
+            return;
+        }
+        lastDashStatusText = next;
         if (infoEl) {
-            infoEl.textContent = text || '';
+            infoEl.textContent = next;
         }
         if (loadBannerEl) {
-            if (text) {
-                loadBannerEl.textContent = text;
+            if (next) {
+                loadBannerEl.textContent = next;
                 loadBannerEl.hidden = false;
             } else {
                 loadBannerEl.hidden = true;
@@ -96,8 +103,10 @@
     }
 
     function hideDashStatus() {
+        lastDashStatusText = '';
         if (loadBannerEl) {
             loadBannerEl.hidden = true;
+            loadBannerEl.textContent = '';
         }
     }
 
@@ -563,71 +572,107 @@
     }
 
     /**
-     * Map a widget/tag `source` string to a matched file path.
-     * Precedence mirrors src/dashboard.ts resolveMatchedSource: exact path →
-     * path suffix → basename → loose endsWith → basename-stem suffix
-     * (so "data_002" binds "run_20260729_data_002.csv").
+     * Precedence tier for matching `source` against one file (mirrors
+     * src/dashboard.ts sourceMatchTier). Lower is better: 0 exact → 1 path
+     * suffix → 2 basename → 3 loose endsWith → 4 exact stem → 5 stem suffix.
+     * `-1` = no match.
      */
-    function resolveFile(source) {
+    function sourceMatchTier(file, source) {
+        if (!file || !source) {
+            return -1;
+        }
+        if (file === source) {
+            return 0;
+        }
+        if (file.endsWith('/' + source) || file.endsWith('\\' + source)) {
+            return 1;
+        }
+        const srcBase = basenameOf(source);
+        if (basenameOf(file) === srcBase) {
+            return 2;
+        }
+        if (file.endsWith(source)) {
+            return 3;
+        }
+        const srcDot = srcBase.lastIndexOf('.');
+        const srcStem = srcDot > 0 ? srcBase.slice(0, srcDot) : srcBase;
+        if (srcStem) {
+            const fBase = basenameOf(file);
+            const fDot = fBase.lastIndexOf('.');
+            const fStem = fDot > 0 ? fBase.slice(0, fDot) : fBase;
+            if (fStem === srcStem) {
+                return 4;
+            }
+            if (fStem.length > srcStem.length && fStem.endsWith(srcStem)) {
+                const before = fStem.charAt(fStem.length - srcStem.length - 1);
+                if (!/[A-Za-z0-9]/.test(before)) {
+                    return 5;
+                }
+            }
+        }
+        return -1;
+    }
+
+    function matchedFilesAtBestTier(source, files) {
+        let best = Infinity;
+        const hits = [];
+        for (let i = 0; i < files.length; i++) {
+            const tier = sourceMatchTier(files[i], source);
+            if (tier < 0) {
+                continue;
+            }
+            hits.push({ file: files[i], tier: tier });
+            if (tier < best) {
+                best = tier;
+            }
+        }
+        if (!isFinite(best)) {
+            return [];
+        }
+        const out = [];
+        for (let i = 0; i < hits.length; i++) {
+            if (hits[i].tier === best) {
+                out.push(hits[i].file);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Map a widget/tag `source` string to a matched file path.
+     * When `contextFile` matches `source` at any tier, it wins (sections /
+     * per-file rendering bind `data.csv` to that section's own file).
+     * Otherwise the first file at the best global tier is returned.
+     * Set `meta.ambiguous` when the best global tier has more than one hit
+     * and context did not disambiguate.
+     */
+    function resolveFile(source, contextFile, meta) {
+        if (meta) {
+            meta.ambiguous = false;
+        }
         if (!source || !payload || !payload.files || !payload.files.length) {
             return null;
         }
         const files = payload.files;
-        for (let i = 0; i < files.length; i++) {
-            if (files[i] === source) {
-                return files[i];
-            }
-        }
-        const srcBase = basenameOf(source);
-        for (let i = 0; i < files.length; i++) {
-            const f = files[i];
-            if (f.endsWith('/' + source) || f.endsWith('\\' + source)) {
-                return f;
-            }
-        }
-        for (let i = 0; i < files.length; i++) {
-            if (basenameOf(files[i]) === srcBase) {
-                return files[i];
-            }
-        }
-        for (let i = 0; i < files.length; i++) {
-            if (files[i].endsWith(source)) {
-                return files[i];
-            }
-        }
-        // Stem matching: exact stem first, then separator-bounded suffix
-        // (so "data_002" → "run_20260729_data_002.csv", but "run_001" does not
-        // prefer "not_run_001.csv" when "run_001.csv" exists).
-        const srcDot = srcBase.lastIndexOf('.');
-        const srcStem = srcDot > 0 ? srcBase.slice(0, srcDot) : srcBase;
-        if (srcStem) {
+        if (contextFile) {
             for (let i = 0; i < files.length; i++) {
-                const fBase = basenameOf(files[i]);
-                const fDot = fBase.lastIndexOf('.');
-                const fStem = fDot > 0 ? fBase.slice(0, fDot) : fBase;
-                if (fStem === srcStem) {
-                    return files[i];
-                }
-            }
-            for (let i = 0; i < files.length; i++) {
-                const fBase = basenameOf(files[i]);
-                const fDot = fBase.lastIndexOf('.');
-                const fStem = fDot > 0 ? fBase.slice(0, fDot) : fBase;
-                if (fStem.length > srcStem.length && fStem.endsWith(srcStem)) {
-                    const before = fStem.charAt(fStem.length - srcStem.length - 1);
-                    if (!/[A-Za-z0-9]/.test(before)) {
-                        return files[i];
-                    }
+                if (files[i] === contextFile && sourceMatchTier(contextFile, source) >= 0) {
+                    return contextFile;
                 }
             }
         }
-        return null;
+        const hits = matchedFilesAtBestTier(source, files);
+        if (hits.length > 1 && meta) {
+            meta.ambiguous = true;
+            meta.matches = hits;
+        }
+        return hits.length ? hits[0] : null;
     }
 
-    /** Fill the file bar with all source basenames; full paths go in the tooltip. */
+    /** Fill the file bar with disambiguated path suffixes; full paths go in the tooltip. */
     function renderSourceList() {
         const files = (payload && payload.files) || [];
-        const names = files.map(basenameOf);
+        const names = files.length ? disambiguateFilePaths(files) : [];
         const summary = files.length
             ? files.length + ' file' + (files.length === 1 ? '' : 's') + ': ' + names.join(', ')
             : '—';
@@ -641,10 +686,17 @@
         }
     }
 
-    function sourceErrorWidget(widget, source) {
+    function sourceErrorWidget(widget, source, extra) {
         const node = widgetShell(widget, (widget && (widget.title || widget.label)) || 'Widget');
-        node.appendChild(el('div', 'dash-error', 'source not found: ' + source));
+        node.appendChild(el('div', 'dash-error', extra || ('source not found: ' + source)));
         return node;
+    }
+
+    function disambiguatedLabelFor(file) {
+        const files = (payload && payload.files) || [];
+        const labels = disambiguateFilePaths(files);
+        const idx = files.indexOf(file);
+        return idx >= 0 ? labels[idx] : basenameOf(file);
     }
 
     /** Resolve widget.source against matched files; fall back to defaultTable. */
@@ -652,9 +704,18 @@
         if (!widget || !widget.source) {
             return { table: defaultTable, error: null };
         }
-        const resolved = resolveFile(widget.source);
+        const contextFile = defaultTable && defaultTable.file;
+        const meta = {};
+        const resolved = resolveFile(widget.source, contextFile, meta);
         if (!resolved) {
             return { table: null, error: widget.source };
+        }
+        if (meta.ambiguous) {
+            return {
+                table: null,
+                error: widget.source,
+                ambiguous: meta.matches
+            };
         }
         return { table: await getTable(resolved), error: null };
     }
@@ -863,7 +924,7 @@
             events: events,
             Math: Math,
             src: name => {
-                const file = resolveFile(name);
+                const file = resolveFile(name, table && table.file);
                 if (!file) {
                     throw new Error(
                         "src('" + name + "'): unresolved file — include it in the dashboard files " +
@@ -1344,10 +1405,10 @@
         };
     }
 
-    async function evalWhenGateLocal(spec) {
+    async function evalWhenGateLocal(spec, contextFile) {
         // Loads both sources via getTable; core mask/agg mirrors src/dashboard.ts.
-        const winFile = resolveFile(spec.window.source);
-        const measFile = resolveFile(spec.measure.source);
+        const winFile = resolveFile(spec.window.source, contextFile);
+        const measFile = resolveFile(spec.measure.source, contextFile);
         if (!winFile) {
             throw new Error('when.window.source unresolved: ' + spec.window.source);
         }
@@ -1441,7 +1502,7 @@
         );
         try {
             if (widget.when && isWhenLike(widget.when)) {
-                const gate = await evalWhenGateLocal(widget.when);
+                const gate = await evalWhenGateLocal(widget.when, ctx && ctx.file && ctx.file.path);
                 out.state = gate.status;
                 if (!hasCustomDetail) {
                     out.detail = gate.detail;
@@ -2703,9 +2764,12 @@
         return container;
     }
 
-    async function renderWidgetsForFile(table, generation) {
+    async function renderWidgetsForFile(table, generation, progress) {
         const container = makeLayoutContainer();
-        await appendWidgetsToContainer(container, payload.widgets || [], table, { generation: generation });
+        await appendWidgetsToContainer(container, payload.widgets || [], table, {
+            generation: generation,
+            progress: progress
+        });
         return container;
     }
 
@@ -2718,6 +2782,7 @@
     async function appendWidgetsToContainer(container, widgets, table, opts) {
         const rejectCompare = opts && opts.rejectCompare;
         const generation = opts && opts.generation;
+        const progress = opts && opts.progress;
         const list = widgets || [];
         const prevLayoutCols = activeLayoutColumns;
         const fromOpt = opts && opts.layoutColumns;
@@ -2739,7 +2804,10 @@
             }
             const resolved = await tableForWidget(widget, table);
             if (resolved.error) {
-                into.appendChild(sourceErrorWidget(widget, resolved.error));
+                const extra = resolved.ambiguous
+                    ? 'source ambiguous: ' + widget.source + ' matches ' + resolved.ambiguous.map(disambiguatedLabelFor).join(', ')
+                    : null;
+                into.appendChild(sourceErrorWidget(widget, resolved.error, extra));
                 return;
             }
             const tbl = resolved.table;
@@ -2792,13 +2860,27 @@
             }
         }
 
+        function heavyStatusText() {
+            if (progress && progress.total > 0) {
+                const fileBit =
+                    progress.fileCount > 1
+                        ? ' (file ' + progress.fileIndex + '/' + progress.fileCount + ')'
+                        : '';
+                return 'Rendering ' + progress.done + '/' + progress.total + ' charts/grids' + fileBit + '…';
+            }
+            return heavyTotal > 0 ? 'Rendering ' + heavyTotal + ' chart(s)/grid(s)…' : '';
+        }
+
         const heavyJobs = [];
         let yieldedForHeavy = false;
         for (let i = 0; i < list.length; i++) {
             const widget = list[i];
             if (isHeavy(widget)) {
                 if (!yieldedForHeavy && heavyTotal > 0) {
-                    setDashStatus('Rendering ' + heavyTotal + ' chart(s)/grid(s)…', generation);
+                    if (progress && progress.done == null) {
+                        progress.done = 0;
+                    }
+                    setDashStatus(heavyStatusText(), generation);
                     await yieldToUi();
                     yieldedForHeavy = true;
                 }
@@ -2815,6 +2897,9 @@
                             // definite width (detached holders measure ~0 and collapse).
                             ph.innerHTML = '';
                             await mountOne(w, ph);
+                            if (generation !== undefined && generation !== renderGeneration) {
+                                return;
+                            }
                             const built = ph.firstElementChild;
                             if (built && built !== ph) {
                                 // mountOne appends a new widget shell inside ph — promote it.
@@ -2822,8 +2907,15 @@
                             } else if (!ph.querySelector('.dash-plot, .dash-grid-host, .dash-error, .stat-card, .check-card, .markdown-body, .events-scroll, table')) {
                                 ph.appendChild(el('div', 'dash-error', 'widget failed to render'));
                             }
+                            if (progress) {
+                                progress.done = (progress.done || 0) + 1;
+                                setDashStatus(heavyStatusText(), generation);
+                            }
                             flushDeferredMounts();
                             requestAnimationFrame(function () {
+                                if (generation !== undefined && generation !== renderGeneration) {
+                                    return;
+                                }
                                 flushDeferredMounts();
                                 for (let pi = 0; pi < plotCharts.length; pi++) {
                                     const e = plotCharts[pi];
@@ -2833,6 +2925,9 @@
                                 }
                             });
                         } catch (e) {
+                            if (generation !== undefined && generation !== renderGeneration) {
+                                return;
+                            }
                             ph.innerHTML = '';
                             ph.appendChild(
                                 el('div', 'dash-error', (w.type || 'widget') + ' error: ' + (e && e.message ? e.message : String(e)))
@@ -2852,7 +2947,7 @@
         }
     }
 
-    async function hydrateHtmlIncludes(container, table, generation) {
+    async function hydrateHtmlIncludes(container, table, generation, progress) {
         const includes = payload.htmlIncludes || {};
         const nodes = Array.prototype.slice.call(container.querySelectorAll('vsp-include'));
         for (const node of nodes) {
@@ -2885,6 +2980,7 @@
             await appendWidgetsToContainer(inner, includes[id], table, {
                 rejectCompare: true,
                 generation: generation,
+                progress: progress,
                 layoutColumns: Number.isFinite(islandCols) && islandCols >= 1 ? islandCols : 2
             });
         }
@@ -2933,9 +3029,26 @@
 
         for (const widget of payload.widgets || []) {
             if (widget.type === 'markdown') {
-                const anyTable = tables[payload.files[0]];
+                const bound = await tableForWidget(widget, tables[payload.files[0]]);
                 const node = widgetShell(widget);
-                node.appendChild(tinyMarkdown(interpolate(widget.text, templateVars(anyTable), true)));
+                if (bound.error) {
+                    node.appendChild(el('div', 'dash-error',
+                        bound.ambiguous
+                            ? 'source ambiguous: ' + widget.source + ' matches ' + bound.ambiguous.map(disambiguatedLabelFor).join(', ')
+                            : 'source not found: ' + bound.error));
+                } else {
+                    const mdTable = bound.table;
+                    node.appendChild(tinyMarkdown(interpolate(widget.text, templateVars(mdTable), true)));
+                    const capFile = mdTable && mdTable.file;
+                    const cap = el('div', 'check-detail',
+                        capFile
+                            ? ('Showing ' + disambiguatedLabelFor(capFile) +
+                                (widget.source ? '' : ' (first file)'))
+                            : '');
+                    if (cap.textContent) {
+                        node.appendChild(cap);
+                    }
+                }
                 container.appendChild(node);
             } else if (widget.type === 'compare') {
                 container.appendChild(renderCompareWidget(widget, tables));
@@ -2963,23 +3076,35 @@
                             if (w.type === 'plot') {
                                 node = await renderPlot(w, null, payload.files, true);
                             } else {
-                                const first = payload.files[0];
-                                try {
-                                    const gridInfo = await request('grid', {
-                                        file: first,
-                                        widget: {
-                                            gridOptions: w.gridOptions,
-                                            userOptions: w.userOptions,
-                                            title: w.title
-                                        }
-                                    });
-                                    node = renderGrid(w, gridInfo);
-                                    node.appendChild(el('div', 'check-detail',
-                                        'Showing ' + basenameOf(first) + ' (first file)'));
-                                } catch (e) {
-                                    node = widgetShell(w, w.title || 'Grid');
-                                    node.appendChild(el('div', 'dash-error', 'grid error: ' + e.message));
+                                const bound = await tableForWidget(w, tables[payload.files[0]]);
+                                if (bound.error) {
+                                    node = sourceErrorWidget(w, bound.error,
+                                        bound.ambiguous
+                                            ? 'source ambiguous: ' + w.source + ' matches ' + bound.ambiguous.map(disambiguatedLabelFor).join(', ')
+                                            : null);
+                                } else {
+                                    const gridFile = bound.table.file;
+                                    try {
+                                        const gridInfo = await request('grid', {
+                                            file: gridFile,
+                                            widget: {
+                                                gridOptions: w.gridOptions,
+                                                userOptions: w.userOptions,
+                                                title: w.title
+                                            }
+                                        });
+                                        node = renderGrid(w, gridInfo);
+                                        node.appendChild(el('div', 'check-detail',
+                                            'Showing ' + disambiguatedLabelFor(gridFile) +
+                                            (w.source ? '' : ' (first file)')));
+                                    } catch (e) {
+                                        node = widgetShell(w, w.title || 'Grid');
+                                        node.appendChild(el('div', 'dash-error', 'grid error: ' + e.message));
+                                    }
                                 }
+                            }
+                            if (generation !== undefined && generation !== renderGeneration) {
+                                return;
                             }
                             if (node) {
                                 ph.replaceWith(node);
@@ -3194,9 +3319,14 @@
         if (!src) {
             return { table: defaultTable, error: null };
         }
-        const resolved = resolveFile(src);
+        const contextFile = defaultTable && defaultTable.file;
+        const meta = {};
+        const resolved = resolveFile(src, contextFile, meta);
         if (!resolved) {
             return { table: null, error: src };
+        }
+        if (meta.ambiguous) {
+            return { table: null, error: src, ambiguous: meta.matches };
         }
         return { table: await getTable(resolved), error: null };
     }
@@ -3279,7 +3409,7 @@
         }
     }
 
-    async function renderHtmlTemplate(table, generation) {
+    async function renderHtmlTemplate(table, generation, progress) {
         const container = el('div');
         let htmlSrc = payload.html || '';
         if (!isTrusted()) {
@@ -3287,7 +3417,7 @@
         }
         container.innerHTML = interpolate(htmlSrc, templateVars(table));
         wireFoldControls(container);
-        await hydrateHtmlIncludes(container, table, generation);
+        await hydrateHtmlIncludes(container, table, generation, progress);
 
         const stats = Array.prototype.slice.call(container.querySelectorAll('vsp-stat'));
         for (const node of stats) {
@@ -3775,9 +3905,16 @@
     }
 
     // ---- top-level render ---------------------------------------------------
-    function sectionHeading(text) {
+    function sectionHeading(text, opts) {
         const heading = el('div', 'section-heading');
+        if (opts && opts.id) {
+            heading.id = opts.id;
+            heading.style.scrollMarginTop = '56px';
+        }
         heading.appendChild(el('span', null, text));
+        if (opts && opts.title) {
+            heading.title = opts.title;
+        }
         return heading;
     }
 
@@ -3826,7 +3963,7 @@
         // Verdict reflects the currently displayed file only.
         checkRollup = [];
         const section = el('div', 'dash-section');
-        section.appendChild(sectionHeading(basenameOf(file)));
+        section.appendChild(sectionHeading(disambiguatedLabelFor(file), { title: file }));
         if (payload.hook) {
             await runHook(section, file);
         } else if (payload.html) {
@@ -3859,20 +3996,64 @@
         }
         const files = payload.files || [];
         await loadTablesParallel(files, generation);
+        const labels = disambiguateFilePaths(files);
+        const showToc = files.length > 1 && payload.toc !== false;
+        if (showToc) {
+            const nav = el('nav', 'dash-sections-toc');
+            nav.appendChild(el('div', 'dash-sections-toc-title', 'Contents'));
+            const ol = document.createElement('ol');
+            for (let i = 0; i < files.length; i++) {
+                const li = document.createElement('li');
+                const a = document.createElement('a');
+                const sid = 'sec-' + slugify(labels[i]);
+                a.href = '#' + sid;
+                a.textContent = labels[i];
+                a.addEventListener('click', function (ev) {
+                    ev.preventDefault();
+                    const node = document.getElementById(sid);
+                    if (node) {
+                        node.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        node.classList.add('widget-flash');
+                        setTimeout(function () { node.classList.remove('widget-flash'); }, 1200);
+                    }
+                });
+                li.appendChild(a);
+                ol.appendChild(li);
+            }
+            nav.appendChild(ol);
+            renderTarget.appendChild(nav);
+        }
+        let heavyEach = 0;
+        const widgets = payload.widgets || [];
+        for (let wi = 0; wi < widgets.length; wi++) {
+            const w = widgets[wi];
+            if (w && (w.type === 'plot' || w.type === 'grid')) {
+                heavyEach++;
+            }
+        }
+        const progress = {
+            done: 0,
+            total: heavyEach * files.length,
+            fileIndex: 0,
+            fileCount: files.length
+        };
         for (let i = 0; i < files.length; i++) {
             if (generation !== undefined && generation !== renderGeneration) {
                 return;
             }
             const f = files[i];
-            setDashStatus('Rendering section ' + (i + 1) + '/' + files.length + '…', generation);
+            progress.fileIndex = i + 1;
             await yieldToUi();
             const table = await getTable(f, generation);
             const section = el('div', 'dash-section');
-            section.appendChild(sectionHeading(f));
+            section.appendChild(sectionHeading(labels[i], {
+                id: 'sec-' + slugify(labels[i]),
+                title: f
+            }));
             if (payload.html) {
-                section.appendChild(await renderHtmlTemplate(table, generation));
+                section.appendChild(await renderHtmlTemplate(table, generation, progress));
             } else {
-                section.appendChild(await renderWidgetsForFile(table, generation));
+                section.appendChild(await renderWidgetsForFile(table, generation, progress));
             }
             renderTarget.appendChild(section);
         }

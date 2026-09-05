@@ -15,7 +15,8 @@ export function serializePlotInfoForCli(info: PlotInfo): Record<string, unknown>
         filenames: info.filenames,
         rowCount: info.rowCount,
         xIsDatetime: info.xIsDatetime,
-        datetimeTimezone: info.datetimeTimezone
+        datetimeTimezone: info.datetimeTimezone,
+        decor: info.decor
     };
 }
 

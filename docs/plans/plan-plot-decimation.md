@@ -1,5 +1,7 @@
 # Plan — min/max decimation and viewport-aware plotting
 
+**Status: deferred follow-up.** Do not implement this in the current 1.10.8 pass. The fix plan, then chart decorations and CSV export, ship first. Re-run the AGENTS.md release check when this plan is picked up — settings names, screenshot ordinals, and the `## [1.10.8]` changelog section may already have moved on.
+
 **Outcome:** large plots keep their extremes. Stride sampling is replaced by a min/max envelope in a single shared, unit-tested module; standalone chart panels gain a point budget and recover full resolution as you zoom in; the UI says when a plot is decimated.
 
 **Why:** `downsamplePlotData` keeps every *n*-th sample, which deletes exactly the transients users open a log to find. It is also duplicated verbatim in two files, has no test coverage, and emits **ragged series lengths** in a case that is easy to hit.

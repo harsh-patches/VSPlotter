@@ -259,7 +259,8 @@ async function main(): Promise<number> {
                     console.log(`Dashboard check: ${checkResult.verdict}`);
                     for (const c of checkResult.checks) {
                         const detail = c.detail ? ` — ${c.detail}` : '';
-                        console.log(`  [${c.status.toUpperCase()}] ${c.label}${detail}`);
+                        const fileBit = c.file ? ` @ ${c.file}` : '';
+                        console.log(`  [${c.status.toUpperCase()}] ${c.label}${fileBit}${detail}`);
                     }
                 }
             }

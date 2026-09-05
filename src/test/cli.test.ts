@@ -624,6 +624,24 @@ suite('VSPlotter CLI', () => {
         assert.ok(!result.checks.some(c => c.label === 'Value within band'));
     });
 
+    test('checkDashboard sections mode evaluates every matched file', async function () {
+        this.timeout(30000);
+        const resolved = resolveCliDashboard({ extensionRoot: root, ref: 'Runs (sections)' });
+        const result = await checkDashboard({
+            extensionRoot: root,
+            resolved,
+            quiet: true
+        });
+        assert.ok(result.files.length >= 4, 'expected four run CSVs, got ' + result.files.length);
+        const peak = result.checks.filter(c => c.label === 'Peak ≤ 125°');
+        assert.ok(peak.length >= 4, 'one Peak check per file, got ' + peak.length);
+        assert.ok(peak.some(c => c.status === 'fail'), 'run_003/004 exceed 125°');
+        assert.ok(peak.some(c => c.status === 'pass'), 'run_001/002 stay ≤ 125°');
+        assert.strictEqual(result.verdict, 'FAIL');
+        assert.strictEqual(checkExitCode(result, false), 1);
+        assert.ok(peak.every(c => !!c.file), 'each per-file row carries the file path');
+    });
+
     test('resolveCliDashboard single-def JSON file', () => {
         const resolved = resolveCliDashboard({
             extensionRoot: root,
@@ -1109,6 +1127,35 @@ suite('VSPlotter CLI', () => {
         assert.ok(fs.existsSync(path.join(outDir, 'plot-info.json')));
     });
 
+    test('emitPlot copies plot-decor.js and embeds decor bundle', async function () {
+        this.timeout(20000);
+        const outDir = path.join(tmpRoot, 'plot-decor');
+        const indexPath = await emitPlot({
+            extensionRoot: root,
+            files: [path.join(root, 'media/data/sampledata.csv')],
+            x: 'X',
+            y: ['Sin(x)'],
+            outDir,
+            settingsJson: path.join(root, 'examples/cli/plot-decor.json')
+        });
+        const html = fs.readFileSync(indexPath, 'utf8');
+        assert.ok(html.includes('plot-decor.js'), 'emitted HTML references plot-decor.js');
+        assert.ok(
+            fs.existsSync(path.join(outDir, 'plot-decor.js')),
+            'plot-decor.js is copied into the output dir'
+        );
+        assert.ok(html.includes('csv-export.js'), 'emitted HTML references csv-export.js');
+        assert.ok(
+            fs.existsSync(path.join(outDir, 'csv-export.js')),
+            'csv-export.js is copied into the output dir'
+        );
+        const sidecar = JSON.parse(fs.readFileSync(path.join(outDir, 'plot-info.json'), 'utf8'));
+        assert.ok(sidecar.decor, 'payload sidecar contains computed decor');
+        assert.ok(Array.isArray(sidecar.decor.overlays) && sidecar.decor.overlays.length >= 1);
+        const htmlHasDecor = html.includes('"overlays"') || html.includes('decor');
+        assert.ok(htmlHasDecor, '__VSPLOTTER_CLI_PAYLOAD__ includes decor');
+    });
+
     test('emitGrid writes index.html', async function () {
         this.timeout(20000);
         const outDir = path.join(tmpRoot, 'grid');
@@ -1120,6 +1167,11 @@ suite('VSPlotter CLI', () => {
         assert.ok(fs.existsSync(indexPath));
         const html = fs.readFileSync(indexPath, 'utf8');
         assert.ok(html.includes('__VSPLOTTER_CLI_KIND__'));
+        assert.ok(html.includes('csv-export.js'), 'emitted grid HTML references csv-export.js');
+        assert.ok(
+            fs.existsSync(path.join(outDir, 'csv-export.js')),
+            'csv-export.js is copied into the grid output dir'
+        );
         assert.ok(fs.existsSync(path.join(outDir, 'grid-info.json')));
     });
 

@@ -16,13 +16,14 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - ✅ Saved plot settings to easily recreate plots for multiple files
 - ✅ Auto-plot configuration with JSON import/export; **Save grid view to auto-plot config** from an open grid
 - ✅ File Explorer integration with automatic file discovery
-- ✅ **Chart Export**: Copy charts to clipboard or save as PNG
+- ✅ **Chart Export**: Copy charts to clipboard or save as PNG; **Copy / Save visible data as CSV** (current zoom window)
 - ✅ **Plot settings dialog**: Edit X/Y columns (including **Select all** / **Unselect all** for Y and per subplot group), layout, uPlot series/axes/scales, legend/cursor, and raw `opts` JSON from the chart toolbar (**Settings**, gear icon); **Save** updates the plot tree like **Edit Plot Settings** and refreshes the open chart. Charts created with **Plot** from a **grid** stay linked to that grid: the Data tab uses displayed grid columns (not CSV-only names), chart-side **Computed columns** are hidden (use grid columns instead), and **Save** replots from the live grid so row filters and `valueGetter` columns stay in sync.
-- ✅ **Plot computed columns** (synthetic ids): Default prefix is `__vp:` (VS Code setting **`vsplotter.plotComputedColumnPrefix`**, non-empty; per-plot JSON may set **`plotComputedColumnPrefix`**). The chart legend, default axis labels, auto title, and tab title show the id **without** that prefix (full ids stay in JSON, settings UI, and quick picks). In the chart **Settings** dialog, **Add** / **Edit** opens a dedicated modal (shared with the grid’s **Insert Custom Column…** flow) for expression vs source, optional **dependsOn**, and post-transform presets. Expressions are compile-checked (extension host); **`dependsOn`** is filled from detected references in **`params.data["col"]`**, **`getValue("…")`**, and **`params.getValue("…")`** (bracket form — dot access like **`params.data.A`** is not auto-detected). The modal offers **Ctrl+Space** (Windows/Linux), **Cmd+Space** (macOS), and **`@`** filtering for column/snippet insertions. **Edit Plot Settings → Computed columns & transforms** uses the same Expression vs Source split with validation and an editable comma-separated **dependsOn** step prefilled from those references. Each entry is either a row **`expr`** (same idea as grid formulas: `params.data`, `params.getValue`, `params.prev` = previous **file** row raw fields) or a **`source`** column/id copy, plus optional built-in **`transform`**: `delta` / alias **`diff`** (same behavior), unary **`log`**, **`log10`**, **`log1p`**, **`sqrt`**, **`abs`**, **`exp`**, **`sin`**, **`cos`**, **`tan`** (radians), **`min`** / **`max`** / **`mean`** (average) / **`std`** (population standard deviation over finite values, same as NumPy `std` default) — each fills every row with that scalar (all `null` if no finite values). Use **`dependsOn`** for raw headers and other synthetic ids so evaluation order is defined; cycles are rejected. Later columns see **post-transform** values when using **`params.getValue`** on earlier synthetics (e.g. **`mean`** / **`std`** then an **`expr`** for μ±kσ bands). **Delta/diff** on Y: first point is `0` (synthetic anchor for stable uPlot Y scaling), then differences. **X** **delta/diff** drops the first chart row so the first plotted X is the first real step and stays numeric for uPlot. Plot transforms use **file row order**; the grid’s **Formula preset** (column editor) and context-menu transform actions use the same ids, with delta/diff on **AG Grid display order** (sort/filter) and min/max/mean/std as constants over **filtered** visible rows.
+- ✅ **Plot computed columns** (synthetic ids): Default prefix is `__vp:` (VS Code setting **`vsplotter.plotComputedColumnPrefix`**, non-empty; per-plot JSON may set **`plotComputedColumnPrefix`**). The chart legend, default axis labels, auto title, and tab title show the id **without** that prefix (full ids stay in JSON, settings UI, and quick picks). In the chart **Settings** dialog, **Add** / **Edit** opens a dedicated modal (shared with the grid’s **Insert Custom Column…** flow) for expression vs source, optional **dependsOn**, and post-transform presets. Expressions are compile-checked (extension host); **`dependsOn`** is filled from detected references in **`params.data["col"]`**, **`getValue("…")`**, and **`params.getValue("…")`** (bracket form — dot access like **`params.data.A`** is not auto-detected). The modal offers **Ctrl+Space** (Windows/Linux), **Cmd+Space** (macOS), and **`@`** filtering for column/snippet insertions. The grid **Edit Column Settings → Value Formula** box uses the same shortcuts. **Edit Plot Settings → Computed columns & transforms** uses the same Expression vs Source split with validation and an editable comma-separated **dependsOn** step prefilled from those references. Each entry is either a row **`expr`** (same idea as grid formulas: `params.data`, `params.getValue`, `params.prev` = previous **file** row raw fields) or a **`source`** column/id copy, plus optional built-in **`transform`**: `delta` / alias **`diff`** (same behavior), unary **`log`**, **`log10`**, **`log1p`**, **`sqrt`**, **`abs`**, **`exp`**, **`sin`**, **`cos`**, **`tan`** (radians), **`min`** / **`max`** / **`mean`** (average) / **`std`** (population standard deviation over finite values, same as NumPy `std` default) — each fills every row with that scalar (all `null` if no finite values). Use **`dependsOn`** for raw headers and other synthetic ids so evaluation order is defined; cycles are rejected. Later columns see **post-transform** values when using **`params.getValue`** on earlier synthetics (e.g. **`mean`** / **`std`** then an **`expr`** for μ±kσ bands). **Delta/diff** on Y: first point is `0` (synthetic anchor for stable uPlot Y scaling), then differences. **X** **delta/diff** drops the first chart row so the first plotted X is the first real step and stays numeric for uPlot. Plot transforms use **file row order**; the grid’s **Formula preset** (column editor) and context-menu transform actions use the same ids, with delta/diff on **AG Grid display order** (sort/filter) and min/max/mean/std as constants over **filtered** visible rows.
 - ✅ **Overlay Plots**: Compare data from multiple files on one chart
 - ✅ **Dashboards**: Summarize one or many files in a customizable panel (`per-file` / `aggregate` / `both` / `sections` / `composite`); JSON widgets (compose with `include`), HTML `<vsp-*>` templates, or JS hooks; PASS/WARN/FAIL checks; **Export** to print-ready HTML — see the [Dashboards authoring guide](https://gitlab.com/rafyarvelo/vsplotter/-/blob/main/docs/html-dashboards.md)
 - ✅ **Custom file formats**: Built-in Parquet plus workspace converters under `__formats__` (or `vsplotter.formatHandlers`) for HDF5 and other formats — see [Custom file formats](https://gitlab.com/rafyarvelo/vsplotter/-/blob/main/docs/custom-formats.md)
 - ✅ **Summary Statistics**: View min/max/mean/median/std dev per column in grids
+- ✅ **Grid CSV export**: Copy or save the table as CSV in the current filter and sort order, including derived columns and only displayed fields (every matching row, not just the current page)
 - ✅ **Custom Delimiters**: Auto-detect or manually select CSV delimiters (comma, tab, semicolon, pipe)
 - ✅ Seamless integration with VS Code's interface
 - ✅ **CLI** (`vsplotter`): Create offline HTML plots, grids, and dashboards from files/args without opening VS Code; headless `dash --check` for CI (`when` / `timing` / `limits` / `expr`); `list` / `doctor` for discovery and install diagnostics; `plot` / `grid` / `dash --pdf` Print → PDF via system Chrome/Chromium/Edge (`--pdf-theme dark` optional) — see [CLI](#cli) and [`docs/cli.md`](docs/cli.md)
@@ -43,7 +44,7 @@ Try **VSPlotter: Show Sample Dashboard** or **VSPlotter: Show Sample Plot** for 
 - `VSPlotter: Create Plot from file`: Creates a plot from the selected data file
 - `VSPlotter: Create Grid Table from file`: Creates a grid table from the selected data file
 - `VSPlotter: Overlay Plot from Multiple Files`: Select multiple files and overlay their data on a single chart for comparison
-- `VSPlotter: Open Dashboard`: Open a dashboard defined under `__dashboards__` in `.vscode/vsplotter.json` (also listed under **Dashboards** in the Plots tree, nested under matching **File Explorer** files unless `"fileExplorer": false`, on the Plots view title bar, and on folder right-click in the VS Code Explorer or a folder node in the Plots **File Explorer** tree — both scope `match`/`glob`/`files` to that folder)
+- `VSPlotter: Open Dashboard`: Open a dashboard defined under `__dashboards__` in `.vscode/vsplotter.json` (also listed under **Dashboards** in the Plots tree, nested under matching **File Explorer** files when the dashboard is single-file — `"fileExplorer": false` opts out, `"fileExplorer": true` forces nesting even for composite/`source` dashboards — on the Plots view title bar, and on folder right-click in the VS Code Explorer or a folder node in the Plots **File Explorer** tree — both scope `match`/`glob`/`files` to that folder)
 - `VSPlotter: Open as Dashboard`: Open an HTML dashboard template from the Explorer or editor (right-click a `.html` file). Uses registered `__dashboards__` config when the path matches, otherwise an embedded manifest or CSV picker
 - `VSPlotter: New Dashboard from Template`: Scaffold a new HTML dashboard from bundled starters (Blank, Gate Card, Parameterized Rolling Checks, Run Report, Split Run, Finance, Feature Showcase) or workspace `__templates__` entries; registers it under `__dashboards__` (also available as **+** on the Dashboards tree section)
 - `VSPlotter: Clean Converted Outputs`: Delete CSV/JSON files produced by custom format converters (paths recorded from `__formats__` / `formatHandlers`)
@@ -94,7 +95,10 @@ mitigations (see [`docs/large-files.md`](docs/large-files.md)):
 
 - **IDE CSV/TSV grids** at or above `vsplotter.largeFiles.lazyGridThresholdMb`
   (25 MB) use an offset index + AG Grid infinite row model — scroll arbitrarily
-  large files without loading every row into memory.
+  large files without loading every row into memory. **Plot Selected** still
+  works: the host reads the chosen source columns (sort and quick filter apply).
+  Computed formula columns are skipped in lazy mode — plot the source columns,
+  or open the file below the lazy threshold.
 - **Oversized client-side opens** (JSON, or CSV under the threshold) refuse when
   rows exceed `vsplotter.largeFiles.maxClientSideRows`, offering a preview or
   lazy loading instead of a silent full load.
@@ -309,7 +313,7 @@ You can also configure groups interactively via `Edit Plot Settings` → `Subplo
 
 ## Dashboards
 
-Dashboards compose plots and grids into one panel over **one or many** files. Open from the **VSPlotter** activity-bar **Dashboards** tree, a dashboard nested under a matching **File Explorer** file (binds to that file only), **VSPlotter: Open Dashboard** (`Ctrl+Alt+B`), folder right-click in the VS Code Explorer or on a folder in the Plots **File Explorer** tree (scopes sources to that folder), **Open as Dashboard** on an HTML file, or **VSPlotter: Show Sample Dashboard**. Matching `files` / `match` / `glob` dashboards nest under File Explorer by default; set `"fileExplorer": false` to keep them catalog-only. To verify auto-reload, choose **Live Refresh Dashboard**: VSPlotter copies a writable `vsplotter-live-refresh-demo.csv` into your workspace, opens it beside the dashboard, and refreshes the dashboard whenever you edit and save that CSV. Scaffold with **New Dashboard from Template** (tree **+**). Right-click a dashboard leaf for **Edit Dashboard Settings** (HTML template or JSON entry), **Duplicate**, or **Delete**.
+Dashboards compose plots and grids into one panel over **one or many** files. Open from the **VSPlotter** activity-bar **Dashboards** tree, a dashboard nested under a matching **File Explorer** file (binds to that file only), **VSPlotter: Open Dashboard** (`Ctrl+Alt+B`), folder right-click in the VS Code Explorer or on a folder in the Plots **File Explorer** tree (scopes sources to that folder), **Open as Dashboard** on an HTML file, or **VSPlotter: Show Sample Dashboard**. Single-file dashboards (no widget `source`, no `baseline`, not `composite`) nest under matching File Explorer files; `"fileExplorer": false` keeps them catalog-only, and `"fileExplorer": true` forces nesting even when the dashboard is multi-file. Multi-file `sections` dashboards show a table of contents by default (`"toc": false` opts out). **Refresh Explorer** recursively collapses every Plots-tree node (including nested File Explorer folders) unless **`vsplotter.collapseExplorerOnRefresh`** is false. To verify auto-reload, choose **Live Refresh Dashboard**: VSPlotter copies a writable `vsplotter-live-refresh-demo.csv` into your workspace, opens it beside the dashboard, and refreshes the dashboard whenever you edit and save that CSV. Scaffold with **New Dashboard from Template** (tree **+**). Right-click a dashboard leaf for **Edit Dashboard Settings** (HTML template or JSON entry), **Duplicate**, or **Delete**.
 
 Define entries under **`__dashboards__`** in `.vscode/vsplotter.json` (JSON widgets, `include` composition, `html` template, and/or `hook`). Modes: `per-file`, `aggregate`, `both`, `sections`, `composite`. Toolbar **Export** / **VSPlotter: Export Dashboard** / **`vsplotter.exportDashboardTo`** save size-aware interactive or static HTML; **Refresh** and **Live** follow `vsplotter.liveRefresh.*`. Settings **`vsplotter.dashboard.maxTableRows`** / **`maxPlotPoints`** cap table and plot size. In Restricted Mode, expressions/hooks are disabled and HTML scripts/handlers are stripped.
 
@@ -355,8 +359,20 @@ Charts can be exported directly from the plot panel:
 2. Use the toolbar buttons at the top of the chart panel:
    - **Copy to Clipboard** – Copies the chart as a PNG image to the system clipboard.
    - **Save as PNG** – Opens a file dialog to save the chart as a `.png` file.
+   - **Copy data (CSV)** – Copies the plotted series as CSV. Rows are limited to the current x-axis zoom window (the full series when unzoomed). Copy is meant for glanceable slices: it confirms above 50k rows and refuses above 200k (use **Save** for those).
+   - **Save data as CSV** – Streams the same windowed series to a `.csv` file (no row cap beyond what the panel already holds). UTF-8 with a BOM so Excel opens it correctly.
 
-This works for both single plots and subplot layouts.
+Column headers match the legend (computed-column prefix stripped). Datetime X values are written as ISO 8601, honoring **`datetimeTimezone`** (`utc` / `local`). Enum series export the **label**, not the dense plotting index. Subplot layouts emit **one CSV** with every series (they share the x array). Overlay series labels already include the filename prefix.
+
+**Overlay interpolate caveat:** when overlay alignment is **interpolate**, the exported X column is the interpolated union grid the chart displays — not the raw per-file sample times. Use **row index** alignment if you need file-native X.
+
+This works for both single plots and subplot layouts. Offline `vsplotter plot` HTML uses the same buttons: Copy goes to the clipboard, Save downloads `${basename}-export.csv` in the browser.
+
+## Grid export
+
+From a grid panel, **Export visible data as CSV…** (sidebar download icon, or the context menu next to **Copy Selected Columns**) writes the table in the current **filter and sort** order, with **displayed columns** only, including derived `valueGetter` results. Pagination is not a filter: every matching row is exported, not just the current page. **Copy visible data as CSV** uses the same rows with the same 50k / 200k clipboard limits as charts.
+
+**Copy Selected Columns** creates a new field that tracks the source column’s **visible** values. **Add derived column…** / Formula preset on that copy (delta, abs, …) therefore uses what you see, not the original source field.
 
 ## Plot settings (chart webview)
 
@@ -367,10 +383,37 @@ From any chart panel, click **Settings** (gear icon) in the toolbar to open a mo
 - **Series** – Per–Y-series line options (label, stroke, fill, width, visibility, gaps, points).
 - **Axes** – Labels, axis **side** (dropdown: top/right/bottom/left → uPlot 0–3), scale key, stroke, grid; add extra axes if needed.
 - **Scales** – Time/auto flags, direction, numeric min/max range; add custom scale keys.
+- **Decorations** – Limit corridors, μ±kσ bands, reference lines, and annotation markers (see [Chart decorations](#chart-decorations)).
 - **Legend / Cursor** – Legend and cursor visibility options.
 - **Advanced** – Full `opts` object as JSON (functions and hooks cannot be round-tripped from the webview).
 
 **Save** applies changes to saved plot settings (same tree update as the command **VSPlotter: Edit Plot Settings**) and reloads the chart **in the same panel** (no second tab). **Cancel** closes without saving. If the **Advanced** tab is active when you save, its JSON replaces the structured `opts` built from the other tabs for that save.
+
+### Chart decorations
+
+Standalone charts can draw the same four decoration fields as a [dashboard plot widget](docs/dashboard-json-widgets.md): `limits`, `sigmaBounds`, `referenceLines`, and `annotations`. Author them from **Settings → Decorations** or in saved plot JSON (`decor`). Offline `vsplotter plot` renders the same overlays.
+
+```json
+{
+  "x": "X",
+  "y": ["Sin(x)", "Cos(x)"],
+  "decor": {
+    "limits": { "column": "Sin(x)", "min": -0.5, "max": 0.5, "label": "sin spec" },
+    "sigmaBounds": { "column": "Cos(x)", "k": 2, "mode": "control" },
+    "referenceLines": { "column": "Cos(x)", "stat": "mean", "label": "μ Cos" },
+    "annotations": "crossings(col(\"Sin(x)\"), 0)"
+  }
+}
+```
+
+- **Limits** – Y-space corridor (optional warn band). Values outside `[min, max]` fail (inclusive bounds; a point exactly on `max` is in spec) and shade fail intervals. Column defaults to the first Y series.
+- **Sigma bands** – μ±kσ (`mode: "control"`, default `k: 2`) or a curve-following tube (`mode: "series"`). **Skipped on overlay plots** (μ±kσ of which file?). The Decorations tab greys out this section for overlays.
+- **Reference lines** – explicit `value`, or reduce `column` with `stat` (`min` / `max` / `mean` / `median`, default `max`). On an overlay, `stat` reduces over the **first** overlay file.
+- **Annotations** – a dashboard-style detector expression (evaluated host-side with the same evaluator as `dash --check`) **or** a literal `{ x, xEnd?, kind?, color? }[]`. Expressions apply in x-space on every subplot panel; limits / bands / reflines route to the panel whose Y column matches `column`.
+
+Charts have **no params toolbar**. A leftover `{{params.name}}` limit bound is valid JSON (dashboard paste) but produces no overlay — the Decorations tab shows a warning. Changing X/Y columns **drops** decorations whose `column` no longer resolves; they are not retargeted.
+
+CLI example: `node out/cli.js plot media/data/sampledata.csv --settings examples/cli/plot-decor.json --out out/decor-plot`.
 
 The command **VSPlotter: Edit Plot Settings** adds **Overlay files** and **Overlay alignment** when the item is a multi-file overlay, and **Subplots layout** / **Subplot groups** when the overlay has at least two Y columns, so you can change which workspace files are combined (each file must include the current X and Y columns) and how metrics are split across panels.
 

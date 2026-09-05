@@ -2,6 +2,14 @@
 
 **Outcome:** a chart panel can copy or save the plotted series as CSV, scoped to the current zoom window. A grid panel can copy or save its table as CSV in the current filter and sort order, including derived `valueGetter` columns. Offline CLI pages download the same CSV in the browser.
 
+**Sequence:** implement after [`docs/fix-plan-2026-09.md`](../fix-plan-2026-09.md). Decimation is a separate follow-up; do not mix it in.
+
+### Decisions (2026-09-03)
+
+- **Enum columns:** export the **label only**, not the dense index and not a second numeric-code column.
+- **Clipboard vs Save:** Copy is for glanceable slices. Confirm before copying more than **50k rows**; above **200k rows** refuse Copy and tell the user to **Save** (chunked stream). Save has no row cap beyond what the panel already holds. BOM on Save (`true`), not on clipboard (`false`).
+- **`buildFilteredPlotFileDataForFields` sort skip:** **fix it.** Use `forEachNodeAfterFilterAndSort` so plot-from-grid matches the grid's current sort (same as CSV export).
+
 **Why:** a chart can produce a PNG and nothing else. A grid can export its *settings* but never its *cells* — which means derived columns, the one thing the grid computes that the source file does not contain, cannot leave the panel. `enableCellTextSelection` is also off by default, so users cannot even select cells and copy manually.
 
 ---
@@ -83,7 +91,11 @@ Keep one in-flight session per panel keyed by the panel, and discard chunks that
 
 The grid already has a `copyToClipboard` case (`{ text }` → `vscode.env.clipboard.writeText` + toast). The chart's switch does **not** — add the same case there.
 
-In the webview, prefer `navigator.clipboard.writeText` and fall back to the host message, exactly as `copyChartToClipboard` does for images. Cap clipboard copies at a sane row count (say 200k rows) with a confirmation, since a clipboard payload *must* be one string.
+In the webview, prefer `navigator.clipboard.writeText` and fall back to the host message, exactly as `copyChartToClipboard` does for images. A clipboard payload *must* be one string, so:
+
+- **≤ 50k rows** — copy immediately.
+- **50k–200k rows** — confirm, then copy.
+- **> 200k rows** — do not copy; toast / dialog telling the user to use **Save data as CSV** (chunked, no row cap).
 
 ### 3.3 CLI / standalone
 
@@ -113,7 +125,7 @@ Include a row when `x >= min && x <= max`. Guard against a missing or non-finite
 
 **Datetime X.** When `lastChartPayload.xIsDatetime`, x values are Unix **seconds**. Emit ISO 8601 strings rather than raw epoch numbers, honoring `datetimeTimezone` (`utc` / `local`) — reuse the formatting helpers in `src/datetime.ts` by mirroring their behavior, or export a small formatter for the webview if one is not already reachable. Raw epoch seconds in an export column labelled `Time` is a support ticket waiting to happen.
 
-**Enum columns.** When `lastChartPayload.enumLabels` maps a series, export the **label**, not the dense index. The index is an internal plotting artifact. Include the numeric code as a second column only if trivially available; otherwise labels alone.
+**Enum columns.** When `lastChartPayload.enumLabels` maps a series, export the **label only**, not the dense index. The index is an internal plotting artifact. Do not add a second numeric-code column.
 
 **Subplots and overlays.** Subplot panels share the x array, so one CSV with every series is correct. For overlays, series labels already carry the filename prefix, which disambiguates columns; when overlay alignment is `interpolate` the exported x grid is the interpolated union, which is what the chart shows — document that in the README so nobody reads it as raw file data.
 
@@ -137,7 +149,7 @@ gridInstance.forEachNodeAfterFilterAndSort(node => {
 
 `getColumnValue(columnId, node)` (~478) already calls `colDef.valueGetter({...})` when present and falls back to `node.data[field]`, so derived columns come out evaluated. Use it rather than reading `node.data` directly — that is the whole point of the feature.
 
-Note that `buildFilteredPlotFileDataForFields` (~742) uses `forEachNodeAfterFilter`, **without** sort. Do not copy that call for export: a CSV that ignores the user's sort looks broken. Consider filing the plot path as a separate question rather than changing it here.
+Note that `buildFilteredPlotFileDataForFields` (~742) uses `forEachNodeAfterFilter`, **without** sort. Do not copy that call for export. **Also fix the plot-from-grid path** to `forEachNodeAfterFilterAndSort` so a "plot visible rows" action matches the grid's current sort. Own commit, `### Fixed` changelog bullet.
 
 Exclude the row-number column unless it is explicitly displayed. Include the current row count in the toast so the user can sanity-check the filter took effect.
 

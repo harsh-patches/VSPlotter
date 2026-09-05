@@ -17,6 +17,7 @@ src/test/*
 !src/test/dashboardParseCache.test.ts
 !src/test/csvRowIndex.test.ts
 !src/test/lazyGridHost.test.ts
+!src/test/csvExport.mirror.test.ts
 !media/data
 docs/reports/
 media/gifs/gui-regression-shots/*.png

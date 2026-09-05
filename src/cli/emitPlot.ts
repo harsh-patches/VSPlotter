@@ -36,7 +36,9 @@ const PLOT_MEDIA_ROOT = [
     'computed-column-editor.css',
     'computed-column-editor.js',
     'computed-column-presets.js',
-    'cli-webview-boot.js'
+    'cli-webview-boot.js',
+    'plot-decor.js',
+    'csv-export.js'
 ];
 
 const PLOT_MEDIA_LIB = [
@@ -96,6 +98,9 @@ export async function emitPlot(opts: EmitPlotOptions): Promise<string> {
     }
 
     const payload = serializePlotInfoForCli(info);
+    if (userSettings.csvDelimiter && userSettings.csvDelimiter !== 'auto') {
+        payload.csvDelimiter = userSettings.csvDelimiter;
+    }
     const maxPoints = opts.maxPoints && opts.maxPoints > 0 ? opts.maxPoints : 0;
     if (maxPoints > 0) {
         const ds = downsamplePlotData(payload.data as unknown as (number | null)[][], maxPoints);

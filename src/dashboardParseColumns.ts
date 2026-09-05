@@ -45,7 +45,7 @@ function widgetAppliesToFile(
         // Overlay/aggregate plots bind every matched file; per-file widgets do too.
         return true;
     }
-    const hit = resolveMatchedSource(widget.source, files);
+    const hit = resolveMatchedSource(widget.source, files, file);
     return hit === file || hit === undefined;
 }
 

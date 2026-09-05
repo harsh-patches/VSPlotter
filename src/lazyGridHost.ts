@@ -158,7 +158,9 @@ function permutationKey(req: GridGetRowsRequest): string {
 export function serveLazyGridRows(
     lazy: LazyGridState,
     req: GridGetRowsRequest,
-    userOptions?: GridUserOptions
+    userOptions?: GridUserOptions,
+    /** When set, only these physical columns are read (sort/filter permutation still uses the grid's columns). */
+    readColumns?: string[]
 ): GridGetRowsResponse {
     const key = permutationKey(req);
     if (lazy.permutationKey !== key) {
@@ -190,7 +192,7 @@ export function serveLazyGridRows(
     const readOpts = {
         convertNumericColumns: true,
         columnTypes: lazy.index.columnTypes,
-        columnsToInclude: lazy.columnsToInclude
+        columnsToInclude: readColumns ?? lazy.columnsToInclude
     };
 
     let rows: RowItems[];
@@ -211,6 +213,88 @@ export function serveLazyGridRows(
     }
 
     return { rows, lastRow: total, totalRows: total };
+}
+
+export type LazyPlotView = {
+    sortModel?: Array<{ colId: string; sort: 'asc' | 'desc' }>;
+    quickFilterText?: string;
+};
+
+/**
+ * Materialize x + y source columns for plot-from-grid / grid-linked refresh.
+ * Honors the current sort + quick filter permutation. Computed (non-file)
+ * columns cannot be evaluated host-side and are listed in `omitted`.
+ */
+export function extractLazyPlotFileData(
+    lazy: LazyGridState,
+    opts: {
+        x: string;
+        y: string[];
+        sortModel?: Array<{ colId: string; sort: 'asc' | 'desc' }>;
+        quickFilterText?: string;
+        userOptions?: GridUserOptions;
+    }
+): { data: PlotFileData; omitted: string[] } {
+    const physical = new Set(lazy.index.headers);
+    const yCols = Array.isArray(opts.y) ? opts.y : [];
+    const requested = [opts.x, ...yCols].filter(c => typeof c === 'string' && c.length > 0);
+    const omitted = requested.filter(c => !physical.has(c));
+
+    if (!opts.x || !physical.has(opts.x)) {
+        throw new Error(
+            `Cannot plot X column "${opts.x || ''}" from a lazy-loaded grid ` +
+            `(it is not in the source file). Computed formula columns are not evaluated in lazy mode.`
+        );
+    }
+    const yKeep = yCols.filter(c => physical.has(c));
+    if (yKeep.length === 0) {
+        throw new Error(
+            'Cannot plot from a lazy-loaded grid: none of the selected Y columns exist in the source file. ' +
+            'Computed formula columns are not evaluated in lazy mode.'
+        );
+    }
+
+    const plotCols: string[] = [];
+    const seen = new Set<string>();
+    for (const c of [opts.x, ...yKeep]) {
+        if (!seen.has(c)) {
+            seen.add(c);
+            plotCols.push(c);
+        }
+    }
+
+    const viewReq: GridGetRowsRequest = {
+        startRow: 0,
+        endRow: 0,
+        sortModel: opts.sortModel,
+        quickFilterText: opts.quickFilterText
+    };
+    const probe = serveLazyGridRows(lazy, viewReq, opts.userOptions);
+    const full = serveLazyGridRows(
+        lazy,
+        { ...viewReq, endRow: probe.totalRows },
+        opts.userOptions,
+        plotCols
+    );
+
+    const columnTypes: NonNullable<PlotFileData['columnTypes']> = {};
+    if (lazy.index.columnTypes) {
+        for (const h of plotCols) {
+            const t = lazy.index.columnTypes[h];
+            if (t) {
+                columnTypes[h] = t;
+            }
+        }
+    }
+
+    return {
+        data: {
+            headers: plotCols,
+            rowData: full.rows,
+            columnTypes: Object.keys(columnTypes).length ? columnTypes : undefined
+        },
+        omitted
+    };
 }
 
 /** Headers-only PlotFileData shell used to initialize a lazy grid webview. */

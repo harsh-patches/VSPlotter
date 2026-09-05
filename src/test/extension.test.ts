@@ -4,6 +4,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as vsplotter from '../vsplotter';
+import { rewriteWebviewMediaRelativeUrls } from '../webviewHtml';
 
 suite('VSPlotter Test Suite', () => {
 	vscode.window.showInformationMessage('Start all tests.');
@@ -162,6 +163,204 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(j.enumMap!.State.default, 'UNKNOWN');
 		const back = vsplotter.PlotSettings.fromJSON(j);
 		assert.deepStrictEqual(back.enumMap, enumMap);
+	});
+
+	test('chart settings modal copies enumMap into draftOut', () => {
+		const html = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'chart.html'), 'utf8');
+		assert.ok(
+			/draftOut\.enumMap\s*=\s*plotSettingsDraft\.enumMap/.test(html),
+			'savePlotSettingsFromModal must copy cleaned enumMap onto draftOut'
+		);
+	});
+
+	test('PlotSettings decor round-trips toJSON/fromJSON', () => {
+		const decor = {
+			limits: { column: 'Temp', min: 0, max: 100, label: 'spec' },
+			sigmaBounds: { column: 'Temp', k: 2, mode: 'control' as const },
+			referenceLines: { column: 'Temp', stat: 'mean' as const, label: 'μ' },
+			annotations: 'crossings(col("Temp"), 50)'
+		};
+		const s = vsplotter.PlotSettings.fromJSON({
+			x: 'Time',
+			y: ['Temp'],
+			decor
+		});
+		assert.ok(vsplotter.PlotSettings.isValid(s));
+		const j = s.toJSON();
+		assert.ok(j.decor);
+		assert.deepStrictEqual(j.decor, decor);
+		const back = vsplotter.PlotSettings.fromJSON(j);
+		assert.deepStrictEqual(back.decor, decor);
+		assert.notStrictEqual(back.decor, s.decor);
+		const cloned = JSON.parse(JSON.stringify(j.decor));
+		assert.deepStrictEqual(cloned, decor);
+	});
+
+	test('PlotSettings.toJSON omits empty decor', () => {
+		const s = new vsplotter.PlotSettings('X', ['Y']);
+		assert.strictEqual(s.toJSON().decor, undefined);
+		const empty = vsplotter.PlotSettings.fromJSON({ x: 'X', y: ['Y'], decor: {} });
+		assert.strictEqual(empty.toJSON().decor, undefined);
+	});
+
+	test('chart settings modal copies decor into draftOut', () => {
+		const html = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'chart.html'), 'utf8');
+		assert.ok(
+			/draftOut\.decor\s*=\s*plotSettingsDraft\.decor/.test(html),
+			'savePlotSettingsFromModal must copy decor onto draftOut'
+		);
+		assert.ok(
+			/plot-decor\.js/.test(html),
+			'chart.html must load plot-decor.js'
+		);
+		assert.ok(
+			/csv-export\.js/.test(html),
+			'chart.html must load csv-export.js'
+		);
+		assert.ok(
+			/incomingDecor !== renderedChartDecorJson/.test(html),
+			'incremental chart update must rebuild when decor JSON differs'
+		);
+		assert.ok(
+			/copyChartDataAsCsv/.test(html) && /saveChartDataAsCsv/.test(html),
+			'chart toolbar must expose CSV copy/save'
+		);
+	});
+
+	test('rewriteWebviewMediaRelativeUrls remaps csv-export and editor assets', () => {
+		const html = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'grid.html'), 'utf8');
+		const out = rewriteWebviewMediaRelativeUrls(html, 'https://webview.example/media');
+		assert.ok(out.includes('https://webview.example/media/csv-export.js'));
+		assert.ok(out.includes('https://webview.example/media/computed-column-editor.js'));
+		assert.ok(out.includes('https://webview.example/media/computed-column-editor.css'));
+		assert.ok(out.includes('https://webview.example/media/computed-column-presets.js'));
+		assert.ok(out.includes('https://webview.example/media/plot-standalone.js'));
+		assert.ok(!/src="\.\/csv-export\.js"/.test(out));
+		assert.ok(!/href="\.\/computed-column-editor\.css"/.test(out));
+	});
+
+	test('copied grid columns use a unique field and visible-value getter', () => {
+		const js = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'plot-standalone.js'), 'utf8');
+		assert.ok(
+			/function makeCopyVisibleValueGetterExpression/.test(js) &&
+				/getCellValue\(\{ rowNode: params\.node, colKey:/.test(js),
+			'column copies must read the source column via getCellValue'
+		);
+		assert.ok(
+			/field:\s*newId/.test(js) && /_copySourceColId:\s*sourceColKey/.test(js),
+			'copies must not keep the source field name'
+		);
+		assert.ok(
+			/sourceDataKey = colDef\.colId \|\| colDef\.field/.test(js),
+			'Add derived must target the copied column id, not only field'
+		);
+	});
+
+	test('grid Value Formula box documents and wires @ autocomplete', () => {
+		const html = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'grid.html'), 'utf8');
+		const js = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'plot-standalone.js'), 'utf8');
+		const editor = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'computed-column-editor.js'), 'utf8');
+		assert.ok(
+			/Ctrl\+Space or @ for suggestions/.test(html) && /col-value-getter-ac/.test(html),
+			'column settings formula field must advertise @ / Ctrl+Space'
+		);
+		assert.ok(
+			/bindGridFormulaAutocomplete/.test(js) && /attachFormulaAutocomplete/.test(js),
+			'openColumnSettingsEditor must attach formula autocomplete'
+		);
+		assert.ok(
+			/attachFormulaAutocomplete:\s*attachFormulaAutocomplete/.test(editor),
+			'computed-column-editor must export attachFormulaAutocomplete'
+		);
+	});
+
+	test('grid.html loads csv-export.js and export entry points', () => {
+		const html = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'grid.html'), 'utf8');
+		assert.ok(/csv-export\.js/.test(html), 'grid.html must load csv-export.js');
+		assert.ok(/codicon-desktop-download/.test(html), 'grid toolbar must include CSV download icon');
+		assert.ok(/copyGridDataAsCsv/.test(html) && /saveGridDataAsCsv/.test(html));
+	});
+
+	test('grid second-delta / computed-source getters use getCellValue', () => {
+		const js = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'plot-standalone.js'), 'utf8');
+		assert.ok(
+			/getCellValue\(\{ rowNode:/.test(js),
+			'delta/aggregate of a computed column must use AG Grid 33 getCellValue'
+		);
+		assert.ok(
+			!/api\.getValue\(\s*f\s*,\s*prevRow\)/.test(js),
+			'removed GridApi.getValue(col, node) must not remain in generated delta getters'
+		);
+		assert.ok(
+			!/api\.getValue\(\s*field\s*,\s*node\)/.test(js),
+			'removed GridApi.getValue(col, node) must not remain in generated aggregate getters'
+		);
+		assert.ok(
+			/rewriteRemovedGridApiGetValue/.test(js),
+			'saved api.getValue(col, node) formulas must be rewritten on load'
+		);
+	});
+
+	test('lazy grids hand plot-from-grid to the host instead of the empty shell', () => {
+		const js = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'plot-standalone.js'), 'utf8');
+		assert.ok(
+			/if \(lazyGridConfig\)/.test(js) && /lazy:\s*true/.test(js) && /getLazyGridViewState/.test(js),
+			'plotColumns must post plotFromGrid with lazy view state'
+		);
+		assert.ok(
+			/lazyExtract:\s*true/.test(js),
+			'vsplotterGridExtractPlotData must not snapshot the infinite-model cache'
+		);
+	});
+
+	test('PlotSettings.isValid rejects malformed decor', () => {
+		assert.ok(
+			!vsplotter.PlotSettings.isValid({
+				x: 'Time',
+				y: ['Temp'],
+				decor: { limits: {} }
+			}),
+			'limit with neither min nor max'
+		);
+		assert.ok(
+			!vsplotter.PlotSettings.isValid({
+				x: 'Time',
+				y: ['Temp'],
+				decor: { sigmaBounds: { k: 0 } }
+			}),
+			'k must be > 0'
+		);
+		assert.ok(
+			!vsplotter.PlotSettings.isValid({
+				x: 'Time',
+				y: ['Temp'],
+				decor: { referenceLines: {} }
+			}),
+			'refline needs value or column'
+		);
+		assert.ok(
+			!vsplotter.PlotSettings.isValid({
+				x: 'Time',
+				y: ['Temp'],
+				decor: { annotations: [{ xEnd: 2 }] }
+			}),
+			'annotation needs finite x'
+		);
+		assert.ok(
+			!vsplotter.PlotSettings.isValid({
+				x: 'Time',
+				y: ['Temp'],
+				decor: { annotations: 12 }
+			}),
+			'annotations must be string or array'
+		);
+		assert.ok(
+			vsplotter.PlotSettings.isValid({
+				x: 'Time',
+				y: ['Temp'],
+				decor: { annotations: 'transitions(col("State"))', limits: { max: '{{params.cap}}' } }
+			})
+		);
 	});
 
 	test('PlotSettings.isValid rejects empty enumMap values', () => {
@@ -3405,6 +3604,73 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(provider.fileExplorerRoot.findFileItem(filePath), fileItem);
         });
 
+        test('pruneAutoConfigTreeNodes drops tagged nodes so reload does not duplicate', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const filePath = '/workspace/runs/run_004.csv';
+            const fileItem = new vsplotter.PlotTreeItem('run_004.csv', filePath, undefined, vsplotter.TreeIdScope.Explorer);
+            fileItem.contextValue = 'file';
+            provider.fileExplorerRoot.addChild(fileItem);
+            provider.fileExplorerRoot.getFileItemMap().set(filePath, fileItem);
+
+            const oldSettings = new vsplotter.PlotSettings('Time', ['Temp'], { title: 'Old Title' } as any);
+            const newSettings = new vsplotter.PlotSettings('Time', ['Temp'], { title: 'New Title' } as any);
+            provider.addItem(filePath, oldSettings, { updateAutoConfig: false, fromAutoConfig: true });
+            assert.strictEqual(fileItem.children.filter(c => c.fromAutoConfig).length, 1);
+            assert.strictEqual(fileItem.children[0].label, oldSettings.title);
+
+            (provider as any).pruneAutoConfigTreeNodes();
+            assert.strictEqual(fileItem.children.filter(c => c.fromAutoConfig).length, 0);
+
+            (provider as any)._autoPlotConfigs = [{
+                '.*run_004.*\\.csv$': [newSettings.toJSON()]
+            }];
+            (provider as any).applyAutoPlotConfigs(filePath, {});
+            assert.strictEqual(fileItem.children.length, 1);
+            assert.strictEqual(fileItem.children[0].label, newSettings.title);
+            assert.strictEqual(fileItem.children[0].fromAutoConfig, true);
+
+            (provider as any).pruneAutoConfigTreeNodes();
+            (provider as any)._autoPlotConfigs = [{}];
+            (provider as any).applyAutoPlotConfigs(filePath, {});
+            assert.strictEqual(fileItem.children.length, 0);
+        });
+
+        test('collapsePlotsTreeOnRefresh honors vsplotter.collapseExplorerOnRefresh', async () => {
+            let called = '';
+            let collapseCount = 0;
+            const vscodeDefault = {
+                workspace: { getConfiguration: () => ({ get: (_k: string, d: any) => d }) },
+                commands: { executeCommand: async (cmd: string) => { called = cmd; collapseCount++; } }
+            };
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const folder = new vsplotter.PlotTreeItem('runs', '/ws/runs', undefined, vsplotter.TreeIdScope.Explorer);
+            folder.contextValue = 'folder';
+            folder.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
+            provider.fileExplorerRoot.addChild(folder);
+            await vsplotter.collapsePlotsTreeOnRefresh(vscodeDefault, { provider, settleMs: 0 });
+            assert.strictEqual(called, 'workbench.actions.treeView.vsplotterPlots.collapseAll');
+            assert.strictEqual(collapseCount, 1);
+            assert.strictEqual(
+                provider.fileExplorerRoot.collapsibleState,
+                vscode.TreeItemCollapsibleState.Collapsed
+            );
+            assert.strictEqual(folder.collapsibleState, vscode.TreeItemCollapsibleState.Collapsed);
+
+            called = '';
+            collapseCount = 0;
+            const vscodeOff = {
+                workspace: {
+                    getConfiguration: () => ({
+                        get: (k: string, d: any) => (k === 'collapseExplorerOnRefresh' ? false : d)
+                    })
+                },
+                commands: { executeCommand: async (cmd: string) => { called = cmd; collapseCount++; } }
+            };
+            await vsplotter.collapsePlotsTreeOnRefresh(vscodeOff, { provider, settleMs: 0 });
+            assert.strictEqual(called, '');
+            assert.strictEqual(collapseCount, 0);
+        });
+
         test('addItem should group multiple settings under same file pattern', async () => {
             const provider = new vsplotter.PlotTreeDataProvider();
             const settings1 = new vsplotter.PlotSettings('Time', ['Temperature']);
@@ -4099,6 +4365,7 @@ suite('VSPlotter Test Suite', () => {
             assert.ok('fileExplorerExcludePattern' in userSettings);
             assert.strictEqual(userSettings.fileExplorerIncludePattern, '');
             assert.strictEqual(userSettings.fileExplorerExcludePattern, '');
+            assert.strictEqual(userSettings.collapseExplorerOnRefresh, true);
         });
 
         test('UserSettings should load custom regex patterns', () => {
@@ -5525,6 +5792,59 @@ suite('VSPlotter Test Suite', () => {
             );
             assert.strictEqual(
                 provider.fileExplorerRoot.findFileItem(fileA)!.children.filter(c => c.dashboardDef?.name === 'Runs').length,
+                1
+            );
+        });
+
+        test('attachFileExplorerDashboards skips composite unless fileExplorer true', async () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const fileA = '/ws/data/process.csv';
+            const fileB = '/ws/data/telemetry.csv';
+            for (const filePath of [fileA, fileB]) {
+                const fileItem = new vsplotter.PlotTreeItem(path.basename(filePath), filePath, undefined, vsplotter.TreeIdScope.Explorer);
+                fileItem.contextValue = 'file';
+                provider.fileExplorerRoot.addChild(fileItem);
+                provider.fileExplorerRoot.getFileItemMap().set(filePath, fileItem);
+            }
+
+            (provider as any)._dashboards = [
+                {
+                    name: 'Split',
+                    mode: 'composite',
+                    match: '.*/(process|telemetry)\\.csv$',
+                    widgets: [
+                        { type: 'stat', source: 'telemetry.csv', label: 'Peak', value: '1' }
+                    ]
+                },
+                {
+                    name: 'Forced',
+                    mode: 'composite',
+                    fileExplorer: true,
+                    match: '.*/(process|telemetry)\\.csv$',
+                    widgets: [
+                        { type: 'stat', source: 'telemetry.csv', label: 'Peak', value: '1' }
+                    ]
+                }
+            ];
+            (provider as any).buildDashboardsRoot();
+
+            await provider.attachFileExplorerDashboards(
+                {
+                    workspace: { findFiles: async () => [], workspaceFolders: [{ uri: { fsPath: '/ws' } }] },
+                    TreeItemCollapsibleState: vscode.TreeItemCollapsibleState
+                },
+                '/ws',
+                '/ws'
+            );
+
+            const aKids = provider.fileExplorerRoot.findFileItem(fileA)!.children;
+            const bKids = provider.fileExplorerRoot.findFileItem(fileB)!.children;
+            assert.strictEqual(aKids.filter(c => c.dashboardDef?.name === 'Split').length, 0);
+            assert.strictEqual(bKids.filter(c => c.dashboardDef?.name === 'Split').length, 0);
+            assert.strictEqual(aKids.filter(c => c.dashboardDef?.name === 'Forced').length, 1);
+            assert.strictEqual(bKids.filter(c => c.dashboardDef?.name === 'Forced').length, 1);
+            assert.strictEqual(
+                provider.dashboardsRoot.children.filter(c => c.dashboardDef?.name === 'Split').length,
                 1
             );
         });

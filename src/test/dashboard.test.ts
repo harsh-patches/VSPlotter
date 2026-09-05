@@ -16,6 +16,7 @@ import {
     mergeDashboardDef,
     substituteExtensionPaths,
     shouldShowDashboardInFileExplorer,
+    isSingleFileDashboard,
     listDashboardExplorerMatches,
     intersectDashboardGlobWithExplorer,
     resolveDashboardAssetPath,
@@ -46,6 +47,7 @@ import {
     parseHtmlTagAttributes,
     resolveBaselineFile,
     resolveMatchedSource,
+    matchedSourcesAtBestTier,
     paramDefaults,
     interpolateParamsInLimit,
     buildExportedDashboardManifestScript,
@@ -975,6 +977,102 @@ suite('dashboard: embedded manifest', () => {
         );
     });
 
+    test('isSingleFileDashboard: composite, source, when.source, baseline, HTML scan', () => {
+        const md = { type: 'markdown' as const, text: 'x' };
+        assert.strictEqual(isSingleFileDashboard({ name: 'A', widgets: [md] }), true);
+        assert.strictEqual(
+            isSingleFileDashboard({ name: 'A', mode: 'sections', widgets: [md] }),
+            true
+        );
+        assert.strictEqual(
+            isSingleFileDashboard({ name: 'A', mode: 'composite', widgets: [md] }),
+            false
+        );
+        assert.strictEqual(
+            isSingleFileDashboard({
+                name: 'A',
+                widgets: [{ type: 'stat', source: 'data.csv', label: 'Peak', value: '1' }]
+            }),
+            false
+        );
+        assert.strictEqual(
+            isSingleFileDashboard({
+                name: 'A',
+                widgets: [{
+                    type: 'check',
+                    label: 'Gate',
+                    when: {
+                        window: { source: 'process.csv', column: 'State', equals: 'RUN' },
+                        measure: { source: '', column: 'Temp', agg: 'max', max: 125 }
+                    }
+                }]
+            }),
+            false
+        );
+        assert.strictEqual(
+            isSingleFileDashboard({
+                name: 'A',
+                widgets: [{
+                    type: 'check',
+                    label: 'Gate',
+                    when: {
+                        window: { source: '', column: 'State', equals: 'RUN' },
+                        measure: { source: 'telemetry.csv', column: 'Temp', agg: 'max', max: 125 }
+                    }
+                }]
+            }),
+            false
+        );
+        assert.strictEqual(
+            isSingleFileDashboard({ name: 'A', baseline: 'gold.csv', widgets: [md] }),
+            false
+        );
+        assert.strictEqual(
+            isSingleFileDashboard({ name: 'A', html: 'report.html' }, '<vsp-stat source="other.csv"></vsp-stat>'),
+            false
+        );
+        assert.strictEqual(
+            isSingleFileDashboard({ name: 'A', html: 'report.html' }, 'max(src("peer.csv").col("Temp"))'),
+            false
+        );
+        assert.strictEqual(
+            isSingleFileDashboard({ name: 'A', html: 'report.html' }, '<div>plain</div>'),
+            true
+        );
+        // fileExplorer: true is an attach-time override, not part of the predicate
+        assert.strictEqual(
+            isSingleFileDashboard({ name: 'A', mode: 'composite', fileExplorer: true, widgets: [md] }),
+            false
+        );
+    });
+
+    test('toc validates, serializes, merges, and parses from embedded HTML', () => {
+        assert.ok(isValidDashboard({ html: 'a.html', toc: false }));
+        assert.ok(!isValidDashboard({ html: 'a.html', toc: 'no' as any }));
+        assert.ok(isValidEmbeddedDashboardConfig({ toc: false }));
+        assert.ok(!isValidEmbeddedDashboardConfig({ toc: 1 as any }));
+        const value = dashboardDefToConfigValue({
+            name: 'A',
+            html: 'a.html',
+            toc: false
+        });
+        assert.strictEqual(value.toc, false);
+        const merged = mergeDashboardDef(
+            { name: 'A', html: 'a.html' },
+            { toc: false, match: '.*\\.csv$' }
+        );
+        assert.strictEqual(merged.toc, false);
+        const jsonWins = mergeDashboardDef(
+            { name: 'X', html: 'a.html', toc: true },
+            { toc: false }
+        );
+        assert.strictEqual(jsonWins.toc, true);
+        const { config } = parseEmbeddedDashboardManifest(
+            `<script type="application/vnd.vsplotter+json">{"toc":false,"match":".*x.*"}</script><div></div>`
+        );
+        assert.strictEqual(config?.toc, false);
+    });
+
     test('listDashboardExplorerMatches: files pin and match regex', () => {
         const explorer = [
             '/ws/media/data/run_001.csv',
@@ -1480,10 +1578,40 @@ suite('dashboard: report, params, baseline, compare', () => {
         );
     });
 
-    test('resolveMatchedSource prefers exact stem over decoy suffix', () => {
-        const files = ['/data/not_run_001.csv', '/data/run_001.csv'];
-        assert.strictEqual(resolveMatchedSource('run_001.csv', files), '/data/run_001.csv');
-        assert.strictEqual(resolveMatchedSource('run_001', files), '/data/run_001.csv');
+    test('resolveMatchedSource prefers the section context file for duplicate basenames', () => {
+        const files = [
+            '/runs/run_001.csv',
+            '/runs/run_003/data.csv',
+            '/runs/run_004/data.csv'
+        ];
+        assert.strictEqual(
+            resolveMatchedSource('data.csv', files),
+            '/runs/run_003/data.csv',
+            'without preferred, first basename hit wins'
+        );
+        assert.strictEqual(
+            resolveMatchedSource('data.csv', files, '/runs/run_004/data.csv'),
+            '/runs/run_004/data.csv'
+        );
+        assert.strictEqual(
+            resolveMatchedSource('data.csv', files, '/runs/run_001.csv'),
+            '/runs/run_003/data.csv',
+            'preferred that does not match still falls back globally'
+        );
+        assert.strictEqual(
+            resolveMatchedSource('run_001.csv', files, '/runs/run_004/data.csv'),
+            '/runs/run_001.csv'
+        );
+    });
+
+    test('matchedSourcesAtBestTier reports duplicate-basename ambiguity', () => {
+        const files = ['/runs/run_003/data.csv', '/runs/run_004/data.csv', '/runs/run_001.csv'];
+        assert.deepStrictEqual(matchedSourcesAtBestTier('data.csv', files), [
+            '/runs/run_003/data.csv',
+            '/runs/run_004/data.csv'
+        ]);
+        assert.deepStrictEqual(matchedSourcesAtBestTier('run_001.csv', files), ['/runs/run_001.csv']);
+        assert.deepStrictEqual(matchedSourcesAtBestTier('missing.csv', files), []);
     });
 
     test('resolveBaselineFile matches market peer basenames', () => {

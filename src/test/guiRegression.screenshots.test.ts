@@ -703,6 +703,76 @@ suite('GUI regression screenshots', function () {
         shot('02-plot-multi-y');
     });
 
+    test('plot — chart decorations (limits, sigma, settings tab, subplots)', async () => {
+        const failLimit = PlotSettings.fromJSON({
+            x: 'X',
+            y: ['Sin(x)'],
+            opts: { title: 'Decor: failing limit' } as any,
+            decor: {
+                limits: { column: 'Sin(x)', min: -0.4, max: 0.4, label: 'sin spec' }
+            }
+        });
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createChart', vscode.Uri.file(SAMPLE_CSV), failLimit
+            )),
+            25000,
+            'createChart(decor limits)'
+        );
+        await sleep(4000);
+        shot('14-chart-decor-limits');
+
+        await closePanels();
+
+        const sigmaRef = PlotSettings.fromJSON({
+            x: 'X',
+            y: ['Cos(x)'],
+            opts: { title: 'Decor: σ + mean refline' } as any,
+            decor: {
+                sigmaBounds: { column: 'Cos(x)', k: 2, mode: 'control' },
+                referenceLines: { column: 'Cos(x)', stat: 'mean', label: 'μ' }
+            }
+        });
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createChart', vscode.Uri.file(SAMPLE_CSV), sigmaRef
+            )),
+            25000,
+            'createChart(decor sigma)'
+        );
+        await sleep(4000);
+        shot('15-chart-decor-sigma-refline');
+
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand('vsplotter.openChartPlotSettings', 'ps-decor')),
+            10000,
+            'openChartPlotSettings'
+        );
+        await sleep(2000);
+        shot('16-chart-decor-settings-tab');
+
+        await closePanels();
+
+        const subplots = PlotSettings.fromJSON({
+            x: 'X',
+            y: ['Sin(x)', 'Cos(x)'],
+            subplots: 'vertical',
+            opts: { title: 'Decor: subplot routing' } as any,
+            decor: {
+                limits: { column: 'Sin(x)', min: -0.4, max: 0.4, label: 'sin only' }
+            }
+        });
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createChart', vscode.Uri.file(SAMPLE_CSV), subplots
+            )),
+            25000,
+            'createChart(decor subplots)'
+        );
+        await sleep(4500);
+        shot('17-chart-decor-subplots');
+    });
+
     // Pack: grid  (matches --grep 'GUI regression.*(plot|grid)')
     test('grid — sample grid and grid from file', async () => {
         await withTimeout(

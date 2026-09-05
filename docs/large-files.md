@@ -502,8 +502,12 @@ row model.
 
 Lazy-mode limits today: column filters are disabled in the infinite path; sort
 and quick filter run host-side via a row permutation. Column statistics are
-skipped for lazy grids. Phase 3 (chunked sidecars for offline `vsplotter grid`)
-is not implemented yet — use `--max-rows` for large CLI emits.
+skipped for lazy grids. **Plot Selected** (and grid-linked chart refresh) reads
+the chosen source columns from the offset index — not the empty webview shell
+or the current scroll cache — and honors sort / quick filter. Computed formula
+columns are omitted with a warning (AG Grid `valueGetter`s are not evaluated
+host-side). Phase 3 (chunked sidecars for offline `vsplotter grid`) is not
+implemented yet — use `--max-rows` for large CLI emits.
 
 ---
 

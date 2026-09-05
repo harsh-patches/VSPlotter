@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import {
     decideGridLoadMode,
+    extractLazyPlotFileData,
     fileSizeMb,
     lazyGridShellData,
     openLazyIndex,
@@ -128,6 +129,64 @@ suite('lazyGridHost', () => {
             assert.strictEqual(page.totalRows, 2);
             assert.strictEqual(page.rows.length, 2);
             assert.ok(page.rows.every(r => String(r.Name).includes('alpha')));
+        } finally {
+            lazy.index.close();
+        }
+    });
+
+    test('extractLazyPlotFileData projects x+y and honors sort/filter', () => {
+        const file = path.join(tmp, 'plot-extract.csv');
+        fs.writeFileSync(file, 'Name,Value,Skip\nalpha,30,x\nbeta,10,y\nalphabet,20,z\n');
+        const lazy = openLazyIndex(file, settings({}));
+        try {
+            const all = extractLazyPlotFileData(lazy, { x: 'Name', y: ['Value'] });
+            assert.deepStrictEqual(all.data.headers, ['Name', 'Value']);
+            assert.strictEqual(all.data.rowData.length, 3);
+            assert.strictEqual(all.omitted.length, 0);
+            assert.ok(all.data.rowData.every(r => !('Skip' in r)));
+            assert.strictEqual(all.data.rowData[0].Name, 'alpha');
+            assert.strictEqual(all.data.rowData[0].Value, 30);
+
+            const filtered = extractLazyPlotFileData(lazy, {
+                x: 'Name',
+                y: ['Value'],
+                quickFilterText: 'alpha'
+            });
+            assert.strictEqual(filtered.data.rowData.length, 2);
+            assert.ok(filtered.data.rowData.every(r => String(r.Name).includes('alpha')));
+
+            const sorted = extractLazyPlotFileData(lazy, {
+                x: 'Name',
+                y: ['Value'],
+                sortModel: [{ colId: 'Value', sort: 'asc' }]
+            });
+            assert.deepStrictEqual(
+                sorted.data.rowData.map(r => r.Value),
+                [10, 20, 30]
+            );
+        } finally {
+            lazy.index.close();
+        }
+    });
+
+    test('extractLazyPlotFileData omits computed columns and rejects missing X', () => {
+        const file = path.join(tmp, 'plot-computed.csv');
+        fs.writeFileSync(file, 'A,B\n1,2\n3,4\n');
+        const lazy = openLazyIndex(file, settings({}));
+        try {
+            const partial = extractLazyPlotFileData(lazy, { x: 'A', y: ['B', 'formulaY'] });
+            assert.deepStrictEqual(partial.data.headers, ['A', 'B']);
+            assert.deepStrictEqual(partial.omitted, ['formulaY']);
+            assert.strictEqual(partial.data.rowData.length, 2);
+
+            assert.throws(
+                () => extractLazyPlotFileData(lazy, { x: 'formulaX', y: ['B'] }),
+                /formulaX/
+            );
+            assert.throws(
+                () => extractLazyPlotFileData(lazy, { x: 'A', y: ['formulaY'] }),
+                /none of the selected Y columns/
+            );
         } finally {
             lazy.index.close();
         }

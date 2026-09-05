@@ -1,6 +1,8 @@
 # Plan — decorations on standalone chart panels
 
-**Outcome:** a chart panel can draw limit corridors, μ±kσ bands, reference lines, and annotation markers, authored from a new **Decorations** tab in the plot-settings modal and persisted in saved plot JSON. Offline CLI plots render the same decorations.
+**Outcome:** a chart panel can draw limit corridors, μ±kσ bands, reference lines, and annotation markers, authored from a new **Decorations** tab in the plot-settings modal and persisted in saved plot JSON. Offline CLI plots render the same decorations. **Target dashboard feature parity** on the four decoration fields — including expression annotations — rather than a literal-only v1.
+
+**Sequence:** implement after [`docs/fix-plan-2026-09.md`](../fix-plan-2026-09.md). Decimation is a separate follow-up; do not mix it in.
 
 **Why:** the drawing engine already exists and ships today — `media/plot-decor.js` is loaded by `media/dashboard.js` and `media/export-runtime.js`, but never by `media/chart.html`. A chart cannot show so much as a spec limit line. This plan reuses `plot-decor.js` unchanged and adds the missing config + compute + wiring layers.
 
@@ -22,11 +24,17 @@ Rejected: porting the `dashboard.js` compute helpers into the chart webview. It 
 
 `opts` round-trips to `.vscode/vsplotter.json` and is handed to uPlot verbatim. uPlot plugins are functions and cannot survive JSON, and `schemas/vsplotter.json` deliberately does not declare `opts.plugins`. Decoration *config* is declarative data and belongs beside `x` / `y` / `enumMap`.
 
-### 1.3 Literal annotations only in v1
+### 1.3 Annotation and limit parity with dashboards
 
-Dashboard `annotations` may be an expression string evaluated in the dashboard sandbox. Chart panels have no sandbox and no trust story for one.
+Dashboard `annotations` may be a literal `EventPoint[]` **or** an expression string (`transitions(col("State"))`, `where(...)`, …) evaluated in the sandbox. Charts have no webview sandbox, but the host already evaluates the same language in TypeScript: [`src/cli/evalDashExpr.ts`](../../src/cli/evalDashExpr.ts) mirrors `media/dashboard.js` `buildCtx` / `evalExpr` over `src/analysis.ts` for `dash --check`.
 
-**v1 accepts only a literal array** of annotation objects. If `annotations` is a string, ignore it and surface a validation message in the modal. Expression annotations on charts are a deliberate follow-up; note it in the docs rather than half-implementing it.
+**Decision (2026-09-03): accept the same authored shapes as a dashboard plot widget.**
+
+- `annotations?: string | EventPoint[]`. Evaluate a string host-side through `evalDashExpr` (or a thin shared helper extracted from it) at `computePlotDecor` time, using the plot's post-transform columns as the table. A failed / non-array result is an empty annotation list plus a validation message in the Decorations tab — same as a dashboard widget that throws.
+- `LimitSpec` bounds stay `number | string`. Charts have no params toolbar, so a leftover `{{params.name}}` cannot resolve. Accept the type so a dashboard snippet pastes in; at compute time skip any spec whose bounds are still unresolved placeholders and surface that in the modal. Do **not** add a chart params toolbar in this plan.
+- Overlay σ skip stays as in §1.4 — that *is* dashboard parity (`computeSigmaBands` bails in aggregate).
+
+Rejected: ignoring expression annotations, or dragging `dashboard-analysis.js` into `chart.html`. Host-side eval is the parity path that stays unit-testable.
 
 ### 1.4 Scope limits that match dashboard behavior
 
@@ -52,7 +60,7 @@ export type PlotDecorConfig = {
     limits?: LimitSpec | LimitSpec[];
     sigmaBounds?: SigmaBounds | SigmaBounds[];
     referenceLines?: ReferenceLine | ReferenceLine[];
-    annotations?: EventPoint[];
+    annotations?: string | EventPoint[];
 };
 ```
 
@@ -60,8 +68,8 @@ One source of truth means a chart decoration config is literally copy-pasteable 
 
 Two deltas to enforce at the chart's validation layer rather than in the types:
 
-- `LimitSpec` bounds are `LimitBound = number | string`, where the string form is a `{{params.name}}` placeholder. Charts have no params, so **chart limits must be finite numbers**; reject strings with a clear message.
-- `plot-decor.js` reads only `x`, `xEnd`, `kind`, and `color` off an annotation. The other `EventPoint` fields are accepted and ignored, which is what makes detector output from a dashboard paste in cleanly.
+- `LimitSpec` bounds are `LimitBound = number | string`. Accept both (dashboard paste). Unresolved `{{params.name}}` strings are valid config but produce no overlay — warn in the Decorations tab.
+- `annotations` may be a string (expression) or an array. `plot-decor.js` still reads only `x`, `xEnd`, `kind`, and `color` off each computed point; other `EventPoint` fields are accepted and ignored, which is what makes detector output paste in cleanly.
 
 ### 2.2 `PlotSettings` changes (`src/vsplotter.ts`)
 
@@ -85,7 +93,7 @@ Rules worth stating explicitly, because they are the ones that bite:
 - `k` must be finite and `> 0`.
 - A reference line needs a finite `value` **or** a non-empty `column` string.
 - An annotation needs a finite `x`; `xEnd`, when present, must be finite and `>= x`.
-- `annotations` given as a string is invalid on a chart (see 1.3).
+- `annotations` given as a string is valid (see 1.3); evaluate it host-side. A non-string, non-array value is invalid.
 
 ### 2.3 `PlotInfo` change (`src/vsplotter.ts` ~2008)
 
@@ -123,12 +131,17 @@ The schema already defines `LimitSpec`, `SigmaBounds`, `ReferenceLine`, and `Eve
 ```json
 "PlotDecorConfig": {
   "type": "object",
-  "description": "Chart decorations. Same fields as the dashboard plot widget; chart limits must be numeric ({{params}} placeholders are dashboard-only).",
+  "description": "Chart decorations. Same fields as the dashboard plot widget, including expression annotations. Unresolved {{params}} limit bounds produce no overlay (charts have no params toolbar).",
   "properties": {
     "limits": { "oneOf": [{ "$ref": "#/definitions/LimitSpec" }, { "type": "array", "items": { "$ref": "#/definitions/LimitSpec" } }] },
     "sigmaBounds": { "oneOf": [{ "$ref": "#/definitions/SigmaBounds" }, { "type": "array", "items": { "$ref": "#/definitions/SigmaBounds" } }] },
     "referenceLines": { "oneOf": [{ "$ref": "#/definitions/ReferenceLine" }, { "type": "array", "items": { "$ref": "#/definitions/ReferenceLine" } }] },
-    "annotations": { "type": "array", "items": { "$ref": "#/definitions/EventPoint" } }
+    "annotations": {
+      "oneOf": [
+        { "type": "string", "description": "Dashboard-style detector expression, evaluated host-side." },
+        { "type": "array", "items": { "$ref": "#/definitions/EventPoint" } }
+      ]
+    }
   },
   "additionalProperties": false
 }
@@ -159,7 +172,7 @@ Returns `undefined` when there is nothing to draw, so `PlotInfo.decor` stays abs
   When `status === 'fail'`, also emit fail-region annotations, exactly as `computeLimitOverlays` does: use `regions()` from `src/analysis.ts` over the out-of-spec predicate, and emit `{ x, xEnd, kind: 'limit-fail', color: 'rgba(241,76,76,0.16)' }`. Append them to `bundle.annotations` — they are annotations, not overlays. Getting this wrong is the most likely porting mistake.
 - **Sigma bands** → skip entirely when `options.isOverlay`. Otherwise `mean`/`std` over the column's finite values; `control` mode yields `{ center, lower: center - k*s, upper: center + k*s }`, `series` mode yields `{ values, half: k*s }`.
 - **Reference lines** → use `value` when finite, else reduce `column` with `stat` (default `'max'`).
-- **Annotations** → validate and pass through literal entries.
+- **Annotations** → if `config.annotations` is a string, evaluate it with the host dashboard-expression helper (`evalDashExpr` / extracted shared function) against the plot's post-transform columns; coerce a non-array result to `[]` and record the error for the modal. If it is an array, validate and pass through literal entries. Concatenate limit-fail regions afterward (same as dashboards).
 
 Every emitted entry carries `series` = the resolved column name.
 
@@ -214,11 +227,11 @@ Tabs are static markup, not a registry: buttons carry `data-tab`, panels are `#t
 
 1. Add a `ps-decor` tab button and panel between **Scales** and **Legend / Cursor** — decorations are Y-space objects and belong near the scale controls.
 2. Add `renderPlotSettingsDecorTab()` and dispatch to it from `switchPlotSettingsTab`. Pre-render it from `openPlotSettingsModal` (~1636) like the other tabs.
-3. Model the UI on the existing repeatable-row tabs (`renderPlotSettingsAxesTab` has the add/remove pattern): four sections — Limits, Sigma bands, Reference lines, Annotations — each a list of rows with an **Add** button and a per-row remove. Column pickers populate from the same header list the Data tab uses.
+3. Model the UI on the existing repeatable-row tabs (`renderPlotSettingsAxesTab` has the add/remove pattern): four sections — Limits, Sigma bands, Reference lines, Annotations. Limits / sigma / reflines are repeatable rows. Annotations is **either** a single expression textarea (dashboard paste) **or** a list of literal rows — a toggle matching the two authored shapes. Column pickers populate from the same header list the Data tab uses. Show the host-eval error inline when an expression fails.
 4. Read the rows in `collectPlotSettingsFromDom` (~2256) into `plotSettingsDraft.decor`, dropping empty rows.
 5. In `savePlotSettingsFromModal` (~2446), copy `decor` into `draftOut` before the `postMessage`.
 
-> **Adjacent bug, fix in its own commit.** `enumMap` is cleaned onto `plotSettingsDraft` but never copied into `draftOut`, so saving the modal silently drops it. Same function, same line region. Fix it separately from this feature so the changelog entry is honest, and add a regression test.
+> **Adjacent bug, fix in its own commit (confirmed).** `enumMap` is cleaned onto `plotSettingsDraft` but never copied into `draftOut`, so saving the modal silently drops it. Same function, same line region. Fix it separately from this feature so the changelog entry is honest, and add a regression test. See [plans README — Adjacent extras](README.md#adjacent-extras-do-not-fold-into-the-main-features).
 
 Grey out the sigma section with an inline note when the plot is an overlay (`chartEditorMeta.isOverlay`), matching §1.4.
 
@@ -234,7 +247,7 @@ Confirm `realignPlotSettingsAfterColumnChange` does not need to touch `decor`. I
 
 | Test | File | Assertions |
 |---|---|---|
-| `computePlotDecor` | new `src/test/plotDecor.test.ts` | pass/warn/fail gating at boundaries (a value exactly on `max` is in spec); fail regions emitted as `kind: 'limit-fail'` annotations, not overlays; sigma control vs series shapes; `k` default 2; refline `stat` default `max`; refline with explicit `value` ignores `column`; sigma suppressed when `isOverlay`; returns `undefined` for empty/absent config; non-finite and all-null columns do not produce `NaN` bounds |
+| `computePlotDecor` | new `src/test/plotDecor.test.ts` | pass/warn/fail gating at boundaries (a value exactly on `max` is in spec); fail regions emitted as `kind: 'limit-fail'` annotations, not overlays; sigma control vs series shapes; `k` default 2; refline `stat` default `max`; refline with explicit `value` ignores `column`; sigma suppressed when `isOverlay`; returns `undefined` for empty/absent config; non-finite and all-null columns do not produce `NaN` bounds; a string `annotations` expression (e.g. `transitions(col("State"))`) produces points; unresolved `{{params.name}}` limits emit no overlay |
 | `PlotSettings` round-trip | `src/test/extension.test.ts` (beside the existing `enumMap` / computed-column round-trip cases) | `decor` survives `toJSON` → `fromJSON`; absent when empty; deep-cloned, not aliased; `isValid` rejects each malformed case from §2.2 |
 | `plot-decor.js` contract | new `src/test/plotDecor.mirror.test.ts` | Load `media/plot-decor.js` in a `vm` — copy the harness from `src/test/analysis-mirror.test.ts` or `src/test/dashboardHookRealm.test.ts` — and assert `buildDecorPlugins` returns one plugin per overlay/band/refline plus one for the annotation set, in the documented order (limits → annotations → sigma → reflines), each exposing `hooks.draw`. This is the first test of any kind on `plot-decor.js` |
 | CLI parity | `src/test/cli.test.ts` | emitted plot HTML references `plot-decor.js`, the file is copied into the output dir, and `__VSPLOTTER_CLI_PAYLOAD__` contains the `decor` bundle |
@@ -267,7 +280,7 @@ Per [AGENTS.md](../../AGENTS.md#visual-regression-handoff), link every generated
 
 ## 7. Docs
 
-- `README.md` — a **Chart decorations** subsection under **Plot settings (chart webview)**, the new Decorations tab in the tab list, and a JSON example. Mention the overlay sigma limitation and the literal-annotations-only rule.
+- `README.md` — a **Chart decorations** subsection under **Plot settings (chart webview)**, the new Decorations tab in the tab list, and a JSON example. Mention the overlay sigma limitation, that annotation expressions use the same host evaluator as `dash --check`, and that `{{params}}` limit bounds cannot resolve on a chart (no params toolbar).
 - `docs/dashboard-json-widgets.md` — one line noting that the same four fields now work on saved plots.
 - `docs/plans/README.md` — mark this plan done.
 - `CHANGELOG.md` — run the release check first (§ *Conventions*).
@@ -284,4 +297,4 @@ Per [AGENTS.md](../../AGENTS.md#visual-regression-handoff), link every generated
 
 ## 9. Definition of done
 
-A saved plot with `decor` in `.vscode/vsplotter.json` renders corridors, bands, lines, and markers in the IDE and in `vsplotter plot` output; the Decorations tab round-trips every field; subplot routing puts each decoration on the right panel; overlays degrade per §1.4; `npm run lint` and the full test suite pass; the four screenshots are captured and linked.
+A saved plot with `decor` in `.vscode/vsplotter.json` renders corridors, bands, lines, and markers in the IDE and in `vsplotter plot` output — including expression annotations evaluated host-side; the Decorations tab round-trips every field (literal rows and an expression string); subplot routing puts each decoration on the right panel; overlays degrade per §1.4; `npm run lint` and the full test suite pass; the four screenshots are captured and linked.

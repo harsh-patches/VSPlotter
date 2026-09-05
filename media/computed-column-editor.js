@@ -21,36 +21,311 @@
     /** @type {number} */
     let lastPostedAnalyzeId = 0;
 
-    /** @type {HTMLElement | null} */
-    let acEl = null;
-    /** @type {HTMLElement | null} */
-    let acExprWrap = null;
-    let acOpen = false;
-    let acHighlight = -1;
-    /** @type {{ label: string, insert: string, filter: string }[]} */
-    let acItems = [];
-    /** @type {'manual' | 'at' | null} */
-    let acMode = null;
-    /** @type {{ start: number, end: number } | null} */
-    let acReplaceRange = null;
+    /**
+     * @param {{
+     *   getTextarea: function(): HTMLTextAreaElement|null,
+     *   getChoices: function(): { columnChoices?: string[], computedIdChoices?: string[], host?: string }|null,
+     *   isEnabled?: function(): boolean,
+     *   onChange?: function(): void,
+     *   onAfterPick?: function(): void
+     * }} hooks
+     */
+    function createFormulaAutocomplete(hooks) {
+        /** @type {HTMLElement | null} */
+        let acEl = null;
+        /** @type {HTMLElement | null} */
+        let acExprWrap = null;
+        let acOpen = false;
+        let acHighlight = -1;
+        /** @type {{ label: string, insert: string, filter: string }[]} */
+        let acItems = [];
+        /** @type {{ label: string, insert: string, filter: string }[]} */
+        let acItemsRendered = [];
+        /** @type {'manual' | 'at' | null} */
+        let acMode = null;
+        /** @type {{ start: number, end: number } | null} */
+        let acReplaceRange = null;
 
-    function acDocumentClose(e) {
-        if (!acOpen || !acEl) {
-            return;
+        function acDocumentClose(e) {
+            if (!acOpen || !acEl) {
+                return;
+            }
+            const ta = hooks.getTextarea();
+            const t = e.target;
+            if (acEl.contains(t) || (ta && ta.contains(t))) {
+                return;
+            }
+            close();
         }
-        const ta = document.getElementById('vsplotter-cc-expr');
-        const t = e.target;
-        if (acEl.contains(t) || (ta && ta.contains(t))) {
-            return;
+
+        function attachAcDocListener() {
+            document.removeEventListener('click', acDocumentClose, true);
+            setTimeout(function () {
+                document.addEventListener('click', acDocumentClose, true);
+            }, 0);
         }
-        closeAc();
+
+        function buildAcSuggestions() {
+            const opt = hooks.getChoices() || {};
+            const items = [];
+            function push(label, insert, filter) {
+                items.push({
+                    label: label,
+                    insert: insert,
+                    filter: (filter || label).toLowerCase()
+                });
+            }
+            (opt.columnChoices || []).forEach(function (h) {
+                push('Column: ' + h, 'params.data[' + JSON.stringify(h) + ']', h);
+            });
+            (opt.computedIdChoices || []).forEach(function (h) {
+                if ((opt.columnChoices || []).indexOf(h) !== -1) {
+                    return;
+                }
+                const insert =
+                    opt.host === 'grid'
+                        ? 'params.getValue(' + JSON.stringify(h) + ')'
+                        : 'params.data[' + JSON.stringify(h) + ']';
+                push('Computed: ' + h, insert, h);
+            });
+            push('rowIndex', 'params.rowIndex', 'rowindex');
+            push('prev row (object)', 'params.prev', 'prev');
+            push('getValue("…")', 'getValue("")', 'getvalue');
+            push('params.getValue("…")', 'params.getValue("")', 'params.getvalue');
+            push('Empty data bracket', 'params.data[""]', 'data');
+            return items;
+        }
+
+        function close() {
+            document.removeEventListener('click', acDocumentClose, true);
+            acOpen = false;
+            acMode = null;
+            acReplaceRange = null;
+            acHighlight = -1;
+            if (acEl) {
+                acEl.style.display = 'none';
+                acEl.innerHTML = '';
+            }
+        }
+
+        function positionAc() {
+            if (!acExprWrap || !acEl) {
+                return;
+            }
+            const ta = hooks.getTextarea();
+            if (!ta) {
+                return;
+            }
+            acEl.style.left = '0';
+            acEl.style.top = Math.min(ta.offsetHeight + 4, acExprWrap.clientHeight - 8) + 'px';
+        }
+
+        function renderAcList(filterLower) {
+            if (!acEl) {
+                return;
+            }
+            const all = acItems;
+            const filtered = !filterLower
+                ? all.slice()
+                : all.filter(function (x) {
+                      return (
+                          x.filter.indexOf(filterLower) !== -1 ||
+                          x.label.toLowerCase().indexOf(filterLower) !== -1
+                      );
+                  });
+            acItemsRendered = filtered;
+            acHighlight = filtered.length > 0 ? 0 : -1;
+            acEl.innerHTML = '';
+            acEl.setAttribute('role', 'listbox');
+            filtered.forEach(function (item, i) {
+                const div = document.createElement('div');
+                div.className = 'vsplotter-cc-ac-item' + (i === 0 ? ' active' : '');
+                div.setAttribute('role', 'option');
+                div.textContent = item.label;
+                div.dataset.index = String(i);
+                div.addEventListener('mousedown', function (e) {
+                    e.preventDefault();
+                    applyAcPick(item);
+                });
+                acEl.appendChild(div);
+            });
+            acEl.style.display = filtered.length > 0 ? 'block' : 'none';
+            positionAc();
+        }
+
+        function applyAcPick(item) {
+            const ta = hooks.getTextarea();
+            if (!ta || !item) {
+                close();
+                return;
+            }
+            let start;
+            let end;
+            const v = ta.value;
+            if (acMode === 'at' && acReplaceRange) {
+                start = acReplaceRange.start;
+                end = acReplaceRange.end;
+            } else {
+                start = end = typeof ta.selectionStart === 'number' ? ta.selectionStart : v.length;
+            }
+            const ins = item.insert;
+            const newVal = v.slice(0, start) + ins + v.slice(end);
+            ta.value = newVal;
+            let caret = start + ins.length;
+            if (ins === 'getValue("")') {
+                caret = start + 'getValue("'.length;
+            } else if (ins === 'params.getValue("")') {
+                caret = start + 'params.getValue("'.length;
+            } else if (ins === 'params.data[""]') {
+                caret = start + 'params.data["'.length;
+            }
+            ta.focus();
+            ta.setSelectionRange(caret, caret);
+            close();
+            if (typeof hooks.onAfterPick === 'function') {
+                hooks.onAfterPick();
+            }
+        }
+
+        function openAcManual() {
+            acMode = 'manual';
+            acReplaceRange = null;
+            acItems = buildAcSuggestions();
+            acOpen = true;
+            renderAcList('');
+            attachAcDocListener();
+        }
+
+        function updateAcAtFilter() {
+            const ta = hooks.getTextarea();
+            if (!ta || acMode !== 'at') {
+                return;
+            }
+            const v = ta.value;
+            const pos = typeof ta.selectionStart === 'number' ? ta.selectionStart : v.length;
+            let i = pos - 1;
+            while (i >= 0 && v[i] !== '@') {
+                const c = v[i];
+                if (c === ' ' || c === '\n' || c === '\t' || c === ']' || c === ')') {
+                    close();
+                    return;
+                }
+                i--;
+            }
+            if (i < 0 || v[i] !== '@') {
+                close();
+                return;
+            }
+            const frag = v.slice(i + 1, pos).toLowerCase();
+            acReplaceRange = { start: i, end: pos };
+            if (!acOpen) {
+                acItems = buildAcSuggestions();
+                acOpen = true;
+            }
+            renderAcList(frag);
+        }
+
+        function onKeydown(e) {
+            if (hooks.isEnabled && !hooks.isEnabled()) {
+                return;
+            }
+            const meta = e.metaKey || e.ctrlKey;
+            if (meta && e.key === ' ') {
+                e.preventDefault();
+                openAcManual();
+                return;
+            }
+            if (!acOpen) {
+                return;
+            }
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                close();
+                return;
+            }
+            if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                if (acItemsRendered.length === 0) {
+                    return;
+                }
+                acHighlight = (acHighlight + 1) % acItemsRendered.length;
+                updateAcHighlight();
+                return;
+            }
+            if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                if (acItemsRendered.length === 0) {
+                    return;
+                }
+                acHighlight = (acHighlight - 1 + acItemsRendered.length) % acItemsRendered.length;
+                updateAcHighlight();
+                return;
+            }
+            if (e.key === 'Enter' && acOpen && acItemsRendered.length > 0) {
+                e.preventDefault();
+                const item = acItemsRendered[acHighlight >= 0 ? acHighlight : 0];
+                if (item) {
+                    applyAcPick(item);
+                }
+            }
+        }
+
+        function updateAcHighlight() {
+            if (!acEl) {
+                return;
+            }
+            const nodes = acEl.querySelectorAll('.vsplotter-cc-ac-item');
+            nodes.forEach(function (n, j) {
+                n.classList.toggle('active', j === acHighlight);
+            });
+        }
+
+        function onInput() {
+            if (hooks.isEnabled && !hooks.isEnabled()) {
+                return;
+            }
+            if (typeof hooks.onChange === 'function') {
+                hooks.onChange();
+            }
+            const ta = hooks.getTextarea();
+            if (!ta) {
+                return;
+            }
+            const v = ta.value;
+            const pos = typeof ta.selectionStart === 'number' ? ta.selectionStart : v.length;
+            if (acMode === 'manual') {
+                return;
+            }
+            if (pos > 0 && v[pos - 1] === '@') {
+                acMode = 'at';
+                attachAcDocListener();
+                updateAcAtFilter();
+                return;
+            }
+            if (acMode === 'at' && acOpen) {
+                updateAcAtFilter();
+            }
+        }
+
+        return {
+            onInput: onInput,
+            onKeydown: onKeydown,
+            close: close,
+            setElements: function (wrap, ac) {
+                acExprWrap = wrap;
+                acEl = ac;
+            }
+        };
     }
 
-    function attachAcDocListener() {
-        document.removeEventListener('click', acDocumentClose, true);
-        setTimeout(function () {
-            document.addEventListener('click', acDocumentClose, true);
-        }, 0);
+    /** @type {{ onInput: Function, onKeydown: Function, close: Function, setElements: Function } | null} */
+    let modalAc = null;
+    const formulaAcByTextarea = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+
+    function closeAc() {
+        if (modalAc) {
+            modalAc.close();
+        }
     }
 
     function escapeAttr(s) {
@@ -263,244 +538,6 @@
         runExprAnalyzeImmediate();
     }
 
-    function buildAcSuggestions() {
-        const opt = activeOptions;
-        if (!opt) {
-            return [];
-        }
-        const items = [];
-        function push(label, insert, filter) {
-            items.push({
-                label: label,
-                insert: insert,
-                filter: (filter || label).toLowerCase()
-            });
-        }
-        (opt.columnChoices || []).forEach(function (h) {
-            push('Column: ' + h, 'params.data[' + JSON.stringify(h) + ']', h);
-        });
-        (opt.computedIdChoices || []).forEach(function (h) {
-            if ((opt.columnChoices || []).indexOf(h) !== -1) {
-                return;
-            }
-            push('Computed: ' + h, 'params.data[' + JSON.stringify(h) + ']', h);
-        });
-        push('rowIndex', 'params.rowIndex', 'rowindex');
-        push('prev row (object)', 'params.prev', 'prev');
-        push('getValue("…")', 'getValue("")', 'getvalue');
-        push('params.getValue("…")', 'params.getValue("")', 'params.getvalue');
-        push('Empty data bracket', 'params.data[""]', 'data');
-        return items;
-    }
-
-    function closeAc() {
-        document.removeEventListener('click', acDocumentClose, true);
-        acOpen = false;
-        acMode = null;
-        acReplaceRange = null;
-        acHighlight = -1;
-        if (acEl) {
-            acEl.style.display = 'none';
-            acEl.innerHTML = '';
-        }
-    }
-
-    function positionAc() {
-        if (!acExprWrap || !acEl) {
-            return;
-        }
-        const ta = document.getElementById('vsplotter-cc-expr');
-        if (!ta) {
-            return;
-        }
-        acEl.style.left = '0';
-        acEl.style.top = Math.min(ta.offsetHeight + 4, acExprWrap.clientHeight - 8) + 'px';
-    }
-
-    function renderAcList(filterLower) {
-        if (!acEl) {
-            return;
-        }
-        const all = acItems;
-        const filtered = !filterLower
-            ? all.slice()
-            : all.filter(function (x) {
-                  return x.filter.indexOf(filterLower) !== -1 || x.label.toLowerCase().indexOf(filterLower) !== -1;
-              });
-        acItemsRendered = filtered;
-        acHighlight = filtered.length > 0 ? 0 : -1;
-        acEl.innerHTML = '';
-        acEl.setAttribute('role', 'listbox');
-        filtered.forEach(function (item, i) {
-            const div = document.createElement('div');
-            div.className = 'vsplotter-cc-ac-item' + (i === 0 ? ' active' : '');
-            div.setAttribute('role', 'option');
-            div.textContent = item.label;
-            div.dataset.index = String(i);
-            div.addEventListener('mousedown', function (e) {
-                e.preventDefault();
-                applyAcPick(item);
-            });
-            acEl.appendChild(div);
-        });
-        acEl.style.display = filtered.length > 0 ? 'block' : 'none';
-        positionAc();
-    }
-
-    /** @type {{ label: string, insert: string, filter: string }[]} */
-    let acItemsRendered = [];
-
-    function applyAcPick(item) {
-        const ta = document.getElementById('vsplotter-cc-expr');
-        if (!ta || !item) {
-            closeAc();
-            return;
-        }
-        let start;
-        let end;
-        const v = ta.value;
-        if (acMode === 'at' && acReplaceRange) {
-            start = acReplaceRange.start;
-            end = acReplaceRange.end;
-        } else {
-            start = end = typeof ta.selectionStart === 'number' ? ta.selectionStart : v.length;
-        }
-        const ins = item.insert;
-        const newVal = v.slice(0, start) + ins + v.slice(end);
-        ta.value = newVal;
-        let caret = start + ins.length;
-        if (ins === 'getValue("")') {
-            caret = start + 'getValue("'.length;
-        } else if (ins === 'params.getValue("")') {
-            caret = start + 'params.getValue("'.length;
-        } else if (ins === 'params.data[""]') {
-            caret = start + 'params.data["'.length;
-        }
-        ta.focus();
-        ta.setSelectionRange(caret, caret);
-        closeAc();
-        scheduleExprAnalyze();
-    }
-
-    function openAcManual() {
-        acMode = 'manual';
-        acReplaceRange = null;
-        acItems = buildAcSuggestions();
-        acOpen = true;
-        renderAcList('');
-        attachAcDocListener();
-    }
-
-    function updateAcAtFilter() {
-        const ta = document.getElementById('vsplotter-cc-expr');
-        if (!ta || acMode !== 'at') {
-            return;
-        }
-        const v = ta.value;
-        const pos = typeof ta.selectionStart === 'number' ? ta.selectionStart : v.length;
-        let i = pos - 1;
-        while (i >= 0 && v[i] !== '@') {
-            const c = v[i];
-            if (c === ' ' || c === '\n' || c === '\t' || c === ']' || c === ')') {
-                closeAc();
-                return;
-            }
-            i--;
-        }
-        if (i < 0 || v[i] !== '@') {
-            closeAc();
-            return;
-        }
-        const frag = v.slice(i + 1, pos).toLowerCase();
-        acReplaceRange = { start: i, end: pos };
-        if (!acOpen) {
-            acItems = buildAcSuggestions();
-            acOpen = true;
-        }
-        renderAcList(frag);
-    }
-
-    function onExprKeydown(e) {
-        if (!document.getElementById('vsplotter-cc-mode-expr').checked) {
-            return;
-        }
-        const meta = e.metaKey || e.ctrlKey;
-        if (meta && e.key === ' ') {
-            e.preventDefault();
-            openAcManual();
-            return;
-        }
-        if (!acOpen) {
-            return;
-        }
-        if (e.key === 'Escape') {
-            e.preventDefault();
-            closeAc();
-            return;
-        }
-        if (e.key === 'ArrowDown') {
-            e.preventDefault();
-            if (acItemsRendered.length === 0) {
-                return;
-            }
-            acHighlight = (acHighlight + 1) % acItemsRendered.length;
-            updateAcHighlight();
-            return;
-        }
-        if (e.key === 'ArrowUp') {
-            e.preventDefault();
-            if (acItemsRendered.length === 0) {
-                return;
-            }
-            acHighlight = (acHighlight - 1 + acItemsRendered.length) % acItemsRendered.length;
-            updateAcHighlight();
-            return;
-        }
-        if (e.key === 'Enter' && acOpen && acItemsRendered.length > 0) {
-            e.preventDefault();
-            const item = acItemsRendered[acHighlight >= 0 ? acHighlight : 0];
-            if (item) {
-                applyAcPick(item);
-            }
-            return;
-        }
-    }
-
-    function updateAcHighlight() {
-        if (!acEl) {
-            return;
-        }
-        const nodes = acEl.querySelectorAll('.vsplotter-cc-ac-item');
-        nodes.forEach(function (n, j) {
-            n.classList.toggle('active', j === acHighlight);
-        });
-    }
-
-    function onExprInput() {
-        if (!document.getElementById('vsplotter-cc-mode-expr').checked) {
-            return;
-        }
-        setExprMessages('', '');
-        scheduleExprAnalyze();
-        const ta = document.getElementById('vsplotter-cc-expr');
-        if (!ta) {
-            return;
-        }
-        const v = ta.value;
-        const pos = typeof ta.selectionStart === 'number' ? ta.selectionStart : v.length;
-        if (acMode === 'manual') {
-            return;
-        }
-        if (pos > 0 && v[pos - 1] === '@') {
-            acMode = 'at';
-            attachAcDocListener();
-            updateAcAtFilter();
-            return;
-        }
-        if (acMode === 'at' && acOpen) {
-            updateAcAtFilter();
-        }
-    }
 
     function ensureModal() {
         if (modalEl) {
@@ -562,8 +599,29 @@
 
         document.body.appendChild(wrap);
         modalEl = wrap;
-        acEl = document.getElementById('vsplotter-cc-ac');
-        acExprWrap = wrap.querySelector('.vsplotter-cc-expr-field');
+        modalAc = createFormulaAutocomplete({
+            getTextarea: function () {
+                return document.getElementById('vsplotter-cc-expr');
+            },
+            getChoices: function () {
+                return activeOptions;
+            },
+            isEnabled: function () {
+                const mode = document.getElementById('vsplotter-cc-mode-expr');
+                return !!(mode && mode.checked);
+            },
+            onChange: function () {
+                setExprMessages('', '');
+                scheduleExprAnalyze();
+            },
+            onAfterPick: function () {
+                scheduleExprAnalyze();
+            }
+        });
+        modalAc.setElements(
+            wrap.querySelector('.vsplotter-cc-expr-field'),
+            document.getElementById('vsplotter-cc-ac')
+        );
 
         document.getElementById('vsplotter-cc-close-x').addEventListener('click', function () {
             cancelEditor();
@@ -577,8 +635,12 @@
         document.getElementById('vsplotter-cc-mode-expr').addEventListener('change', syncModeUi);
         document.getElementById('vsplotter-cc-mode-src').addEventListener('change', syncModeUi);
         const exprTa = document.getElementById('vsplotter-cc-expr');
-        exprTa.addEventListener('input', onExprInput);
-        exprTa.addEventListener('keydown', onExprKeydown);
+        exprTa.addEventListener('input', function (e) {
+            modalAc.onInput(e);
+        });
+        exprTa.addEventListener('keydown', function (e) {
+            modalAc.onKeydown(e);
+        });
         document.getElementById('vsplotter-cc-source').addEventListener('change', function () {
             if (document.getElementById('vsplotter-cc-mode-src').checked) {
                 document.getElementById('vsplotter-cc-err').textContent = '';
@@ -918,6 +980,59 @@
         syncDepsFromRefs(msg.references || []);
     }
 
+    /**
+     * Bind Ctrl+Space / @ suggestions to any formula textarea (grid Value Formula, etc.).
+     * @param {HTMLTextAreaElement} textarea
+     * @param {{ host?: string, columnChoices?: string[], computedIdChoices?: string[] }} options
+     */
+    function attachFormulaAutocomplete(textarea, options) {
+        if (!textarea) {
+            return null;
+        }
+        let inst = formulaAcByTextarea && formulaAcByTextarea.get(textarea);
+        if (inst) {
+            inst.setChoices(options || {});
+            return inst;
+        }
+        let wrap = textarea.parentElement;
+        if (!wrap || !wrap.classList.contains('vsplotter-cc-expr-field')) {
+            wrap = document.createElement('div');
+            wrap.className = 'vsplotter-cc-expr-field';
+            textarea.parentNode.insertBefore(wrap, textarea);
+            wrap.appendChild(textarea);
+        }
+        let ac = wrap.querySelector('.vsplotter-cc-ac');
+        if (!ac) {
+            ac = document.createElement('div');
+            ac.className = 'vsplotter-cc-ac';
+            ac.style.display = 'none';
+            ac.setAttribute('role', 'listbox');
+            wrap.appendChild(ac);
+        }
+        const state = { choices: options || {} };
+        inst = createFormulaAutocomplete({
+            getTextarea: function () {
+                return textarea;
+            },
+            getChoices: function () {
+                return state.choices;
+            }
+        });
+        inst.setElements(wrap, ac);
+        textarea.addEventListener('input', inst.onInput);
+        textarea.addEventListener('keydown', inst.onKeydown);
+        const wrapped = {
+            close: inst.close,
+            setChoices: function (next) {
+                state.choices = next || {};
+            }
+        };
+        if (formulaAcByTextarea) {
+            formulaAcByTextarea.set(textarea, wrapped);
+        }
+        return wrapped;
+    }
+
     global.VsplotterComputedColumnEditor = {
         open: open,
         close: close,
@@ -925,6 +1040,13 @@
         isOpen: function () {
             return !!(modalEl && modalEl.style.display !== 'none');
         },
-        handlePlotExprAnalyzed: handlePlotExprAnalyzed
+        handlePlotExprAnalyzed: handlePlotExprAnalyzed,
+        attachFormulaAutocomplete: attachFormulaAutocomplete,
+        closeFormulaAutocomplete: function (textarea) {
+            const inst = textarea && formulaAcByTextarea && formulaAcByTextarea.get(textarea);
+            if (inst) {
+                inst.close();
+            }
+        }
     };
 })(typeof window !== 'undefined' ? window : globalThis);

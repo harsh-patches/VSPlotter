@@ -22,6 +22,7 @@ import {
     mergeDashboardDef,
     normalizeDashboardHtmlPath,
     shouldShowDashboardInFileExplorer,
+    isSingleFileDashboard,
     listDashboardExplorerMatches,
     intersectDashboardGlobWithExplorer,
     resolveDashboardAssetPath,
@@ -38,6 +39,24 @@ import {
     ensureConvertedFile,
     type FormatHandler,
 } from './formats';
+import {
+    computePlotDecor,
+    isValidPlotDecorConfig,
+    prunePlotDecorForColumns,
+    type PlotDecorBundle,
+    type PlotDecorConfig
+} from './plotDecor';
+
+export type { PlotDecorBundle, PlotDecorConfig } from './plotDecor';
+export {
+    computePlotDecor,
+    isValidPlotAnnotations,
+    isValidPlotDecorConfig,
+    isValidPlotLimitSpec,
+    isValidPlotReferenceLine,
+    isValidPlotSigmaBounds,
+    prunePlotDecorForColumns
+} from './plotDecor';
 
 export {
     type DatetimeTimezone,
@@ -1100,7 +1119,9 @@ export class PlotSettings {
          * Optional integer → string maps for X/Y columns (sparse codes kept as numeric data).
          * See {@link PlotEnumMap}.
          */
-        public readonly enumMap?: PlotEnumMap
+        public readonly enumMap?: PlotEnumMap,
+        /** Optional chart decorations (limits, sigma bands, reference lines, annotations). */
+        public readonly decor?: PlotDecorConfig
     ) {
         this.x = x;
         this.y = Array.isArray(y) ? y : [y];
@@ -1336,6 +1357,9 @@ ${alignHint}`
         if (settings.enumMap !== undefined && !isValidPlotEnumMap(settings.enumMap)) {
             return false;
         }
+        if (settings.decor !== undefined && !isValidPlotDecorConfig(settings.decor)) {
+            return false;
+        }
         return true;
     }
 
@@ -1359,6 +1383,7 @@ ${alignHint}`
         datetimeFormat?: string;
         datetimeTimezone?: DatetimeTimezone;
         enumMap?: PlotEnumMap;
+        decor?: PlotDecorConfig;
     } {
         const result: {
             x: string;
@@ -1375,6 +1400,7 @@ ${alignHint}`
             datetimeFormat?: string;
             datetimeTimezone?: DatetimeTimezone;
             enumMap?: PlotEnumMap;
+            decor?: PlotDecorConfig;
         } = {
             x: this.x,
             y: this.y
@@ -1418,6 +1444,9 @@ ${alignHint}`
         if (this.enumMap && Object.keys(this.enumMap).length > 0) {
             result.enumMap = JSON.parse(JSON.stringify(this.enumMap)) as PlotEnumMap;
         }
+        if (this.decor && Object.keys(this.decor).length > 0) {
+            result.decor = JSON.parse(JSON.stringify(this.decor)) as PlotDecorConfig;
+        }
         return result;
     }
 
@@ -1440,6 +1469,7 @@ ${alignHint}`
         datetimeFormat?: string;
         datetimeTimezone?: DatetimeTimezone;
         enumMap?: PlotEnumMap;
+        decor?: PlotDecorConfig;
     }): PlotSettings {
         const wf = getDefaultPlotComputedPrefixFromWorkspace();
         const prefix = resolvePlotComputedColumnPrefix(obj.plotComputedColumnPrefix, wf);
@@ -1455,6 +1485,7 @@ ${alignHint}`
                 : 'auto';
         const tz: DatetimeTimezone = obj.datetimeTimezone === 'local' ? 'local' : 'utc';
         const enumMap = isValidPlotEnumMap(obj.enumMap) ? obj.enumMap : undefined;
+        const decor = obj.decor !== undefined ? (obj.decor as PlotDecorConfig) : undefined;
         return new PlotSettings(
             obj.x,
             obj.y,
@@ -1469,7 +1500,8 @@ ${alignHint}`
             xColType,
             obj.datetimeFormat,
             tz,
-            enumMap
+            enumMap,
+            decor
         );
     }
 };
@@ -1544,6 +1576,17 @@ function stripSeriesAxesScalesFromOpts(opts: uPlot.Options): uPlot.Options | und
     return o as unknown as uPlot.Options;
 }
 
+/** Columns a decoration `column` field may resolve against after a settings save. */
+function plotDecorResolvableColumns(settings: PlotSettings): Set<string> {
+    const cols = new Set<string>([settings.x, ...settings.y]);
+    if (settings.plotComputedColumns) {
+        for (const k of Object.keys(settings.plotComputedColumns)) {
+            cols.add(k);
+        }
+    }
+    return cols;
+}
+
 /**
  * When X/Y columns change, drop {@link uPlot.Options.axes} and {@link uPlot.Options.scales} so
  * {@link toPlotOptions} rebuilds them (stale axis count, scale keys, and labels otherwise break the chart).
@@ -1593,7 +1636,9 @@ export function realignPlotSettingsAfterColumnChange(previous: PlotSettings, nex
             next.overlayTemplate,
             next.xColumnType,
             next.datetimeFormat,
-            next.datetimeTimezone
+            next.datetimeTimezone,
+            next.enumMap,
+            prunePlotDecorForColumns(next.decor, plotDecorResolvableColumns(next))
         );
     }
 
@@ -1658,7 +1703,9 @@ export function realignPlotSettingsAfterColumnChange(previous: PlotSettings, nex
         next.overlayTemplate,
         next.xColumnType,
         next.datetimeFormat,
-        next.datetimeTimezone
+        next.datetimeTimezone,
+        next.enumMap,
+        prunePlotDecorForColumns(next.decor, plotDecorResolvableColumns(next))
     );
 }
 
@@ -1669,6 +1716,8 @@ export type SubplotConfig = {
     data: uPlot.AlignedData;
     opts: uPlot.Options;
     yAxisName: string;
+    /** Y column names drawn in this panel (subplot decoration routing). */
+    yColumns?: string[];
     /** Set when this subplot has exactly one enumerated Y column (legacy / convenience). */
     enumAxisConfig?: EnumAxisConfig;
     /** All enumerated Y columns in this subplot (e.g. grouped panel with multiple enum series). */
@@ -2018,6 +2067,8 @@ export type PlotInfo = {
     /** True when X is plotted on uPlot's time scale (Unix seconds). */
     xIsDatetime?: boolean;
     datetimeTimezone?: DatetimeTimezone;
+    /** Computed decorations for `plot-decor.js` (absent when nothing to draw). */
+    decor?: PlotDecorBundle;
 };
 
 /** Prefix scopes so TreeItem.id values are unique across all sidebar sections. */
@@ -2069,6 +2120,8 @@ export class PlotTreeItem extends vscode.TreeItem {
      * (which would start Expanded and steal click handling from `openDashboard`).
      */
     public dashboardSourceFile?: string;
+    /** True when this node was created from `.vscode/vsplotter.json` auto-plot config. */
+    public fromAutoConfig?: boolean;
 
     /**
      * Creates a new PlotTreeItem.
@@ -2600,7 +2653,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
      * Adds a saved plot to the hierarchical structure.
      * @returns true if the tree changed.
      */
-    addSavedPlot(filename: string, settings: PlotSettings): boolean {
+    addSavedPlot(filename: string, settings: PlotSettings, fromAutoConfig?: boolean): boolean {
         if (PlotSettings.isOverlay(settings)) {
             return false;
         }
@@ -2627,6 +2680,9 @@ export class SavedPlotsRootItem extends PlotTreeItem {
         if (!existingPlot) {
             const plotItem = new PlotTreeItem(settings.title, filename, settings, TreeIdScope.SavedPlots);
             plotItem.contextValue = 'plot'; // Make it deletable
+            if (fromAutoConfig) {
+                plotItem.fromAutoConfig = true;
+            }
             fileNode.addChild(plotItem);
             changed = true;
         }
@@ -2662,6 +2718,19 @@ export class SavedPlotsRootItem extends PlotTreeItem {
     getSavedPlotsForFile(filename: string): PlotTreeItem[] {
         const fileNode = this._fileNodes.get(filename);
         return fileNode ? fileNode.children : [];
+    }
+
+    /**
+     * Drop file folders whose plots were all pruned (e.g. auto-config reload).
+     */
+    pruneEmptyFileFolders(): void {
+        for (const [filename, fileNode] of [...this._fileNodes]) {
+            if (fileNode.children.length > 0) {
+                continue;
+            }
+            this.children = this.children.filter(child => child !== fileNode);
+            this._fileNodes.delete(filename);
+        }
     }
 
     /**
@@ -3086,7 +3155,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
      * Adds a saved plot under its associated file.
      * @returns true if the tree changed.
      */
-    addSavedPlot(filePath: string, settings: PlotSettings): boolean {
+    addSavedPlot(filePath: string, settings: PlotSettings, fromAutoConfig?: boolean): boolean {
         if (PlotSettings.isOverlay(settings)) {
             return false;
         }
@@ -3113,6 +3182,9 @@ export class FileExplorerRootItem extends PlotTreeItem {
         
         if (!existingPlot) {
             const plotItem = new PlotTreeItem(settings.title, filePath, settings, TreeIdScope.Explorer);
+            if (fromAutoConfig) {
+                plotItem.fromAutoConfig = true;
+            }
             fileItem.addChild(plotItem);
             changed = true;
         }
@@ -3142,7 +3214,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
      * Adds a saved grid settings under its associated file.
      * @returns true if the tree changed.
      */
-    addSavedGrid(filePath: string, settings: GridSettings): boolean {
+    addSavedGrid(filePath: string, settings: GridSettings, fromAutoConfig?: boolean): boolean {
         let changed = false;
         let fileItem = this.findFileItem(filePath);
         
@@ -3166,6 +3238,9 @@ export class FileExplorerRootItem extends PlotTreeItem {
         
         if (!existingGrid) {
             const gridItem = new PlotTreeItem(settings.title || 'Grid Settings', filePath, settings, TreeIdScope.Explorer);
+            if (fromAutoConfig) {
+                gridItem.fromAutoConfig = true;
+            }
             fileItem.addChild(gridItem);
             changed = true;
         }
@@ -3638,28 +3713,32 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
      * Merge embedded HTML manifest (match/files/fileExplorer/…) into a registered def for tree nesting.
      * JSON fields win over embedded via {@link mergeDashboardDef}.
      */
-    private effectiveDashboardDefForTree(def: DashboardDef, baseDir: string): DashboardDef {
+    private effectiveDashboardDefForTree(
+        def: DashboardDef,
+        baseDir: string
+    ): { effective: DashboardDef; htmlBody?: string } {
         if (!def.html) {
-            return def;
+            return { effective: def };
         }
         try {
             const htmlPath =
                 resolveDashboardAssetPath(def.html, dashboardAssetSearchRoots(baseDir)) ||
                 normalizeDashboardHtmlPath(def.html, baseDir);
             if (!fs.existsSync(htmlPath)) {
-                return def;
+                return { effective: def };
             }
             const raw = fs.readFileSync(htmlPath, 'utf8');
             const { config } = parseEmbeddedDashboardManifest(raw);
-            return mergeDashboardDef(def, config);
+            return { effective: mergeDashboardDef(def, config), htmlBody: raw };
         } catch (err) {
             console.warn(`Failed to read embedded dashboard config for "${def.name}":`, err);
-            return def;
+            return { effective: def };
         }
     }
 
     /**
-     * Nest dashboards under matching File Explorer files (unless `fileExplorer: false`).
+     * Nest single-file dashboards under matching File Explorer files
+     * (`fileExplorer: false` opts out; `fileExplorer: true` forces nesting).
      */
     async attachFileExplorerDashboards(
         vscode: any = require('vscode'),
@@ -3697,8 +3776,13 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         }
 
         for (const def of this._dashboards) {
-            const effective = this.effectiveDashboardDefForTree(def, workspaceRoot);
+            const { effective, htmlBody } = this.effectiveDashboardDefForTree(def, workspaceRoot);
             if (!shouldShowDashboardInFileExplorer(effective)) {
+                continue;
+            }
+            // Nested leaves bind to one parent file. Skip multi-file dashboards unless
+            // the author set fileExplorer: true as an explicit override.
+            if (effective.fileExplorer !== true && !isSingleFileDashboard(effective, htmlBody)) {
                 continue;
             }
 
@@ -3835,13 +3919,28 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         }
     }
 
+    private pruneAutoConfigTreeNodes(): void {
+        const drop = (items: PlotTreeItem[]): PlotTreeItem[] =>
+            items.filter(item => !item.fromAutoConfig);
+        this.settingsRoot.children = drop(this.settingsRoot.children);
+        for (const fileNode of this.savedPlotsRoot.children) {
+            fileNode.children = drop(fileNode.children);
+        }
+        for (const [, fileItem] of this.fileExplorerRoot.getFileItemMap()) {
+            fileItem.children = drop(fileItem.children);
+        }
+        if (this.gridSettingsRoot) {
+            this.gridSettingsRoot.children = drop(this.gridSettingsRoot.children);
+        }
+        this.savedPlotsRoot.pruneEmptyFileFolders();
+    }
+
     /** Reloads `.vscode/vsplotter.json` (auto-plots, dashboards, templates) and refreshes the tree. */
     async reloadAutoPlotConfigs(vscode: any = require('vscode')): Promise<void> {
         const run = async () => {
             await this.loadAutoPlotConfigs(vscode);
-            // Batch node updates into a single refresh — per-plot addItem fires used to race
-            // VS Code tree registration ("Element with id explorer::… is already registered").
             this.withTreeRefreshSuspended(() => {
+                this.pruneAutoConfigTreeNodes();
                 this.syncFileMetadata(vscode);
                 this.applyOverlayAutoConfigs();
             });
@@ -3877,13 +3976,13 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                             const objAny = object as any;
                             if (GridSettings.isValid(objAny)) {
                                 const gridSettings = new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title);
-                                this.addGridItem('', gridSettings);
+                                this.addGridItem('', gridSettings, true);
                             } else {
                                 const ps = PlotSettings.fromJSON(objAny);
                                 if (PlotSettings.isOverlay(ps)) {
                                     this.addOverlayToTree(ps);
                                 } else {
-                                    this.addItem('', ps, { updateAutoConfig: false });
+                                    this.addItem('', ps, { updateAutoConfig: false, fromAutoConfig: true });
                                 }
                             }
                         }
@@ -3894,12 +3993,12 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                                 const objAny = object as any;
                                 if (GridSettings.isValid(objAny)) {
                                     const gridSettings = new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title);
-                                    this.addGridItem(filePath, gridSettings);
+                                    this.addGridItem(filePath, gridSettings, true);
                                 } else if (PlotSettings.isValid(objAny) && PlotSettings.isOverlay(objAny)) {
                                     // Overlays are not tied to one path: use "" or __overlays__ instead of file-regex keys.
                                     continue;
                                 } else {
-                                    this.addItem(filePath, PlotSettings.fromJSON(objAny), { updateAutoConfig: false });
+                                    this.addItem(filePath, PlotSettings.fromJSON(objAny), { updateAutoConfig: false, fromAutoConfig: true });
                                 }
                             }
                         }
@@ -4112,8 +4211,9 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
      * @param settings - The PlotSettings for the new plot.
      * @param options.updateAutoConfig - When false, skip mirroring into `_autoPlotConfigs` (config reload apply).
      */
-    addItem(filename: string, settings : PlotSettings, options?: { updateAutoConfig?: boolean }) {
+    addItem(filename: string, settings : PlotSettings, options?: { updateAutoConfig?: boolean; fromAutoConfig?: boolean }) {
         const updateAutoConfig = options?.updateAutoConfig !== false;
+        const fromAutoConfig = options?.fromAutoConfig === true;
 
         if (settings && PlotSettings.isOverlay(settings)) {
             this.addOverlayPlot(settings);
@@ -4136,16 +4236,19 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         // Add a node for the settings
         if (settings && !settingsNode) {
             settingsNode = new PlotTreeItem(settings.title, undefined, settings, TreeIdScope.Settings);
+            if (fromAutoConfig) {
+                settingsNode.fromAutoConfig = true;
+            }
             this.settingsRoot.addChild(settingsNode);
             changed = true;
         }
 
         // Add saved plot under its associated file in the file explorer (only if filename is not empty)
         if (settings && PlotSettings.isValid(settings) && filename !== '') {
-            if (this.fileExplorerRoot.addSavedPlot(filename, settings)) {
+            if (this.fileExplorerRoot.addSavedPlot(filename, settings, fromAutoConfig)) {
                 changed = true;
             }
-            if (this.savedPlotsRoot.addSavedPlot(filename, settings)) {
+            if (this.savedPlotsRoot.addSavedPlot(filename, settings, fromAutoConfig)) {
                 changed = true;
             }
             
@@ -4217,7 +4320,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
      * @param filename - The full path of the file associated with the grid settings. Empty string for global settings.
      * @param settings - The GridSettings for the grid.
      */
-    addGridItem(filename: string, settings: GridSettings) {
+    addGridItem(filename: string, settings: GridSettings, fromAutoConfig?: boolean) {
         let settingsNode = this.gridSettingsRoot.children.find(item => settings && item.settings?.json === settings.json);
         let changed = false;
 
@@ -4225,6 +4328,9 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         if (settings && !settingsNode) {
             const gridNode = new PlotTreeItem(settings.title || 'Grid Settings', undefined, settings, TreeIdScope.GridSettings);
             gridNode.contextValue = 'gridSettings';
+            if (fromAutoConfig) {
+                gridNode.fromAutoConfig = true;
+            }
             gridNode.tooltip = settings.tooltip;
             gridNode.command = {
                 command: 'vsplotter.createNewGrid',
@@ -4237,7 +4343,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
         // Add saved grid settings under its associated file in the file explorer (only if filename is not empty)
         if (settings && GridSettings.isValid(settings) && filename !== '') {
-            if (this.fileExplorerRoot.addSavedGrid(filename, settings)) {
+            if (this.fileExplorerRoot.addSavedGrid(filename, settings, fromAutoConfig)) {
                 changed = true;
             }
             const prev = this._gridSettingsMap.get(filename);
@@ -4637,6 +4743,25 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         this.fireTreeDataChanged();
     }
 
+
+    /**
+     * Collapse every non-leaf in the Plots tree (File Explorer folders, Saved Plots,
+     * Settings, Dashboards, Formats). Used after Refresh so VS Code's id-based
+     * expansion restore cannot reopen nested folders.
+     */
+    collapseAllCollapsibleNodes(): void {
+        const walk = (item: PlotTreeItem): void => {
+            if (item.collapsibleState !== vscode.TreeItemCollapsibleState.None) {
+                item.collapsibleState = vscode.TreeItemCollapsibleState.Collapsed;
+            }
+            for (const child of item.children) {
+                walk(child);
+            }
+        };
+        for (const root of this.getChildren() as PlotTreeItem[]) {
+            walk(root);
+        }
+    }
 
     /**
      * Triggers a tree data update
@@ -5109,6 +5234,11 @@ export class UserSettings {
     /** When true, enum series live legend shows LABEL (index); when false, label only. */
     public readonly enumLegendShowIndex: boolean;
     public readonly autoRefreshFileExplorer: boolean;
+    /**
+     * When true (default), Refresh Explorer collapses all `vsplotterPlots` tree nodes.
+     * Config-watcher reloads do not collapse.
+     */
+    public readonly collapseExplorerOnRefresh: boolean;
     public readonly fileExplorerIncludePattern: string;
     public readonly fileExplorerExcludePattern: string;
     public readonly gridOptions: GridOptions;
@@ -5180,6 +5310,7 @@ export class UserSettings {
         this.enumerateStrings = this.getConfigurationValue(vscode, 'enumerateStrings', true);
         this.enumLegendShowIndex = this.getConfigurationValue(vscode, 'enumLegendShowIndex', true);
         this.autoRefreshFileExplorer = this.getConfigurationValue(vscode, 'autoRefreshFileExplorer', false);
+        this.collapseExplorerOnRefresh = this.getConfigurationValue(vscode, 'collapseExplorerOnRefresh', true);
         this.fileExplorerIncludePattern = this.getConfigurationValue(vscode, 'fileExplorerIncludePattern', '');
         this.fileExplorerExcludePattern = this.getConfigurationValue(vscode, 'fileExplorerExcludePattern', '');
 
@@ -5285,6 +5416,35 @@ export class UserSettings {
         return value;
     }
 };
+
+/**
+ * Collapse the Plots tree after an explicit Refresh Explorer.
+ * Gated by {@link UserSettings.collapseExplorerOnRefresh} (default true).
+ *
+ * Folder nodes are constructed Expanded and VS Code restores expansion by
+ * {@link TreeItem.id}, so `collapseAll` must run after the refresh paint and
+ * collapsibleState must be Collapsed or nested File Explorer folders reopen.
+ */
+export async function collapsePlotsTreeOnRefresh(
+    vscode: any = require('vscode'),
+    options?: { provider?: PlotTreeDataProvider; settleMs?: number }
+): Promise<void> {
+    if (new UserSettings(vscode).collapseExplorerOnRefresh === false) {
+        return;
+    }
+    const provider = options?.provider ?? plotTreeDataProvider;
+    provider.collapseAllCollapsibleNodes();
+    provider.refresh();
+    const collapse = () =>
+        vscode.commands.executeCommand('workbench.actions.treeView.vsplotterPlots.collapseAll');
+    await collapse();
+    const settleMs = options?.settleMs ?? 50;
+    if (settleMs > 0) {
+        await new Promise<void>(resolve => setTimeout(resolve, settleMs));
+        provider.collapseAllCollapsibleNodes();
+        await collapse();
+    }
+}
 
 /**
  * Merges saved axis entries from plot settings onto computed defaults. When the web UI or JSON
@@ -6902,6 +7062,7 @@ export function generateSubplotConfigs(
                 data: subplotData,
                 opts: subOpts,
                 yAxisName: yAxis,
+                yColumns: [yAxis],
                 enumAxisConfig: enumCfg,
                 enumAxisConfigs: enumCfg ? [enumCfg] : undefined
             });
@@ -7017,6 +7178,7 @@ export function generateSubplotConfigs(
             data: groupData,
             opts: groupOpts,
             yAxisName: group.join(', '),
+            yColumns: [...group],
             enumAxisConfig: groupEnumAxisConfigs.length === 1 ? groupEnumAxisConfigs[0] : undefined,
             enumAxisConfigs: groupEnumAxisConfigs.length > 0 ? groupEnumAxisConfigs : undefined
         });
@@ -7429,7 +7591,8 @@ export function generateOverlaySubplotConfigs(
         subplotConfigs.push({
             data: panelData,
             opts: subOpts,
-            yAxisName: group.join(', ')
+            yAxisName: group.join(', '),
+            yColumns: [...group]
         });
     });
 
@@ -7442,7 +7605,7 @@ export function generateOverlaySubplotConfigs(
  */
 export async function createOverlayPlotInfo(
     settings: PlotSettings,
-    parseOptions?: ParseOptions,
+    parseOptions?: ParseOptions | ((filePath: string) => ParseOptions | undefined),
     /** Optional pre-parsed tables keyed by absolute/normalized path (dashboard host cache). */
     preloaded?: ReadonlyMap<string, PlotFileData>
 ): Promise<PlotInfo> {
@@ -7460,10 +7623,12 @@ export async function createOverlayPlotInfo(
     for (let fileIdx = 0; fileIdx < overlayFiles.length; fileIdx++) {
         const filePath = overlayFiles[fileIdx];
         const resolvedKey = path.normalize(path.resolve(filePath));
+        const perFileOpts =
+            typeof parseOptions === 'function' ? parseOptions(filePath) : parseOptions;
         const fileData =
             preloaded?.get(resolvedKey) ??
             preloaded?.get(filePath) ??
-            (await parseFile(filePath, parseOptions));
+            (await parseFile(filePath, perFileOpts));
         const basename = displayNames[fileIdx];
         const perFileSettings = new PlotSettings(
             xColumn,
@@ -7599,8 +7764,22 @@ export async function createOverlayPlotInfo(
         false,
         settings.xColumnType,
         settings.datetimeFormat,
-        settings.datetimeTimezone
+        settings.datetimeTimezone,
+        settings.enumMap,
+        settings.decor
     );
+
+    const firstFile = allSeriesData[0];
+    const decorSeries: { name: string; values: (number | null)[] }[] = [
+        { name: xColumn, values: firstFile?.x ?? [] }
+    ];
+    for (const yCol of yColumns) {
+        decorSeries.push({ name: yCol, values: firstFile?.y.get(yCol) ?? [] });
+    }
+    const decor = computePlotDecor(settings.decor, decorSeries, firstFile?.x ?? [], {
+        isOverlay: true,
+        xName: xColumn
+    });
 
     return {
         data: plotData,
@@ -7611,7 +7790,8 @@ export async function createOverlayPlotInfo(
         subplots: subplotConfigs,
         subplotLayout: subplotConfigs && subplotLayout !== 'none' ? subplotLayout : undefined,
         xIsDatetime: xIsDatetime || undefined,
-        datetimeTimezone: xIsDatetime ? settings.datetimeTimezone : undefined
+        datetimeTimezone: xIsDatetime ? settings.datetimeTimezone : undefined,
+        decor
     };
 }
 
@@ -7730,6 +7910,20 @@ export async function createPlotInfo(
         xIsDatetime: xIsDatetime || undefined,
         datetimeTimezone: xIsDatetime ? settings.datetimeTimezone : undefined
     };
+
+    const xValues = (plotData[0] ?? []) as (number | null)[];
+    const decorSeries: { name: string; values: (number | null)[] }[] = [
+        { name: settings.x, values: xValues }
+    ];
+    for (let i = 0; i < settings.y.length; i++) {
+        decorSeries.push({
+            name: settings.y[i],
+            values: (plotData[i + 1] ?? []) as (number | null)[]
+        });
+    }
+    plotInfo.decor = computePlotDecor(settings.decor, decorSeries, xValues, {
+        xName: settings.x
+    });
 
     if (!skipTreeAdd) {
         plotTreeDataProvider.addItem(filename, settings);

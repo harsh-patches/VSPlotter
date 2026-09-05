@@ -239,7 +239,8 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
         maxPlotPoints,
         liveRefreshEnabled: false,
         enumLegendShowIndex: true,
-        interactiveExportSizeThresholdBytes: 8 * 1024 * 1024
+        interactiveExportSizeThresholdBytes: 8 * 1024 * 1024,
+        toc: defWithFiles.toc
     };
 
     const outDir = path.resolve(opts.outDir);

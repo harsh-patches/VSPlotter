@@ -41,24 +41,60 @@ const FILTER_DEBOUNCE_MS = 200;
 const RULES_PREVIEW_DEBOUNCE_MS = 300;
 
 /**
+ * Read a grid cell in a valueGetter expression. CSV fields use `params.data`
+ * (cheaper); computed columns must use `params.getValue` because `params.data`
+ * only holds the original row.
+ */
+function gridValueReadExpr(columnId, knownComputedFields) {
+    if (knownComputedFields && knownComputedFields.has(columnId)) {
+        return 'params.getValue(' + JSON.stringify(columnId) + ')';
+    }
+    return 'params.data[' + JSON.stringify(columnId) + ']';
+}
+
+/**
+ * Read a cell on an arbitrary row node inside a valueGetter string.
+ * AG Grid 33 removed `api.getValue(col, node)`; use `getCellValue({ rowNode, colKey })`.
+ */
+function gridCellValueOnNodeExpr(columnId, nodeExpr, knownComputedFields) {
+    if (knownComputedFields && knownComputedFields.has(columnId)) {
+        return (
+            'params.api.getCellValue({ rowNode: ' +
+            nodeExpr +
+            ', colKey: ' +
+            JSON.stringify(columnId) +
+            ' })'
+        );
+    }
+    return nodeExpr + '.data[' + JSON.stringify(columnId) + ']';
+}
+
+/**
  * Value-getter expression (for use as `return <expr>`) for delta vs previous displayed row.
  * Plot “delta” uses file order; grid uses AG Grid display order after sort/filter.
  * First displayed row returns 0 (synthetic anchor) so plot-from-grid matches plot Y delta and avoids a null leading point.
+ * Computed sources use `getCellValue` / `params.getValue` because `node.data` has no derived values.
  */
-function makeDisplayedRowDeltaValueGetterExpression(columnId) {
+function makeDisplayedRowDeltaValueGetterExpression(columnId, knownComputedFields) {
+    const f = JSON.stringify(columnId);
+    const computed = !!(knownComputedFields && knownComputedFields.has(columnId));
+    const aExpr = gridCellValueOnNodeExpr(columnId, 'prevRow', knownComputedFields);
+    const bExpr = computed ? 'params.getValue(' + f + ')' : 'params.data[' + f + ']';
     return (
         '(() => { const i = params.node.rowIndex; if (i == null) return null; if (i < 1) return 0; ' +
         'const prevRow = params.api.getDisplayedRowAtIndex(i - 1); if (!prevRow || !prevRow.data) return null; ' +
-        'const f = ' +
-        JSON.stringify(columnId) +
-        '; const a = prevRow.data[f], b = params.data[f]; if (a == null || b == null) return null; ' +
+        'const a = ' +
+        aExpr +
+        ', b = ' +
+        bExpr +
+        '; ' +
+        'if (a == null || b == null) return null; ' +
         'const na = Number(a), nb = Number(b); return (isNaN(na) || isNaN(nb)) ? null : nb - na; })()'
     );
 }
 
-/** Per-row unary on `params.data[columnId]` (same semantics as plot post-transforms; trig = radians). */
-function makeUnaryColumnValueGetterExpression(columnId, op) {
-    const f = JSON.stringify(columnId);
+/** Per-row unary on the source column (CSV: `params.data`; computed: `params.getValue`). */
+function makeUnaryColumnValueGetterExpression(columnId, op, knownComputedFields) {
     const bodies = {
         log: 'return n > 0 ? Math.log(n) : null;',
         log10: 'return n > 0 ? Math.log10(n) : null;',
@@ -75,9 +111,9 @@ function makeUnaryColumnValueGetterExpression(columnId, op) {
         return '';
     }
     return (
-        '(() => { const v = params.data[' +
-        f +
-        ']; if (v == null) return null; const n = Number(v); ' +
+        '(() => { const v = ' +
+        gridValueReadExpr(columnId, knownComputedFields) +
+        '; if (v == null) return null; const n = Number(v); ' +
         'if (isNaN(n) || !isFinite(n)) return null; ' +
         body +
         ' })()'
@@ -87,14 +123,20 @@ function makeUnaryColumnValueGetterExpression(columnId, op) {
 /**
  * Constant column from aggregate over filtered rows (matches sort/filter visibility via forEachNodeAfterFilter).
  */
-function makeAggregateColumnValueGetterExpression(columnId, agg) {
+function makeAggregateColumnValueGetterExpression(columnId, agg, knownComputedFields) {
     const f = JSON.stringify(columnId);
+    const computed = knownComputedFields && knownComputedFields.has(columnId);
+    const readV = computed
+        ? 'api.getCellValue({ rowNode: node, colKey: field })'
+        : 'node.data[field]';
     const collect =
         'const api = params.api; if (!api) return null; const field = ' +
         f +
         '; const vals = []; ' +
         'api.forEachNodeAfterFilter(function(node) { ' +
-        'if (!node || node.data == null) return; const v = node.data[field]; ' +
+        'if (!node || node.data == null) return; const v = ' +
+        readV +
+        '; ' +
         'if (v == null) return; const n = Number(v); if (!isNaN(n) && isFinite(n)) vals.push(n); }); ' +
         'const k = vals.length; if (k === 0) return null; ';
     if (agg === 'min') {
@@ -144,9 +186,9 @@ const GRID_FORMULA_PRESET_ORDER =
               'std'
           ];
 
-function getGridFormulaPresetExpression(presetId, columnId) {
+function getGridFormulaPresetExpression(presetId, columnId, knownComputedFields) {
     if (presetId === 'delta' || presetId === 'diff') {
-        return makeDisplayedRowDeltaValueGetterExpression(columnId);
+        return makeDisplayedRowDeltaValueGetterExpression(columnId, knownComputedFields);
     }
     if (
         presetId === 'log' ||
@@ -159,10 +201,10 @@ function getGridFormulaPresetExpression(presetId, columnId) {
         presetId === 'cos' ||
         presetId === 'tan'
     ) {
-        return makeUnaryColumnValueGetterExpression(columnId, presetId);
+        return makeUnaryColumnValueGetterExpression(columnId, presetId, knownComputedFields);
     }
     if (presetId === 'min' || presetId === 'max' || presetId === 'mean' || presetId === 'std') {
-        return makeAggregateColumnValueGetterExpression(columnId, presetId);
+        return makeAggregateColumnValueGetterExpression(columnId, presetId, knownComputedFields);
     }
     return '';
 }
@@ -176,10 +218,17 @@ function detectGridFormulaPreset(columnId, currentExpr) {
     if (!norm) {
         return 'none';
     }
+    const knownComputed = collectGridComputedFieldSet(
+        gridOptions && gridOptions.columnDefs,
+        columnId
+    );
     for (let i = 0; i < GRID_FORMULA_PRESET_ORDER.length; i++) {
         const id = GRID_FORMULA_PRESET_ORDER[i];
-        const ex = normalizeGetterExpr(getGridFormulaPresetExpression(id, columnId));
-        if (norm === ex) {
+        const asCsv = normalizeGetterExpr(getGridFormulaPresetExpression(id, columnId));
+        const asComputed = normalizeGetterExpr(
+            getGridFormulaPresetExpression(id, columnId, knownComputed)
+        );
+        if (norm === asCsv || norm === asComputed) {
             return id;
         }
     }
@@ -192,14 +241,21 @@ function onColumnFormulaPresetChange() {
     if (!preset || !ta || !contextMenuColumn || !gridOptions || !gridOptions.columnDefs) {
         return;
     }
-    const colDef = gridOptions.columnDefs.find(c => (c.colId || c.field) === contextMenuColumn);
+    const colDef = findGridColDefByMenuId(contextMenuColumn);
     const colId = colDef ? (colDef.colId || colDef.field) : contextMenuColumn;
     if (preset.value === 'none') {
         ta.value = '';
     } else if (preset.value === 'custom') {
         return;
     } else {
-        const expr = getGridFormulaPresetExpression(preset.value, colId);
+        // In-place preset on a copy must transform the source column's visible
+        // values, not this column's own field (that would read empty / recurse).
+        const exprSource = colDef && colDef._copySourceColId ? colDef._copySourceColId : colId;
+        const knownComputed = collectGridComputedFieldSet(gridOptions.columnDefs, colId);
+        if (colDef && colDef._copySourceColId) {
+            knownComputed.add(colDef._copySourceColId);
+        }
+        const expr = getGridFormulaPresetExpression(preset.value, exprSource, knownComputed);
         if (expr) {
             ta.value = expr;
         }
@@ -208,26 +264,25 @@ function onColumnFormulaPresetChange() {
 
 /**
  * Insert a new column immediately after the context column: `nameBase_presetId`
- * (e.g. `Temp_log`). Formulas read `params.data` using the source column's `field`
- * when present so copies with a synthetic `colId` still reference row data correctly.
+ * (e.g. `Temp_log`). Formulas read `params.data` for CSV sources and
+ * `params.getValue` when the source column is itself computed.
  */
 function applyGridTransformPresetAsNewColumn(presetId) {
     if (!contextMenuColumn || !gridOptions?.columnDefs || !gridInstance) {
         return;
     }
-    const colDef = gridOptions.columnDefs.find(c => (c.colId || c.field) === contextMenuColumn);
+    const colDef = findGridColDefByMenuId(contextMenuColumn);
     if (!colDef) {
         return;
     }
-    const sourceDataKey =
-        colDef.field !== null && String(colDef.field).length > 0
-            ? colDef.field
-            : (colDef.colId || contextMenuColumn);
-    const nameBase =
-        colDef.field !== null && String(colDef.field).length > 0
-            ? String(colDef.field)
-            : String(colDef.colId || contextMenuColumn);
-    const expr = getGridFormulaPresetExpression(presetId, sourceDataKey);
+    // Prefer colId so a copied column (Temp_view1) is not confused with its source field.
+    const sourceDataKey = colDef.colId || colDef.field || contextMenuColumn;
+    const nameBase = String(sourceDataKey);
+    const knownComputed = collectGridComputedFieldSet(gridOptions.columnDefs);
+    if (colDefValueGetterExpr(colDef) || (colDef.colId && colDef.field && colDef.colId !== colDef.field)) {
+        knownComputed.add(sourceDataKey);
+    }
+    const expr = getGridFormulaPresetExpression(presetId, sourceDataKey, knownComputed);
     if (!expr) {
         return;
     }
@@ -260,13 +315,9 @@ function applyGridTransformPresetAsNewColumn(presetId) {
     if (colDef.cellDataType !== null) {
         newColDef.cellDataType = colDef.cellDataType;
     }
-    const originalIndex = gridOptions.columnDefs.findIndex(
-        (c) => (c.colId || c.field) === contextMenuColumn
-    );
-    if (originalIndex < 0) {
+    if (!insertGridColDefLeafAfterSibling(gridOptions.columnDefs, contextMenuColumn, newColDef)) {
         return;
     }
-    gridOptions.columnDefs.splice(originalIndex + 1, 0, newColDef);
     gridInstance.setGridOption('columnDefs', gridOptions.columnDefs.slice());
     createSidebarControls(gridOptions.columnDefs);
     selectedColumns.add(newField);
@@ -485,18 +536,22 @@ function isVsCodeEnvironment() {
 function getColumnValue(columnId, node) {
     const colDef = gridOptions.columnDefs?.find(c => (c.colId || c.field) === columnId);
     if (colDef && colDef.valueGetter) {
-        // Call valueGetter for computed columns
-        return colDef.valueGetter({ 
-            data: node.data, 
-            node: node, 
-            colDef: colDef, 
-            api: gridInstance, 
-            columnApi: gridInstance 
+        // Call valueGetter for computed columns. Supply getValue so chained
+        // formulas (second delta, etc.) can resolve other computed columns.
+        return colDef.valueGetter({
+            data: node.data,
+            node: node,
+            colDef: colDef,
+            api: gridInstance,
+            columnApi: gridInstance,
+            getValue: function (field) {
+                return getColumnValue(field, node);
+            }
         });
     }
     // For regular data columns, use the field name
     const field = colDef ? colDef.field : columnId;
-    return node.data[field];
+    return node.data ? node.data[field] : undefined;
 }
 
 /** Resolve PlotSettings field/col id to AG Grid colId||field for valueGetter lookup. */
@@ -523,6 +578,8 @@ function getDisplayNameFromIdentifier(identifier) {
 /**
  * Extract column names a computed `valueGetter` string references via
  * `data["X"]` / `params.data['X']` / `getValue("X")` / `params.getValue('X')`.
+ * Only identifier-shaped names (letter/underscore, then letters/digits/underscore)
+ * are kept so string-literal fragments like `+k+` are not treated as refs.
  * @param {string} expr
  * @returns {string[]}
  */
@@ -531,44 +588,212 @@ function extractValueGetterColumnRefs(expr) {
         return [];
     }
     const refs = new Set();
+    const ident = /^[A-Za-z_][A-Za-z0-9_]*$/;
     const patterns = [
         /data\s*\[\s*["']([^"']+)["']\s*\]/g,
-        /getValue\s*\(\s*["']([^"']+)["']\s*\)/g
+        /getValue\s*\(\s*["']([^"']+)["']\s*\)/g,
+        /colKey:\s*["']([^"']+)["']/g
     ];
     for (const re of patterns) {
         let m;
         while ((m = re.exec(expr)) !== null) {
-            refs.add(m[1]);
+            const name = m[1];
+            if (name && ident.test(name)) {
+                refs.add(name);
+            }
         }
     }
     return Array.from(refs);
 }
 
+function colDefValueGetterExpr(colDef) {
+    if (!colDef) {
+        return undefined;
+    }
+    if (colDef._valueGetterString) {
+        return colDef._valueGetterString;
+    }
+    if (typeof colDef.valueGetter === 'string' && colDef.valueGetter) {
+        return colDef.valueGetter;
+    }
+    return undefined;
+}
+
+/**
+ * Field names of computed columns (`_valueGetterString` or string `valueGetter`).
+ * @param {object[]|undefined} defs
+ * @param {string} [excludeField]
+ * @returns {Set<string>}
+ */
+function collectGridComputedFieldSet(defs, excludeField) {
+    const s = new Set();
+    const flat = flattenGridColumnDefs(defs);
+    for (let i = 0; i < flat.length; i++) {
+        const c = flat[i];
+        if (!c || !colDefValueGetterExpr(c)) {
+            continue;
+        }
+        const field = c.field;
+        const colId = c.colId || c.field;
+        if (excludeField && (field === excludeField || colId === excludeField)) {
+            continue;
+        }
+        if (field) {
+            s.add(field);
+        }
+        if (colId) {
+            s.add(colId);
+        }
+    }
+    return s;
+}
+
+/**
+ * Rewrite legacy `params.data["ComputedField"]` (and `data["…"]`) to
+ * `params.getValue("ComputedField")` when that field is a computed column.
+ * @param {string} expr
+ * @param {Set<string>} computedFields
+ * @returns {string}
+ */
+function rewriteLegacyComputedDataReads(expr, computedFields) {
+    if (typeof expr !== 'string' || !expr || !computedFields || computedFields.size === 0) {
+        return expr;
+    }
+    return expr.replace(
+        /(?:params\.)?data\s*\[\s*(["'])([^"']+)\1\s*\]/g,
+        function (match, _q, name) {
+            if (computedFields.has(name)) {
+                return 'params.getValue(' + JSON.stringify(name) + ')';
+            }
+            return match;
+        }
+    );
+}
+
+/**
+ * AG Grid 33 removed `api.getValue(col, node)`. Rewrite saved getters that still
+ * use it so a second delta (or min/max/mean/std of a computed column) keeps working.
+ */
+function rewriteRemovedGridApiGetValue(expr) {
+    if (typeof expr !== 'string' || !expr || expr.indexOf('getValue') === -1) {
+        return expr;
+    }
+    return expr.replace(
+        /((?:params\.)?api)\.getValue\s*\(\s*([^,]+?)\s*,\s*([^)]+?)\s*\)/g,
+        function (_, apiExpr, col, node) {
+            return (
+                apiExpr +
+                '.getCellValue({ rowNode: ' +
+                node.trim() +
+                ', colKey: ' +
+                col.trim() +
+                ' })'
+            );
+        }
+    );
+}
+
+function compileGridValueGetter(colDef, computedFields) {
+    const getterStr = colDefValueGetterExpr(colDef);
+    if (!getterStr) {
+        return;
+    }
+    const rewritten = rewriteRemovedGridApiGetValue(
+        rewriteLegacyComputedDataReads(getterStr, computedFields)
+    );
+    colDef._valueGetterString = rewritten;
+    try {
+        colDef.valueGetter = new Function('params', 'return ' + rewritten);
+    } catch (e) {
+        console.error('Invalid valueGetter for', colDef.field, ':', e);
+    }
+}
+
+function warnGridComputedColumnCycles(computedRefMap) {
+    if (!computedRefMap || computedRefMap.size === 0) {
+        return;
+    }
+    const seenPairs = new Set();
+    computedRefMap.forEach(function (refs, field) {
+        if (!refs || !refs.length) {
+            return;
+        }
+        for (let i = 0; i < refs.length; i++) {
+            const r = refs[i];
+            if (r === field) {
+                continue;
+            }
+            const otherRefs = computedRefMap.get(r);
+            if (!otherRefs || otherRefs.indexOf(field) === -1) {
+                continue;
+            }
+            const pair = field < r ? field + '\0' + r : r + '\0' + field;
+            if (seenPairs.has(pair)) {
+                continue;
+            }
+            seenPairs.add(pair);
+            console.warn(
+                'VSPlotter: computed columns "' +
+                    field +
+                    '" and "' +
+                    r +
+                    '" form a cycle; keeping both.'
+            );
+        }
+    });
+}
+
 /**
  * Whether a preset column def belongs to the file currently loaded in the grid.
- * A plain field must exist in the data headers; a computed (valueGetter) column
- * must reference only columns present in the file. Prevents phantom columns and
- * "Invalid Number" cells when unrelated presets (e.g. global `""`) are merged in.
+ * A plain field must exist in the data headers (phantom data columns are dropped).
+ * A computed (valueGetter) column is kept: unknown refs and simple cycles warn
+ * rather than silently dropping the column (fail open). Known names are CSV
+ * headers union other computed fields being merged, so chained formulas survive.
  * @param {object} colDef
  * @param {Set<string>} headerSet
+ * @param {Set<string>} [computedFields]
  * @returns {boolean}
  */
-function gridPresetColumnAppliesToFile(colDef, headerSet) {
+function gridPresetColumnAppliesToFile(colDef, headerSet, computedFields) {
     if (!colDef || !colDef.field) {
         return false;
     }
+    const getterExpr = colDefValueGetterExpr(colDef);
     if (headerSet.has(colDef.field)) {
         return true;
     }
-    const getterExpr =
-        colDef._valueGetterString ||
-        (typeof colDef.valueGetter === 'string' ? colDef.valueGetter : undefined);
-    if (getterExpr) {
-        const refs = extractValueGetterColumnRefs(getterExpr);
-        // Keep only if it references at least one real column and no missing ones.
-        return refs.length > 0 && refs.every(name => headerSet.has(name));
+    if (!getterExpr) {
+        // Plain field not in headers and not computed: phantom data column.
+        return false;
     }
-    return false;
+    const known = new Set(headerSet);
+    if (computedFields) {
+        computedFields.forEach(function (name) {
+            known.add(name);
+        });
+    }
+    const refs = extractValueGetterColumnRefs(getterExpr);
+    const unknown = [];
+    for (let i = 0; i < refs.length; i++) {
+        if (!known.has(refs[i])) {
+            unknown.push(refs[i]);
+        }
+    }
+    if (unknown.length) {
+        console.warn(
+            'VSPlotter: computed column "' +
+                colDef.field +
+                '" references unknown column(s) ' +
+                unknown.map(function (n) { return '"' + n + '"'; }).join(', ') +
+                '; keeping it.'
+        );
+    }
+    if (refs.indexOf(colDef.field) !== -1) {
+        console.warn(
+            'VSPlotter: computed column "' + colDef.field + '" references itself (cycle); keeping it.'
+        );
+    }
+    return true;
 }
 
 /**
@@ -739,8 +964,22 @@ function getGridChartContextColumns() {
     return out;
 }
 
+/** Sort + quick-filter state for host-side lazy plot-from-grid. */
+function getLazyGridViewState() {
+    let sortModel = [];
+    if (gridInstance && typeof gridInstance.getColumnState === 'function') {
+        sortModel = (gridInstance.getColumnState() || [])
+            .filter(function (s) { return s && s.sort; })
+            .map(function (s) { return { colId: s.colId, sort: s.sort }; });
+    }
+    return {
+        sortModel: sortModel,
+        quickFilterText: _lazyPendingQuickFilter || ''
+    };
+}
+
 /**
- * Snapshot x + y columns after grid filters (same shape as plotFromGrid filteredData).
+ * Snapshot x + y columns after grid filters and sort (same shape as plotFromGrid filteredData).
  * @param {string} xKey - PlotSettings x
  * @param {string[]} yKeys - PlotSettings y
  * @returns {{ filteredData?: object, error?: string }}
@@ -758,7 +997,7 @@ function buildFilteredPlotFileDataForFields(xKey, yKeys) {
     const yAxisFields = selectedColumnIds.map(id => getFieldNameFromIdentifier(id));
     const columnsToExtract = [xAxisField, ...yAxisFields];
     const filteredData = [];
-    gridInstance.forEachNodeAfterFilter((node) => {
+    gridInstance.forEachNodeAfterFilterAndSort((node) => {
         if (node.data) {
             const rowData = {};
             rowData[xAxisField] = getColumnValue(xAxisColumn, node);
@@ -1151,6 +1390,31 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
     if (!userOptions.columnDefs) {
         userOptions.columnDefs = columnDefs;
     } else {
+        // Two-pass merge: collect computed fields first so chained formulas
+        // (CSV headers ∪ other computed fields) are not dropped as phantoms.
+        const headerSet = new Set(parsedData.headers);
+        const computedFields = new Set();
+        const rewriteComputedFields = new Set();
+        const computedRefMap = new Map();
+        const incomingFlat = flattenGridColumnDefs(userOptions.columnDefs);
+        for (const userCol of incomingFlat) {
+            if (!userCol || !userCol.field) {
+                continue;
+            }
+            const getterExpr = colDefValueGetterExpr(userCol);
+            if (!getterExpr) {
+                continue;
+            }
+            computedFields.add(userCol.field);
+            computedRefMap.set(userCol.field, extractValueGetterColumnRefs(getterExpr));
+            // Only rewrite params.data["X"] when X is a derived column, not a CSV header
+            // that happens to have a valueGetter overlay (data["X"] is still the raw cell).
+            if (!headerSet.has(userCol.field)) {
+                rewriteComputedFields.add(userCol.field);
+            }
+        }
+        warnGridComputedColumnCycles(computedRefMap);
+
         // Merge existing columns with defaults, field by field
         const mergedColumns = columnDefs.map(defaultCol => {
             const userCol = userOptions.columnDefs.find(c => c.field === defaultCol.field);
@@ -1160,28 +1424,15 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
                 if (userCol.cellClassRules && typeof Object.values(userCol.cellClassRules)[0] === 'string') {
                     merged._cellClassRulesStrings = userCol.cellClassRules;
                 }
-                // Preserve valueGetter string and convert to function
-                if (userCol.valueGetter && typeof userCol.valueGetter === 'string') {
-                    merged._valueGetterString = userCol.valueGetter;
-                    try {
-                        merged.valueGetter = new Function('params', `return ${userCol.valueGetter}`);
-                    } catch (e) {
-                        console.error('Invalid valueGetter for', userCol.field, ':', e);
-                    }
-                }
+                compileGridValueGetter(merged, rewriteComputedFields);
                 return merged;
             }
             return defaultCol;
         });
 
-        // Add any new columns from user settings not in defaults.
-        // Skip preset columns that do not belong to this file: a plain field not in
-        // the data headers is a phantom column, and a computed (valueGetter) column
-        // that references headers this file lacks would only render "Invalid Number".
-        const headerSet = new Set(parsedData.headers);
         for (const userCol of userOptions.columnDefs) {
             if (!mergedColumns.some(c => c.field === userCol.field)) {
-                if (!gridPresetColumnAppliesToFile(userCol, headerSet)) {
+                if (!gridPresetColumnAppliesToFile(userCol, headerSet, computedFields)) {
                     continue;
                 }
                 const newCol = { ...userCol };
@@ -1189,15 +1440,7 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
                 if (userCol.cellClassRules && typeof Object.values(userCol.cellClassRules)[0] === 'string') {
                     newCol._cellClassRulesStrings = userCol.cellClassRules;
                 }
-                // Preserve valueGetter string and convert to function
-                if (userCol.valueGetter && typeof userCol.valueGetter === 'string') {
-                    newCol._valueGetterString = userCol.valueGetter;
-                    try {
-                        newCol.valueGetter = new Function('params', `return ${userCol.valueGetter}`);
-                    } catch (e) {
-                        console.error('Invalid valueGetter for', userCol.field, ':', e);
-                    }
-                }
+                compileGridValueGetter(newCol, rewriteComputedFields);
                 mergedColumns.push(newCol);
             }
         }
@@ -1701,7 +1944,7 @@ function copySettingsToClipboard() {
         // In VS Code, send message to extension to copy to clipboard
         vscode.postMessage({ 
             command: 'copyToClipboard', 
-            data: { text: json } 
+            data: { text: json, toast: 'Settings copied to clipboard' } 
         });
         console.log('Copied settings to clipboard');
     } else {
@@ -2153,6 +2396,23 @@ function openColumnSettingsEditor() {
         }
         fieldSelect.appendChild(option);
     });
+
+    // Offer other computed columns as formula inputs (exclude the one being edited).
+    const seenFields = new Set(dataColumns);
+    if (colDef.field) {
+        seenFields.add(colDef.field);
+    }
+    flattenGridColumnDefs(gridOptions.columnDefs)
+        .filter(c => c && c.field && c._valueGetterString && c.field !== colDef.field && !seenFields.has(c.field))
+        .map(c => c.field)
+        .sort()
+        .forEach(field => {
+            seenFields.add(field);
+            const option = document.createElement('option');
+            option.value = field;
+            option.textContent = `${field} (computed)`;
+            fieldSelect.appendChild(option);
+        });
     
     // Populate Properties tab
     const headerNameInput = document.getElementById('col-header-name');
@@ -2197,6 +2457,7 @@ function openColumnSettingsEditor() {
         const colId = colDef.colId || colDef.field;
         presetSel.value = detectGridFormulaPreset(colId, valueGetterTextarea.value);
     }
+    bindGridFormulaAutocomplete(colDef);
     
     // Populate Class Rules tab
     const rulesList = document.getElementById('rules-list');
@@ -2225,8 +2486,50 @@ function openColumnSettingsEditor() {
 }
 
 function closeColumnSettingsEditor() {
+    const ta = document.getElementById('col-value-getter');
+    if (
+        typeof VsplotterComputedColumnEditor !== 'undefined' &&
+        VsplotterComputedColumnEditor.closeFormulaAutocomplete
+    ) {
+        VsplotterComputedColumnEditor.closeFormulaAutocomplete(ta);
+    }
     document.getElementById('column-settings-modal').style.display = 'none';
     contextMenuColumn = null;
+}
+
+function gridFormulaColumnChoices(excludeField) {
+    const headers =
+        gridData && Array.isArray(gridData.headers)
+            ? gridData.headers.slice()
+            : gridData && gridData.data && gridData.data.length > 0
+              ? Object.keys(gridData.data[0])
+              : [];
+    const computedIdChoices = flattenGridColumnDefs(gridOptions && gridOptions.columnDefs)
+        .filter(function (c) {
+            return c && c._valueGetterString && c.field && c.field !== excludeField;
+        })
+        .map(function (c) {
+            return c.field;
+        });
+    return { headers: headers, computedIdChoices: computedIdChoices };
+}
+
+function bindGridFormulaAutocomplete(colDef) {
+    const ta = document.getElementById('col-value-getter');
+    if (
+        !ta ||
+        typeof VsplotterComputedColumnEditor === 'undefined' ||
+        typeof VsplotterComputedColumnEditor.attachFormulaAutocomplete !== 'function'
+    ) {
+        return;
+    }
+    const exclude = colDef && colDef.field;
+    const ch = gridFormulaColumnChoices(exclude);
+    VsplotterComputedColumnEditor.attachFormulaAutocomplete(ta, {
+        host: 'grid',
+        columnChoices: ch.headers,
+        computedIdChoices: ch.computedIdChoices
+    });
 }
 
 function switchTab(tabName) {
@@ -2673,8 +2976,17 @@ function saveColumnSettings() {
     closeColumnSettingsEditor();
 }
 
+/** Displayed cell value of another column (used so copies are not aliases of the source field). */
+function makeCopyVisibleValueGetterExpression(sourceColKey) {
+    return (
+        'params.api.getCellValue({ rowNode: params.node, colKey: ' +
+        JSON.stringify(sourceColKey) +
+        ' })'
+    );
+}
+
 /**
- * Duplicate one column in columnDefs (same field / formula); returns new col id or null.
+ * Duplicate one column as its own field whose formula reads the source's visible values.
  * Mutates gridOptions.columnDefs; caller should applyGridOption + sidebar when batching.
  */
 function copyColumnById(sourceId) {
@@ -2691,27 +3003,37 @@ function copyColumnById(sourceId) {
     let copyNumber = 1;
     let newId = `${sourceId}_view${copyNumber}`;
     while (
-        flattenGridColumnDefs(gridOptions.columnDefs).some((c) => (c.colId || c.field) === newId)
+        flattenGridColumnDefs(gridOptions.columnDefs).some(
+            (c) => c.field === newId || (c.colId || c.field) === newId
+        )
     ) {
         copyNumber++;
         newId = `${sourceId}_view${copyNumber}`;
     }
 
+    const sourceColKey = colDef.colId || colDef.field;
+    const expr = makeCopyVisibleValueGetterExpression(sourceColKey);
+    let valueGetter;
+    try {
+        valueGetter = new Function('params', 'return ' + expr);
+    } catch (e) {
+        console.error('Column copy getter compile failed:', e);
+        return null;
+    }
+
     const newColDef = {
         colId: newId,
-        field: colDef.field,
+        field: newId,
         headerName: `${colDef.headerName || colDef.field} (Copy ${copyNumber})`,
         width: colDef.width,
         sortable: colDef.sortable,
         editable: colDef.editable,
         resizable: colDef.resizable,
-        cellDataType: colDef.cellDataType
+        cellDataType: colDef.cellDataType,
+        _copySourceColId: sourceColKey,
+        _valueGetterString: expr,
+        valueGetter
     };
-
-    if (colDef._valueGetterString) {
-        newColDef._valueGetterString = colDef._valueGetterString;
-        newColDef.valueGetter = colDef.valueGetter;
-    }
 
     if (colDef._cellClassRulesStrings) {
         newColDef._cellClassRulesStrings = { ...colDef._cellClassRulesStrings };
@@ -2771,6 +3093,10 @@ function insertCustomColumn() {
             : gridData && gridData.data && gridData.data.length > 0
               ? Object.keys(gridData.data[0])
               : [];
+    const computedIdChoices = flattenGridColumnDefs(gridOptions && gridOptions.columnDefs)
+        .filter(c => c && c._valueGetterString && c.field)
+        .map(c => c.field);
+    const computedSet = new Set(computedIdChoices);
 
     VsplotterComputedColumnEditor.open({
         host: 'grid',
@@ -2779,7 +3105,7 @@ function insertCustomColumn() {
         showDependsOn: false,
         prefix: '',
         columnChoices: headers,
-        computedIdChoices: [],
+        computedIdChoices: computedIdChoices,
         initial: {
             idSuffix: '',
             expr: '',
@@ -2792,9 +3118,9 @@ function insertCustomColumn() {
             let exprStr = '';
             if (norm.mode === 'source' && norm.source) {
                 if (norm.transform && norm.transform !== 'none') {
-                    exprStr = getGridFormulaPresetExpression(norm.transform, norm.source);
+                    exprStr = getGridFormulaPresetExpression(norm.transform, norm.source, computedSet);
                 } else {
-                    exprStr = 'params.data[' + JSON.stringify(norm.source) + ']';
+                    exprStr = gridValueReadExpr(norm.source, computedSet);
                 }
             } else if (norm.mode === 'expr' && norm.expr) {
                 exprStr = norm.expr;
@@ -3364,6 +3690,194 @@ function isCliOfflineMode() {
     return typeof window !== 'undefined' && !!window.__VSPLOTTER_CLI_KIND__;
 }
 
+let gridCsvDelimiter = ',';
+const csvWaiter = (typeof VSPlotterCsvExport !== 'undefined' && VSPlotterCsvExport.createWaiter)
+    ? VSPlotterCsvExport.createWaiter()
+    : { dispatch: function () { return false; }, waitFor: function () { return Promise.resolve({}); } };
+
+function syncCsvDelimiterFromPayload(raw) {
+    if (!raw) {
+        return;
+    }
+    const Csv = typeof VSPlotterCsvExport !== 'undefined' ? VSPlotterCsvExport : null;
+    const resolve = Csv && Csv.resolveDelimiter
+        ? Csv.resolveDelimiter
+        : function (v) { return v && v !== 'auto' ? v : ','; };
+    if (raw.csvDelimiter) {
+        gridCsvDelimiter = resolve(raw.csvDelimiter);
+    } else if (raw.userSettings && raw.userSettings.csvDelimiter) {
+        gridCsvDelimiter = resolve(raw.userSettings.csvDelimiter);
+    }
+}
+
+function gridCsvApi() {
+    return typeof VSPlotterCsvExport !== 'undefined' ? VSPlotterCsvExport : null;
+}
+
+function gridExportBasename() {
+    const Csv = gridCsvApi();
+    const el = document.getElementById('file-path-text');
+    return Csv ? Csv.exportBasename(el && el.textContent) : 'grid';
+}
+
+function isGridRowNumberColumn(col) {
+    if (!col) {
+        return false;
+    }
+    const id = typeof col.getColId === 'function' ? col.getColId() : '';
+    return id === 'ag-Grid-RowNumbersColumn';
+}
+
+function assembleGridCsv() {
+    if (!gridInstance || typeof gridInstance.getAllDisplayedColumns !== 'function') {
+        return null;
+    }
+    const displayed = gridInstance.getAllDisplayedColumns() || [];
+    const cols = displayed.filter(function (c) {
+        return !isGridRowNumberColumn(c);
+    });
+    if (cols.length === 0) {
+        return { headers: [], rows: [], delimiter: gridCsvDelimiter, basename: gridExportBasename() };
+    }
+    const headers = cols.map(function (c) {
+        const def = c.getColDef ? c.getColDef() : {};
+        return def.headerName || c.getColId();
+    });
+    const colIds = cols.map(function (c) { return c.getColId(); });
+    const rows = [];
+    gridInstance.forEachNodeAfterFilterAndSort(function (node) {
+        if (!node || node.group || !node.data) {
+            return;
+        }
+        rows.push(colIds.map(function (id) { return getColumnValue(id, node); }));
+    });
+    return {
+        headers: headers,
+        rows: rows,
+        delimiter: gridCsvDelimiter,
+        basename: gridExportBasename()
+    };
+}
+
+function gridExportStatus(msg) {
+    const el = document.getElementById('loading-status');
+    if (el) {
+        el.style.display = msg ? 'inline' : 'none';
+        el.textContent = msg || '';
+        if (msg) {
+            setTimeout(function () {
+                if (el.textContent === msg) {
+                    el.textContent = '';
+                    el.style.display = 'none';
+                }
+            }, 4000);
+        }
+    }
+}
+
+async function confirmGridCsvCopyIfNeeded(rowCount) {
+    const Csv = gridCsvApi();
+    const max = (Csv && Csv.COPY_MAX_ROWS) || 200000;
+    const confirmAt = (Csv && Csv.COPY_CONFIRM_ROWS) || 50000;
+    if (rowCount > max) {
+        if (isCliOfflineMode()) {
+            alert(rowCount.toLocaleString() + ' rows is too large to copy. Use Export visible data as CSV instead.');
+        } else if (vscode) {
+            vscode.postMessage({ command: 'csvCopyTooLarge', rowCount: rowCount });
+        }
+        return false;
+    }
+    if (rowCount > confirmAt) {
+        if (isCliOfflineMode()) {
+            return window.confirm('Copy ' + rowCount.toLocaleString() + ' rows to the clipboard? Large copies can freeze the browser.');
+        }
+        if (!vscode) {
+            return false;
+        }
+        vscode.postMessage({ command: 'confirmCsvCopy', rowCount: rowCount });
+        const res = await csvWaiter.waitFor('csvCopyConfirmResult');
+        return !!(res && res.ok);
+    }
+    return true;
+}
+
+async function copyGridDataAsCsv() {
+    const Csv = gridCsvApi();
+    if (!Csv) {
+        gridExportStatus('CSV export unavailable');
+        return;
+    }
+    const assembled = assembleGridCsv();
+    if (!assembled) {
+        gridExportStatus('No grid to export');
+        return;
+    }
+    const n = assembled.rows.length;
+    if (!(await confirmGridCsvCopyIfNeeded(n))) {
+        gridExportStatus(n > ((Csv && Csv.COPY_MAX_ROWS) || 200000) ? 'Too many rows — use Save' : 'Copy cancelled');
+        return;
+    }
+    const text = Csv.serializeCsvRows([assembled.headers].concat(assembled.rows), {
+        delimiter: assembled.delimiter,
+        bom: false
+    });
+    const toast = 'Copied ' + n.toLocaleString() + ' rows to clipboard';
+    try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+            gridExportStatus(toast);
+            return;
+        }
+    } catch (err) {
+        /* fall through */
+    }
+    if (isCliOfflineMode() || !vscode) {
+        gridExportStatus('Copy failed');
+        return;
+    }
+    vscode.postMessage({ command: 'copyToClipboard', data: { text: text, toast: toast } });
+    gridExportStatus(toast);
+}
+
+async function saveGridDataAsCsv() {
+    const Csv = gridCsvApi();
+    if (!Csv) {
+        gridExportStatus('CSV export unavailable');
+        return;
+    }
+    const assembled = assembleGridCsv();
+    if (!assembled) {
+        gridExportStatus('No grid to export');
+        return;
+    }
+    const n = assembled.rows.length;
+    if (isCliOfflineMode() || !vscode) {
+        Csv.downloadCsvBlob(assembled.basename, assembled.headers, assembled.rows, {
+            delimiter: assembled.delimiter,
+            bom: true
+        });
+        gridExportStatus('Downloaded ' + n.toLocaleString() + ' rows');
+        return;
+    }
+    gridExportStatus('Saving ' + n.toLocaleString() + ' rows…');
+    const result = await Csv.pipeCsvToHost(
+        function (msg) { vscode.postMessage(msg); },
+        csvWaiter,
+        assembled.basename,
+        assembled.headers,
+        assembled.rows,
+        { delimiter: assembled.delimiter, bom: true },
+        n
+    );
+    if (result && result.ok) {
+        gridExportStatus('Saved ' + n.toLocaleString() + ' rows');
+    } else if (result && result.cancelled) {
+        gridExportStatus('Save cancelled');
+    } else {
+        gridExportStatus((result && result.error) || 'Save failed');
+    }
+}
+
 let liveRefreshWorkspaceEnabled = false;
 let liveRefreshPanelEnabled = undefined;
 
@@ -3435,6 +3949,9 @@ function updateGridLiveRefreshUi() {
 }
 
 function handleVSCodeMessage(message) {
+    if (csvWaiter.dispatch(message)) {
+        return;
+    }
 
     if (isVsCodeEnvironment()) {
         if (message.command === 'vsplotterGridGetRowsResult') {
@@ -3477,6 +3994,7 @@ function handleVSCodeMessage(message) {
                     message.data.userOptions = deepMerge(message.data.userSettings.gridUserOptions, message.data.userOptions);
                 }
                 applyUserOptions(message.data.userOptions);
+                syncCsvDelimiterFromPayload(message.data);
                 createGrid(message.data.data, message.data.gridOptions);
                 if (message.data.statistics) {
                     renderStatistics(message.data.statistics);
@@ -3500,6 +4018,7 @@ function handleVSCodeMessage(message) {
                     message.data.userOptions = deepMerge(message.data.userSettings.gridUserOptions, message.data.userOptions);
                 }
                 applyUserOptions(message.data.userOptions);
+                syncCsvDelimiterFromPayload(message.data);
                 _lazyPendingQuickFilter = '';
                 createGrid(message.data.data, message.data.gridOptions, 'grid-container', {
                     enabled: true,
@@ -3541,6 +4060,7 @@ function handleVSCodeMessage(message) {
                     _pendingGridInit.userOptions = deepMerge(_pendingGridInit.userSettings.gridUserOptions, _pendingGridInit.userOptions);
                 }
                 applyUserOptions(_pendingGridInit.userOptions);
+                syncCsvDelimiterFromPayload(_pendingGridInit);
                 createGrid(_pendingGridInit.data, _pendingGridInit.gridOptions);
                 syncRegexModeUiFromToggle();
                 break;
@@ -3598,6 +4118,7 @@ function handleVSCodeMessage(message) {
                 if (payload.statistics) {
                     renderStatistics(payload.statistics);
                 }
+                syncCsvDelimiterFromPayload(payload);
                 syncLiveRefreshFromPayload(payload);
                 updateGridLiveRefreshUi();
                 break;
@@ -3665,6 +4186,17 @@ function handleVSCodeMessage(message) {
                             command: 'vsplotterGridExtractPlotDataResult',
                             requestId: rid,
                             error: 'Invalid x or y'
+                        });
+                        break;
+                    }
+                    if (lazyGridConfig) {
+                        const view = getLazyGridViewState();
+                        vscode.postMessage({
+                            command: 'vsplotterGridExtractPlotDataResult',
+                            requestId: rid,
+                            lazyExtract: true,
+                            sortModel: view.sortModel,
+                            quickFilterText: view.quickFilterText
                         });
                         break;
                     }
@@ -3739,6 +4271,25 @@ function plotColumns(xAxisColumn, selectedColumns) {
     // IDE: open a chart webview via the extension host.
     // CLI offline HTML stubs acquireVsCodeApi for init only — plot in-browser like true standalone.
     if (isVsCodeEnvironment() && !isCliOfflineMode()) {
+        // Lazy grids hold only a scroll cache (and an empty host fileData shell).
+        // Ask the host to read selected source columns from the offset index.
+        if (lazyGridConfig) {
+            const view = getLazyGridViewState();
+            vscode.postMessage({
+                command: 'plotFromGrid',
+                data: {
+                    x: xAxisField,
+                    y: yAxisFields,
+                    xLabel: xAxisLabel,
+                    yLabels: yAxisLabels,
+                    lazy: true,
+                    sortModel: view.sortModel,
+                    quickFilterText: view.quickFilterText
+                }
+            });
+            return;
+        }
+
         // Get row data from grid if any filters are active OR if any columns are computed
         let dataToPlot = null;
         

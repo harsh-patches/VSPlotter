@@ -40,7 +40,8 @@ const GRID_MEDIA_ROOT = [
     'computed-column-editor.js',
     'computed-column-presets.js',
     'plot-standalone.js',
-    'cli-webview-boot.js'
+    'cli-webview-boot.js',
+    'csv-export.js'
 ];
 
 const GRID_MEDIA_LIB = [
@@ -134,7 +135,7 @@ export async function emitGrid(opts: EmitGridOptions): Promise<string> {
         }
     }
 
-    const payload = {
+    const payload: Record<string, unknown> = {
         ...serializeGridInfoForCli(gridInfo),
         userSettings: {
             gridOptions: userSettings.gridOptions,
@@ -145,6 +146,9 @@ export async function emitGrid(opts: EmitGridOptions): Promise<string> {
         totalRows,
         truncated
     };
+    if (userSettings.csvDelimiter && userSettings.csvDelimiter !== 'auto') {
+        payload.csvDelimiter = userSettings.csvDelimiter;
+    }
     const stringifyCtx = {
         what: `Grid payload for ${path.basename(file)}`,
         rowCount: fileData.rowData.length,

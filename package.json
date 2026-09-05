@@ -637,6 +637,11 @@
           "default": false,
           "description": "Enable automatic refresh of the file explorer when supported files change. When disabled, manual refresh is required."
         },
+        "vsplotter.collapseExplorerOnRefresh": {
+          "type": "boolean",
+          "default": true,
+          "description": "When true, Refresh Explorer recursively collapses every node in the VSPlotter Plots tree (File Explorer folders, Saved Plots, Settings, Dashboards, Formats). Config-file watcher reloads do not collapse."
+        },
         "vsplotter.fileExtensions": {
           "type": "array",
           "default": [

@@ -4,6 +4,20 @@ Status: **plan only, nothing implemented**. Written for a follow-up agent. Every
 reproduced in this repo; the reproduction commands are in [Appendix A](#appendix-a--reproduction-harness)
 and the raw transcripts are quoted inline.
 
+**Implement this plan first.** Chart decorations, CSV export, and plot decimation wait until these
+fixes land. Decimation is a follow-up plan entirely — see [`plans/README.md`](plans/README.md).
+
+### Decisions (2026-09-03)
+
+| Topic | Decision |
+|---|---|
+| Sequencing | Fixes in this file first; decorations + CSV after; decimation deferred |
+| §1d `--check` exit codes | **Ship as a fix** — CI matches the IDE. Changelog `### Fixed`. See [§1d](#1d--cli---check-only-ever-evaluates-the-first-file). |
+| §3 collapse on refresh | Collapse **all** `vsplotterPlots` nodes recursively. Gate it with a user setting that **defaults to true** (see [§3](#3--collapse-the-tree-recursively-when-the-file-explorer-refreshes)). |
+| §4 sections TOC | **Default on** for `sections` mode with more than one file; `toc: false` opts out. Update README / dashboard-configuration / schema. Regenerates `08g-dashboard-runs-sections`. |
+| §6 HTML nesting | Belt-and-suspenders: `mode === 'composite'` is always multi-file, **and** scan the resolved HTML body for `source="` / `src(` so non-composite HTML that binds extra files is also excluded. Composite must never nest. |
+| §6 `fileExplorer: true` | Keep as an explicit override that **forces nesting** even when the predicate says no. Document it. |
+
 Seven requests are covered, in the numbering the reporter used:
 
 | # | Request | Kind | Verdict after investigation |
@@ -49,17 +63,17 @@ logical change.
 
 ### Versioning
 
-At the time of writing, `package.json` is `1.10.7` **and `v1.10.7` is tagged**, and `CHANGELOG.md` is
-clean. Per AGENTS.md rule 3, the first implementation commit should therefore open a new
-`## [1.10.8]` section and bump `package.json` plus **both** `package-lock.json` version fields. Every
-later commit merges its bullets into that same section — do not add a second heading. Re-run the release
-check before bumping; this plan document does not bump anything.
+`## [1.10.8]` is already open on `feat/v1.10.8_updates` (`package.json` is `1.10.8`). Merge every
+user-facing bullet into that section. Do not bump the version again and do not add a second heading.
+Re-run the release check before editing `CHANGELOG.md`; this plan document does not bump anything.
 
 ### Documentation to update
 
-- `README.md` — new `toc` dashboard option (§4), the explorer-nesting rule (§6), refresh-collapses-tree (§3)
-- `docs/dashboard-configuration.md` — `toc` in the def table, `mode` table for sections TOC, and the
-  `fileExplorer` row (currently documents nesting for every matched file, which §6 narrows)
+- `README.md` — new `toc` dashboard option (§4, default on), the explorer-nesting rule plus
+  `fileExplorer: true` override (§6), `vsplotter.collapseExplorerOnRefresh` (§3)
+- `docs/dashboard-configuration.md` — `toc` in the def table (default on for multi-file `sections`),
+  `mode` table for sections TOC, and the `fileExplorer` row (currently documents nesting for every
+  matched file, which §6 narrows; mention the `true` override)
 - `docs/dashboard-json-widgets.md` — how `source` resolves relative to a section (§1a) and aggregate
   widget binding (§1b)
 - `docs/cli.md` — `--check` now evaluates every matched file for multi-file modes (§1d)
@@ -186,12 +200,29 @@ Dashboard check: PASS
 own sections dashboard renders those as **FAIL** in the browser. CI wired to `--check` is green on failing
 runs.
 
+**What the exit-code change actually means (read before implementing).** Today a script or CI job that
+runs `vsplotter dash 'Runs (sections)' --check` gets **exit 0 / PASS** because only `run_001.csv`
+(124.03 ≤ 125) is evaluated. After this fix the same command evaluates all four files, prints FAIL for
+`run_003` and `run_004`, and the process exits **non-zero**. Anyone already using `--check` as a gate on
+multi-file dashboards will see builds that were green turn red — which matches the IDE, but it is a
+breaking change to the CLI contract. Options:
+
+1. **Ship as a fix** (plan's original recommendation) — CI starts matching the browser. Changelog
+   `### Fixed`. Update `docs/cli.md`, `examples/cli/dash-check.sh`, and `test:cli`.
+2. **Warn but keep exit 0** until a later version — print the per-file FAILs, add a note that a future
+   release will fail the process, leave the exit code alone.
+3. **Flag** — e.g. `--check-all-files` / `--check-first-file` so existing scripts stay green until they
+   opt in.
+
+**Decision (2026-09-03): option 1 — ship as a fix.** Per-file evaluation and a worst-verdict exit code
+are the correct CLI contract; existing multi-file `--check` CI that was green on a first-file-only PASS
+will start failing, which matches the IDE.
+
 **Fix.** For `sections`, `aggregate` and `both`, evaluate the check set once per matched file, print
 `file → check` rows, and reduce the overall verdict to the worst result across all files (FAIL > WARN >
 SKIP > PASS). Keep `per-file` and `composite` behaviour as-is: `per-file` has a single selected file, and
-`composite` binds by `source`. This changes exit codes for existing multi-file dashboards, so it needs a
-`### Fixed` CHANGELOG bullet, a `docs/cli.md` update, and a look at `examples/cli/dash-check.sh` plus the
-`test:cli` script (which asserts `gate-card --check` exits 1).
+`composite` binds by `source`. Changelog `### Fixed`, update `docs/cli.md`, and check
+`examples/cli/dash-check.sh` plus the `test:cli` script (which asserts `gate-card --check` exits 1).
 
 ### 1e — Missing generation guard after heavy widget mounts (hardening)
 
@@ -345,11 +376,20 @@ Every `PlotTreeItem` gets a stable `id` from `buildPlotTreeItemId` (`src/vsplott
 collapses. Setting `collapsibleState = Collapsed` during rebuild does not win against the persisted state,
 and changing ids would break `getParent`/`reveal` (`src/vsplotter.ts:4075`).
 
-**Fix.** Execute the view's built-in collapse-all after the refresh completes:
+**Fix.** Execute the view's built-in collapse-all after the refresh completes, gated by a user
+setting that **defaults to true**:
 
 ```ts
-await vscode.commands.executeCommand('workbench.actions.treeView.vsplotterPlots.collapseAll');
+if (getUserSettings().collapseExplorerOnRefresh !== false) {
+    await vscode.commands.executeCommand('workbench.actions.treeView.vsplotterPlots.collapseAll');
+}
 ```
+
+Add `vsplotter.collapseExplorerOnRefresh` (boolean, default `true`) to `contributes.configuration` in
+`package.json` and to `UserSettings` in `src/vsplotter.ts`. Document it in `README.md` under tree /
+explorer settings. Default-on matches the request: refresh collapses **all** `vsplotterPlots` nodes
+recursively (File Explorer, Saved Plots, Saved Settings, Dashboards, Formats). Set the setting to
+`false` to keep today's restore-expansion behaviour.
 
 The view id is `vsplotterPlots` (`package.json:524`, created at `src/extension.ts:4735` with
 `showCollapseAll: true`), and `src/test/guiRegression.screenshots.test.ts:345` already drives this exact
@@ -358,16 +398,12 @@ command, so the mechanism is proven in this repo.
 Placement matters: `FileExplorerRootItem.initializeExplorer` (`src/vsplotter.ts:2885`) fires tree-data
 changes **progressively** while scanning, so collapse after `initialize()` resolves, not inside it, and
 confirm a late scan fire cannot re-expand. Two consequences to note in the CHANGELOG: this collapses the
-whole `vsplotterPlots` view (File Explorer, Saved Plots, Saved Settings, Dashboards, Formats), and it only
-applies to the explicit **Refresh** action, not to `reloadAutoPlotConfigs` triggered by a config write
-(see §7).
-
-If whole-view collapse turns out to be too blunt, the narrower option is to walk
-`fileExplorerRoot.getFileItemMap()` and call `treeView.reveal(node, { expand: false })` per node — more
-code, more refresh churn, and weaker because persisted ids fight it.
+whole `vsplotterPlots` view when the setting is on, and it only applies to the explicit **Refresh**
+action, not to `reloadAutoPlotConfigs` triggered by a config write (see §7).
 
 **Tests.** `src/test/extension.test.ts` has refresh coverage around lines 3359–3406; add a case asserting
-the collapse command is issued once after a refresh (stub `executeCommand`).
+the collapse command is issued once after a refresh when the setting is true (stub `executeCommand`), and
+a case that it is **not** issued when the setting is false.
 
 ---
 
@@ -397,8 +433,9 @@ Pieces to reuse rather than reinvent:
 3. In `renderSectionsMode`, build the TOC once before the file loop (labels come from
    `disambiguateFilePaths(payload.files)`, so no need to wait for tables), append it to the staging
    container, and wire clicks through the existing smooth-scroll helper.
-4. Decide the default. The request is unconditional, so **default `toc` to true for `sections` mode with
-   more than one file** and let `toc: false` opt out. That intentionally changes the
+4. **Default on (confirmed).** Default `toc` to true for `sections` mode with more than one file;
+   `toc: false` opts out. Update `README.md`, `docs/dashboard-configuration.md` (def table + `mode`
+   table), and `schemas/vsplotter.json`. That intentionally changes the
    `08g-dashboard-runs-sections` screenshot baseline — regenerate it in the same commit.
 5. Print / PDF: `media/dashboard-print.css:17`–`18` hides `.report-toc` and `.back-top`. A stacked
    multi-run PDF benefits from a TOC, so give the generated nav its own class instead of reusing a
@@ -503,19 +540,23 @@ Details to get right:
 
 - Run the predicate on the **merged** def from `effectiveDashboardDefForTree` (`src/vsplotter.ts:3641`) so
   an embedded HTML manifest counts.
-- HTML dashboards have no `widgets`; their `source` attributes live in the template body. Either resolve
-  the body (`readDashboardHtmlTemplate`) and scan for `source="` / `src(`, or — simpler and safer —
-  exclude HTML dashboards whose merged manifest declares `mode: composite`, and document the limitation.
+- HTML dashboards have no `widgets`; their `source` attributes live in the template body. **Do both**
+  (belt-and-suspenders; composite must never nest):
+  1. Treat `mode === 'composite'` (merged manifest, including HTML embeds) as not single-file.
+  2. Resolve the body (`readDashboardHtmlTemplate`) and scan for `source="` / `src(` so a non-composite
+     HTML dashboard that still binds extra files is also excluded. Prefer a conservative scan (any
+     match counts) over trying to parse expressions — a false positive only hides a nest, a false
+     negative reintroduces the bug.
 - Keep `fileExplorer: true` as an explicit author override that forces nesting even when the predicate
-  says no, so anyone relying on today's behaviour has a one-word fix. Mention it in the CHANGELOG bullet
-  and in `docs/dashboard-configuration.md`.
+  says no (**confirmed**), so anyone relying on today's behaviour has a one-word fix. Mention it in the
+  CHANGELOG bullet and in `docs/dashboard-configuration.md`.
 - The dashboard still appears (with its full file set) under the **Dashboards** root via
   `buildDashboardsRoot` (`src/vsplotter.ts:3630`) — only the per-file nesting is removed.
 
 **Tests.** Unit-test the predicate in `src/test/dashboard.test.ts` next to the existing
 `shouldShowDashboardInFileExplorer` tests (~line 963), covering composite, widget `source`,
-`when.*.source`, `baseline`, plain `per-file`, and the `fileExplorer: true` override. Re-check the GUI
-screenshot expectations for the explorer tree.
+`when.*.source`, `baseline`, plain `per-file`, HTML `mode: composite`, HTML body `source="` / `src(`,
+and the `fileExplorer: true` override. Re-check the GUI screenshot expectations for the explorer tree.
 
 ---
 

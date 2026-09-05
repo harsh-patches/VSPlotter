@@ -81,7 +81,7 @@ For a local dry-run before publish: `npm run compile && npm pack`, then `npm ins
 | `list` | Discover dashboards, format converters, and HTML templates |
 | `doctor` | Diagnose install root, Node, Chrome (PDF), catalogs, and formats |
 
-Open `index.html` in a browser (`file://` or any static file server). CLI **plots** hide IDE-only toolbar actions (Settings / Refresh / Live); **Copy** and **Save as PNG** use browser APIs. CLI **dashboards** hide the IDE toolbar. CLI **grids** support in-browser Plot with enum/string axis labels (same path as `plot-standalone` — may open a popup window).
+Open `index.html` in a browser (`file://` or any static file server). CLI **plots** hide IDE-only toolbar actions (Settings / Refresh / Live); **Copy** and **Save as PNG** use browser APIs, and **Copy data (CSV)** / **Save data as CSV** download `${basename}-export.csv` the same way. CLI **dashboards** hide the IDE toolbar. CLI **grids** support in-browser Plot with enum/string axis labels (same path as `plot-standalone` — may open a popup window) and the same CSV copy/download as the IDE grid (filter + sort + displayed columns).
 
 ## Commands
 
@@ -111,6 +111,9 @@ vsplotter plot media/data/overlay_align_dense.csv media/data/overlay_align_spars
 
 # From settings JSON (see examples/cli/plot-settings.json)
 vsplotter plot media/data/sampledata.csv --settings examples/cli/plot-settings.json --out out/from-settings
+
+# Chart decorations (limits / σ bands / reflines / annotations)
+vsplotter plot media/data/sampledata.csv --settings examples/cli/plot-decor.json --out out/decor-plot
 ```
 
 ### `vsplotter grid`
@@ -163,6 +166,7 @@ and `vsplotter.dashboard.maxPlotPoints` (50,000) for this emit; `0` means unlimi
   - **limits** / **timing** / **when** use the shared evaluators in `dashboard.ts` (`evalLimitGate` / `evalTimingGate` / `evalWhenGate`)
   - **expr** runs in a Node sandbox mirroring the webview (`col`, `src()`, stats/detectors from `analysis.ts`, `params` defaults). HTML entities in `expr=` attributes are decoded
   - Parameterized limit bounds (`{{params.name}}`) resolve via `paramDefaults` + `interpolateParamsInLimit`
+  - For **`sections` / `aggregate` / `both`**, the check set is evaluated **once per matched file**. Rows print as `label @ file`. The overall verdict is the worst result (FAIL > WARN > SKIP > PASS), matching the IDE. `per-file` and `composite` still use a single default file (or explicit `source`)
 - Checks with no evaluable gate remain **SKIP**; use `--strict` to fail on SKIP
 - With `--check` alone, HTML is not written (CI-friendly). Pass `--out` or `--pdf` with `--check` to emit as well
 - Offline **emit** supports HTML templates and JSON widget dashboards; hook-only defs need the IDE
