@@ -11,7 +11,7 @@ import {
     serveLazyGridRows,
     truncateToPreview
 } from '../lazyGridHost';
-import { ROW_NUM_NAME, UserSettings } from '../vsplotter';
+import { plotFileColumn, plotFileRowCount, ROW_NUM_NAME, UserSettings } from '../vsplotter';
 
 /** Minimal UserSettings stand-in — only the large-file knobs matter here. */
 function settings(partial: {
@@ -141,19 +141,19 @@ suite('lazyGridHost', () => {
         try {
             const all = extractLazyPlotFileData(lazy, { x: 'Name', y: ['Value'] });
             assert.deepStrictEqual(all.data.headers, ['Name', 'Value']);
-            assert.strictEqual(all.data.rowData.length, 3);
+            assert.strictEqual(plotFileRowCount(all.data), 3);
             assert.strictEqual(all.omitted.length, 0);
-            assert.ok(all.data.rowData.every(r => !('Skip' in r)));
-            assert.strictEqual(all.data.rowData[0].Name, 'alpha');
-            assert.strictEqual(all.data.rowData[0].Value, 30);
+            assert.ok(!all.data.cols || !('Skip' in all.data.cols));
+            assert.strictEqual(plotFileColumn(all.data, 'Name')[0], 'alpha');
+            assert.strictEqual(plotFileColumn(all.data, 'Value')[0], 30);
 
             const filtered = extractLazyPlotFileData(lazy, {
                 x: 'Name',
                 y: ['Value'],
                 quickFilterText: 'alpha'
             });
-            assert.strictEqual(filtered.data.rowData.length, 2);
-            assert.ok(filtered.data.rowData.every(r => String(r.Name).includes('alpha')));
+            assert.strictEqual(plotFileRowCount(filtered.data), 2);
+            assert.ok(plotFileColumn(filtered.data, 'Name').every(v => String(v).includes('alpha')));
 
             const sorted = extractLazyPlotFileData(lazy, {
                 x: 'Name',
@@ -161,7 +161,7 @@ suite('lazyGridHost', () => {
                 sortModel: [{ colId: 'Value', sort: 'asc' }]
             });
             assert.deepStrictEqual(
-                sorted.data.rowData.map(r => r.Value),
+                plotFileColumn(sorted.data, 'Value'),
                 [10, 20, 30]
             );
         } finally {
@@ -177,7 +177,7 @@ suite('lazyGridHost', () => {
             const partial = extractLazyPlotFileData(lazy, { x: 'A', y: ['B', 'formulaY'] });
             assert.deepStrictEqual(partial.data.headers, ['A', 'B']);
             assert.deepStrictEqual(partial.omitted, ['formulaY']);
-            assert.strictEqual(partial.data.rowData.length, 2);
+            assert.strictEqual(plotFileRowCount(partial.data), 2);
 
             assert.throws(
                 () => extractLazyPlotFileData(lazy, { x: 'formulaX', y: ['B'] }),

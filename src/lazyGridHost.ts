@@ -270,12 +270,28 @@ export function extractLazyPlotFileData(
         quickFilterText: opts.quickFilterText
     };
     const probe = serveLazyGridRows(lazy, viewReq, opts.userOptions);
-    const full = serveLazyGridRows(
-        lazy,
-        { ...viewReq, endRow: probe.totalRows },
-        opts.userOptions,
-        plotCols
-    );
+    const total = probe.totalRows;
+    const cols: Record<string, (string | number | null)[]> = {};
+    for (const h of plotCols) {
+        cols[h] = new Array(total);
+    }
+    const block = Math.max(256, lazy.blockSize || 100);
+    for (let start = 0; start < total; start += block) {
+        const chunk = serveLazyGridRows(
+            lazy,
+            { ...viewReq, startRow: start, endRow: Math.min(total, start + block) },
+            opts.userOptions,
+            plotCols
+        );
+        for (let i = 0; i < chunk.rows.length; i++) {
+            const dest = start + i;
+            const row = chunk.rows[i];
+            for (const h of plotCols) {
+                const v = row[h];
+                cols[h][dest] = v === undefined ? null : v;
+            }
+        }
+    }
 
     const columnTypes: NonNullable<PlotFileData['columnTypes']> = {};
     if (lazy.index.columnTypes) {
@@ -290,8 +306,9 @@ export function extractLazyPlotFileData(
     return {
         data: {
             headers: plotCols,
-            rowData: full.rows,
-            columnTypes: Object.keys(columnTypes).length ? columnTypes : undefined
+            rowData: [],
+            columnTypes: Object.keys(columnTypes).length ? columnTypes : undefined,
+            cols
         },
         omitted
     };
@@ -351,4 +368,75 @@ export function truncateToPreview(data: PlotFileData, n: number): PlotFileData {
         rowData: data.rowData.slice(0, n),
         columnTypes: data.columnTypes ? { ...data.columnTypes } : undefined
     };
+}
+
+export function escapeCsvField(value: unknown, delimiter = ','): string {
+    if (value === null || value === undefined) {
+        return '';
+    }
+    if (typeof value === 'number' && Number.isNaN(value)) {
+        return '';
+    }
+    const s = String(value);
+    if (
+        s.includes(delimiter) ||
+        s.includes('"') ||
+        s.includes('\n') ||
+        s.includes('\r')
+    ) {
+        return `"${s.replace(/"/g, '""')}"`;
+    }
+    return s;
+}
+
+/** Stream every matching lazy-grid row as CSV. Returns the number of data rows written. */
+export function streamLazyGridCsv(
+    lazy: LazyGridState,
+    write: (chunk: string) => void,
+    opts: {
+        headers: string[];
+        delimiter?: string;
+        bom?: boolean;
+        sortModel?: Array<{ colId: string; sort: 'asc' | 'desc' }>;
+        quickFilterText?: string;
+        userOptions?: GridUserOptions;
+        maxRows?: number;
+    }
+): number {
+    const delimiter = opts.delimiter || ',';
+    if (opts.bom) {
+        write('\uFEFF');
+    }
+    write(opts.headers.map(h => escapeCsvField(h, delimiter)).join(delimiter) + '\r\n');
+    const probe = serveLazyGridRows(
+        lazy,
+        { startRow: 0, endRow: 0, sortModel: opts.sortModel, quickFilterText: opts.quickFilterText },
+        opts.userOptions,
+        opts.headers
+    );
+    const total = opts.maxRows && opts.maxRows > 0
+        ? Math.min(probe.totalRows, opts.maxRows)
+        : probe.totalRows;
+    const block = Math.max(256, lazy.blockSize || 100);
+    let written = 0;
+    for (let start = 0; start < total; start += block) {
+        const chunk = serveLazyGridRows(
+            lazy,
+            {
+                startRow: start,
+                endRow: Math.min(total, start + block),
+                sortModel: opts.sortModel,
+                quickFilterText: opts.quickFilterText
+            },
+            opts.userOptions,
+            opts.headers
+        );
+        for (const row of chunk.rows) {
+            write(
+                opts.headers.map(h => escapeCsvField(row[h], delimiter)).join(delimiter) + '\r\n'
+            );
+            written++;
+        }
+    }
+    return written;
 }

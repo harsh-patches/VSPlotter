@@ -558,6 +558,8 @@
     <script src="{{MEDIA_URI}}/computed-column-editor.js"></script>
     <script src="{{MEDIA_URI}}/lib/uPlot.iife.min.js"></script>
     <script src="{{MEDIA_URI}}/plot-decor.js"></script>
+    <script src="{{MEDIA_URI}}/plot-axis-format.js"></script>
+    <script src="{{MEDIA_URI}}/plot-decimate.js"></script>
     <script src="{{MEDIA_URI}}/csv-export.js"></script>
     <script>
         let chart = null;
@@ -577,6 +579,12 @@
 
         let chartEditorMeta = null;
         let lastChartPayload = null;
+        let hostViewportDecimate = false;
+        let viewportDecimateTimer = null;
+        let lastViewportKey = '';
+        let fullXMin = NaN;
+        let fullXMax = NaN;
+        let pendingViewportReset = false;
         const csvWaiter = (typeof VSPlotterCsvExport !== 'undefined' && VSPlotterCsvExport.createWaiter)
             ? VSPlotterCsvExport.createWaiter()
             : { dispatch: function () { return false; }, waitFor: function () { return Promise.resolve({}); } };
@@ -3266,6 +3274,135 @@
         let responsiveWidth = false;
         let responsiveHeight = false;
 
+        function formatPlotRowCount(info) {
+            const total = info.totalPoints != null ? info.totalPoints : info.rowCount;
+            const drawn = info.drawnPoints != null ? info.drawnPoints : (info.data && info.data[0] ? info.data[0].length : undefined);
+            if (info.downsampled && total != null && drawn != null && drawn < total) {
+                const el = document.getElementById('row-count-text');
+                if (el && el.parentElement) {
+                    el.parentElement.title = 'Decimated for display. Zoom in to restore detail.';
+                }
+                return total.toLocaleString() + ' (drawn ' + drawn.toLocaleString() + ')';
+            }
+            return total != null ? total.toLocaleString() : '-';
+        }
+
+        function requestHostViewport(xmin, xmax) {
+            if (!hostViewportDecimate || !vscode) {
+                return;
+            }
+            const key = xmin + ':' + xmax;
+            if (key === lastViewportKey) {
+                return;
+            }
+            lastViewportKey = key;
+            vscode.postMessage({ command: 'vsplotterPlotViewport', xmin: xmin, xmax: xmax });
+        }
+
+        function rememberFullXRange(data) {
+            const xs = data && data[0];
+            if (!xs || !xs.length) {
+                return;
+            }
+            let lo = Infinity;
+            let hi = -Infinity;
+            for (let i = 0; i < xs.length; i++) {
+                const v = xs[i];
+                if (typeof v === 'number' && Number.isFinite(v)) {
+                    if (v < lo) {
+                        lo = v;
+                    }
+                    if (v > hi) {
+                        hi = v;
+                    }
+                }
+            }
+            if (Number.isFinite(lo) && Number.isFinite(hi)) {
+                fullXMin = lo;
+                fullXMax = hi;
+            }
+        }
+
+        function restoreEnvelopeFromPayload() {
+            if (!lastChartPayload || !lastChartPayload.data) {
+                return;
+            }
+            if (chart) {
+                chart.setData(lastChartPayload.data, true);
+            }
+            if (charts.length && lastChartPayload.subplots) {
+                charts.forEach(function (c, i) {
+                    const sp = lastChartPayload.subplots[i];
+                    if (c.chart && sp && sp.data) {
+                        c.chart.setData(sp.data, true);
+                    }
+                });
+            }
+            const el = document.getElementById('row-count-text');
+            if (el) {
+                el.textContent = formatPlotRowCount(lastChartPayload);
+            }
+        }
+
+        function resetDecimatedViewport() {
+            if (!hostViewportDecimate) {
+                return false;
+            }
+            pendingViewportReset = true;
+            lastViewportKey = '';
+            if (viewportDecimateTimer) {
+                clearTimeout(viewportDecimateTimer);
+                viewportDecimateTimer = null;
+            }
+            restoreEnvelopeFromPayload();
+            if (Number.isFinite(fullXMin) && Number.isFinite(fullXMax)) {
+                requestHostViewport(fullXMin, fullXMax);
+            }
+            return true;
+        }
+
+        function requestXViewportFromScale(u) {
+            if (pendingViewportReset && Number.isFinite(fullXMin) && Number.isFinite(fullXMax)) {
+                requestHostViewport(fullXMin, fullXMax);
+                return;
+            }
+            const xmin = u.scales.x.min;
+            const xmax = u.scales.x.max;
+            if (!Number.isFinite(xmin) || !Number.isFinite(xmax)) {
+                return;
+            }
+            requestHostViewport(xmin, xmax);
+        }
+
+        function attachHostViewportHook(opts) {
+            if (!hostViewportDecimate) {
+                return opts;
+            }
+            const prev = (opts.hooks && opts.hooks.setScale) || [];
+            const list = Array.isArray(prev) ? prev.slice() : (prev ? [prev] : []);
+            list.push(function (u, key) {
+                if (key !== 'x') {
+                    return;
+                }
+                if (viewportDecimateTimer) {
+                    clearTimeout(viewportDecimateTimer);
+                }
+                viewportDecimateTimer = setTimeout(function () {
+                    requestXViewportFromScale(u);
+                }, 50);
+            });
+            opts.hooks = Object.assign({}, opts.hooks || {}, { setScale: list });
+            opts.cursor = Object.assign({}, opts.cursor || {});
+            opts.cursor.bind = Object.assign({}, opts.cursor.bind || {});
+            opts.cursor.bind.dblclick = function () {
+                return function () {
+                    resetDecimatedViewport();
+                    return null;
+                };
+            };
+            return opts;
+        }
+
         function decorPluginsFor(decor, seriesNames) {
             if (!decor || !window.VSPlotterPlotDecor) {
                 return [];
@@ -3310,8 +3447,8 @@
                     el.title = info.filenames.join('\n');
                 }
             }
-            if (info.rowCount !== undefined) {
-                document.getElementById('row-count-text').textContent = info.rowCount.toLocaleString();
+            if (info.rowCount !== undefined || info.totalPoints !== undefined) {
+                document.getElementById('row-count-text').textContent = formatPlotRowCount(info);
             }
 
             charts.forEach(c => {
@@ -3341,6 +3478,9 @@
         function createSinglePlot(info, container) {
             applyEnumFunctions(info);
             applyDatetimeAxisFunctions(info);
+            if (window.VSPlotterAxisFormat) {
+                window.VSPlotterAxisFormat.applyNumericAxisFormatters(info.opts);
+            }
             
             // Track which dimensions are responsive
             responsiveWidth = (info.opts.width === null || info.opts.width === undefined || info.opts.width === 0);
@@ -3355,6 +3495,7 @@
             }
 
             info.opts.plugins = decorPluginsFor(info.decor);
+            attachHostViewportHook(info.opts);
 
             container.innerHTML = '';
             chart = new uPlot(info.opts, info.data, container);
@@ -3451,6 +3592,7 @@
                         }
                     ]
                 };
+                attachHostViewportHook(subplotConfig.opts);
 
                 applyEnumFunctionsToSubplot(subplotConfig);
                 applyDatetimeAxisFunctions({
@@ -3459,6 +3601,9 @@
                     opts: subplotConfig.opts,
                     data: subplotConfig.data
                 });
+                if (window.VSPlotterAxisFormat) {
+                    window.VSPlotterAxisFormat.applyNumericAxisFormatters(subplotConfig.opts);
+                }
 
                 const seriesNames = Array.isArray(subplotConfig.yColumns)
                     ? subplotConfig.yColumns
@@ -4150,11 +4295,13 @@
             const payload = stripEditorMeta(raw);
             lastChartPayload = payload;
 
+            hostViewportDecimate = !!payload.hostViewportDecimate;
+            lastViewportKey = '';
+            pendingViewportReset = false;
+            rememberFullXRange(payload.data);
             if (isUpdate && canIncrementalChartUpdate(payload)) {
                 chart.setData(payload.data, true);
-                if (payload.rowCount !== undefined) {
-                    document.getElementById('row-count-text').textContent = payload.rowCount.toLocaleString();
-                }
+                document.getElementById('row-count-text').textContent = formatPlotRowCount(payload);
                 updateLiveRefreshUi();
                 return;
             }
@@ -4175,6 +4322,29 @@
                 }
                 case 'updatePlot': {
                     applyChartPayload(message.data, true);
+                    break;
+                }
+                case 'vsplotterPlotViewportResult': {
+                    const n = message.data && message.data[0] ? message.data[0].length : 0;
+                    const resetScales = !!(message.fullRange || pendingViewportReset);
+                    pendingViewportReset = false;
+                    if (n > 0) {
+                        if (chart) {
+                            chart.setData(message.data, resetScales);
+                        }
+                        if (message.subplots && charts.length) {
+                            charts.forEach(function (c, i) {
+                                if (message.subplots[i] && message.subplots[i].data) {
+                                    c.chart.setData(message.subplots[i].data, resetScales);
+                                }
+                            });
+                        }
+                        document.getElementById('row-count-text').textContent = formatPlotRowCount({
+                            totalPoints: message.totalPoints,
+                            drawnPoints: message.drawnPoints,
+                            downsampled: message.downsampled
+                        });
+                    }
                     break;
                 }
                 case 'openPlotSettings': {

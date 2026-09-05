@@ -10,6 +10,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - ✅ **File types**: CSV, TSV, JSON out of the box (custom delimiters); **Parquet built-in** (hyparquet); HDF5 and other formats via **Custom file formats** (`__formats__` / `vsplotter.formatHandlers`)
 - ✅ Create plots and AG Grid tables from supported files within VS Code
 - ✅ Lightweight and high-performance plotting using [uPlot](https://github.com/leeoniya/uPlot)
+- ✅ **Numeric axis precision**: Y (and numeric X) tick labels and the live legend keep enough decimals for small floats — scientific notation below `1e-3` or at `1e6+` — instead of uPlot’s default 3-digit format collapsing them to `0`
 - ✅ Interactive selection of x-axis and y-axis columns (including multiple Y columns)
 - ✅ Automatic row numbering for default x-axis
 - ✅ Automatic handling of non-numeric data with enum labels; optional **`vsplotter.enumLegendShowIndex`** for `LABEL (index)` in the live legend
@@ -83,15 +84,16 @@ For data grid visualizations, [AG Grid](https://www.ag-grid.com/) is used for a 
 ### Large File Optimizations
 
 - **Progressive loading**: Datasets above 50K rows load in chunks in the webview; **pagination** and **page size** always follow your VS Code settings (`vsplotter.gridOptions.*`) and optional grid JSON — they are not forced by row count.
-- **Streaming parser**: CSV files larger than 5MB use an incremental streaming parser to reduce peak memory usage.
+- **Streaming parser**: CSV files larger than 5MB use an incremental streaming parser. Plots and dashboards store selected columns in arrays (not one object per row).
+- **Plot decimation**: Series over `vsplotter.plot.maxRenderPoints` (100,000) or `vsplotter.dashboard.maxPlotPoints` (50,000) use a min/max envelope so spikes survive. Zooming a standalone chart re-decimates the window; double-click restores the full envelope. Set `vsplotter.decimationMode` to `stride` or `off` to change the algorithm.
 - **Debounced filters**: Row and column filter inputs are debounced (200ms) to avoid excessive re-rendering while typing.
 - **Cached cell rules**: Cell class rule functions are pre-compiled once rather than re-created on every cell render.
 - **Row buffer**: 20 rows are pre-rendered above/below the viewport for smoother scrolling.
 
 ### Current limits
 
-Very large inputs used to crash both the IDE and the CLI. Phase 0 + Phase 2
-mitigations (see [`docs/large-files.md`](docs/large-files.md)):
+Very large inputs used to crash both the IDE and the CLI. See
+[`docs/large-files.md`](docs/large-files.md) for the mitigations:
 
 - **IDE CSV/TSV grids** at or above `vsplotter.largeFiles.lazyGridThresholdMb`
   (25 MB) use an offset index + AG Grid infinite row model — scroll arbitrarily
@@ -104,11 +106,13 @@ mitigations (see [`docs/large-files.md`](docs/large-files.md)):
   lazy loading instead of a silent full load.
 - **Dashboards** cap tables at `vsplotter.dashboard.maxTableRows` (100,000) and
   plots at `vsplotter.dashboard.maxPlotPoints` (50,000), with a visible note when
-  a grid widget is truncated.
-- **CLI emits** must still fit the payload into one JavaScript string (~512 MB
-  V8 cap). `vsplotter grid` without `--max-rows` refuses above
-  `maxClientSideRows`; pass `--max-rows N` (or `0`) / `--max-points` to bound
-  output.
+  a grid widget is truncated. Stat / check / events expressions on the IDE path
+  still run over the full file.
+- **CLI `vsplotter grid`** on large CSV writes chunked sidecars (`grid-chunks/`)
+  instead of inlining every row. JSON and `--max-rows N` still embed. Open the
+  folder with a static server so the page can `fetch` chunks.
+- **CLI `vsplotter plot`** defaults to `plot.maxRenderPoints` (pass `--max-points 0`
+  for every sample).
 
 ## Requirements
 
@@ -313,7 +317,7 @@ You can also configure groups interactively via `Edit Plot Settings` → `Subplo
 
 ## Dashboards
 
-Dashboards compose plots and grids into one panel over **one or many** files. Open from the **VSPlotter** activity-bar **Dashboards** tree, a dashboard nested under a matching **File Explorer** file (binds to that file only), **VSPlotter: Open Dashboard** (`Ctrl+Alt+B`), folder right-click in the VS Code Explorer or on a folder in the Plots **File Explorer** tree (scopes sources to that folder), **Open as Dashboard** on an HTML file, or **VSPlotter: Show Sample Dashboard**. Single-file dashboards (no widget `source`, no `baseline`, not `composite`) nest under matching File Explorer files; `"fileExplorer": false` keeps them catalog-only, and `"fileExplorer": true` forces nesting even when the dashboard is multi-file. Multi-file `sections` dashboards show a table of contents by default (`"toc": false` opts out). **Refresh Explorer** recursively collapses every Plots-tree node (including nested File Explorer folders) unless **`vsplotter.collapseExplorerOnRefresh`** is false. To verify auto-reload, choose **Live Refresh Dashboard**: VSPlotter copies a writable `vsplotter-live-refresh-demo.csv` into your workspace, opens it beside the dashboard, and refreshes the dashboard whenever you edit and save that CSV. Scaffold with **New Dashboard from Template** (tree **+**). Right-click a dashboard leaf for **Edit Dashboard Settings** (HTML template or JSON entry), **Duplicate**, or **Delete**.
+Dashboards compose plots and grids into one panel over **one or many** files. Open from the **VSPlotter** activity-bar **Dashboards** tree, a dashboard nested under a matching **File Explorer** file (binds to that file only), **VSPlotter: Open Dashboard** (`Ctrl+Alt+B`), folder right-click in the VS Code Explorer or on a folder in the Plots **File Explorer** tree (scopes sources to that folder), **Open as Dashboard** on an HTML file, or **VSPlotter: Show Sample Dashboard**. Single-file dashboards (no widget `source`, no `baseline`, not `composite`) nest under matching File Explorer files; `"fileExplorer": false` keeps them catalog-only, and `"fileExplorer": true` forces nesting even when the dashboard is multi-file. Multi-file `sections` dashboards show a table of contents by default (`"toc": false` opts out). The Plots tree starts **collapsed** on first load. **Refresh Explorer** also recursively collapses every Plots-tree node (including nested File Explorer folders) unless **`vsplotter.collapseExplorerOnRefresh`** is false. To verify auto-reload, choose **Live Refresh Dashboard**: VSPlotter copies a writable `vsplotter-live-refresh-demo.csv` into your workspace, opens it beside the dashboard, and refreshes the dashboard whenever you edit and save that CSV. Scaffold with **New Dashboard from Template** (tree **+**). Right-click a dashboard leaf for **Edit Dashboard Settings** (HTML template or JSON entry), **Duplicate**, or **Delete**.
 
 Define entries under **`__dashboards__`** in `.vscode/vsplotter.json` (JSON widgets, `include` composition, `html` template, and/or `hook`). Modes: `per-file`, `aggregate`, `both`, `sections`, `composite`. Toolbar **Export** / **VSPlotter: Export Dashboard** / **`vsplotter.exportDashboardTo`** save size-aware interactive or static HTML; **Refresh** and **Live** follow `vsplotter.liveRefresh.*`. Settings **`vsplotter.dashboard.maxTableRows`** / **`maxPlotPoints`** cap table and plot size. In Restricted Mode, expressions/hooks are disabled and HTML scripts/handlers are stripped.
 

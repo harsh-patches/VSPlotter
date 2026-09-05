@@ -94,7 +94,7 @@ vsplotter plot <file> [file...] --x <col> --y <col> [col...] [--out dir] [--titl
 - One file → single plot via `createPlotInfo`
 - Two or more files → overlay via `createOverlayPlotInfo`
 - `--settings` accepts saved plot JSON (`x`, `y`, `opts`, `subplots`, …) — same shape as Saved Plot Settings
-- `--max-points <n>` caps embedded points per series (stride downsampling, keeping the last point; `0` = all). Default is all — see [Large inputs](#large-inputs)
+- `--max-points <n>` caps embedded points per series (minmax envelope by default; `0` = all). Default is `vsplotter.plot.maxRenderPoints` (100,000) — see [Large inputs](#large-inputs)
 
 Examples:
 
@@ -122,8 +122,8 @@ vsplotter plot media/data/sampledata.csv --settings examples/cli/plot-decor.json
 vsplotter grid <file> [--out dir] [--settings grid.json] [--title text] [--max-rows n] [--pdf file.pdf]
 ```
 
-- `--max-rows <n>` caps embedded rows (`0` = all). Without the flag, `grid` refuses
-  when rows exceed `vsplotter.largeFiles.maxClientSideRows` — see [Large inputs](#large-inputs)
+- `--max-rows <n>` caps an **inlined** preview (`0` = all). Without the flag, large
+  CSV uses chunked sidecars; JSON still refuses above `maxClientSideRows` — see [Large inputs](#large-inputs)
 
 Examples:
 
@@ -131,8 +131,10 @@ Examples:
 vsplotter grid media/data/sampledata.csv --out out/sample-grid
 vsplotter grid media/data/dashboards/runs/run_001.csv --settings examples/cli/grid-settings.json --out out/run-grid
 
-# Bound a very large input so the payload fits in one HTML file
-vsplotter grid /data/telemetry-300mb.csv --max-rows 500000 --out out/telemetry-grid
+# Large CSV: chunked sidecars (serve the folder over HTTP)
+vsplotter grid /data/telemetry-300mb.csv --out out/telemetry-grid
+# Or embed a preview in one HTML file
+vsplotter grid /data/telemetry-300mb.csv --max-rows 500000 --out out/telemetry-grid-preview
 ```
 
 ### `vsplotter dash`
@@ -352,17 +354,15 @@ Guidance by command:
 
 | Command | Default | Knob | Notes |
 |---|---|---|---|
-| `grid` | all rows up to `maxClientSideRows`; refuse above | `--max-rows <n>` | Required when rows exceed `vsplotter.largeFiles.maxClientSideRows`. `0` embeds everything (may still hit the string cap) |
-| `plot` | all points | `--max-points <n>` | Only the X/Y columns are parsed, so plots tolerate much larger inputs |
-| `dash` | 100,000 rows / 50,000 points | `--max-rows`, `--max-points` | Already bounded by `vsplotter.dashboard.max*`; truncation is reported per file |
+| `grid` | CSV ≥ lazy threshold → chunked sidecars; else embed up to `maxClientSideRows` | `--max-rows <n>` | `--max-rows N` embeds a preview. JSON still refuses above `maxClientSideRows` unless `--max-rows` is set. Serve sidecar folders over HTTP so `fetch` works. |
+| `plot` | `plot.maxRenderPoints` (100,000), minmax | `--max-points <n>` | `0` embeds every point. Only the X/Y columns are parsed. |
+| `dash` | 100,000 rows / 50,000 points | `--max-rows`, `--max-points` | Tables stay truncated; plots use the full file then minmax. `--check` evaluates the full file. |
 
 IDE CSV grids above `vsplotter.largeFiles.lazyGridThresholdMb` use lazy
 (infinite) loading instead of embedding — see [`docs/large-files.md`](large-files.md).
-Offline `vsplotter grid` still embeds rows (Phase 3 sidecars deferred).
 
-Emitted output also has to be *loadable*. A grid built from a 150 MB CSV produces
-a ~400 MB `index.html` that takes ~50 s to hydrate in a browser; capping rows
-keeps the result interactive as well as writable.
+Emitted sidecar grids stay small (`index.html` + `grid-chunks/`). Older fully
+inlined grids from a 150 MB CSV were ~400 MB HTML and took ~50 s to hydrate.
 
 For the analysis behind these limits, measured numbers, and the design options for
 removing them, see [`docs/large-files.md`](large-files.md).

@@ -31,12 +31,21 @@ type InflightEntry = {
     size: number;
 };
 
-/** Shallow-clone row objects so plot/grid mutation cannot corrupt the panel cache. */
+/** Shallow-clone so plot/grid mutation cannot corrupt the panel cache. */
 export function clonePlotFileData(data: PlotFileData): PlotFileData {
+    if (data.cols && data.rowData.length === 0) {
+        return {
+            headers: data.headers.slice(),
+            rowData: [],
+            columnTypes: data.columnTypes ? { ...data.columnTypes } : undefined,
+            cols: data.cols
+        };
+    }
     return {
         headers: data.headers.slice(),
         rowData: data.rowData.map(row => ({ ...row })),
-        columnTypes: data.columnTypes ? { ...data.columnTypes } : undefined
+        columnTypes: data.columnTypes ? { ...data.columnTypes } : undefined,
+        cols: data.cols
     };
 }
 

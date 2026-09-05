@@ -13,6 +13,48 @@ let _lazyGetRowsSeq = 0;
 let _lazyPendingQuickFilter = '';
 /** requestId → { successCallback, failCallback } for in-flight lazy block fetches. */
 const _lazyGetRowsPending = new Map();
+const _lazyChunkCache = new Map();
+
+function fetchLazyGridChunkRange(startRow, endRow) {
+    const chunkSize = lazyGridConfig.chunkSize;
+    const base = lazyGridConfig.chunkBase;
+    const first = Math.floor(startRow / chunkSize);
+    const last = Math.floor(Math.max(startRow, endRow - 1) / chunkSize);
+    const jobs = [];
+    for (let c = first; c <= last; c++) {
+        if (_lazyChunkCache.has(c)) {
+            jobs.push(Promise.resolve(_lazyChunkCache.get(c)));
+        } else {
+            const name = String(c).padStart(4, '0') + '.json';
+            jobs.push(
+                fetch(base + name)
+                    .then(function (res) {
+                        if (!res.ok) {
+                            throw new Error('chunk ' + name);
+                        }
+                        return res.json();
+                    })
+                    .then(function (rows) {
+                        _lazyChunkCache.set(c, rows);
+                        return rows;
+                    })
+            );
+        }
+    }
+    return Promise.all(jobs).then(function (chunks) {
+        const out = [];
+        for (let c = first; c <= last; c++) {
+            const rows = chunks[c - first] || [];
+            const chunkStart = c * chunkSize;
+            const from = Math.max(0, startRow - chunkStart);
+            const to = Math.min(rows.length, endRow - chunkStart);
+            for (let i = from; i < to; i++) {
+                out.push(rows[i]);
+            }
+        }
+        return out;
+    });
+}
 let selectedColumns = new Set();
 let enableColumnQuickFilter = false;
 let enableAutofitOnLoad = true;
@@ -1346,7 +1388,9 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
         ? {
             enabled: true,
             blockSize: Math.max(10, lazyOpts.blockSize || 100),
-            totalRows: lazyOpts.totalRows || 0
+            totalRows: lazyOpts.totalRows || 0,
+            chunkBase: lazyOpts.chunkBase || null,
+            chunkSize: lazyOpts.chunkSize || 0
         }
         : null;
 
@@ -1461,16 +1505,16 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
 
     // Grid options — client-side (default) or infinite row model (lazy / large files)
     if (lazyGridConfig) {
+        // Column filters are not implemented on the infinite path. Sorting is:
+        // honor defaultColDef / per-column sortable (product default is false).
         const lazyColDefs = (userOptions.columnDefs || []).map(col => Object.assign({}, col, {
-            filter: false,
-            sortable: true
+            filter: false
         }));
         const blockSize = lazyGridConfig.blockSize;
         gridOptions = Object.assign({}, userOptions, {
             columnDefs: lazyColDefs,
             defaultColDef: Object.assign({}, userOptions.defaultColDef || {}, {
-                filter: false,
-                sortable: true
+                filter: false
             }),
             rowModelType: 'infinite',
             cacheBlockSize: blockSize,
@@ -1480,6 +1524,16 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
             rowData: undefined,
             datasource: {
                 getRows: function (params) {
+                    if (lazyGridConfig.chunkBase && lazyGridConfig.chunkSize) {
+                        fetchLazyGridChunkRange(params.startRow, params.endRow)
+                            .then(function (rows) {
+                                params.successCallback(rows, lazyGridConfig.totalRows);
+                            })
+                            .catch(function () {
+                                params.failCallback();
+                            });
+                        return;
+                    }
                     const seq = ++_lazyGetRowsSeq;
                     _lazyGetRowsPending.set(seq, {
                         success: params.successCallback,
@@ -3801,7 +3855,30 @@ async function confirmGridCsvCopyIfNeeded(rowCount) {
     return true;
 }
 
+function postLazyGridCsvExport(save) {
+    if (!vscode || !lazyGridConfig) {
+        return false;
+    }
+    const assembled = assembleGridCsv();
+    const headers = assembled && assembled.headers ? assembled.headers : (gridData && gridData.headers) || [];
+    const view = getLazyGridViewState();
+    vscode.postMessage({
+        command: 'vsplotterLazyGridExportCsv',
+        save: !!save,
+        headers: headers,
+        delimiter: gridCsvDelimiter || ',',
+        sortModel: view.sortModel,
+        quickFilterText: view.quickFilterText
+    });
+    gridExportStatus(save ? 'Saving…' : 'Copying…');
+    return true;
+}
+
 async function copyGridDataAsCsv() {
+    if (lazyGridConfig) {
+        postLazyGridCsvExport(false);
+        return;
+    }
     const Csv = gridCsvApi();
     if (!Csv) {
         gridExportStatus('CSV export unavailable');
@@ -3840,6 +3917,10 @@ async function copyGridDataAsCsv() {
 }
 
 async function saveGridDataAsCsv() {
+    if (lazyGridConfig) {
+        postLazyGridCsvExport(true);
+        return;
+    }
     const Csv = gridCsvApi();
     if (!Csv) {
         gridExportStatus('CSV export unavailable');
@@ -4020,10 +4101,13 @@ function handleVSCodeMessage(message) {
                 applyUserOptions(message.data.userOptions);
                 syncCsvDelimiterFromPayload(message.data);
                 _lazyPendingQuickFilter = '';
+                const lazyMeta = message.data.lazyGrid || {};
                 createGrid(message.data.data, message.data.gridOptions, 'grid-container', {
                     enabled: true,
-                    blockSize: message.data.lazyBlockSize || 100,
-                    totalRows: message.data.rowCount || 0
+                    blockSize: lazyMeta.blockSize || message.data.lazyBlockSize || 100,
+                    totalRows: lazyMeta.totalRows || message.data.rowCount || 0,
+                    chunkBase: lazyMeta.chunkBase || null,
+                    chunkSize: lazyMeta.chunkSize || 0
                 });
                 const loadingEl = document.getElementById('loading-status');
                 if (loadingEl) {
@@ -5018,6 +5102,9 @@ function readTableSettings(filename) {
 // Helper function to create a uPlot object
 function createPlot(fileData, settings) {
     const model = buildStandalonePlotModel(fileData, settings);
+    if (typeof window !== 'undefined' && window.VSPlotterAxisFormat) {
+        window.VSPlotterAxisFormat.applyNumericAxisFormatters(model.opts);
+    }
     const host = document.getElementById(model.opts.id);
     let chart = null;
     if (host) {
@@ -5214,6 +5301,10 @@ function openPlotInNewTab(xAxisColumn, columns, xLabel, yLabels, dataToPlot = nu
                 }
                 opts.width = Math.max(640, (window.innerWidth || 800) - 16);
                 opts.height = Math.max(360, (window.innerHeight || 480) - 16);
+                var AxisFmt = window.VSPlotterAxisFormat || (window.opener && window.opener.VSPlotterAxisFormat);
+                if (AxisFmt) {
+                    AxisFmt.applyNumericAxisFormatters(opts);
+                }
                 new uPlot(opts, data, document.getElementById('chart'));
             })();
             <\/script>

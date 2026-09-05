@@ -1144,6 +1144,11 @@ suite('VSPlotter CLI', () => {
             fs.existsSync(path.join(outDir, 'plot-decor.js')),
             'plot-decor.js is copied into the output dir'
         );
+        assert.ok(html.includes('plot-axis-format.js'), 'emitted HTML references plot-axis-format.js');
+        assert.ok(
+            fs.existsSync(path.join(outDir, 'plot-axis-format.js')),
+            'plot-axis-format.js is copied into the output dir'
+        );
         assert.ok(html.includes('csv-export.js'), 'emitted HTML references csv-export.js');
         assert.ok(
             fs.existsSync(path.join(outDir, 'csv-export.js')),
@@ -1336,6 +1341,48 @@ suite('VSPlotter CLI', () => {
         } finally {
             await cfg.update(
                 'largeFiles.maxClientSideRows',
+                prev === undefined ? undefined : prev,
+                vscode.ConfigurationTarget.Global
+            );
+        }
+    });
+
+    test('emitGrid writes chunked sidecars when lazy threshold is 0', async function () {
+        this.timeout(20000);
+        const cfg = vscode.workspace.getConfiguration('vsplotter');
+        const prev = cfg.inspect('largeFiles.lazyGridThresholdMb')?.globalValue;
+        await cfg.update('largeFiles.lazyGridThresholdMb', 0, vscode.ConfigurationTarget.Global);
+        try {
+            const outDir = path.join(tmpRoot, 'grid-sidecar');
+            await emitGrid({
+                extensionRoot: root,
+                file: path.join(root, 'media/data/sampledata.csv'),
+                outDir,
+                quiet: true
+            });
+            const sidecar = JSON.parse(fs.readFileSync(path.join(outDir, 'grid-info.json'), 'utf8'));
+            assert.ok(sidecar.lazyGrid && sidecar.lazyGrid.enabled);
+            assert.ok(sidecar.lazyGrid.chunkBase);
+            assert.strictEqual(sidecar.data.rowData.length, 0);
+            const chunks = fs.readdirSync(path.join(outDir, 'grid-chunks'));
+            assert.ok(chunks.length >= 1);
+            const first = JSON.parse(fs.readFileSync(path.join(outDir, 'grid-chunks', chunks[0]), 'utf8'));
+            assert.ok(Array.isArray(first) && first.length > 0);
+
+            const embedDir = path.join(tmpRoot, 'grid-sidecar-max-rows-0');
+            await emitGrid({
+                extensionRoot: root,
+                file: path.join(root, 'media/data/sampledata.csv'),
+                outDir: embedDir,
+                maxRows: 0,
+                quiet: true
+            });
+            const embedded = JSON.parse(fs.readFileSync(path.join(embedDir, 'grid-info.json'), 'utf8'));
+            assert.ok(!embedded.lazyGrid?.enabled, '--max-rows 0 must embed, not write sidecars');
+            assert.ok(embedded.data.rowData.length > 0);
+        } finally {
+            await cfg.update(
+                'largeFiles.lazyGridThresholdMb',
                 prev === undefined ? undefined : prev,
                 vscode.ConfigurationTarget.Global
             );

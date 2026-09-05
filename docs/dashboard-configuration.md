@@ -158,7 +158,9 @@ In `aggregate` (or the aggregate half of `both`), JSON `type: "compare"` widgets
 ### Performance settings
 
 - `vsplotter.dashboard.maxTableRows` (default 100000) — truncates dashboard table/grid payloads from the host.
-- `vsplotter.dashboard.maxPlotPoints` (default 50000) — downsamples dashboard plot series (stride) when longer.
+- `vsplotter.dashboard.maxPlotPoints` (default 50000) — decimates dashboard plot series when longer (`vsplotter.decimationMode`, default minmax). Set `stride` to restore the old every-n'th sample.
+- `vsplotter.plot.maxRenderPoints` (default 100000) — standalone chart point budget; the host re-decimates on zoom.
+- `vsplotter.decimationMode` — `minmax` (default), `stride`, or `off`.
 - Dashboard live refresh honors `vsplotter.liveRefresh.maxFileSizeMb` like charts/grids.
 
 ---

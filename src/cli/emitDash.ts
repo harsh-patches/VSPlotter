@@ -5,10 +5,9 @@ import {
     paramDefaults
 } from '../dashboard';
 import { buildDashboardColumnPlan } from '../dashboardParseColumns';
-import { parseFile, UserSettings, type PlotFileData } from '../vsplotter';
+import { parseFile, plotFileRowCount, UserSettings, type PlotFileData } from '../vsplotter';
 import {
-    buildCliDashPlotCache,
-    truncatePlotFileData
+    buildCliDashPlotCache
 } from './buildDashPlot';
 import {
     buildCliTablesBundle,
@@ -65,6 +64,7 @@ const DASH_MEDIA_ROOT = [
     'dashboard-analysis.js',
     'dashboard-hook-realm.js',
     'plot-decor.js',
+    'plot-axis-format.js',
     'export-uplot.js',
     'cli-webview-boot.js',
     'cli-dashboard-provider.js'
@@ -143,13 +143,14 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
                 convertNumericColumns: true,
                 allowPrompt: false,
                 columnsToInclude,
+                storeColumnar: true,
                 onProgress: !quiet && useProgress
                     ? createCliParseProgressReporter(label)
                     : undefined
             });
             parseCache.set(abs, data);
             if (!quiet && !useProgress) {
-                cliInfoLog('dash', `${label}: ${data.rowData.length} rows`);
+                cliInfoLog('dash', `${label}: ${plotFileRowCount(data)} rows`);
             }
         }
         const payload = plotFileDataToCliPayload(data, maxTableRows);
@@ -190,13 +191,13 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
     const maxPlotPoints =
         opts.maxPlotPoints ?? (userSettings.dashboardMaxPlotPoints || 50000);
 
-    // Truncated tables for plot building (same rows as the embedded CLI table bundle).
+    // Full tables for plot building (decimated later via maxPlotPoints / minmax).
     const plotByAbs = new Map<string, PlotFileData>();
     for (const f of files) {
         const abs = path.resolve(f);
         const full = parseCache.get(abs);
         if (full) {
-            plotByAbs.set(abs, truncatePlotFileData(full, maxTableRows));
+            plotByAbs.set(abs, full);
         }
     }
 

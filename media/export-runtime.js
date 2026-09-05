@@ -46,6 +46,10 @@
             if (decorApi && p.decor) {
                 opts.plugins = decorApi.buildDecorPlugins(p.decor);
             }
+            const axisApi = typeof window !== 'undefined' ? window.VSPlotterAxisFormat : null;
+            if (axisApi && typeof axisApi.applyNumericAxisFormatters === 'function') {
+                axisApi.applyNumericAxisFormatters(opts);
+            }
             let chart = null;
             try {
                 // eslint-disable-next-line no-undef

@@ -78,10 +78,19 @@
     const liveBtn = document.getElementById('live-btn');
 
     let lastDashStatusText = '';
+    /**
+     * True while a re-render is double-buffered (live refresh / param change).
+     * Progress chrome would insert and remove `#dash-load-banner` on every tick
+     * and strobe the toolbar — skip it when the previous view is still on screen.
+     */
+    let quietDashStatus = false;
 
-    /** Toolbar + banner status — visible even while content builds in a detached staging tree. */
+    /** Toolbar + banner status — first paint only; live refresh stays quiet. */
     function setDashStatus(text, generation) {
         if (generation !== undefined && generation !== renderGeneration) {
+            return;
+        }
+        if (quietDashStatus) {
             return;
         }
         const next = text || '';
@@ -475,11 +484,13 @@
                 titleEl.textContent = (payload && (payload.title || payload.name)) || 'Dashboard';
             }
             const nFiles = payload && payload.files ? payload.files.length : 0;
-            setDashStatus(
-                nFiles > 1
-                    ? 'Preparing ' + nFiles + ' files…'
-                    : 'Preparing dashboard…'
-            );
+            if (!rootEl || !rootEl.childNodes.length) {
+                setDashStatus(
+                    nFiles > 1
+                        ? 'Preparing ' + nFiles + ' files…'
+                        : 'Preparing dashboard…'
+                );
+            }
             scheduleRenderDashboard(false);
             return;
         }
@@ -918,6 +929,7 @@
         const ctx = {
             col: col,
             x: col,
+            _table: table,
             file: { path: table.file, basename: basenameOf(table.file), dir: dirOf(table.file) },
             data: { rowCount: rowCount, headers: table.headers },
             stats: stats,
@@ -961,6 +973,27 @@
         // eslint-disable-next-line no-new-func
         const fn = new Function('__ctx', 'with (__ctx) { return (' + expr + '); }');
         return fn(ctx);
+    }
+
+    async function evalExprMaybeHost(expr, ctx, table) {
+        if (
+            table &&
+            table.truncated &&
+            typeof request === 'function' &&
+            !isCliOfflineMode()
+        ) {
+            return request('evalExpr', {
+                file: table.file,
+                expr: expr,
+                params: paramValues,
+                dashboardX: payload.x
+            });
+        }
+        return evalExpr(expr, ctx);
+    }
+
+    function isCliOfflineMode() {
+        return typeof window !== 'undefined' && !!window.__VSPLOTTER_CLI_KIND__;
     }
 
     /**
@@ -1211,13 +1244,13 @@
         return null;
     }
 
-    function renderStat(widget, ctx) {
+    async function renderStat(widget, ctx, table) {
         const w = widgetShell(widget);
         const card = el('div', 'stat-card');
         card.appendChild(el('div', 'stat-label', widget.label));
         let valEl;
         try {
-            const v = evalExpr(widget.value, ctx);
+            const v = await evalExprMaybeHost(widget.value, ctx, table);
             valEl = el('div', 'stat-value', formatValue(v, widget.format));
         } catch (e) {
             valEl = el('div', 'stat-value error', 'err: ' + e.message);
@@ -1536,7 +1569,7 @@
                     }
                 }
             } else {
-                const v = evalExpr(widget.value, ctx);
+                const v = await evalExprMaybeHost(widget.value, ctx, ctx && ctx._table);
                 if (v === 'pass' || v === 'warn' || v === 'fail') {
                     out.state = v;
                 } else if (v) {
@@ -1762,7 +1795,7 @@
         return 'FAIL';
     }
 
-    async function renderCheck(widget, ctx) {
+    async function renderCheck(widget, ctx, table) {
         const w = widgetShell(widget);
         const res = await evalCheck(widget, ctx);
         checkRollup.push({ label: widget.label, state: res.state });
@@ -1861,10 +1894,10 @@
         return scroll;
     }
 
-    function renderEvents(widget, ctx) {
+    async function renderEvents(widget, ctx, table) {
         const w = widgetShell(widget, widget.title);
         try {
-            const evs = evalExpr(widget.value, ctx) || [];
+            const evs = (await evalExprMaybeHost(widget.value, ctx, table)) || [];
             if (!Array.isArray(evs)) {
                 w.appendChild(el('div', 'dash-error', 'events expression did not return an array'));
             } else if (evs.length === 0) {
@@ -2106,6 +2139,9 @@
             });
         } else {
             opts.plugins = [];
+        }
+        if (window.VSPlotterAxisFormat && typeof window.VSPlotterAxisFormat.applyNumericAxisFormatters === 'function') {
+            window.VSPlotterAxisFormat.applyNumericAxisFormatters(opts);
         }
         return opts;
     }
@@ -2495,7 +2531,9 @@
         const vis = gridInfo.userOptions && gridInfo.userOptions.visibleColumns;
         const visSet = vis && vis.length ? new Set(vis) : null;
         return defs.map(orig => {
-            const c = Object.assign({ sortable: true, filter: true, resizable: true }, orig);
+            // Do not force sortable/filter/resizable — defaultColDef and per-column
+            // settings from the host / widget win (same as standalone grids).
+            const c = Object.assign({}, orig);
             if (typeof c.valueGetter === 'string') {
                 const src = c.valueGetter;
                 try {
@@ -2818,11 +2856,11 @@
                 node = widgetShell(widget);
                 node.appendChild(tinyMarkdown(interpolate(widget.text, templateVars(tbl), true)));
             } else if (widget.type === 'stat') {
-                node = renderStat(widget, ctx);
+                node = await renderStat(widget, ctx, tbl);
             } else if (widget.type === 'check') {
-                node = await renderCheck(widget, ctx);
+                node = await renderCheck(widget, ctx, tbl);
             } else if (widget.type === 'events') {
-                node = renderEvents(widget, ctx);
+                node = await renderEvents(widget, ctx, tbl);
             } else if (widget.type === 'plot') {
                 node = await renderPlot(widget, ctx, [tbl.file], false);
             } else if (widget.type === 'grid') {
@@ -3179,7 +3217,7 @@
             for (const s of statWidgets) {
                 let cell;
                 try {
-                    cell = formatValue(evalExpr(s.value, ctx), s.format);
+                    cell = formatValue(await evalExprMaybeHost(s.value, ctx, tables[f]), s.format);
                 } catch (e) {
                     cell = 'err';
                 }
@@ -3202,7 +3240,7 @@
                 let cell;
                 try {
                     const evCtx = buildCtx(tables[f], ev.x);
-                    const arr = evalExpr(ev.value, evCtx);
+                    const arr = await evalExprMaybeHost(ev.value, evCtx, tables[f]);
                     cell = Array.isArray(arr) ? String(arr.length) : '—';
                 } catch (e) {
                     cell = 'err';
@@ -3430,7 +3468,7 @@
             const expr = node.getAttribute('expr') || node.getAttribute('value') || '';
             const format = node.getAttribute('format') || undefined;
             node.innerHTML = '';
-            node.appendChild(renderStat({ type: 'stat', label, value: expr, format }, buildCtx(resolved.table)));
+            node.appendChild(await renderStat({ type: 'stat', label, value: expr, format }, buildCtx(resolved.table), resolved.table));
         }
 
         const mdNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-markdown'));
@@ -3464,7 +3502,7 @@
                 evWidget.columns = colsAttr.split(',').map(s => s.trim()).filter(Boolean);
             }
             node.textContent = '';
-            node.appendChild(renderEvents(evWidget, buildCtx(resolved.table, xAttr)));
+            node.appendChild(await renderEvents(evWidget, buildCtx(resolved.table, xAttr), resolved.table));
         }
 
         const checkNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-check'));
@@ -3515,7 +3553,7 @@
                 checkWidget.link = link;
             }
             node.textContent = '';
-            node.appendChild(await renderCheck(checkWidget, buildCtx(resolved.table)));
+            node.appendChild(await renderCheck(checkWidget, buildCtx(resolved.table), resolved.table));
         }
 
         const plotNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-plot'));
@@ -4337,15 +4375,18 @@
         checkRollup = [];
         titleEl.textContent = payload.title || payload.name || 'Dashboard';
         const nFiles = payload.files ? payload.files.length : 0;
-        setDashStatus(
-            nFiles > 1
-                ? 'Loading dashboard (' + nFiles + ' files)…'
-                : 'Loading dashboard…',
-            generation
-        );
         // Cold start: paint into the live root so KPIs / section chrome appear as they
         // finish. Live refresh: double-buffer so the previous view stays visible.
         const useStaging = rootEl.childNodes.length > 0;
+        quietDashStatus = useStaging;
+        if (!useStaging) {
+            setDashStatus(
+                nFiles > 1
+                    ? 'Loading dashboard (' + nFiles + ' files)…'
+                    : 'Loading dashboard…',
+                generation
+            );
+        }
         const staging = useStaging ? el('div') : null;
         const buildRoot = useStaging ? staging : rootEl;
         renderTarget = buildRoot;

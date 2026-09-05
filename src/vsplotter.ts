@@ -202,8 +202,101 @@ export type RowItems = {
 export type PlotFileData = {
     headers : string[],
     rowData : RowItems[],
-    columnTypes?: { [key: string]: 'number' | 'text' | 'datetime' }
+    columnTypes?: { [key: string]: 'number' | 'text' | 'datetime' };
+    /**
+     * Columnar storage. When present, {@link rowData} may be empty — plots and
+     * dashboard expressions should read {@link plotFileColumn} instead of
+     * materializing row objects.
+     */
+    cols?: Record<string, (string | number | null)[]>;
 };
+
+/** Row count from columnar storage when `rowData` was never materialized. */
+export function plotFileRowCount(data: PlotFileData): number {
+    if (data.rowData && data.rowData.length > 0) {
+        return data.rowData.length;
+    }
+    if (data.cols) {
+        for (const h of data.headers) {
+            const col = data.cols[h];
+            if (col) {
+                return col.length;
+            }
+        }
+        const first = Object.values(data.cols)[0];
+        return first ? first.length : 0;
+    }
+    return 0;
+}
+
+/** One physical column, preferring `cols` so callers can skip row objects. */
+export function plotFileColumn(
+    data: PlotFileData,
+    key: string
+): Array<string | number | null | undefined> {
+    if (data.cols && Object.prototype.hasOwnProperty.call(data.cols, key)) {
+        return data.cols[key];
+    }
+    if (data.rowData && data.rowData.length) {
+        return data.rowData.map(row => row[key]);
+    }
+    return [];
+}
+
+/** Build columnar arrays from row objects (and drop the row copies when `releaseRows`). */
+export function ensurePlotFileCols(data: PlotFileData, releaseRows = false): PlotFileData {
+    if (data.cols && plotFileRowCount(data) > 0) {
+        return data;
+    }
+    const n = data.rowData.length;
+    const cols: Record<string, (string | number | null)[]> = {};
+    for (const h of data.headers) {
+        const col: (string | number | null)[] = new Array(n);
+        for (let i = 0; i < n; i++) {
+            const v = data.rowData[i][h];
+            col[i] = v === undefined ? null : v;
+        }
+        cols[h] = col;
+    }
+    data.cols = cols;
+    if (releaseRows) {
+        data.rowData = [];
+    }
+    return data;
+}
+
+/** Materialize the first `maxRows` row objects (0 = all) from `cols` or existing `rowData`. */
+export function materializePlotFileRows(data: PlotFileData, maxRows = 0): PlotFileData {
+    const total = plotFileRowCount(data);
+    const n = maxRows > 0 ? Math.min(maxRows, total) : total;
+    if (data.rowData.length >= n && (maxRows <= 0 || data.rowData.length === n)) {
+        return data;
+    }
+    if (data.rowData.length > n && maxRows > 0) {
+        return {
+            headers: data.headers.slice(),
+            rowData: data.rowData.slice(0, n),
+            columnTypes: data.columnTypes ? { ...data.columnTypes } : undefined,
+            cols: data.cols
+        };
+    }
+    ensurePlotFileCols(data);
+    const rows: RowItems[] = new Array(n);
+    for (let i = 0; i < n; i++) {
+        const row: RowItems = {};
+        for (const h of data.headers) {
+            const col = data.cols?.[h];
+            row[h] = col ? (col[i] ?? null) : null;
+        }
+        rows[i] = row;
+    }
+    return {
+        headers: data.headers.slice(),
+        rowData: rows,
+        columnTypes: data.columnTypes ? { ...data.columnTypes } : undefined,
+        cols: data.cols
+    };
+}
 
 // 
 /**
@@ -1002,7 +1095,7 @@ export function evaluateAndMergePlotComputedColumns(
     }
     const order = topologicalSortPlotComputedKeys(comp);
     const rawKeys = collectRawColumnKeysForPlot(settings);
-    const rowCount = fileData.rowData.length;
+    const rowCount = plotFileRowCount(fileData);
     const buffers: Record<string, (number | null)[]> = {};
     for (const id of order) {
         buffers[id] = new Array(rowCount).fill(null);
@@ -2117,7 +2210,7 @@ export class PlotTreeItem extends vscode.TreeItem {
     /**
      * When a dashboard is nested under File Explorer, the bound CSV/data path.
      * Kept separate from {@link filename} so the item is not constructed as a file node
-     * (which would start Expanded and steal click handling from `openDashboard`).
+     * (which would start as a file node and steal click handling from `openDashboard`).
      */
     public dashboardSourceFile?: string;
     /** True when this node was created from `.vscode/vsplotter.json` auto-plot config. */
@@ -2134,7 +2227,7 @@ export class PlotTreeItem extends vscode.TreeItem {
         public readonly settings?: PlotSettings | GridSettings,
         idScope?: TreeIdScopeValue
     ) {
-        super(label, (settings) ? vscode.TreeItemCollapsibleState.None : vscode.TreeItemCollapsibleState.Expanded);
+        super(label, (settings) ? vscode.TreeItemCollapsibleState.None : vscode.TreeItemCollapsibleState.Collapsed);
         const uri = (filename) ? vscode.Uri.file(filename) : undefined;
         if (settings && GridSettings.isValid(settings)) {
             this.iconPath = new vscode.ThemeIcon('table');
@@ -2239,7 +2332,6 @@ export class SettingsRootItem extends PlotTreeItem {
             group.tooltip = 'Multi-file overlay templates (pick files when opening)';
             group.iconPath = new vscode.ThemeIcon('layers');
             group.contextValue = 'savedOverlaysGroup';
-            group.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
             this._overlaysGroup = group;
             this.children.unshift(group);
         }
@@ -2366,7 +2458,6 @@ export class DashboardsRootItem extends PlotTreeItem {
         this.tooltip = "Dashboards defined under __dashboards__ in .vscode/vsplotter.json. Use + to create one from a template.";
         this.iconPath = new vscode.ThemeIcon('dashboard');
         this.contextValue = 'dashboardsRootItem';
-        this.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
     }
 
     /** Clears all dashboard leaf nodes (used when reloading config). */
@@ -2388,7 +2479,6 @@ export class FormatsRootItem extends PlotTreeItem {
         this.tooltip = "Custom file-format converters: built-ins (e.g. Parquet), __formats__ in .vscode/vsplotter.json, and vsplotter.formatHandlers.";
         this.iconPath = new vscode.ThemeIcon('file-binary');
         this.contextValue = 'formatsRootItem';
-        this.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
     }
 
     /** Rebuilds the leaf nodes from the currently registered handlers. */
@@ -2506,7 +2596,7 @@ export function createDashboardTreeItem(
     const label = def.title || def.name;
     const filePath = options?.filePath;
     // Do not pass filePath as PlotTreeItem.filename — that ctor path marks the item as a
-    // file node (Expanded + file icon) and can prevent the dashboard command from firing.
+    // file node (file icon) and can prevent the dashboard command from firing.
     const item = new PlotTreeItem(
         label,
         undefined,
@@ -2577,7 +2667,6 @@ export class SavedPlotsRootItem extends PlotTreeItem {
             group.tooltip = 'Multi-file overlay plots';
             group.iconPath = new vscode.ThemeIcon('layers');
             group.contextValue = 'savedPlotsOverlaysGroup';
-            group.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
             this._overlaysGroup = group;
             this.children.unshift(group);
         }
@@ -2666,7 +2755,6 @@ export class SavedPlotsRootItem extends PlotTreeItem {
             fileNode.tooltip = `Saved plots for ${filename}`;
             fileNode.iconPath = new vscode.ThemeIcon('file');
             fileNode.contextValue = 'savedPlotFile';
-            fileNode.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
             this.addChild(fileNode);
             this._fileNodes.set(filename, fileNode);
             changed = true;
@@ -2793,7 +2881,6 @@ export class FileExplorerRootItem extends PlotTreeItem {
         this.tooltip = "Workspace files with saved plots";
         this.iconPath = new vscode.ThemeIcon('explorer-view-icon');
         this.contextValue = 'root';
-        this.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
         this._onTreeUpdate = onTreeUpdate;
     }
 
@@ -3169,7 +3256,6 @@ export class FileExplorerRootItem extends PlotTreeItem {
             fileItem.tooltip = `Saved plots for ${filePath}`;
             fileItem.iconPath = new vscode.ThemeIcon('file');
             fileItem.contextValue = 'file';
-            fileItem.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
             this.addChild(fileItem);
             this._fileItemMap.set(filePath, fileItem);
             changed = true;
@@ -3225,7 +3311,6 @@ export class FileExplorerRootItem extends PlotTreeItem {
             fileItem.tooltip = `Saved grid settings for ${filePath}`;
             fileItem.iconPath = new vscode.ThemeIcon('file');
             fileItem.contextValue = 'file';
-            fileItem.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
             this.addChild(fileItem);
             this._fileItemMap.set(filePath, fileItem);
             changed = true;
@@ -5273,6 +5358,10 @@ export class UserSettings {
     public readonly dashboardMaxTableRows: number;
     /** Max points per series rendered in dashboard plots (0 = no limit). */
     public readonly dashboardMaxPlotPoints: number;
+    /** Point budget for standalone chart panels (0 = no decimation). */
+    public readonly plotMaxRenderPoints: number;
+    /** Decimation algorithm for charts and dashboards. */
+    public readonly decimationMode: 'minmax' | 'stride' | 'off';
     /**
      * CSV/TSV grids at or above this file size (MB) use an offset index + infinite
      * row model. 0 = always lazy for CSV-like grids.
@@ -5376,6 +5465,12 @@ export class UserSettings {
         this.liveRefreshMaxFileSizeMb = this.getConfigurationValue(vscode, 'liveRefresh.maxFileSizeMb', 50);
         this.dashboardMaxTableRows = this.getConfigurationValue(vscode, 'dashboard.maxTableRows', 100000);
         this.dashboardMaxPlotPoints = this.getConfigurationValue(vscode, 'dashboard.maxPlotPoints', 50000);
+        this.plotMaxRenderPoints = this.getConfigurationValue(vscode, 'plot.maxRenderPoints', 100000);
+        const decimRaw = this.getConfigurationValue(vscode, 'decimationMode', 'minmax');
+        this.decimationMode =
+            decimRaw === 'stride' || decimRaw === 'off' || decimRaw === 'minmax'
+                ? decimRaw
+                : 'minmax';
         this.lazyGridThresholdMb = this.getConfigurationValue(vscode, 'largeFiles.lazyGridThresholdMb', 25);
         this.lazyGridBlockSize = this.getConfigurationValue(vscode, 'largeFiles.gridBlockSize', 100);
         this.maxClientSideRows = this.getConfigurationValue(vscode, 'largeFiles.maxClientSideRows', 2000000);
@@ -5418,12 +5513,34 @@ export class UserSettings {
 };
 
 /**
+ * Collapse every Plots-tree node and ask the TreeView to collapseAll.
+ * VS Code restores expansion by {@link TreeItem.id}, so `collapseAll` must run
+ * after the tree paints or nested File Explorer folders reopen.
+ */
+export async function collapsePlotsTreeView(
+    vscode: any = require('vscode'),
+    options?: { provider?: PlotTreeDataProvider; settleMs?: number }
+): Promise<void> {
+    const provider = options?.provider ?? plotTreeDataProvider;
+    provider.collapseAllCollapsibleNodes();
+    provider.refresh();
+    const collapse = () =>
+        vscode.commands.executeCommand('workbench.actions.treeView.vsplotterPlots.collapseAll').then(
+            () => undefined,
+            () => undefined
+        );
+    await collapse();
+    const settleMs = options?.settleMs ?? 50;
+    if (settleMs > 0) {
+        await new Promise<void>(resolve => setTimeout(resolve, settleMs));
+        provider.collapseAllCollapsibleNodes();
+        await collapse();
+    }
+}
+
+/**
  * Collapse the Plots tree after an explicit Refresh Explorer.
  * Gated by {@link UserSettings.collapseExplorerOnRefresh} (default true).
- *
- * Folder nodes are constructed Expanded and VS Code restores expansion by
- * {@link TreeItem.id}, so `collapseAll` must run after the refresh paint and
- * collapsibleState must be Collapsed or nested File Explorer folders reopen.
  */
 export async function collapsePlotsTreeOnRefresh(
     vscode: any = require('vscode'),
@@ -5432,18 +5549,7 @@ export async function collapsePlotsTreeOnRefresh(
     if (new UserSettings(vscode).collapseExplorerOnRefresh === false) {
         return;
     }
-    const provider = options?.provider ?? plotTreeDataProvider;
-    provider.collapseAllCollapsibleNodes();
-    provider.refresh();
-    const collapse = () =>
-        vscode.commands.executeCommand('workbench.actions.treeView.vsplotterPlots.collapseAll');
-    await collapse();
-    const settleMs = options?.settleMs ?? 50;
-    if (settleMs > 0) {
-        await new Promise<void>(resolve => setTimeout(resolve, settleMs));
-        provider.collapseAllCollapsibleNodes();
-        await collapse();
-    }
+    await collapsePlotsTreeView(vscode, options);
 }
 
 /**
@@ -5929,6 +6035,11 @@ export interface ParseOptions {
      * If provided, only these columns will be parsed and stored, reducing memory usage.
      * If not provided, all columns are parsed. */
     columnsToInclude?: string[];
+    /**
+     * Store columns in {@link PlotFileData.cols} and leave `rowData` empty.
+     * Used by plots and dashboards to avoid the 3–4× row-object amplification.
+     */
+    storeColumnar?: boolean;
     /** Delimiter character for CSV parsing (default: ','). Use 'auto' to auto-detect. */
     delimiter?: string;
     /**
@@ -5999,6 +6110,10 @@ export function parseCSV(filename: string, options?: ParseOptions): Promise<Plot
                                 Object.entries(row).filter(([key]) => columnFilterSet.has(key))
                             )
                         );
+                    }
+
+                    if (options?.storeColumnar) {
+                        ensurePlotFileCols(result, true);
                     }
                     
                     resolve(result);
@@ -6256,7 +6371,8 @@ export function parseCSVContent(content: string, convertNumericColumns: boolean 
 export function parseCSVIncremental(filename: string, options: ParseOptions): Promise<PlotFileData> {
     return new Promise((resolve, reject) => {
         const chunkSize = options.chunkSize || 64 * 1024; // 64KB default
-        const storeInMemory = options.storeInMemory !== false; // Default to true
+        const storeColumnar = options.storeColumnar === true;
+        const storeInMemory = !storeColumnar && options.storeInMemory !== false; // Default to true
         const convertNumericColumns = options.convertNumericColumns ?? false;
         const columnsToInclude = options.columnsToInclude;
         const onProgress = options.onProgress!;
@@ -6264,6 +6380,7 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
 
         let headers: string[] = [];
         let rowData: Record<string, string | number>[] = [];
+        const cols: Record<string, (string | number | null)[]> = {};
         const columnTypes: { [key: string]: 'number' | 'text' } = {};
         let buffer = '';
         let position = 0;
@@ -6305,7 +6422,7 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                 }
 
                 // Process complete rows from buffer
-                const { completeRows, remainingBuffer, inferredTypes } = processBufferIncremental(
+                const { completeRows, remainingBuffer, inferredTypes, appended } = processBufferIncremental(
                     buffer, 
                     headers, 
                     isFirstChunk,
@@ -6315,7 +6432,8 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                     convertNumericColumns,
                     typesInferred,
                     columnsToInclude,
-                    delimiter
+                    delimiter,
+                    storeColumnar ? cols : undefined
                 );
 
                 if (isFirstChunk && completeRows.headers) {
@@ -6323,7 +6441,7 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                     isFirstChunk = false;
                     
                     // Estimate total rows based on file size and average row length
-                    const avgRowLength = position / Math.max(1, completeRows.rows.length);
+                    const avgRowLength = position / Math.max(1, appended || completeRows.rows.length);
                     estimatedTotalRows = Math.floor(fileSize / avgRowLength);
                 }
                 
@@ -6335,8 +6453,8 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                     rowData.push(...completeRows.rows);
                 }
                 
-                rowsParsed += completeRows.rows.length;
-                globalRowCount += completeRows.rows.length;
+                rowsParsed += appended || completeRows.rows.length;
+                globalRowCount += appended || completeRows.rows.length;
                 buffer = remainingBuffer;
 
                 // Report parsing progress
@@ -6355,7 +6473,7 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
             stream.on('end', () => {
                 // Process any remaining data in buffer
                 if (buffer.trim()) {
-                    const { completeRows } = processBufferIncremental(
+                    const { completeRows, appended: tailAppended } = processBufferIncremental(
                         buffer, 
                         headers, 
                         false,
@@ -6365,14 +6483,15 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                         convertNumericColumns,
                         typesInferred,
                         columnsToInclude,
-                        delimiter
+                        delimiter,
+                        storeColumnar ? cols : undefined
                     );
                     
                     if (storeInMemory) {
                         rowData.push(...completeRows.rows);
                     }
                     
-                    rowsParsed += completeRows.rows.length;
+                    rowsParsed += tailAppended || completeRows.rows.length;
                 }
 
                 // Final progress report
@@ -6397,7 +6516,12 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                     )
                     : columnTypes;
 
-                resolve({ headers: filteredHeaders, rowData, columnTypes: filteredColumnTypes });
+                resolve({
+                    headers: filteredHeaders,
+                    rowData,
+                    columnTypes: filteredColumnTypes,
+                    ...(storeColumnar ? { cols } : {})
+                });
             });
 
             stream.on('error', (err) => {
@@ -6430,9 +6554,11 @@ function processBufferIncremental(
     convertNumericColumns: boolean = false,
     typesInferred: boolean = false,
     columnsToInclude?: string[],
-    delimiter: string = ','
-): { completeRows: { headers?: string[], rows: Record<string, string | number>[] }, remainingBuffer: string, inferredTypes: boolean } {
+    delimiter: string = ',',
+    cols?: Record<string, (string | number | null)[]>
+): { completeRows: { headers?: string[], rows: Record<string, string | number>[] }, remainingBuffer: string, inferredTypes: boolean, appended: number } {
     const rows: Record<string, string | number>[] = [];
+    let appended = 0;
     let remainingBuffer = buffer;
     let currentRow: string[] = [];
     let currentValue = '';
@@ -6502,9 +6628,9 @@ function processBufferIncremental(
             currentValue = '';
 
             if (currentRow.length > 0 && currentRow.some(v => v !== '')) {
-                if (storeInMemory) {
+                if (storeInMemory || cols) {
                     // Infer column types from first data row only
-                    if (!typesInferred && rows.length === 0) {
+                    if (!typesInferred) {
                         headers.forEach((header, index) => {
                             // Skip columns not in filter set
                             if (columnFilterSet && !columnFilterSet.has(header)) {
@@ -6525,24 +6651,46 @@ function processBufferIncremental(
                         });
                         typesInferred = true;
                     }
-                    
-                    // Build row object with optimized conversion logic (no per-row indexOf).
-                    const rowObject: Record<string, string | number> = {};
-                    for (let fi = 0; fi < filteredHeaders.length; fi++) {
-                        const key = filteredHeaders[fi];
-                        const index = headerIndex.get(key) ?? -1;
-                        const value: string =
-                            index === 0
-                                ? String(globalRowCount + rows.length + 1)
-                                : currentRow[index - 1] ?? '';
-                        if (convertNumericColumns && columnTypes[key] === 'number' && value !== '') {
-                            const num = Number(value);
-                            rowObject[key] = isNaN(num) ? value : num;
-                        } else {
-                            rowObject[key] = value;
+
+                    if (cols) {
+                        const ordinal = globalRowCount + appended + 1;
+                        for (let fi = 0; fi < filteredHeaders.length; fi++) {
+                            const key = filteredHeaders[fi];
+                            if (!cols[key]) {
+                                cols[key] = [];
+                            }
+                            const index = headerIndex.get(key) ?? -1;
+                            const value: string =
+                                index === 0
+                                    ? String(ordinal)
+                                    : currentRow[index - 1] ?? '';
+                            if (convertNumericColumns && columnTypes[key] === 'number' && value !== '') {
+                                const num = Number(value);
+                                cols[key].push(isNaN(num) ? value : num);
+                            } else {
+                                cols[key].push(value);
+                            }
                         }
+                        appended++;
+                    } else {
+                        // Build row object with optimized conversion logic (no per-row indexOf).
+                        const rowObject: Record<string, string | number> = {};
+                        for (let fi = 0; fi < filteredHeaders.length; fi++) {
+                            const key = filteredHeaders[fi];
+                            const index = headerIndex.get(key) ?? -1;
+                            const value: string =
+                                index === 0
+                                    ? String(globalRowCount + rows.length + 1)
+                                    : currentRow[index - 1] ?? '';
+                            if (convertNumericColumns && columnTypes[key] === 'number' && value !== '') {
+                                const num = Number(value);
+                                rowObject[key] = isNaN(num) ? value : num;
+                            } else {
+                                rowObject[key] = value;
+                            }
+                        }
+                        rows.push(rowObject);
                     }
-                    rows.push(rowObject);
                 }
                 lastCompleteRowEnd = i + 1;
             }
@@ -6559,7 +6707,8 @@ function processBufferIncremental(
     return {
         completeRows: { headers: isFirstChunk ? headers : undefined, rows },
         remainingBuffer,
-        inferredTypes: typesInferred
+        inferredTypes: typesInferred,
+        appended: cols ? appended : rows.length
     };
 }
 
@@ -6589,7 +6738,11 @@ export async function parseFile(filename: string, options?: ParseOptions): Promi
         const ext = path.extname(parsePath).toLowerCase();
         const asJson = outputFormat === 'json' || (!converted && ext === '.json');
         if (asJson) {
-            return await parseJSON(parsePath);
+            const jsonData = await parseJSON(parsePath);
+            if (options?.storeColumnar) {
+                ensurePlotFileCols(jsonData, true);
+            }
+            return jsonData;
         }
         const resolvedOptions = options ? { ...options } : {};
         if (!resolvedOptions.delimiter) {
@@ -6847,7 +7000,7 @@ export function processFileData(fileData: PlotFileData, settings: PlotSettings,
     const keys = collectKeysForProcessFileData(settings, fileData.headers);
 
     keys.forEach((key, _) => {
-        const values = fileData.rowData.map(row => row[key]);
+        const values = plotFileColumn(fileData, key);
         if (values && values.length > 0) {
             // Column absent from every row (e.g. grid-only derived name when reopening from CSV)
             if (values.every(v => v === undefined)) {
@@ -7628,7 +7781,7 @@ export async function createOverlayPlotInfo(
         const fileData =
             preloaded?.get(resolvedKey) ??
             preloaded?.get(filePath) ??
-            (await parseFile(filePath, perFileOpts));
+            (await parseFile(filePath, { ...perFileOpts, storeColumnar: perFileOpts?.storeColumnar !== false }));
         const basename = displayNames[fileIdx];
         const perFileSettings = new PlotSettings(
             xColumn,
@@ -7834,17 +7987,19 @@ export async function createPlotInfo(
         c => c !== ROW_NUM_NAME
     );
 
-    // Parse file with optimizations: only needed columns, convert numbers during parse
+    // Parse file with optimizations: only needed columns, convert numbers during parse.
+    // storeColumnar skips RowItems[] (the 3–4× host-memory amplification) on the plot path.
     const fileData: PlotFileData = existingData ? existingData : await parseFile(filename, {
         ...parseOptions,
         convertNumericColumns: true,  // Enable conversion during parsing
-        columnsToInclude: physicalColumns
+        columnsToInclude: physicalColumns,
+        storeColumnar: existingData ? undefined : (parseOptions?.storeColumnar !== false)
     });
 
     const userSettings = new UserSettings();
     let xIsDatetime = false;
     if (settings.x !== ROW_NUM_NAME) {
-        const xValues = fileData.rowData.map(row => row[settings.x]);
+        const xValues = plotFileColumn(fileData, settings.x);
         xIsDatetime =
             resolveXColumnMode(settings, userSettings.datetimeColumnsEnabled, xValues) === 'datetime';
     }
@@ -7948,39 +8103,34 @@ export async function createPlotInfo(
  * @returns true if the data is valid; false otherwise.
  */
 export function validateData(filename : string, data : any) {
-    
-    console.log(`Validating Data in ${filename}...`);
-
     if (!Array.isArray(data) || data.length === 0) {
-        console.error("Data must be a non-empty array.");
+        console.error(`Invalid plot data in ${filename}: Data must be a non-empty array.`);
         return false;
     }
   
     const xValues = data[0];
     if (!Array.isArray(xValues)) {
-        console.error("First element of data must be an array of X values.");
+        console.error(`Invalid plot data in ${filename}: First element of data must be an array of X values.`);
         return false;
     }
 
     for (let xi = 0; xi < xValues.length; xi++) {
         if (xValues[xi] === null || xValues[xi] === undefined) {
-            console.error('X values must not be null or undefined (uPlot requires numeric X)');
+            console.error(`Invalid plot data in ${filename}: X values must not be null or undefined (uPlot requires numeric X)`);
             return false;
         }
     }
   
     for (let i = 1; i < data.length; i++) {
       if (!Array.isArray(data[i])) {
-          console.error(`Y series ${i} is not an array.`);
+          console.error(`Invalid plot data in ${filename}: Y series ${i} is not an array.`);
           return false;
       }
       if (data[i].length !== xValues.length) {
-          console.error(`Y series ${i} length (${data[i].length}) does not match X length (${xValues.length}).`);
+          console.error(`Invalid plot data in ${filename}: Y series ${i} length (${data[i].length}) does not match X length (${xValues.length}).`);
           return false;
       }
     }
-    
-    console.log(`Data in ${filename} is valid.`);
 
     return true;
 }
@@ -8020,7 +8170,7 @@ export async function createCustomPlot(
         fileData = { headers, rowData: [] };
         
         // Start parsing the rest of the file in the background
-        backgroundParsePromise = parseFile(filename, parseOptions);
+        backgroundParsePromise = parseFile(filename, { ...parseOptions, storeColumnar: true });
     }
 
     const columns = fileData.headers;
@@ -8172,6 +8322,7 @@ export async function createAllSavedPlotsForFile(
 
     // Parse the file once
     const fileData: PlotFileData = await parseFile(filename, {
+        storeColumnar: true,
         onProgress: (progress: ParseProgress) => {
             vscode.window.setStatusBarMessage(
                 `Parsing ${path.basename(filename)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,

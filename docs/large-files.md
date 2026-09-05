@@ -1,7 +1,8 @@
 # Large files: what breaks, and the options for fixing it
 
-Status: **Phase 0 ✅ and Phase 2 ✅ implemented** (Phase 1 skipped; Phase 3 CLI
-sidecar emit still deferred). Numbers come from the harnesses in
+Status: **Phase 0 ✅, Phase 2 ✅, Phase 3 ✅ (CLI grid sidecars), Phase 4 ✅
+(plot min/max + host zoom)**. Phase 1 (global `PlotFileData` rewrite) remains
+skipped; plots/dashboards use a narrow columnar store instead. Numbers come from the harnesses in
 [`scripts/large-file-bench.js`](../scripts/large-file-bench.js) and
 [`scripts/large-file-spike/`](../scripts/large-file-spike/), which are checked in so
 every claim here is reproducible.
@@ -320,7 +321,7 @@ Small, local, no architecture change.
 - ✅ **`--max-rows` on `grid` and `--max-points` on `plot`** (both also override
   `dash`'s `maxTableRows` / `maxPlotPoints`), plus an explicit truncation notice.
   Gives users a way through today instead of a dead end.
-- **Align the uncapped dashboard grid RPC** (`buildDashboardGrid`) with the
+- ✅ **Align the uncapped dashboard grid RPC** (`buildDashboardGrid`) with the
   capped table RPC.
 
 Measured after Phase 0, same fixtures and machine:
@@ -372,11 +373,12 @@ existing `postGridRpc` seam.
 - Row grouping and row selection are unused today, so the expensive parts of the
   migration do not apply.
 
-### Phase 3 — offline/CLI output without inline data (fixes 1 for emitted HTML)
+### Phase 3 — offline/CLI output without inline data (fixes 1 for emitted HTML) — implemented
 
 Even with a lazy grid in the IDE, `vsplotter grid` writes a self-contained folder,
-and a self-contained file cannot exceed the string cap. Options, roughly in
-increasing order of effort:
+and a self-contained file cannot exceed the string cap. Implemented as chunked
+`grid-chunks/` sidecars above the lazy threshold (inline `--max-rows` preview
+still available). Design notes that shaped the work:
 
 - **Emit data as a sidecar the page fetches.** The CLI already emits a *folder*,
   and dashboards already relax CSP to `default-src 'self'` in `emitDash.ts`. A
@@ -391,20 +393,18 @@ increasing order of effort:
   the existing interactive-vs-static export decision in
   `INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES`.
 
-### Phase 4 — plots specifically
+### Phase 4 — plots specifically — implemented
 
 Plots have a different shape of problem: the output is *points*, not rows.
 
-- Standalone plots are **uncapped by default** — Phase 0 added `--max-points`, but
-  the user has to ask for it, while dashboard plots get `maxPlotPoints` (50 k)
-  automatically. Defaulting standalone plots to a cap would bound them too.
-- Stride sampling (what `downsamplePlotData` does) can hide spikes. For a plot
-  that is honest at any zoom level, min/max decimation per pixel bucket is the
-  standard answer: for each output column keep both extremes of the bucket, so
-  transients survive. `src/analysis.ts` already has `decimate`/`resample` to build on.
-- Parse straight into typed arrays for numeric plot columns, skipping row objects
-  entirely — `processFileData` already ends at `uPlot.AlignedData`, which *is*
-  columnar, so the row-object stage is pure overhead on this path.
+- Standalone plots now default to `vsplotter.plot.maxRenderPoints` (100,000);
+  `--max-points 0` still embeds every sample. Dashboard plots keep
+  `maxPlotPoints` (50 k).
+- Min/max decimation per bucket replaced stride as the default so spikes survive;
+  `vsplotter.decimationMode` can restore `stride` or disable thinning.
+- Plot/dashboard parses store selected columns in arrays instead of one object
+  per row. The host keeps the full series and re-decimates the current x-window
+  on zoom (the webview does not receive every point for large files).
 
 ### Options considered and not recommended
 
@@ -429,6 +429,12 @@ Plots have a different shape of problem: the output is *points*, not rows.
 ---
 
 ## Recommendation
+
+**Shipped:** Phase 0, Phase 2, Phase 3 (CLI sidecars), and Phase 4 (minmax + host
+zoom). Phase 1 as a global `PlotFileData` rewrite was skipped; plots and
+dashboards use a narrow columnar store instead.
+
+**Original sequencing (kept for context):**
 
 **Do Phase 0 now, then Phase 2, and treat Phase 1 as optional.**
 
@@ -495,19 +501,38 @@ row model.
 
 - **IDE grids** over `maxClientSideRows` (JSON, or CSV under the lazy threshold)
   show a modal: *Open with lazy loading* (CSV) / *Open first N rows* / *Cancel*.
-- **CLI `grid`** without `--max-rows` refuses when rows exceed
-  `maxClientSideRows`; pass `--max-rows N` (or `0` for all) to opt in.
+- **CLI `grid`** on CSV at/above the lazy threshold writes chunked sidecars
+  (no refuse). The inline path (JSON, small CSV, or `--max-rows`) still refuses
+  when rows exceed `maxClientSideRows` unless `--max-rows N` (or `0` for all)
+  is passed.
 - **Dashboard grids** (IDE + CLI) still honour `vsplotter.dashboard.maxTableRows`
   and show a visible truncation notice rather than refusing the whole dashboard.
 
-Lazy-mode limits today: column filters are disabled in the infinite path; sort
-and quick filter run host-side via a row permutation. Column statistics are
+Lazy-mode limits today: column filters are disabled in the infinite path. Header
+sort honors `gridOptions.defaultColDef.sortable` (default **false**) and any
+per-column override; when enabled, sort and quick filter run host-side via a
+row permutation. Column statistics are
 skipped for lazy grids. **Plot Selected** (and grid-linked chart refresh) reads
-the chosen source columns from the offset index — not the empty webview shell
-or the current scroll cache — and honors sort / quick filter. Computed formula
-columns are omitted with a warning (AG Grid `valueGetter`s are not evaluated
-host-side). Phase 3 (chunked sidecars for offline `vsplotter grid`) is not
-implemented yet — use `--max-rows` for large CLI emits.
+the chosen source columns from the offset index into columnar arrays — not the
+empty webview shell or the current scroll cache — and honors sort / quick filter.
+Computed formula columns are omitted with a warning (AG Grid `valueGetter`s are
+not evaluated host-side). **Save / Copy CSV** streams from the offset index.
+
+### Phase 3 — CLI grid sidecars
+
+CSV at or above `lazyGridThresholdMb` emits `grid-chunks/NNNN.json` plus a small
+`index.html`. The offline page uses the same infinite row model and `fetch`es
+chunks. Serve the folder over HTTP (`npx serve out/my-grid`) — some browsers
+block `file://` fetch. `--max-rows N` still embeds a preview.
+
+### Phase 4 — plots
+
+Standalone charts default to `vsplotter.plot.maxRenderPoints` (100,000) with
+`minmax` decimation. The host keeps the full series and re-decimates the current
+x-window on zoom; **double-click** restores the full-range envelope (not the
+already-sliced window). Dashboard plots use `maxPlotPoints` (50,000) with the
+same algorithm. `vsplotter.decimationMode` = `stride` restores the old every-n'th
+sample. Plot/dashboard parses store columns, not row objects.
 
 ---
 

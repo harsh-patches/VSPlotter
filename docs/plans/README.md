@@ -6,13 +6,13 @@ Handoff specs for planned work. Each plan is self-contained: an agent can be poi
 
 1. **Fixes first** — [`docs/fix-plan-2026-09.md`](../fix-plan-2026-09.md) (dashboard binding, grid formula chaining, tree refresh, sections TOC). Do not start the feature plans until that work is in.
 2. **Then decorations + CSV export** — the two active rows below. They still share no symbols; either order is fine after the fix plan.
-3. **Decimation is deferred** — [`plan-plot-decimation.md`](plan-plot-decimation.md) is a follow-up plan. Do not implement it in this pass.
+3. **Decimation shipped (extended)** — [`plan-plot-decimation.md`](plan-plot-decimation.md). Large files keep the series on the host and re-decimate the zoom window instead of shipping every point to the webview.
 
 | Plan | Status | Outcome | Depends on |
 |---|---|---|---|
 | [plan-chart-decorations.md](plan-chart-decorations.md) | **done** | Limit corridors, sigma bands, reference lines, and annotations on standalone chart panels (IDE + CLI), authored from a new **Decorations** tab. Target **dashboard feature parity** where possible (expression annotations via the existing host evaluator). | none (after fixes) |
 | [plan-data-export.md](plan-data-export.md) | **done** | **Copy / Save visible data as CSV** from chart panels (current zoom window) and grid panels (filtered, sorted, derived columns included) | none (after fixes) |
-| [plan-plot-decimation.md](plan-plot-decimation.md) | **deferred** | Replace spike-destroying stride sampling with a min/max envelope; add viewport-aware decimation to standalone charts | none — follow-up MR |
+| [plan-plot-decimation.md](plan-plot-decimation.md) | **done** | Shared min/max envelope, default standalone point budget, host zoom RPC for large files | none |
 
 Decorations and export touch overlapping files (`media/chart.html`, `src/extension.ts`, `src/vsplotter.ts`) but no shared symbols. If implemented in parallel after the fix plan, expect merge conflicts only in the chart toolbar markup (`#export-toolbar`) and the chart message switch in `src/extension.ts`.
 
@@ -26,7 +26,7 @@ Decorations and export touch overlapping files (`media/chart.html`, `src/extensi
 
 ## Background
 
-These plans came out of a gap analysis of the chart/grid interaction surface against the dashboard feature set. The short version: dashboard authoring is dense, but the standalone chart and grid panels cannot annotate, cannot export data, and thin out large files with an algorithm that deletes the spikes users open the file to find. Decimation (the spike-preserving replacement) is parked as a follow-up so the binding/tree/formula fixes and the decorations + CSV work can ship first.
+These plans came out of a gap analysis of the chart/grid interaction surface against the dashboard feature set. Decorations, CSV export, and min/max plot decimation (host zoom RPC for large files) all shipped in 1.10.8.
 
 ## Adjacent extras (do not fold into the main features)
 

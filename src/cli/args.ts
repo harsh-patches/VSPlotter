@@ -268,13 +268,14 @@ Common options:
 plot options:
   --x <column>             X column (required unless --settings)
   --y <col> [col...]       Y column(s) (required unless --settings)
-  --max-points <n>         Cap embedded points per series (0 = all; default all)
+  --max-points <n>         Cap embedded points per series (0 = all; default vsplotter.plot.maxRenderPoints)
   Multiple files → overlay plot (createOverlayPlotInfo)
 
 grid options:
   --settings <file.json>   Optional gridOptions / userOptions JSON
-  --max-rows <n>           Cap embedded rows (required when rows exceed
-                           vsplotter.largeFiles.maxClientSideRows; 0 = all)
+  --max-rows <n>           Cap an inlined preview (0 = all). Large CSV defaults
+                           to chunked sidecars; JSON still refuses above
+                           maxClientSideRows without this flag
 
 dash options:
   --settings <file.json>   .vscode/vsplotter.json or __dashboards__ catalog (name lookup)
@@ -316,10 +317,10 @@ Examples:
   vsplotter doctor
   vsplotter doctor --json
 
-Large inputs: a single JavaScript string cannot exceed ~512 MB, so very large
-grids/plots cannot be fully embedded. Without --max-rows, grid refuses files
-above vsplotter.largeFiles.maxClientSideRows. Use --max-rows / --max-points to
-bound the output; see docs/large-files.md.
+Large inputs: a single JavaScript string cannot exceed ~512 MB. Large CSV grids
+emit chunked sidecars instead of one giant HTML file. Plots default to
+plot.maxRenderPoints (minmax). Use --max-rows / --max-points to override;
+see docs/large-files.md.
 
 Open the generated folder's index.html in a browser (file:// or a static server).
 CLI plots: Save as PNG downloads in the browser; Settings/Refresh/Live are hidden.

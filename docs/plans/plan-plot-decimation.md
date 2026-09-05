@@ -1,6 +1,6 @@
 # Plan — min/max decimation and viewport-aware plotting
 
-**Status: deferred follow-up.** Do not implement this in the current 1.10.8 pass. The fix plan, then chart decorations and CSV export, ship first. Re-run the AGENTS.md release check when this plan is picked up — settings names, screenshot ordinals, and the `## [1.10.8]` changelog section may already have moved on.
+**Status: implemented (2026-09-04), with a transport change.** The algorithm in this file shipped. For hundred-MB files the host keeps the full series and the webview receives only the budgeted envelope; zoom posts `vsplotterPlotViewport` instead of re-decimating a full copy in the page. Do not revert to “send every point to the webview” for large inputs.
 
 **Outcome:** large plots keep their extremes. Stride sampling is replaced by a min/max envelope in a single shared, unit-tested module; standalone chart panels gain a point budget and recover full resolution as you zoom in; the UI says when a plot is decimated.
 

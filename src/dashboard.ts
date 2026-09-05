@@ -2321,6 +2321,8 @@ export type InteractiveExportAssembleOptions = {
     runtimeJs: string;
     /** Shared decoration plugin module (plot-decor.js) so exported plots keep overlays. */
     decorJs?: string;
+    /** Numeric axis tick formatter (plot-axis-format.js). */
+    axisFormatJs?: string;
     /** Contents of media/dashboard-print.css (appended last so print beats dark chrome). */
     printCss?: string;
     /** Optional stamp / sources line for the header meta. */
@@ -2408,6 +2410,7 @@ export function assembleInteractiveExportHtml(opts: InteractiveExportAssembleOpt
         opts.uPlotJs +
         '\n</script>\n' +
         (opts.decorJs ? '<script>\n' + opts.decorJs + '\n</script>\n' : '') +
+        (opts.axisFormatJs ? '<script>\n' + opts.axisFormatJs + '\n</script>\n' : '') +
         '<script>\n' +
         opts.runtimeJs +
         '\n</script>\n</body>\n</html>\n'

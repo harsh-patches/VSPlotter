@@ -1100,7 +1100,23 @@
           "type": "number",
           "default": 50000,
           "minimum": 0,
-          "description": "Maximum number of points per series rendered in dashboard plots. Larger series are downsampled (stride). Set to 0 for no limit."
+          "description": "Maximum number of points per series rendered in dashboard plots. Larger series are decimated (minmax envelope by default; see vsplotter.decimationMode). Set to 0 for no limit."
+        },
+        "vsplotter.plot.maxRenderPoints": {
+          "type": "number",
+          "default": 100000,
+          "minimum": 0,
+          "description": "Point budget for a standalone chart panel. Larger series are decimated and the host re-decimates the current zoom window. Set to 0 to send every point (may OOM on hundred-MB files)."
+        },
+        "vsplotter.decimationMode": {
+          "type": "string",
+          "enum": [
+            "minmax",
+            "stride",
+            "off"
+          ],
+          "default": "minmax",
+          "description": "How charts and dashboards thin series that exceed the point budget. minmax keeps each bucket's extremes (spikes survive). stride is the legacy every-n'th sample. off disables decimation."
         },
         "vsplotter.largeFiles.lazyGridThresholdMb": {
           "type": "number",

@@ -5,7 +5,7 @@
 import * as path from 'path';
 import * as A from '../analysis';
 import { resolveMatchedSource } from '../dashboard';
-import type { PlotFileData } from '../vsplotter';
+import { plotFileColumn, plotFileRowCount, type PlotFileData } from '../vsplotter';
 import { rowsToCols } from './cliTables';
 
 export type ExprTable = {
@@ -17,12 +17,14 @@ export type ExprTable = {
 
 export function plotFileDataToExprTable(file: string, data: PlotFileData): ExprTable {
     const abs = path.resolve(file);
-    const cols = rowsToCols(data.headers, data.rowData as Record<string, unknown>[]);
+    const cols = data.cols
+        ? Object.fromEntries(data.headers.map(h => [h, plotFileColumn(data, h).slice() as (string | number | null)[]]))
+        : rowsToCols(data.headers, data.rowData as Record<string, unknown>[]);
     return {
         file: abs,
         headers: data.headers.slice(),
         cols,
-        rowCount: data.rowData.length
+        rowCount: plotFileRowCount(data)
     };
 }
 

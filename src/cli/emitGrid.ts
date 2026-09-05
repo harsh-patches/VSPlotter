@@ -1,5 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { buildCsvRowIndex, isCsvLikePath, readCsvRowBlock } from '../csvRowIndex';
+import { fileSizeMb } from '../lazyGridHost';
 import {
     applyColumnTypesToPlotFileData,
     buildGridStatisticsPresentation,
@@ -39,6 +41,7 @@ const GRID_MEDIA_ROOT = [
     'computed-column-editor.css',
     'computed-column-editor.js',
     'computed-column-presets.js',
+    'plot-axis-format.js',
     'plot-standalone.js',
     'cli-webview-boot.js',
     'csv-export.js'
@@ -52,6 +55,142 @@ const GRID_MEDIA_LIB = [
     'codicon.ttf'
 ];
 
+const LAZY_CHUNK_ROWS = 5000;
+
+function writeHtmlPayload(
+    html: string,
+    payload: Record<string, unknown>,
+    stringifyCtx: { what: string; rowCount?: number; remedyFlag?: string }
+): string {
+    return withStringCapContext(stringifyCtx, () => {
+        const payloadJson = escapeJsonForScript(stringifyForEmit(payload, stringifyCtx));
+        const boot = `
+<script src="./cli-webview-boot.js"></script>
+<script>
+window.__VSPLOTTER_CLI_PAYLOAD__ = ${payloadJson};
+window.__VSPLOTTER_CLI_KIND__ = 'grid';
+</script>
+`;
+        return html.replace(
+            '<script src="./computed-column-presets.js"></script>',
+            `${boot}\n    <script src="./computed-column-presets.js"></script>`
+        );
+    });
+}
+
+function applyGridTitle(html: string, title?: string): string {
+    if (!title) {
+        return html;
+    }
+    if (html.includes('<title>')) {
+        return html.replace(/<title>[^<]*<\/title>/, `<title>${escapeHtml(title)}</title>`);
+    }
+    return html.replace('<head>', `<head>\n    <title>${escapeHtml(title)}</title>`);
+}
+
+function shouldEmitLazySidecar(file: string, userSettings: UserSettings, maxRows?: number): boolean {
+    // Any explicit --max-rows (including 0 = embed everything) stays on the inline path.
+    if (maxRows !== undefined) {
+        return false;
+    }
+    if (!isCsvLikePath(file)) {
+        return false;
+    }
+    const threshold = userSettings.lazyGridThresholdMb;
+    return threshold <= 0 || fileSizeMb(file) >= threshold;
+}
+
+async function emitLazySidecarGrid(
+    opts: EmitGridOptions,
+    userSettings: UserSettings,
+    gridSettings: GridSettings | undefined
+): Promise<string> {
+    const file = path.resolve(opts.file);
+    const columnsToInclude = gridSettings?.getColumnsToInclude();
+    const delim =
+        userSettings.csvDelimiter && userSettings.csvDelimiter !== 'auto'
+            ? userSettings.csvDelimiter
+            : undefined;
+    const index = buildCsvRowIndex(file, { delimiter: delim });
+    try {
+        const gridOptions = {
+            ...userSettings.gridOptions,
+            ...(gridSettings?.gridOptions || {})
+        };
+        const userOptions = mergeGridUserOptions(
+            userSettings.gridUserOptions,
+            gridSettings?.userOptions
+        );
+        const outDir = path.resolve(opts.outDir);
+        ensureDir(outDir);
+        const chunkDir = path.join(outDir, 'grid-chunks');
+        ensureDir(chunkDir);
+        const chunkCount = Math.ceil(index.rowCount / LAZY_CHUNK_ROWS);
+        for (let c = 0; c < chunkCount; c++) {
+            const start = c * LAZY_CHUNK_ROWS;
+            const rows = readCsvRowBlock(index, start, LAZY_CHUNK_ROWS, {
+                convertNumericColumns: true,
+                columnsToInclude
+            });
+            const name = String(c).padStart(4, '0') + '.json';
+            fs.writeFileSync(path.join(chunkDir, name), JSON.stringify(rows), 'utf8');
+        }
+        const media = mediaDir(opts.extensionRoot);
+        copyDirContents(media, outDir, GRID_MEDIA_ROOT);
+        copyDirContents(path.join(media, 'lib'), path.join(outDir, 'lib'), GRID_MEDIA_LIB);
+
+        let html = fs.readFileSync(path.join(media, 'grid.html'), 'utf8');
+        html = applyGridTitle(html, opts.title);
+        const payload: Record<string, unknown> = {
+            data: {
+                headers: index.headers,
+                rowData: [],
+                columnTypes: index.columnTypes
+            },
+            gridOptions,
+            userOptions,
+            filename: file,
+            rowCount: index.rowCount,
+            userSettings: {
+                gridOptions: userSettings.gridOptions,
+                gridUserOptions: userSettings.gridUserOptions
+            },
+            liveRefreshEnabled: false,
+            totalRows: index.rowCount,
+            truncated: false,
+            lazyGrid: {
+                enabled: true,
+                blockSize: userSettings.lazyGridBlockSize || 100,
+                totalRows: index.rowCount,
+                chunkBase: './grid-chunks/',
+                chunkSize: LAZY_CHUNK_ROWS
+            }
+        };
+        if (delim) {
+            payload.csvDelimiter = delim;
+        }
+        const stringifyCtx = {
+            what: `Grid sidecar index for ${path.basename(file)}`,
+            rowCount: index.rowCount,
+            remedyFlag: '--max-rows'
+        };
+        html = writeHtmlPayload(html, payload, stringifyCtx);
+        const indexPath = path.join(outDir, 'index.html');
+        fs.writeFileSync(indexPath, html, 'utf8');
+        fs.writeFileSync(path.join(outDir, 'grid-info.json'), stringifySidecar(payload, stringifyCtx), 'utf8');
+        copyFile(path.join(media, 'cli-webview-boot.js'), path.join(outDir, 'cli-webview-boot.js'));
+        if (!opts.quiet) {
+            cliInfoLog(
+                'grid',
+                `lazy sidecar: ${index.rowCount.toLocaleString()} rows in ${chunkCount} chunk(s)`
+            );
+        }
+        return indexPath;
+    } finally {
+        index.close();
+    }
+}
+
 export async function emitGrid(opts: EmitGridOptions): Promise<string> {
     const file = path.resolve(opts.file);
     if (!fs.existsSync(file)) {
@@ -63,6 +202,10 @@ export async function emitGrid(opts: EmitGridOptions): Promise<string> {
     if (opts.settingsJson) {
         const parsed = await parseGridSettingsFile(path.resolve(opts.settingsJson));
         gridSettings = new GridSettings(parsed.gridOptions, parsed.userOptions, opts.title);
+    }
+
+    if (shouldEmitLazySidecar(file, userSettings, opts.maxRows)) {
+        return emitLazySidecarGrid(opts, userSettings, gridSettings);
     }
 
     const columnsToInclude = gridSettings?.getColumnsToInclude();

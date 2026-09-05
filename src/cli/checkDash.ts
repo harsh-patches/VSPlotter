@@ -19,7 +19,7 @@ import {
     type TimingSpec,
     type WindowMeasureSpec
 } from '../dashboard';
-import { parseFile, UserSettings, type PlotFileData } from '../vsplotter';
+import { parseFile, plotFileColumn, plotFileRowCount, type PlotFileData } from '../vsplotter';
 import {
     cliInfoLog,
     cliParseUsesProgress,
@@ -354,20 +354,20 @@ export function parseJsonChecks(widgets: DashboardWidget[] | undefined): ParsedC
 }
 
 function seriesFromTable(data: PlotFileData, column: string): Array<number | null | undefined | string> {
-    return data.rowData.map(row => row[column] as number | null | undefined | string);
+    return plotFileColumn(data, column) as Array<number | null | undefined | string>;
 }
 
 function xSeries(data: PlotFileData, xCol?: string): Array<number | null | undefined> {
+    const n = plotFileRowCount(data);
     if (!xCol || !data.headers.includes(xCol)) {
-        return data.rowData.map((_, i) => i);
+        return Array.from({ length: n }, (_, i) => i);
     }
-    return data.rowData.map(row => {
-        const v = row[xCol];
+    return plotFileColumn(data, xCol).map(v => {
         if (v === null || v === undefined || v === '') {
             return null;
         }
-        const n = typeof v === 'number' ? v : Number(v);
-        return Number.isFinite(n) ? n : null;
+        const num = typeof v === 'number' ? v : Number(v);
+        return Number.isFinite(num) ? num : null;
     });
 }
 
@@ -436,8 +436,6 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
     );
 
     const tableCache = opts.parseCache || new Map<string, PlotFileData>();
-    const maxTableRows = new UserSettings().dashboardMaxTableRows ?? 100000;
-    const truncatedForCheck = new Set<string>();
     const quiet = opts.quiet === true;
     const fileTotal = files.length;
     const loadTable = async (filePath: string, index?: number): Promise<PlotFileData> => {
@@ -454,6 +452,7 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
             t = await parseFile(abs, {
                 convertNumericColumns: true,
                 allowPrompt: false,
+                storeColumnar: true,
                 onProgress:
                     !quiet && useProgress
                         ? createCliParseProgressReporter(label)
@@ -461,25 +460,8 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
             });
             tableCache.set(abs, t);
             if (!quiet && !useProgress) {
-                cliInfoLog('dash', `${label}: ${t.rowData.length} rows`);
+                cliInfoLog('dash', `${label}: ${plotFileRowCount(t)} rows`);
             }
-        }
-        // Match CLI embed / IDE dashboard table RPC: evaluate gates on the same
-        // truncated prefix that offline HTML/PDF widgets will see.
-        if (maxTableRows > 0 && t.rowData.length > maxTableRows) {
-            if (!truncatedForCheck.has(abs)) {
-                truncatedForCheck.add(abs);
-                console.warn(
-                    `[vsplotter] Warning: check uses first ${maxTableRows} of ` +
-                        `${t.rowData.length} rows for ${path.basename(abs)} ` +
-                        `(dashboard.maxTableRows); matches CLI embed truncation.`
-                );
-            }
-            return {
-                headers: t.headers,
-                rowData: t.rowData.slice(0, maxTableRows),
-                columnTypes: t.columnTypes
-            };
         }
         return t;
     };

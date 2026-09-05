@@ -16,6 +16,7 @@ custom-format pipeline.
 > Companion reading: [`AGENTS.md`](../AGENTS.md) (build/test commands),
 > [`docs/custom-formats.md`](custom-formats.md) (formats contract),
 > [`docs/html-dashboards.md`](html-dashboards.md) (dashboard hub; chapters cover `api.load`),
+> [`docs/large-files.md`](large-files.md) (lazy grids, plot decimation, CLI sidecars),
 > and the existing suites under [`src/test/`](../src/test/).
 >
 > **Handoff prompt for a runner agent:** paste [`docs/prompts/gui-regression-run.md`](prompts/gui-regression-run.md)
@@ -197,6 +198,7 @@ Fixture quick reference:
 | Sample defs | `media/data/dashboards/vsplotter.dashboards.example.json` | `showSampleDashboard` |
 | Custom format | `media/data/format-demo/{run.parquet,run.vspexample,vspexample_to_table.js,vsplotter.formats.example.json}` | built-in Parquet + `.vspexample` reference |
 | Parquet/HDF5 | `format-demo/run.parquet` (built-in) + `media/data/sample.h5` + `formats/hdf5_to_csv.py` | Parquet always; HDF5 needs `h5py` |
+| Decimation spike | generated in-test (`.vsplotter/gui-test-exports/decimate-spike.csv`) | `Time,Signal` sine + one-sample spike; do **not** commit a 1M-row fixture |
 
 ### 2.1 Parsing / file types
 
@@ -220,6 +222,10 @@ Fixture quick reference:
 | PL4 default X | `sampledata.csv` | `PlotSettings` with no `x` | row-index X | — | throw |
 | PL5 subplots grid | `sampledata.csv` | `…opts subplots:'grid'` or `setSubplotLayout.grid` | panels split, cursor sync | `plot-subplots` | overlaid single plot |
 | PL6 subplot groups | `sampledata.csv` | settings with `subplotGroups:[['Sin(x)','Cos(x)'],['EnumTest']]` | enum on own panel | `plot-subplot-groups` | wrong grouping |
+| PL7 decorations | `sampledata.csv` | `createChart` with `decor.limits` / `sigmaBounds`+`referenceLines` / Settings tab (`openChartPlotSettings`) / subplot-routed limits | corridors, μ±kσ, Decorations tab, per-subplot overlays | `14-chart-decor-limits`, `15-chart-decor-sigma-refline`, `16-chart-decor-settings-tab`, `17-chart-decor-subplots` | missing band / settings tab blank |
+| PD1 minmax spike | generated spike CSV (20k rows, spike=42) | set `plot.maxRenderPoints=2000`, `decimationMode=minmax`; `createChart(uri, {x:'Time',y:['Signal']})` | spike visible at full zoom-out; file-info bar `20,000 (drawn N)` | `18-plot-decimation-spike-visible`, `19-plot-decimation-row-count-note` | flat sine / no `(drawn N)` |
+| PD2 zoom restore | same fixture (or 1M-row `/tmp` file) | after PD1, drag-zoom into the spike neighborhood; double-click to reset | trace sharpens; drawn-count rises toward local samples; double-click restores the full envelope | `plot-decimation-zoomed-detail` (**ad-hoc** — needs drag-zoom) | envelope stays coarse; double-click stays zoomed |
+| PD3 stride hatch | same fixture | `decimationMode=stride`; reopen | spike **absent** (contrast with PD1) | — (ad-hoc) | spike still visible (still on minmax) |
 | O1 overlay | `overlay_align_{dense,sparse}.csv` | `executeCommand('vsplotter.overlayPlot')` opens picker → seed via saved `__overlays__` instead | multi-file series | `overlay` | quick-pick hang |
 | O2 align interpolate/index | overlay files | saved overlay JSON with `overlayAlignMode` | alignment matches mode | — | misaligned |
 
@@ -237,21 +243,27 @@ Fixture quick reference:
 | G4 grid→plot | open grid | `executeCommand('vsplotter.plotFromGrid')` | posts `triggerPlotSelectedColumns` to active grid | — | warning "No active grid" |
 | G5 summary stats | `sampledata.csv` | `computeColumnStatistics=true`; open grid | stats present | — | missing stats |
 | G6 file-pattern auto-apply | `sampledata.csv` + pattern preset (`visibleColumns`) | toggle `vsplotter.gridAutoApplyFilePatternPresets`; `createAGGrid(uri)`; also explicit `GridSettings` arg | off → full columns; on → narrow columns; explicit click applies while off | `11-grid-pattern-no-autoapply`, `12-grid-pattern-autoapply`, `13-grid-pattern-explicit-click` | auto-apply ignores setting / click ignored |
+| G7 lazy infinite | `sampledata.csv` (or any CSV) | set `largeFiles.lazyGridThresholdMb=0`; `createAGGrid(uri)` | grid paints via offset index + infinite model (`decideGridLoadMode` → `lazy`) | `21-grid-lazy-infinite` | hang / blank / refuse modal |
+| G8 lazy Plot Selected | lazy grid from G7 | select source columns in the webview; `plotFromGrid` | chart opens from host column read (not the empty shell) | — (**ad-hoc** — column select not headless) | empty series / "No active grid" |
+| G9 lazy / client CSV export | open grid | toolbar **Save CSV** (Copy refuses >200k) | file written from host stream (lazy) or filtered rows (client) | — (**ad-hoc** — save dialog) | "CSV export unavailable" / hang |
+| G10 refuse modal | JSON or CSV under threshold with `rowCount > maxClientSideRows` | `createAGGrid` | modal: lazy (CSV) / preview first N / cancel — never a silent full load | — (**ad-hoc** — modal) | hang / silent load |
 
 > `plotFromGrid` requires an active grid panel and column selection in the webview (not
 > scriptable headlessly). Assert the command dispatches without the "No active grid" warning;
-> use a screenshot of the grid for visual coverage.
+> use a screenshot of the grid for visual coverage. Lazy-mode Plot Selected skips computed
+> formula columns (host does not evaluate AG Grid `valueGetter`s).
 
 ### 2.4 Tree / explorer / auto-plot / saved settings
 
 | ID | Fixture | Commands | Expected | Shot | Failure signal |
 |---|---|---|---|---|---|
 | E1 focus tree | — | `executeCommand('vsplotterPlots.focus')` | Plots view reveals (File Explorer, Saved Plots, Dashboards) | `plots-tree` | view absent |
-| E2 refresh explorer | workspace CSVs | `executeCommand('vsplotter.refreshExplorer')`; then inspect `plotTreeDataProvider` | supported files listed | `explorer-refreshed` | empty tree |
+| E2 refresh explorer | workspace CSVs | `executeCommand('vsplotter.refreshExplorer')`; then inspect `plotTreeDataProvider` | supported files listed; roots/folders **collapsed** (`collapseExplorerOnRefresh` default) | `06-explorer-refreshed` | empty tree / still fully expanded |
 | E3 include/exclude regex | — | set `fileExplorerIncludePattern`/`ExcludePattern`; refresh | filtered listing | — | filter ignored |
 | E4 load auto-plot config | `vsplotter.sampledata.comprehensive.json` | copy to `.vscode/vsplotter.json`; `plotTreeDataProvider.reloadAutoPlotConfigs(vscode)` | saved plots/grids/dashboards appear | `autoplot-loaded` | tree unchanged |
 | E5 save auto-plot config | tree with presets | `executeCommand('vsplotter.saveConfigToFile', target)` (pass path to avoid save dialog) | valid JSON written | — | dialog hang / invalid JSON |
 | E6 explorer dashboard nest | `__dashboards__` with `files`/`match`/`glob` hitting explorer CSVs | after reload, expand a matching file in File Explorer | dashboard leaves under the file (catalog still under Dashboards); `"fileExplorer": false` stays catalog-only | `06c-explorer-dashboard-nest` | no nested leaves / duplicate ids |
+| E7 folder Open Dashboard | Plots **File Explorer** `runs/` folder | `openDashboard(folderItem)`; pick a **runs-only** def (`Runs (HTML report)`), not Feature Showcase | dashboard opens; Sources are `runs/*`; no `source not found` | `06d-explorer-folder-open-dashboard` | `source not found: process.csv` / sampledata (wrong def for folder filter) |
 
 > `saveConfigToFile`/`loadConfigFromFile` open native file dialogs when no path arg is given.
 > Seed/read `.vscode/vsplotter.json` directly and call
@@ -283,7 +295,10 @@ the keybound set: `createChart` (`ctrl+alt+p`), `createAGGrid` (`ctrl+alt+g`), `
 Change one setting, reopen the panel, screenshot. High-value checks: `seriesColors` /
 `seriesWidth` (line appearance), `plotWidth`/`plotHeight` null vs fixed, `openInSubPlots`
 default, `fileExtensions` (add `.tsv`), grid option cluster (`pagination`, `defaultColDef.*`),
-`enumLegendShowIndex`. Assert by reading back the config and by a screenshot diff of the panel.
+`enumLegendShowIndex`, `plot.maxRenderPoints` / `decimationMode` (PD1),
+`largeFiles.lazyGridThresholdMb` (G7), `dashboard.maxTableRows` (D16). Assert by reading back
+the config and by a screenshot of the panel. Always restore Global overrides in `finally` so
+later shots are not truncated or unexpectedly lazy.
 
 ### 2.8 Dashboards (deep)
 
@@ -310,6 +325,8 @@ writing config, call `plotTreeDataProvider.reloadAutoPlotConfigs(vscode)` and `a
 | D13 export | open dashboard | `executeCommand('vsplotter.exportDashboard')`; accept format pick (interactive/static), then for multi-file race+accept current/all | self-contained `.html` written | — | no file / hang |
 | D14 new from template | — | `newDashboardFromTemplate` opens a quick pick (bundled + workspace) | scaffolds HTML into `.vscode/dashboards/` + registers | `dash-template` | quick-pick hang |
 | D15 errors | bad `col('Typo')` / missing html path | open | widget shows `err:` but rest renders; missing template → clear message | `dash-error` | whole webview blank/crash |
+| D16 table truncate + host-eval | `sampledata.csv` grid+`max(col('X'))` stat; set `dashboard.maxTableRows=20` | `exportDashboardTo` / open | note `Showing first 20 of 111 rows`; stat is full-file `43.59` (not prefix ~8) | `20-dashboard-table-truncated` | note missing / stat equals truncated max |
+| X1 chart CSV export | open chart | toolbar Copy / Save CSV | zoom-window rows; datetime X as ISO; Copy confirms >50k and refuses >200k | — (**ad-hoc** — save dialog) | empty file / hang |
 
 Widget/mode reference lives in the dashboard docs ([`html-dashboards.md`](html-dashboards.md) hub); mirror its
 column names exactly (`Time`, `Temp`, `Pressure`, `State` for runs; `Date`, `Adj Close` for
@@ -333,6 +350,25 @@ finance) or checks report `err:`.
 > F10 depends on Python libs that may be absent. Guard: probe `python3 -c "import pyarrow"`
 > and **skip (not fail)** when unavailable — note it in the report.
 
+### 2.10 Large files (IDE vs CLI)
+
+IDE lazy grids and plot decimation are in §2.2–§2.3 and §2.8 (PD*, G7–G10, D16). Do **not**
+commit hundred-MB fixtures. Generate them when an ad-hoc step needs one:
+
+```bash
+node scripts/large-file-bench.js --sizes 50 --cases grid --keep
+# or a 1M-row spike (see docs/plans/plan-plot-decimation.md §5)
+```
+
+| ID | Scenario | Commands | Expected | Shot | Failure signal |
+|---|---|---|---|---|---|
+| LF1 CLI grid sidecars | CSV ≥ `lazyGridThresholdMb` | `node out/cli.js grid <file> --out dir` | `grid-chunks/*.json` + small `index.html`; serve over HTTP (`npx serve dir`) | — (browser, not this harness) | giant inlined HTML / `file://` fetch fail |
+| LF2 CLI plot budget | spike CSV | `node out/cli.js plot … --x Time --y Signal` | stdout embeds ≤ `plot.maxRenderPoints`; `--max-points 0` = all | — | unlimited embed by default |
+| LF3 CLI dash `--check` | any def + large CSV | `node out/cli.js dash <def> --check` | checks use the **full** file, not `maxTableRows` | — | verdict matches a silently truncated prefix |
+
+Offline CLI plot zoom does **not** restore detail (no host RPC). Offline dashboard stats still
+eval on the truncated table. Those are documented limits, not GUI harness failures.
+
 ---
 
 ## 3. Implementation guidance
@@ -344,7 +380,8 @@ the reliably-headless subset.
   for new GUI scenarios. It reuses the format-demo scaffolding (conversion host injection,
   `shot()`, `withTimeout()`, `sleep()`).
 - Keep interactive-only scenarios (real quick-pick selection, PNG-to-clipboard, Print→PDF,
-  grid column-select→plot) in this doc as **manual/agent-ad-hoc** steps with a screenshot
+  grid column-select→plot, chart/grid **Save CSV** dialogs, plot **drag-zoom**, the oversized
+  grid refuse modal) in this doc as **manual/agent-ad-hoc** steps with a screenshot
   checkpoint — do not force them into the automated suite where they hang.
 
 ### 3.1 Adding a new scenario without hanging on a modal
@@ -391,8 +428,9 @@ Minimum viable GUI proof. Run:
 xvfb-run -a -s '-screen 0 1600x900x24' npm run test -- --grep 'GUI regression screenshots'
 ```
 
-Scenarios: PL1 sample plot, G1 sample grid, G2 grid from file, E1/E2 tree+refresh,
-D1 sample dashboard (HTML), D8 HTML template, F2/F3 custom format convert+plot.
+Scenarios: PL1 sample plot, PL7 decorations, PD1 decimation spike, G1 sample grid,
+G2 grid from file, G7 lazy grid, E1/E2 tree+refresh, D1 sample dashboard (HTML),
+D8 HTML template, D16 truncation note, F2/F3 custom format convert+plot.
 **Gate:** run exits 0; each smoke shot exists and is > ~5 KB.
 
 ### Full GUI regression — broad matrix
@@ -401,19 +439,22 @@ D1 sample dashboard (HTML), D8 HTML template, F2/F3 custom format convert+plot.
 xvfb-run -a npm run test          # whole suite incl. unit + both screenshot suites
 ```
 
-Covers §2.1–§2.9 (skip env-gated F10 when Python libs absent).
+Covers §2.1–§2.10 (skip env-gated F10 when Python libs absent; skip PD2/G8–G10/X1/LF*
+ad-hoc unless the change under test needs them).
 
 ### PR-scoped packs (mirror Scripts A/B/C)
 
 | Pack | When | Grep | Matrix |
 |---|---|---|---|
-| **Dashboard-only** (Script B) | dashboard PRs | `--grep 'GUI regression.*dashboard'` | §2.8 D1–D15 + D-export + templates + `dashboard.test.ts` |
-| **Plot/grid-only** (Script C) | plot/grid PRs | `--grep 'GUI regression.*(plot\|grid)'` | §2.2–§2.3 + one dashboard canary (D1) |
+| **Dashboard-only** (Script B) | dashboard PRs | `--grep 'GUI regression.*dashboard'` | §2.8 D1–D16 + D-export + templates + `dashboard.test.ts` |
+| **Plot/grid-only** (Script C) | plot/grid PRs | `--grep 'GUI regression.*(plot\|grid)'` | §2.2–§2.3 (incl. PD1, G7) + one dashboard canary (D1) |
 | **Formats-only** | formats PRs | `--grep 'Format demo screenshots'` | §2.9 F1–F9 (+F10 if libs) |
 
 Always run the relevant unit suites too (`dashboard.test.ts`, `formats.test.ts`,
 `extension.test.ts`, `analysis.test.ts`, `fileExplorerRootItem.test.ts`,
-`liveRefresh.test.ts`, `panelRegistry.test.ts`) — they are the fast first gate.
+`liveRefresh.test.ts`, `panelRegistry.test.ts`, `plotDecimate.test.ts`,
+`lazyGridHost.test.ts`, `cli.test.ts` when CLI emit/check changed) — they are the
+fast first gate.
 
 ---
 
@@ -478,5 +519,9 @@ From [`../src/vsplotter`](../src/vsplotter.ts): `parseFile`, `PlotSettings`, `Us
 `plotTreeDataProvider`, `syncFormatRegistry`, `updateSupportedExtensionsContext`,
 `getFormatRegistry`, `getFormatConversionHost`, `setFormatConversionHost`.
 From [`../src/formats`](../src/formats.ts): `FormatConversionHost`, `ConversionSidecarRecord`.
+From [`../src/lazyGridHost`](../src/lazyGridHost.ts): `decideGridLoadMode` (assert G7 without
+opening a 25 MB file). From [`../src/plotDecimate`](../src/plotDecimate.ts): `decimatePlotData`
+(unit coverage lives in `plotDecimate.test.ts` / `plotDecimate.mirror.test.ts` — do not
+re-implement the algorithm in the GUI suite).
 See [`formatDemo.screenshots.test.ts`](../src/test/formatDemo.screenshots.test.ts) for the
 canonical conversion-host injection used to run converters non-interactively.

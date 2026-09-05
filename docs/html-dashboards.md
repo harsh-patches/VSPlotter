@@ -137,6 +137,9 @@ Next: [Open as Dashboard / embedded manifests / templates / export](dashboard-co
 | Missing under a file in File Explorer | No `files`/`match`/`glob` hit, path not in the explorer scan, or `"fileExplorer": false` |
 | Blank / “template not found” | `html` / `hook` path wrong relative to workspace root — check spelling and folders |
 | Stats show `err: …` | Typo in column name inside `col('…')`, or bad expression syntax |
+| Grid says “Showing first N of M rows” | `vsplotter.dashboard.maxTableRows` (100,000). IDE stats/checks still run on the full file; offline CLI HTML evals the truncated table |
+| Plot looks thinned / missing a spike | `vsplotter.dashboard.maxPlotPoints` / `decimationMode`. Default `minmax` keeps extremes; `stride` can hide transients |
+| Y ticks are `0` / identical decimals | Small floats used to hit uPlot’s 3-digit `Intl` formatter. Reload the dashboard — ticks now keep increment-aware precision (scientific below `1e-3`). Do not put a `values` function in JSON `opts` (it cannot serialize); custom labels still win if you set `axes[].values` to a static array |
 | “Workspace is untrusted” | Expressions/hooks are restricted until the workspace is trusted |
 | Crossings at wrong X | Set dashboard `"x": "Time"` (or your time column), or plot/events `x` when it differs. In **composite**, set `source` on the widget so a shared column name is read from the intended file — detectors never borrow X from a sibling CSV. |
 | Plot empty | HTML `y` must be comma-separated **exact** headers; JSON `y` must be a string array |

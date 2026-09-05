@@ -6,7 +6,7 @@ import {
     PlotSettings,
     UserSettings
 } from '../vsplotter';
-import { downsamplePlotData } from './buildDashPlot';
+import { applyPlotPointBudget, parseDecimationMode } from '../plotDecimate';
 import { cliInfoLog } from './cliLog';
 import { copyDirContents, copyFile, ensureDir, mediaDir } from './paths';
 import {
@@ -25,7 +25,7 @@ export type EmitPlotOptions = {
     outDir: string;
     settingsJson?: string;
     title?: string;
-    /** Cap embedded points per series (0 / undefined = all). See docs/large-files.md. */
+    /** Cap embedded points per series (0 = all; undefined uses plot.maxRenderPoints). */
     maxPoints?: number;
     /** Suppress the downsample notice when stdout belongs to another consumer. */
     quiet?: boolean;
@@ -38,6 +38,8 @@ const PLOT_MEDIA_ROOT = [
     'computed-column-presets.js',
     'cli-webview-boot.js',
     'plot-decor.js',
+    'plot-axis-format.js',
+    'plot-decimate.js',
     'csv-export.js'
 ];
 
@@ -101,21 +103,32 @@ export async function emitPlot(opts: EmitPlotOptions): Promise<string> {
     if (userSettings.csvDelimiter && userSettings.csvDelimiter !== 'auto') {
         payload.csvDelimiter = userSettings.csvDelimiter;
     }
-    const maxPoints = opts.maxPoints && opts.maxPoints > 0 ? opts.maxPoints : 0;
+    const settingsCap = userSettings.plotMaxRenderPoints;
+    const maxPoints =
+        opts.maxPoints !== undefined
+            ? opts.maxPoints
+            : (settingsCap ?? 100000);
+    const mode = parseDecimationMode(userSettings.decimationMode);
     if (maxPoints > 0) {
-        const ds = downsamplePlotData(payload.data as unknown as (number | null)[][], maxPoints);
+        const ds = applyPlotPointBudget(
+            {
+                data: payload.data,
+                subplots: info.subplots
+            },
+            maxPoints,
+            mode
+        );
         payload.data = ds.data;
-        payload.subplots = info.subplots?.map(sp => ({
-            ...sp,
-            data: downsamplePlotData(sp.data as unknown as (number | null)[][], maxPoints).data
-        }));
+        payload.subplots = ds.subplots;
         payload.downsampled = ds.downsampled;
         payload.totalPoints = ds.totalPoints;
+        payload.drawnPoints = ds.drawnPoints;
         if (ds.downsampled && !opts.quiet) {
             cliInfoLog(
                 'plot',
-                `embedding ${ds.data[0].length.toLocaleString()} of ` +
-                `${ds.totalPoints.toLocaleString()} points per series (--max-points)`
+                `embedding ${ds.drawnPoints.toLocaleString()} of ` +
+                `${ds.totalPoints.toLocaleString()} points per series` +
+                (opts.maxPoints !== undefined ? ' (--max-points)' : ' (plot.maxRenderPoints)')
             );
         }
     }
