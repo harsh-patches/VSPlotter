@@ -150,6 +150,11 @@ vsplotter dash <template-id|path.html|path.json|name> \
 
 `--max-rows` / `--max-points` override `vsplotter.dashboard.maxTableRows` (100,000)
 and `vsplotter.dashboard.maxPlotPoints` (50,000) for this emit; `0` means unlimited.
+When `--max-rows` is **unset**, CSV grid widgets at or above
+`vsplotter.largeFiles.lazyGridThresholdMb` (`0` = always) emit `dash-chunks/<id>/`
+and the offline page `fetch`es them — serve the folder over HTTP (`file://` fetch
+is blocked). Passing `--max-rows N` keeps the truncated table embed and skips
+sidecars.
 
 **What `<ref>` can be**
 
@@ -356,7 +361,7 @@ Guidance by command:
 |---|---|---|---|
 | `grid` | CSV ≥ lazy threshold → chunked sidecars; else embed up to `maxClientSideRows` | `--max-rows <n>` | `--max-rows N` embeds a preview. JSON still refuses above `maxClientSideRows` unless `--max-rows` is set. Serve sidecar folders over HTTP so `fetch` works. |
 | `plot` | `plot.maxRenderPoints` (100,000), minmax | `--max-points <n>` | `0` embeds every point. Only the X/Y columns are parsed. |
-| `dash` | 100,000 rows / 50,000 points | `--max-rows`, `--max-points` | Tables stay truncated; plots use the full file then minmax. `--check` evaluates the full file. |
+| `dash` | Tables/stats 100,000 rows / plots 50,000 points; CSV grids ≥ lazy threshold → `dash-chunks/` | `--max-rows`, `--max-points` | `--max-rows N` keeps truncated table/grid embeds (no sidecars). Plots use the full file then minmax. `--check` evaluates the full file. Serve sidecar folders over HTTP. |
 
 IDE CSV grids above `vsplotter.largeFiles.lazyGridThresholdMb` use lazy
 (infinite) loading instead of embedding — see [`docs/large-files.md`](large-files.md).

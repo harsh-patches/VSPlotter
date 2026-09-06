@@ -505,8 +505,10 @@ row model.
   (no refuse). The inline path (JSON, small CSV, or `--max-rows`) still refuses
   when rows exceed `maxClientSideRows` unless `--max-rows N` (or `0` for all)
   is passed.
-- **Dashboard grids** (IDE + CLI) still honour `vsplotter.dashboard.maxTableRows`
-  and show a visible truncation notice rather than refusing the whole dashboard.
+- **Dashboard grids**: CSV at/above `lazyGridThresholdMb` uses the infinite
+  model over the already-parsed file (IDE `gridGetRows`; CLI `dash-chunks/`).
+  Files over `maxTableRows` but under the size threshold stay a preview with
+  **Load all N rows (lazy)**. Table/stat payloads stay capped.
 
 Lazy-mode limits today: column filters are disabled in the infinite path. Header
 sort honors `gridOptions.defaultColDef.sortable` (default **false**) and any
@@ -533,6 +535,31 @@ x-window on zoom; **double-click** restores the full-range envelope (not the
 already-sliced window). Dashboard plots use `maxPlotPoints` (50,000) with the
 same algorithm. `vsplotter.decimationMode` = `stride` restores the old every-n'th
 sample. Plot/dashboard parses store columns, not row objects.
+
+### Phase 5 — dashboard lazy grids
+
+IDE dashboard CSV grids at or above the lazy threshold do **not** build a second
+offset index. `DashboardParseCache` already holds the file as columnar arrays
+(plots/checks need it). The webview uses AG Grid `rowModelType: 'infinite'` and
+asks the host for blocks via `gridGetRows` → `materializePlotFileRowRange`.
+
+Mode switch (`decideDashboardGridMode`):
+
+| Condition | Mode |
+|---|---|
+| Webview **Load all** (`forceLazy`) | `lazy` (full file) |
+| CSV/TSV and (`lazyGridThresholdMb <= 0` or size ≥ threshold) | `lazy` (full file, auto) |
+| `totalRows > maxTableRows` | `preview` (first N + **Load all N rows (lazy)**) |
+| else | `client` (unchanged) |
+
+Column filters stay off on the infinite path (same as standalone lazy). Dashboard
+export of a lazy grid currently snapshots empty rows.
+
+CLI `dash` (when `--max-rows` is unset) writes `dash-chunks/<id>/NNNN.json`
+(5000 rows/chunk) from the already-parsed `PlotFileData` for each CSV grid
+source at or above the threshold. Table embeds stay capped. The offline page
+`fetch`es chunks — serve over HTTP (`file://` fetch is blocked). `--max-rows N`
+keeps the truncated embed and skips sidecars.
 
 ---
 

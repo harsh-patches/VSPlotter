@@ -7,7 +7,8 @@ import {
     plotFileColumn,
     plotFileRowCount,
     ensurePlotFileCols,
-    materializePlotFileRows
+    materializePlotFileRows,
+    materializePlotFileRowRange
 } from '../vsplotter';
 
 suite('csv columnar parse', () => {
@@ -46,5 +47,29 @@ suite('csv columnar parse', () => {
         ensurePlotFileCols(data, true);
         assert.strictEqual(data.rowData.length, 0);
         assert.deepStrictEqual(data.cols!.A, [10, 20]);
+    });
+
+    test('materializePlotFileRowRange slices columnar and rowData', async () => {
+        const file = path.join(tmp, 'range.csv');
+        fs.writeFileSync(file, 'X,Y,Z\n1,2,3\n4,5,6\n7,8,9\n10,11,12\n');
+        const columnar = await parseFile(file, {
+            convertNumericColumns: true,
+            allowPrompt: false,
+            storeColumnar: true
+        });
+        const mid = materializePlotFileRowRange(columnar, 1, 2);
+        assert.strictEqual(mid.length, 2);
+        assert.strictEqual(mid[0].X, 4);
+        assert.strictEqual(mid[1].Y, 8);
+        const subset = materializePlotFileRowRange(columnar, 0, 1, ['Y']);
+        assert.deepStrictEqual(Object.keys(subset[0]).sort(), ['Y']);
+        assert.strictEqual(subset[0].Y, 2);
+        assert.deepStrictEqual(materializePlotFileRowRange(columnar, 10, 5), []);
+
+        const rows = await parseFile(file, { convertNumericColumns: true, allowPrompt: false });
+        const fromRows = materializePlotFileRowRange(rows, 2, 2);
+        assert.strictEqual(fromRows.length, 2);
+        assert.strictEqual(fromRows[0].X, 7);
+        assert.strictEqual(fromRows[1].Z, 12);
     });
 });

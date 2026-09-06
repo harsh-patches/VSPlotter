@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
+    decideDashboardGridMode,
     decideGridLoadMode,
     extractLazyPlotFileData,
     fileSizeMb,
@@ -19,6 +20,7 @@ function settings(partial: {
     lazyGridBlockSize?: number;
     maxClientSideRows?: number;
     clientSidePreviewRows?: number;
+    dashboardMaxTableRows?: number;
     csvDelimiter?: string;
 }): UserSettings {
     return {
@@ -26,6 +28,7 @@ function settings(partial: {
         lazyGridBlockSize: partial.lazyGridBlockSize ?? 100,
         maxClientSideRows: partial.maxClientSideRows ?? 2_000_000,
         clientSidePreviewRows: partial.clientSidePreviewRows ?? 100_000,
+        dashboardMaxTableRows: partial.dashboardMaxTableRows ?? 100_000,
         csvDelimiter: partial.csvDelimiter ?? 'auto'
     } as UserSettings;
 }
@@ -209,5 +212,60 @@ suite('lazyGridHost', () => {
 
     test('fileSizeMb returns 0 for missing paths', () => {
         assert.strictEqual(fileSizeMb(path.join(tmp, 'does-not-exist.csv')), 0);
+    });
+
+    test('decideDashboardGridMode prefers lazy for CSV at/above threshold', () => {
+        const file = path.join(tmp, 'dash-big.csv');
+        fs.writeFileSync(file, 'A,B\n' + '1,2\n'.repeat(20));
+        assert.strictEqual(
+            decideDashboardGridMode(settings({ lazyGridThresholdMb: 0 }), {
+                filePath: file,
+                totalRows: 20
+            }),
+            'lazy'
+        );
+        assert.strictEqual(
+            decideDashboardGridMode(settings({ lazyGridThresholdMb: 25 }), {
+                filePath: file,
+                totalRows: 20
+            }),
+            'client'
+        );
+    });
+
+    test('decideDashboardGridMode previews over maxTableRows and honors forceLazy', () => {
+        const file = path.join(tmp, 'dash-preview.csv');
+        fs.writeFileSync(file, 'A\n1\n2\n3\n');
+        assert.strictEqual(
+            decideDashboardGridMode(settings({
+                lazyGridThresholdMb: 25,
+                dashboardMaxTableRows: 20
+            }), {
+                filePath: file,
+                totalRows: 111
+            }),
+            'preview'
+        );
+        assert.strictEqual(
+            decideDashboardGridMode(settings({
+                lazyGridThresholdMb: 25,
+                dashboardMaxTableRows: 20
+            }), {
+                filePath: file,
+                totalRows: 111,
+                forceLazy: true
+            }),
+            'lazy'
+        );
+        assert.strictEqual(
+            decideDashboardGridMode(settings({
+                lazyGridThresholdMb: 25,
+                dashboardMaxTableRows: 20
+            }), {
+                filePath: file,
+                totalRows: 10
+            }),
+            'client'
+        );
     });
 });

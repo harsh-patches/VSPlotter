@@ -5,9 +5,18 @@ import {
     paramDefaults
 } from '../dashboard';
 import { buildDashboardColumnPlan } from '../dashboardParseColumns';
-import { parseFile, plotFileRowCount, UserSettings, type PlotFileData } from '../vsplotter';
+import { isCsvLikePath } from '../csvRowIndex';
+import { fileSizeMb } from '../lazyGridHost';
 import {
-    buildCliDashPlotCache
+    materializePlotFileRowRange,
+    parseFile,
+    plotFileRowCount,
+    UserSettings,
+    type PlotFileData
+} from '../vsplotter';
+import {
+    buildCliDashPlotCache,
+    collectCliDashGridFiles
 } from './buildDashPlot';
 import {
     buildCliTablesBundle,
@@ -54,7 +63,62 @@ export type EmitDashResult = {
     indexPath: string;
     basenameCollisions: string[];
     truncatedFiles: string[];
+    lazyGridFiles?: string[];
 };
+
+export type CliDashLazyGridMeta = {
+    enabled: true;
+    blockSize: number;
+    totalRows: number;
+    chunkBase: string;
+    chunkSize: number;
+    headers: string[];
+    columnTypes?: PlotFileData['columnTypes'];
+};
+
+const DASH_GRID_CHUNK_ROWS = 5000;
+
+function shouldEmitDashGridSidecar(
+    file: string,
+    userSettings: UserSettings,
+    explicitMaxRows?: number
+): boolean {
+    if (explicitMaxRows !== undefined) {
+        return false;
+    }
+    if (!isCsvLikePath(file)) {
+        return false;
+    }
+    const threshold = userSettings.lazyGridThresholdMb;
+    return threshold <= 0 || fileSizeMb(file) >= threshold;
+}
+
+function writeDashGridChunks(
+    outDir: string,
+    id: string,
+    data: PlotFileData,
+    userSettings: UserSettings
+): CliDashLazyGridMeta {
+    const chunkDir = path.join(outDir, 'dash-chunks', id);
+    ensureDir(chunkDir);
+    const totalRows = plotFileRowCount(data);
+    const chunkCount = Math.max(1, Math.ceil(totalRows / DASH_GRID_CHUNK_ROWS));
+    for (let c = 0; c < chunkCount; c++) {
+        const start = c * DASH_GRID_CHUNK_ROWS;
+        const rows = materializePlotFileRowRange(data, start, DASH_GRID_CHUNK_ROWS);
+        const name = String(c).padStart(4, '0') + '.json';
+        fs.writeFileSync(path.join(chunkDir, name), JSON.stringify(rows), 'utf8');
+    }
+    return {
+        enabled: true,
+        blockSize: Math.max(10, userSettings.lazyGridBlockSize || 100),
+        totalRows,
+        chunkBase: `./dash-chunks/${id}/`,
+        chunkSize: DASH_GRID_CHUNK_ROWS,
+        headers: data.headers.slice(),
+        columnTypes: data.columnTypes
+    };
+}
 
 const DASH_MEDIA_ROOT = [
     'darktheme.css',
@@ -217,6 +281,8 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
         cliInfoLog('dash', n ? `plot cache ready (${n} chart${n === 1 ? '' : 's'})` : 'no plot widgets to prebuild');
     }
 
+    const lazyGrids: Record<string, CliDashLazyGridMeta> = {};
+    const lazyGridFiles: string[] = [];
     const dashPayload = {
         name: defWithFiles.name,
         title,
@@ -241,7 +307,8 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
         liveRefreshEnabled: false,
         enumLegendShowIndex: true,
         interactiveExportSizeThresholdBytes: 8 * 1024 * 1024,
-        toc: defWithFiles.toc
+        toc: defWithFiles.toc,
+        lazyGrids
     };
 
     const outDir = path.resolve(opts.outDir);
@@ -255,6 +322,36 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
         ensureDir(dataDir);
         for (const f of files) {
             copyFile(f, path.join(dataDir, path.basename(f)));
+        }
+    }
+
+    const gridFiles = collectCliDashGridFiles(defWithFiles, files, htmlBody, htmlIncludes);
+    const usedLazyBasenames = new Set<string>();
+    let lazyId = 0;
+    for (const f of gridFiles) {
+        const abs = path.resolve(f);
+        if (!shouldEmitDashGridSidecar(f, userSettings, opts.maxTableRows)) {
+            continue;
+        }
+        const data = parseCache.get(abs);
+        if (!data) {
+            continue;
+        }
+        const id = String(lazyId++).padStart(4, '0');
+        const meta = writeDashGridChunks(outDir, id, data, userSettings);
+        lazyGrids[abs] = meta;
+        lazyGridFiles.push(abs);
+        const base = path.basename(abs);
+        if (!usedLazyBasenames.has(base)) {
+            usedLazyBasenames.add(base);
+            lazyGrids[base] = meta;
+        }
+        if (!quiet) {
+            const chunks = Math.max(1, Math.ceil(meta.totalRows / DASH_GRID_CHUNK_ROWS));
+            cliInfoLog(
+                'dash',
+                `lazy grid ${base}: ${meta.totalRows.toLocaleString()} rows in ${chunks} chunk(s)`
+            );
         }
     }
 
@@ -314,7 +411,7 @@ window.__VSPLOTTER_CLI_KIND__ = 'dashboard';
         stringifySidecar(dashPayload, { what: `Dashboard payload for "${defWithFiles.name}"`, remedyFlag }),
         'utf8'
     );
-    return { indexPath, basenameCollisions, truncatedFiles };
+    return { indexPath, basenameCollisions, truncatedFiles, lazyGridFiles };
 }
 
 function escapeHtml(s: string): string {

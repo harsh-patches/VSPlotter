@@ -17,6 +17,7 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, cre
          isValidPlotEnumMap,
          applyColumnTypesToPlotFileData,
          materializePlotFileRows,
+         materializePlotFileRowRange,
          plotFileRowCount,
          VS_OVERLAYS_CONFIG_KEY,
          VS_FORMATS_CONFIG_KEY,
@@ -46,6 +47,7 @@ import {
 import { OpenPanelRegistry, type ChartPanelState, type RegisteredChart, type RegisteredGrid, type RegisteredDashboard, normalizePanelFilePath } from './panelRegistry';
 import { LiveRefreshService } from './liveRefresh';
 import {
+    decideDashboardGridMode,
     decideGridLoadMode,
     extractLazyPlotFileData,
     fileSizeMb,
@@ -1685,7 +1687,11 @@ export async function activate(context: vscode.ExtensionContext) {
         return serializePlotInfo(info);
     }
 
-    async function buildDashboardGrid(file: string, widget: GridWidget, cache: DashboardParseCache) {
+    async function buildDashboardGrid(
+        file: string,
+        widget: GridWidget & { lazy?: boolean },
+        cache: DashboardParseCache
+    ) {
         const userSettings = new UserSettings();
         const gridSettings = new GridSettings(
             widget.gridOptions as never,
@@ -1704,9 +1710,36 @@ export async function activate(context: vscode.ExtensionContext) {
         // Copy before column-type mutation so the panel parse cache stays pristine for plots/tables.
         let gridData = clonePlotFileData(fileData);
         const totalRows = plotFileRowCount(gridData);
+        const mode = decideDashboardGridMode(userSettings, {
+            filePath: file,
+            totalRows,
+            forceLazy: widget.lazy === true
+        });
         const maxRows = userSettings.dashboardMaxTableRows;
+        if (mode === 'lazy') {
+            applyColumnTypesToPlotFileData(gridData, resolved.userOptions.columnTypes, true);
+            return {
+                data: {
+                    headers: gridData.headers.slice(),
+                    rowData: [],
+                    columnTypes: gridData.columnTypes
+                },
+                gridOptions: resolved.gridOptions,
+                userOptions: resolved.userOptions,
+                filename: file,
+                rowCount: totalRows,
+                totalRows,
+                truncated: false,
+                canLazy: false,
+                lazyGrid: {
+                    enabled: true,
+                    blockSize: Math.max(10, userSettings.lazyGridBlockSize || 100),
+                    totalRows
+                }
+            };
+        }
         let truncated = false;
-        if (maxRows > 0 && totalRows > maxRows) {
+        if (mode === 'preview' && maxRows > 0 && totalRows > maxRows) {
             gridData = materializePlotFileRows(gridData, maxRows);
             truncated = true;
             vscode.window.setStatusBarMessage(
@@ -1725,7 +1758,8 @@ export async function activate(context: vscode.ExtensionContext) {
             filename: file,
             rowCount: gridData.rowData.length,
             totalRows,
-            truncated
+            truncated,
+            canLazy: mode === 'preview'
         };
     }
 
@@ -1780,6 +1814,31 @@ export async function activate(context: vscode.ExtensionContext) {
                         cache
                     );
                     break;
+                case 'gridGetRows': {
+                    assertAllowed(message.file);
+                    const fileData = await loadDashboardFileData(
+                        message.file as string,
+                        cache,
+                        { convertNumericColumns: true }
+                    );
+                    const startRow = Number((message as { startRow?: number }).startRow) || 0;
+                    const endRow = Number((message as { endRow?: number }).endRow) || 0;
+                    const totalRows = plotFileRowCount(fileData);
+                    const userOpts = (message.widget as GridWidget | undefined)?.userOptions;
+                    const vis = userOpts && (userOpts as { visibleColumns?: unknown }).visibleColumns;
+                    const columns = Array.isArray(vis) && vis.length ? vis as string[] : undefined;
+                    result = {
+                        rows: materializePlotFileRowRange(
+                            fileData,
+                            startRow,
+                            Math.max(0, endRow - startRow),
+                            columns
+                        ),
+                        lastRow: totalRows,
+                        totalRows
+                    };
+                    break;
+                }
                 case 'evalExpr': {
                     assertAllowed(message.file);
                     const fileData = await loadDashboardFileData(

@@ -403,7 +403,38 @@
         return result;
     }
 
+    function lookupLazyGrid(file) {
+        var payload = window.__VSPLOTTER_CLI_PAYLOAD__ || {};
+        var map = payload.lazyGrids;
+        if (!map || typeof map !== 'object' || !file) {
+            return null;
+        }
+        if (map[file] && map[file].enabled) {
+            return map[file];
+        }
+        var base = String(file).split(/[/\\]/).pop();
+        return map[base] && map[base].enabled ? map[base] : null;
+    }
+
     function buildGrid(file, widget) {
+        var lazy = lookupLazyGrid(file);
+        if (lazy) {
+            return {
+                data: {
+                    headers: (lazy.headers || []).slice(),
+                    rowData: [],
+                    columnTypes: lazy.columnTypes
+                },
+                gridOptions: (widget && widget.gridOptions) || {},
+                userOptions: (widget && widget.userOptions) || {},
+                filename: file,
+                rowCount: lazy.totalRows,
+                totalRows: lazy.totalRows,
+                truncated: false,
+                canLazy: false,
+                lazyGrid: lazy
+            };
+        }
         var table = lookupTable(file);
         if (!table) {
             throw new Error('No embedded table for ' + file);
@@ -414,7 +445,10 @@
             gridOptions: (widget && widget.gridOptions) || {},
             userOptions: (widget && widget.userOptions) || {},
             filename: file,
-            rowCount: fileData.rowCount
+            rowCount: fileData.rowCount,
+            totalRows: table.totalRows != null ? table.totalRows : fileData.rowCount,
+            truncated: !!table.truncated,
+            canLazy: false
         };
     }
 

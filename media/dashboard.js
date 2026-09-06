@@ -2717,19 +2717,105 @@
         suppressRowVirtualisation: false
     };
 
+    const _dashLazyChunkCache = new Map();
+
+    function fetchDashGridChunkRange(lazyGrid, startRow, endRow) {
+        const chunkSize = lazyGrid.chunkSize;
+        const base = lazyGrid.chunkBase;
+        const first = Math.floor(startRow / chunkSize);
+        const last = Math.floor(Math.max(startRow, endRow - 1) / chunkSize);
+        const jobs = [];
+        for (let c = first; c <= last; c++) {
+            const cacheKey = base + c;
+            if (_dashLazyChunkCache.has(cacheKey)) {
+                jobs.push(Promise.resolve(_dashLazyChunkCache.get(cacheKey)));
+            } else {
+                const name = String(c).padStart(4, '0') + '.json';
+                jobs.push(
+                    fetch(base + name)
+                        .then(function (res) {
+                            if (!res.ok) {
+                                throw new Error('chunk ' + name);
+                            }
+                            return res.json();
+                        })
+                        .then(function (rows) {
+                            _dashLazyChunkCache.set(cacheKey, rows);
+                            return rows;
+                        })
+                );
+            }
+        }
+        return Promise.all(jobs).then(function (chunks) {
+            const out = [];
+            for (let c = first; c <= last; c++) {
+                const rows = chunks[c - first] || [];
+                const chunkStart = c * chunkSize;
+                const from = Math.max(0, startRow - chunkStart);
+                const to = Math.min(rows.length, endRow - chunkStart);
+                for (let i = from; i < to; i++) {
+                    out.push(rows[i]);
+                }
+            }
+            return out;
+        });
+    }
+
     function renderGrid(widget, gridInfo) {
         const title = widget.title || null;
         const w = widgetShell(widget, title);
-        if (gridInfo && gridInfo.truncated && gridInfo.totalRows != null) {
+        const lazyGrid = gridInfo && gridInfo.lazyGrid && gridInfo.lazyGrid.enabled
+            ? gridInfo.lazyGrid
+            : null;
+        const noteStyle =
+            'font-size:12px;opacity:0.85;padding:4px 8px;margin:0 0 4px;' +
+            'border-left:3px solid var(--vscode-editorWarning-foreground,#cca700);';
+        if (lazyGrid && gridInfo.totalRows != null) {
+            const note = el('div', 'dash-truncate-note');
+            note.textContent =
+                'Scrolling all ' + Number(gridInfo.totalRows).toLocaleString() +
+                ' rows (lazy)';
+            note.style.cssText = noteStyle;
+            w.appendChild(note);
+        } else if (gridInfo && gridInfo.truncated && gridInfo.totalRows != null) {
             const note = el('div', 'dash-truncate-note');
             note.textContent =
                 `Showing first ${(gridInfo.rowCount != null ? gridInfo.rowCount : (gridInfo.data && gridInfo.data.rowData ? gridInfo.data.rowData.length : 0)).toLocaleString()} ` +
                 `of ${Number(gridInfo.totalRows).toLocaleString()} rows ` +
                 `(vsplotter.dashboard.maxTableRows)`;
-            note.style.cssText =
-                'font-size:12px;opacity:0.85;padding:4px 8px;margin:0 0 4px;' +
-                'border-left:3px solid var(--vscode-editorWarning-foreground,#cca700);';
+            note.style.cssText = noteStyle;
             w.appendChild(note);
+            if (gridInfo.canLazy && gridInfo.filename) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'link-btn';
+                btn.textContent = 'Load all ' + Number(gridInfo.totalRows).toLocaleString() + ' rows (lazy)';
+                btn.style.cssText = 'margin:0 0 6px 8px;font-size:12px;';
+                btn.addEventListener('click', function () {
+                    btn.disabled = true;
+                    btn.textContent = 'Loading…';
+                    request('grid', {
+                        file: gridInfo.filename,
+                        widget: {
+                            gridOptions: widget.gridOptions,
+                            userOptions: widget.userOptions,
+                            title: widget.title,
+                            lazy: true
+                        }
+                    }).then(function (next) {
+                        const fresh = renderGrid(widget, next);
+                        if (w.parentNode) {
+                            clearGridInstancesIn(w);
+                            w.parentNode.replaceChild(fresh, w);
+                        }
+                    }).catch(function (e) {
+                        btn.disabled = false;
+                        btn.textContent = 'Load all rows (lazy)';
+                        console.warn('Dashboard lazy grid upgrade failed:', e);
+                    });
+                });
+                w.appendChild(btn);
+            }
         }
         const host = el('div', 'dash-grid-host ag-theme-alpine-dark');
         w.appendChild(host);
@@ -2747,11 +2833,11 @@
                 : null;
         host._vsExportGrid = {
             headers: exportHeaders,
-            rows: rowData,
+            rows: lazyGrid ? [] : rowData,
             columnClassRules: ruleSnap.columnClassRules,
             defaultClassRules: ruleSnap.defaultClassRules,
             styles: styles && typeof styles === 'object' ? styles : undefined,
-            columnFilters: columnFilters || undefined
+            columnFilters: lazyGrid ? undefined : (columnFilters || undefined)
         };
         injectGridUserStyles(styles);
         const defaultColDef = Object.assign(
@@ -2763,13 +2849,14 @@
             defaultColDef.cellClassRules = buildCellClassRules(defaultColDef.cellClassRules);
         }
         // Ensure column filters can run when a filter model is configured.
-        if (columnFilters && Object.keys(columnFilters).length > 0 && defaultColDef.filter === false) {
+        if (!lazyGrid && columnFilters && Object.keys(columnFilters).length > 0 && defaultColDef.filter === false) {
             defaultColDef.filter = true;
         }
         const prevOnGridReady = fromHost.onGridReady;
+        const columnDefs = compileColumnDefs(gridInfo);
         const options = Object.assign({}, DASH_GRID_DEFAULTS, fromHost, {
-            columnDefs: compileColumnDefs(gridInfo),
-            rowData: rowData,
+            columnDefs: columnDefs,
+            rowData: lazyGrid ? undefined : rowData,
             defaultColDef: defaultColDef,
             onGridReady: function (params) {
                 if (typeof prevOnGridReady === 'function') {
@@ -2777,7 +2864,7 @@
                         prevOnGridReady(params);
                     } catch (_) { /* ignore author handler errors */ }
                 }
-                if (columnFilters && Object.keys(columnFilters).length > 0 && params && params.api) {
+                if (!lazyGrid && columnFilters && Object.keys(columnFilters).length > 0 && params && params.api) {
                     try {
                         params.api.setFilterModel(columnFilters);
                     } catch (e) {
@@ -2786,6 +2873,48 @@
                 }
             }
         });
+        if (lazyGrid) {
+            const lazyColDefs = columnDefs.map(function (col) {
+                return Object.assign({}, col, { filter: false });
+            });
+            const blockSize = Math.max(10, lazyGrid.blockSize || 100);
+            options.columnDefs = lazyColDefs;
+            options.defaultColDef = Object.assign({}, defaultColDef, { filter: false });
+            options.rowModelType = 'infinite';
+            options.cacheBlockSize = blockSize;
+            options.maxBlocksInCache = 20;
+            options.infiniteInitialRowCount = Math.min(blockSize, lazyGrid.totalRows || blockSize);
+            options.pagination = false;
+            options.rowData = undefined;
+            options.datasource = {
+                getRows: function (params) {
+                    if (lazyGrid.chunkBase && lazyGrid.chunkSize) {
+                        fetchDashGridChunkRange(lazyGrid, params.startRow, params.endRow)
+                            .then(function (rows) {
+                                params.successCallback(rows, lazyGrid.totalRows);
+                            })
+                            .catch(function () {
+                                params.failCallback();
+                            });
+                        return;
+                    }
+                    request('gridGetRows', {
+                        file: gridInfo.filename,
+                        startRow: params.startRow,
+                        endRow: params.endRow,
+                        widget: {
+                            userOptions: widget.userOptions
+                        }
+                    }).then(function (res) {
+                        const rows = (res && res.rows) || [];
+                        const last = res && typeof res.lastRow === 'number' ? res.lastRow : lazyGrid.totalRows;
+                        params.successCallback(rows, last);
+                    }).catch(function () {
+                        params.failCallback();
+                    });
+                }
+            };
+        }
         const tracked = { host: host, api: null, timer: null, options: options };
         gridInstances.push(tracked);
         scheduleGridInit(tracked);

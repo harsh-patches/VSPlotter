@@ -74,6 +74,38 @@ export function fileSizeMb(filePath: string): number {
  * Decide whether a grid open should use the offset-index infinite path,
  * the classic client-side path, or be refused.
  */
+export type DashboardGridMode = 'client' | 'preview' | 'lazy';
+
+/**
+ * How a dashboard grid widget should load a source file.
+ * - `lazy`: infinite row model over the full file (CSV at/above the lazy
+ *   threshold, or an explicit "Load all" request).
+ * - `preview`: first `maxTableRows` as client-side `rowData`, with `canLazy`.
+ * - `client`: small file that fits entirely under the table cap.
+ */
+export function decideDashboardGridMode(
+    userSettings: UserSettings,
+    opts: {
+        filePath: string;
+        totalRows: number;
+        /** Webview asked to upgrade a truncated preview to a full lazy grid. */
+        forceLazy?: boolean;
+    }
+): DashboardGridMode {
+    if (opts.forceLazy) {
+        return 'lazy';
+    }
+    const threshold = userSettings.lazyGridThresholdMb;
+    if (isCsvLikePath(opts.filePath) && (threshold <= 0 || fileSizeMb(opts.filePath) >= threshold)) {
+        return 'lazy';
+    }
+    const maxRows = userSettings.dashboardMaxTableRows;
+    if (maxRows > 0 && opts.totalRows > maxRows) {
+        return 'preview';
+    }
+    return 'client';
+}
+
 export function decideGridLoadMode(
     userSettings: UserSettings,
     opts: {

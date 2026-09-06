@@ -333,6 +333,95 @@ function collectJsonPlotWidgets(widgets: unknown[] | undefined): PlotWidgetLike[
     return out;
 }
 
+export type GridWidgetLike = {
+    type?: string;
+    source?: string;
+    title?: string;
+};
+
+/** Extract grid widgets from HTML `<vsp-grid>` tags (source binding only). */
+export function collectGridWidgetsFromHtml(html: string): GridWidgetLike[] {
+    const out: GridWidgetLike[] = [];
+    if (!html) {
+        return out;
+    }
+    const re = /<vsp-grid\b([^>]*)>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(html)) !== null) {
+        const attrs = m[1] || '';
+        out.push({
+            type: 'grid',
+            source: htmlAttr(attrs, 'source'),
+            title: htmlAttr(attrs, 'title')
+        });
+    }
+    return out;
+}
+
+function collectJsonGridWidgets(widgets: unknown[] | undefined): GridWidgetLike[] {
+    if (!widgets || !widgets.length) {
+        return [];
+    }
+    const out: GridWidgetLike[] = [];
+    for (const w of widgets) {
+        if (!w || typeof w !== 'object') {
+            continue;
+        }
+        const tw = w as { type?: string; source?: string; title?: string };
+        if (tw.type === 'grid') {
+            out.push({ type: 'grid', source: tw.source, title: tw.title });
+        }
+    }
+    return out;
+}
+
+/** Gather grid widgets from a dashboard def + resolved HTML (+ include packs). */
+export function collectCliDashGridWidgets(
+    def: DashboardDef,
+    htmlBody?: string,
+    htmlIncludes?: Record<string, unknown[]>
+): GridWidgetLike[] {
+    const out: GridWidgetLike[] = [];
+    out.push(...collectJsonGridWidgets(def.widgets as unknown[] | undefined));
+    if (htmlBody) {
+        out.push(...collectGridWidgetsFromHtml(htmlBody));
+    }
+    if (htmlIncludes) {
+        for (const pack of Object.values(htmlIncludes)) {
+            out.push(...collectJsonGridWidgets(pack));
+        }
+    }
+    return out;
+}
+
+/**
+ * Files that at least one grid widget will bind. A grid without `source` binds every file.
+ */
+export function collectCliDashGridFiles(
+    def: DashboardDef,
+    files: string[],
+    htmlBody?: string,
+    htmlIncludes?: Record<string, unknown[]>
+): string[] {
+    const widgets = collectCliDashGridWidgets(def, htmlBody, htmlIncludes);
+    if (widgets.length === 0) {
+        return [];
+    }
+    if (widgets.some(w => !w.source)) {
+        return files.slice();
+    }
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const w of widgets) {
+        const hit = resolveMatchedSource(w.source, files);
+        if (hit && !seen.has(hit)) {
+            seen.add(hit);
+            out.push(hit);
+        }
+    }
+    return out;
+}
+
 /**
  * Gather all plot widgets from a dashboard def + resolved HTML (+ include packs).
  */

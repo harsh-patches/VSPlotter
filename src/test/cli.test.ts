@@ -30,12 +30,14 @@ import {
     defaultDashboardCatalogPaths,
     catalogAssetBaseDir
 } from '../cli/resolveDash';
-import { emitDashboard } from '../cli/emitDash';
+import { emitDashboard, emitDashboardDetailed } from '../cli/emitDash';
 import {
     buildCliDashPlotCache,
     cliDashPlotFingerprint,
     truncatePlotFileData,
-    collectPlotWidgetsFromHtml
+    collectPlotWidgetsFromHtml,
+    collectGridWidgetsFromHtml,
+    collectCliDashGridFiles
 } from '../cli/buildDashPlot';
 import { initCliFormats, parseCliFormatParams, loadFormatsConfigFile } from '../cli/initFormats';
 import { printDashboardPdf, printHtmlPdf, resolveChromeExecutable } from '../cli/printPdf';
@@ -305,6 +307,35 @@ suite('VSPlotter CLI', () => {
         );
         assert.strictEqual(horizontalWidgets.length, 1);
         assert.strictEqual(horizontalWidgets[0].subplots, 'horizontal');
+    });
+
+    test('collectGridWidgetsFromHtml and collectCliDashGridFiles bind sources', () => {
+        const html = `
+          <vsp-grid source="telemetry.csv" title="Tel"></vsp-grid>
+          <vsp-grid source="process.csv"></vsp-grid>
+        `;
+        const widgets = collectGridWidgetsFromHtml(html);
+        assert.strictEqual(widgets.length, 2);
+        assert.strictEqual(widgets[0].source, 'telemetry.csv');
+        assert.strictEqual(widgets[0].title, 'Tel');
+        assert.strictEqual(widgets[1].source, 'process.csv');
+
+        const tel = '/tmp/runs/telemetry.csv';
+        const proc = '/tmp/runs/process.csv';
+        const other = '/tmp/runs/other.csv';
+        const bound = collectCliDashGridFiles(
+            { name: 'g', widgets: [] } as never,
+            [tel, proc, other],
+            html
+        );
+        assert.deepStrictEqual(bound, [tel, proc]);
+
+        const allFiles = collectCliDashGridFiles(
+            { name: 'g', widgets: [{ type: 'grid' }] } as never,
+            [tel, proc],
+            undefined
+        );
+        assert.deepStrictEqual(allFiles, [tel, proc]);
     });
 
     test('emitDashboard --copy-source writes data/', async function () {
@@ -1380,6 +1411,84 @@ suite('VSPlotter CLI', () => {
             const embedded = JSON.parse(fs.readFileSync(path.join(embedDir, 'grid-info.json'), 'utf8'));
             assert.ok(!embedded.lazyGrid?.enabled, '--max-rows 0 must embed, not write sidecars');
             assert.ok(embedded.data.rowData.length > 0);
+        } finally {
+            await cfg.update(
+                'largeFiles.lazyGridThresholdMb',
+                prev === undefined ? undefined : prev,
+                vscode.ConfigurationTarget.Global
+            );
+        }
+    });
+
+    test('emitDashboard writes dash-chunks when lazy threshold is 0', async function () {
+        this.timeout(30000);
+        const cfg = vscode.workspace.getConfiguration('vsplotter');
+        const prev = cfg.inspect('largeFiles.lazyGridThresholdMb')?.globalValue;
+        await cfg.update('largeFiles.lazyGridThresholdMb', 0, vscode.ConfigurationTarget.Global);
+        try {
+            const csv = path.join(root, 'media/data/sampledata.csv');
+            const catalog = path.join(tmpRoot, 'dash-lazy-grid.json');
+            fs.writeFileSync(
+                catalog,
+                JSON.stringify({
+                    __dashboards__: {
+                        'CLI lazy grid': {
+                            title: 'CLI lazy grid',
+                            mode: 'per-file',
+                            files: [csv],
+                            widgets: [{ type: 'grid', title: 'All rows' }]
+                        }
+                    }
+                })
+            );
+            const resolved = resolveCliDashboard({
+                extensionRoot: root,
+                ref: catalog,
+                name: 'CLI lazy grid'
+            });
+            const outDir = path.join(tmpRoot, 'dash-sidecar');
+            const result = await emitDashboardDetailed({
+                extensionRoot: root,
+                resolved,
+                fileOverrides: [csv],
+                outDir,
+                quiet: true
+            });
+            assert.ok(result.lazyGridFiles && result.lazyGridFiles.length >= 1);
+            const payload = JSON.parse(
+                fs.readFileSync(path.join(outDir, 'dashboard-payload.json'), 'utf8')
+            );
+            const abs = path.resolve(csv);
+            const meta = payload.lazyGrids[abs] || payload.lazyGrids[path.basename(csv)];
+            assert.ok(meta && meta.enabled);
+            assert.ok(meta.chunkBase);
+            assert.ok(meta.totalRows > 0);
+            const chunkDir = path.join(outDir, 'dash-chunks');
+            assert.ok(fs.existsSync(chunkDir));
+            const ids = fs.readdirSync(chunkDir);
+            assert.ok(ids.length >= 1);
+            const chunks = fs.readdirSync(path.join(chunkDir, ids[0]));
+            assert.ok(chunks.length >= 1);
+            const first = JSON.parse(
+                fs.readFileSync(path.join(chunkDir, ids[0], chunks[0]), 'utf8')
+            );
+            assert.ok(Array.isArray(first) && first.length > 0);
+
+            const embedDir = path.join(tmpRoot, 'dash-sidecar-max-rows');
+            const embedded = await emitDashboardDetailed({
+                extensionRoot: root,
+                resolved,
+                fileOverrides: [csv],
+                outDir: embedDir,
+                maxTableRows: 20,
+                quiet: true
+            });
+            assert.ok(!embedded.lazyGridFiles || embedded.lazyGridFiles.length === 0);
+            assert.ok(!fs.existsSync(path.join(embedDir, 'dash-chunks')));
+            const embedPayload = JSON.parse(
+                fs.readFileSync(path.join(embedDir, 'dashboard-payload.json'), 'utf8')
+            );
+            assert.deepStrictEqual(embedPayload.lazyGrids || {}, {});
         } finally {
             await cfg.update(
                 'largeFiles.lazyGridThresholdMb',

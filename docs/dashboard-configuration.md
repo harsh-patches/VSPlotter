@@ -157,7 +157,8 @@ In `aggregate` (or the aggregate half of `both`), JSON `type: "compare"` widgets
 
 ### Performance settings
 
-- `vsplotter.dashboard.maxTableRows` (default 100000) — truncates dashboard table/grid payloads from the host.
+- `vsplotter.dashboard.maxTableRows` (default 100000) — caps dashboard table/stat payloads and small-file grid previews. CSV grids at or above `vsplotter.largeFiles.lazyGridThresholdMb` (or after **Load all N rows (lazy)**) scroll the full file instead.
+- `vsplotter.largeFiles.lazyGridThresholdMb` (default 25) — size switch for standalone and dashboard CSV grids (`0` = always lazy). CLI `dash` writes `dash-chunks/` for those sources when `--max-rows` is unset.
 - `vsplotter.dashboard.maxPlotPoints` (default 50000) — decimates dashboard plot series when longer (`vsplotter.decimationMode`, default minmax). Set `stride` to restore the old every-n'th sample.
 - `vsplotter.plot.maxRenderPoints` (default 100000) — standalone chart point budget; the host re-decimates on zoom.
 - `vsplotter.decimationMode` — `minmax` (default), `stride`, or `off`.

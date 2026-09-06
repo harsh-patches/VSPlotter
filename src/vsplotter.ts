@@ -265,6 +265,52 @@ export function ensurePlotFileCols(data: PlotFileData, releaseRows = false): Plo
     return data;
 }
 
+/**
+ * Materialize a half-open row range `[start, start+limit)` as AG Grid row objects.
+ * Used by lazy dashboard grids so only the visible block is allocated.
+ */
+export function materializePlotFileRowRange(
+    data: PlotFileData,
+    start: number,
+    limit: number,
+    columns?: string[]
+): RowItems[] {
+    const total = plotFileRowCount(data);
+    const from = Math.max(0, start | 0);
+    const n = Math.max(0, limit | 0);
+    const to = Math.min(total, from + n);
+    if (to <= from) {
+        return [];
+    }
+    const headers = columns && columns.length
+        ? columns.filter(h => data.headers.includes(h))
+        : data.headers;
+    if (data.rowData && data.rowData.length >= to) {
+        const out: RowItems[] = new Array(to - from);
+        for (let i = from; i < to; i++) {
+            const src = data.rowData[i];
+            const row: RowItems = {};
+            for (const h of headers) {
+                const v = src[h];
+                row[h] = v === undefined ? null : v;
+            }
+            out[i - from] = row;
+        }
+        return out;
+    }
+    ensurePlotFileCols(data);
+    const out: RowItems[] = new Array(to - from);
+    for (let i = from; i < to; i++) {
+        const row: RowItems = {};
+        for (const h of headers) {
+            const col = data.cols?.[h];
+            row[h] = col ? (col[i] ?? null) : null;
+        }
+        out[i - from] = row;
+    }
+    return out;
+}
+
 /** Materialize the first `maxRows` row objects (0 = all) from `cols` or existing `rowData`. */
 export function materializePlotFileRows(data: PlotFileData, maxRows = 0): PlotFileData {
     const total = plotFileRowCount(data);

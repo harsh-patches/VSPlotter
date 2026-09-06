@@ -104,13 +104,18 @@ Very large inputs used to crash both the IDE and the CLI. See
 - **Oversized client-side opens** (JSON, or CSV under the threshold) refuse when
   rows exceed `vsplotter.largeFiles.maxClientSideRows`, offering a preview or
   lazy loading instead of a silent full load.
-- **Dashboards** cap tables at `vsplotter.dashboard.maxTableRows` (100,000) and
-  plots at `vsplotter.dashboard.maxPlotPoints` (50,000), with a visible note when
-  a grid widget is truncated. Stat / check / events expressions on the IDE path
-  still run over the full file.
+- **Dashboards** cap table/stat payloads at `vsplotter.dashboard.maxTableRows`
+  (100,000) and plots at `vsplotter.dashboard.maxPlotPoints` (50,000). CSV grid
+  widgets at or above `lazyGridThresholdMb` (or after **Load all N rows (lazy)**)
+  scroll the full file with the infinite row model. Smaller files over the table
+  cap stay a truncated preview with a visible note. Stat / check / events
+  expressions on the IDE path still run over the full file.
 - **CLI `vsplotter grid`** on large CSV writes chunked sidecars (`grid-chunks/`)
   instead of inlining every row. JSON and `--max-rows N` still embed. Open the
   folder with a static server so the page can `fetch` chunks.
+- **CLI `vsplotter dash`** writes `dash-chunks/<id>/` for CSV grid sources at or
+  above the same lazy threshold when `--max-rows` is unset. `--max-rows N` keeps
+  the truncated embed. Serve the folder over HTTP.
 - **CLI `vsplotter plot`** defaults to `plot.maxRenderPoints` (pass `--max-points 0`
   for every sample).
 
