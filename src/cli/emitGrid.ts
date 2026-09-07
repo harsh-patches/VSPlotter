@@ -163,7 +163,8 @@ async function emitLazySidecarGrid(
                 blockSize: userSettings.lazyGridBlockSize || 100,
                 totalRows: index.rowCount,
                 chunkBase: './grid-chunks/',
-                chunkSize: LAZY_CHUNK_ROWS
+                chunkSize: LAZY_CHUNK_ROWS,
+                sourcePath: file
             }
         };
         if (delim) {
@@ -184,6 +185,7 @@ async function emitLazySidecarGrid(
                 'grid',
                 `lazy sidecar: ${index.rowCount.toLocaleString()} rows in ${chunkCount} chunk(s)`
             );
+            cliInfoLog('grid', `Plot Selected: vsplotter serve ${opts.outDir}`);
         }
         return indexPath;
     } finally {

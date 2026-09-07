@@ -363,7 +363,7 @@ node scripts/large-file-bench.js --sizes 50 --cases grid --keep
 
 | ID | Scenario | Commands | Expected | Shot | Failure signal |
 |---|---|---|---|---|---|
-| LF1 CLI grid sidecars | CSV ≥ `lazyGridThresholdMb` | `node out/cli.js grid <file> --out dir` | `grid-chunks/*.json` + small `index.html`; serve over HTTP (`npx serve dir`) | — (browser, not this harness) | giant inlined HTML / `file://` fetch fail |
+| LF1 CLI grid sidecars | CSV ≥ `lazyGridThresholdMb` | `node out/cli.js grid <file> --out dir` | `grid-chunks/*.json` + small `index.html`; `vsplotter serve dir` for Plot Selected | — (browser, not this harness) | giant inlined HTML / `file://` fetch fail |
 | LF2 CLI plot budget | spike CSV | `node out/cli.js plot … --x Time --y Signal` | stdout embeds ≤ `plot.maxRenderPoints`; `--max-points 0` = all | — | unlimited embed by default |
 | LF3 CLI dash `--check` | any def + large CSV | `node out/cli.js dash <def> --check` | checks use the **full** file, not `maxTableRows` | — | verdict matches a silently truncated prefix |
 

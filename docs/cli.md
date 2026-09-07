@@ -75,13 +75,14 @@ For a local dry-run before publish: `npm run compile && npm pack`, then `npm ins
 |---|---|
 | `plot` | Folder with `index.html` + uPlot assets + prebuilt `PlotInfo` (from `createPlotInfo` / `createOverlayPlotInfo`) |
 | `grid` | Folder with `index.html` + AG Grid assets + prebuilt grid payload |
+| `serve` | Host an emitted folder over HTTP; sidecar grids can **Plot Selected** |
 | `dash` | Folder with `index.html` + dashboard runtime + embedded CSV tables |
 | `plot` / `grid` / `dash --pdf` | Same emit, then Print → PDF via system Chrome/Chromium/Edge |
 | `dash --check` | Exit code + PASS/WARN/FAIL for `when` / `timing` / `limits` / `expr` gates (HTML `<vsp-check>` **and** JSON `check` widgets; no browser required) |
 | `list` | Discover dashboards, format converters, and HTML templates |
 | `doctor` | Diagnose install root, Node, Chrome (PDF), catalogs, and formats |
 
-Open `index.html` in a browser (`file://` or any static file server). CLI **plots** hide IDE-only toolbar actions (Settings / Refresh / Live); **Copy** and **Save as PNG** use browser APIs, and **Copy data (CSV)** / **Save data as CSV** download `${basename}-export.csv` the same way (offline export can only include points embedded in the page — use `--max-points 0` if you need every sample). CLI **dashboards** hide the IDE toolbar. CLI **grids** support in-browser Plot with enum/string axis labels (same path as `plot-standalone` — may open a popup window) and the same CSV copy/download as the IDE grid (filter + sort + displayed columns).
+Open `index.html` in a browser (`file://` or any static file server). CLI **plots** hide IDE-only toolbar actions (Settings / Refresh / Live); **Copy** and **Save as PNG** use browser APIs, and **Copy data (CSV)** / **Save data as CSV** download `${basename}-export.csv` the same way (offline export can only include points embedded in the page — use `--max-points 0` if you need every sample). CLI **dashboards** hide the IDE toolbar. CLI **grids** support in-browser Plot with enum/string axis labels (same path as `plot-standalone` — may open a popup window) and the same CSV copy/download as the IDE grid (filter + sort + displayed columns). **Sidecar** (large-CSV) grids need `vsplotter serve <dir>` for Plot Selected — a static server such as `npx serve` can scroll chunks but has no plot host.
 
 ## Commands
 
@@ -133,10 +134,32 @@ Examples:
 vsplotter grid media/data/sampledata.csv --out out/sample-grid
 vsplotter grid media/data/dashboards/runs/run_001.csv --settings examples/cli/grid-settings.json --out out/run-grid
 
-# Large CSV: chunked sidecars (serve the folder over HTTP)
+# Large CSV: chunked sidecars (`vsplotter serve` for Plot Selected)
 vsplotter grid /data/telemetry-300mb.csv --out out/telemetry-grid
+vsplotter serve out/telemetry-grid
 # Or embed a preview in one HTML file
 vsplotter grid /data/telemetry-300mb.csv --max-rows 500000 --out out/telemetry-grid-preview
+```
+
+### `vsplotter serve`
+
+```bash
+vsplotter serve <dir> [--port 7788] [--host 127.0.0.1]
+```
+
+Host an emitted folder (`index.html` required) with Node's built-in HTTP server — no extra packages. Default bind is **127.0.0.1** (not the LAN); pass `--host 0.0.0.0` to opt in. Prints `http://127.0.0.1:<port>/` and runs until Ctrl-C.
+
+For **sidecar** grids (`grid-chunks/` + empty `rowData`), this is the CLI analogue of the IDE host:
+
+1. Browser `GET /vsp/meta` — `{ plot, source: 'csv'|'chunks'|null }`. Plot stays enabled only when `plot` is true.
+2. **Plot Selected** `POST /vsp/plot` with `{ x, y[] }`. The server reads the original CSV via the offset index when `lazyGrid.sourcePath` / `filename` still exists, otherwise walks `grid-chunks/`.
+3. Response is decimated to `vsplotter.plot.maxRenderPoints` (minmax by default, same as `vsplotter plot`) and materialized as ~100k `rowData` objects for the existing in-page plot popup.
+
+Embedded (small-file) grids still plot entirely in the browser — `serve` is optional there (any static server, or `file://`, still works). Filter rows / host sort are not implemented for sidecar Plot Selected.
+
+```bash
+vsplotter serve out/telemetry-grid
+vsplotter serve out/telemetry-grid --port 7790
 ```
 
 ### `vsplotter dash`
@@ -356,7 +379,7 @@ Guidance by command:
 
 | Command | Default | Knob | Notes |
 |---|---|---|---|
-| `grid` | CSV ≥ lazy threshold → chunked sidecars; else embed up to `maxClientSideRows` | `--max-rows <n>` | `--max-rows N` embeds a preview. JSON still refuses above `maxClientSideRows` unless `--max-rows` is set. Serve sidecar folders over HTTP so `fetch` works. |
+| `grid` | CSV ≥ lazy threshold → chunked sidecars; else embed up to `maxClientSideRows` | `--max-rows <n>` | `--max-rows N` embeds a preview. JSON still refuses above `maxClientSideRows` unless `--max-rows` is set. Use `vsplotter serve <dir>` so chunk `fetch` and Plot Selected work. |
 | `plot` | `plot.maxRenderPoints` (100,000), minmax | `--max-points <n>` | `0` embeds every point. Only the X/Y columns are parsed. |
 | `dash` | 100,000 rows / 50,000 points | `--max-rows`, `--max-points` | Tables stay truncated; plots use the full file then minmax. `--check` evaluates the full file. |
 

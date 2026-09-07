@@ -7961,4 +7961,15 @@ suite('VSPlotter Test Suite', () => {
         assert.strictEqual(info.opts.scales?.x?.time, true);
         assert.ok((info.data[0][0] as number) > 1e9);
     });
+
+    test('CLI sidecar plotColumns posts /vsp/plot', () => {
+        const src = fs.readFileSync(
+            path.join(__dirname, '..', '..', 'media', 'plot-standalone.js'),
+            'utf8'
+        );
+        assert.match(src, /\/vsp\/plot/);
+        assert.match(src, /\/vsp\/meta/);
+        assert.match(src, /isCliChunkLazyGrid/);
+        assert.match(src, /plotColumnsViaCliServe/);
+    });
 });

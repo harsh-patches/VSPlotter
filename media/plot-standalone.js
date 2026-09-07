@@ -39,6 +39,115 @@ function isCliChunkLazyGrid() {
     return !!(lazyGridConfig && lazyGridConfig.chunkBase);
 }
 
+const CLI_SERVE_PLOT_TITLE = 'Serve this folder with `vsplotter serve` to plot';
+/** Sidecar CLI grids need vsplotter serve; stay false until GET /vsp/meta says plot. */
+let cliServePlotReady = false;
+let cliServePlotProbed = false;
+
+function cliServePlotBlocked() {
+    return isCliChunkLazyGrid() && !cliServePlotReady;
+}
+
+function applyCliServePlotUi() {
+    const plotButton = document.getElementById('plot-button');
+    const blocked = cliServePlotBlocked();
+    const noSel = selectedColumns.size === 0;
+    if (plotButton) {
+        plotButton.disabled = noSel || blocked;
+        if (blocked) {
+            plotButton.title = CLI_SERVE_PLOT_TITLE;
+        } else if (plotButton.title === CLI_SERVE_PLOT_TITLE) {
+            plotButton.title = '';
+        }
+    }
+    const plotMenuItem = document.getElementById('context-plot-selected');
+    if (plotMenuItem) {
+        if (noSel || blocked) {
+            plotMenuItem.classList.add('disabled');
+            plotMenuItem.title = blocked ? CLI_SERVE_PLOT_TITLE : '';
+        } else {
+            plotMenuItem.classList.remove('disabled');
+            plotMenuItem.title = '';
+        }
+    }
+}
+
+function probeCliServePlot() {
+    if (!isCliChunkLazyGrid() || cliServePlotProbed) {
+        return;
+    }
+    cliServePlotProbed = true;
+    cliServePlotReady = false;
+    applyCliServePlotUi();
+    fetch('/vsp/meta')
+        .then(function (res) {
+            if (!res.ok) {
+                throw new Error('meta ' + res.status);
+            }
+            return res.json();
+        })
+        .then(function (meta) {
+            cliServePlotReady = !!(meta && meta.plot);
+            applyCliServePlotUi();
+        })
+        .catch(function () {
+            cliServePlotReady = false;
+            applyCliServePlotUi();
+        });
+}
+
+function plotColumnsViaCliServe(xAxisField, yAxisFields, xAxisLabel, yAxisLabels) {
+    if (!cliServePlotReady) {
+        alert(CLI_SERVE_PLOT_TITLE);
+        return;
+    }
+    setGridLoadingStatus('Reading plot columns…');
+    fetch('/vsp/plot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            x: xAxisField,
+            y: yAxisFields,
+            xLabel: xAxisLabel,
+            yLabels: yAxisLabels
+        })
+    })
+        .then(function (res) {
+            return res.text().then(function (text) {
+                let body = null;
+                try {
+                    body = text ? JSON.parse(text) : {};
+                } catch {
+                    body = { error: text ? text.slice(0, 200) : ('HTTP ' + res.status) };
+                }
+                if (!res.ok) {
+                    if (res.status === 404) {
+                        throw new Error(CLI_SERVE_PLOT_TITLE);
+                    }
+                    throw new Error((body && body.error) || ('Plot failed (' + res.status + ')'));
+                }
+                return body;
+            });
+        })
+        .then(function (body) {
+            setGridLoadingStatus('');
+            if (body.omitted && body.omitted.length) {
+                alert(
+                    'Skipped ' + body.omitted.join(', ') +
+                    ' (computed columns are not available when plotting from a chunked CLI grid).'
+                );
+            }
+            if (!body.filteredData || !Array.isArray(body.filteredData.rowData) || !body.filteredData.rowData.length) {
+                throw new Error('Plot server returned no rows');
+            }
+            openPlotInNewTab(xAxisField, yAxisFields, xAxisLabel, yAxisLabels, body.filteredData);
+        })
+        .catch(function (err) {
+            setGridLoadingStatus('');
+            alert(err && err.message ? err.message : String(err));
+        });
+}
+
 function configureLazyRowSearchInput() {
     const input = document.getElementById('row-search');
     if (!input) {
@@ -1474,6 +1583,8 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
             chunkSize: lazyOpts.chunkSize || 0
         }
         : null;
+    cliServePlotProbed = false;
+    cliServePlotReady = false;
     _lazyAutofitPending = false;
 
     // Save reference to grid data
@@ -1716,6 +1827,9 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
     // Initialize AG Grid
     gridInstance = agGrid.createGrid(gridContainer, gridOptions);
     configureLazyRowSearchInput();
+    if (isCliChunkLazyGrid()) {
+        probeCliServePlot();
+    }
 
     return gridInstance;
 }
@@ -2334,14 +2448,7 @@ function showContextMenu(x, y, columnId = null) {
     contextMenuColumn = columnId;
 
     // Update "Plot Selected" menu item state
-    const plotMenuItem = document.getElementById('context-plot-selected');
-    if (plotMenuItem) {
-        if (selectedColumns.size === 0) {
-            plotMenuItem.classList.add('disabled');
-        } else {
-            plotMenuItem.classList.remove('disabled');
-        }
-    }
+    applyCliServePlotUi();
 
     // Update "Edit Column Settings" menu item state
     const editColumnItem = document.getElementById('context-edit-column');
@@ -3785,18 +3892,7 @@ function handleColumnHeaderClicked(params) {
 
 // Function to enable/disable plot button based on selection
 function togglePlotButton() {
-    const plotButton = document.getElementById("plot-button");
-    plotButton.disabled = selectedColumns.size === 0;  // Enable button only when at least one column is selected
-    
-    // Also update context menu item state
-    const plotMenuItem = document.getElementById('context-plot-selected');
-    if (plotMenuItem) {
-        if (selectedColumns.size === 0) {
-            plotMenuItem.classList.add('disabled');
-        } else {
-            plotMenuItem.classList.remove('disabled');
-        }
-    }
+    applyCliServePlotUi();
 }
 
 // Function to handle X-Axis change
@@ -4568,6 +4664,10 @@ function plotColumns(xAxisColumn, selectedColumns) {
         });
     }
     else {
+        if (isCliChunkLazyGrid()) {
+            plotColumnsViaCliServe(xAxisField, yAxisFields, xAxisLabel, yAxisLabels);
+            return;
+        }
         // Standalone / CLI: extract from grid if computed columns (or filters) are present
         const allColumnIds = [xAxisColumn, ...selectedColumns];
         const hasComputedColumns = allColumnIds.some(id => {

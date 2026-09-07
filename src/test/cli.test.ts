@@ -31,6 +31,7 @@ import {
     catalogAssetBaseDir
 } from '../cli/resolveDash';
 import { emitDashboard } from '../cli/emitDash';
+import { startServeFolder } from '../cli/serveFolder';
 import {
     buildCliDashPlotCache,
     cliDashPlotFingerprint,
@@ -1033,6 +1034,13 @@ suite('VSPlotter CLI', () => {
         assert.strictEqual(p.flags.json, true);
     });
 
+    test('parseArgs serve command', () => {
+        const p = parseArgs(['serve', 'out/g', '--port', '7790']);
+        assert.strictEqual(p.command, 'serve');
+        assert.deepStrictEqual(p.positionals, ['out/g']);
+        assert.strictEqual(p.flags.port, '7790');
+    });
+
     test('discoverExtensionRoot prefers VSPLOTTER_ROOT over cwd decoys', () => {
         const foreign = path.join(tmpRoot, 'doctor-foreign-cwd');
         fs.mkdirSync(foreign, { recursive: true });
@@ -1416,6 +1424,8 @@ suite('VSPlotter CLI', () => {
             const sidecar = JSON.parse(fs.readFileSync(path.join(outDir, 'grid-info.json'), 'utf8'));
             assert.ok(sidecar.lazyGrid && sidecar.lazyGrid.enabled);
             assert.ok(sidecar.lazyGrid.chunkBase);
+            assert.ok(path.isAbsolute(sidecar.lazyGrid.sourcePath));
+            assert.ok(fs.existsSync(sidecar.lazyGrid.sourcePath));
             assert.strictEqual(sidecar.data.rowData.length, 0);
             const chunks = fs.readdirSync(path.join(outDir, 'grid-chunks'));
             assert.ok(chunks.length >= 1);
@@ -1434,6 +1444,83 @@ suite('VSPlotter CLI', () => {
             assert.ok(!embedded.lazyGrid?.enabled, '--max-rows 0 must embed, not write sidecars');
             assert.ok(embedded.data.rowData.length > 0);
         } finally {
+            await cfg.update(
+                'largeFiles.lazyGridThresholdMb',
+                prev === undefined ? undefined : prev,
+                vscode.ConfigurationTarget.Global
+            );
+        }
+    });
+
+    test('vsplotter serve plots sidecar from CSV index and chunk fallback', async function () {
+        this.timeout(30000);
+        const cfg = vscode.workspace.getConfiguration('vsplotter');
+        const prev = cfg.inspect('largeFiles.lazyGridThresholdMb')?.globalValue;
+        await cfg.update('largeFiles.lazyGridThresholdMb', 0, vscode.ConfigurationTarget.Global);
+        let handle: Awaited<ReturnType<typeof startServeFolder>> | undefined;
+        try {
+            const outDir = path.join(tmpRoot, 'grid-serve');
+            await emitGrid({
+                extensionRoot: root,
+                file: path.join(root, 'media/data/sampledata.csv'),
+                outDir,
+                quiet: true
+            });
+
+            handle = await startServeFolder({ dir: outDir, port: 0, host: '127.0.0.1' });
+            const metaRes = await fetch(`${handle.url}vsp/meta`);
+            assert.strictEqual(metaRes.status, 200);
+            const meta = (await metaRes.json()) as { plot: boolean; source: string };
+            assert.strictEqual(meta.plot, true);
+            assert.strictEqual(meta.source, 'csv');
+
+            const plotRes = await fetch(`${handle.url}vsp/plot`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ x: 'X', y: ['Sin(x)'] })
+            });
+            assert.strictEqual(plotRes.status, 200);
+            const plot = (await plotRes.json()) as {
+                drawnPoints: number;
+                totalPoints: number;
+                downsampled: boolean;
+                filteredData: { rowData: Array<Record<string, unknown>> };
+            };
+            assert.ok(plot.drawnPoints > 0);
+            assert.strictEqual(plot.filteredData.rowData.length, plot.drawnPoints);
+            assert.ok(plot.filteredData.rowData.some(r => r['Sin(x)'] !== null && r['Sin(x)'] !== undefined));
+            await handle.close();
+            handle = undefined;
+
+            const sidecarPath = path.join(outDir, 'grid-info.json');
+            const sidecar = JSON.parse(fs.readFileSync(sidecarPath, 'utf8'));
+            sidecar.lazyGrid.sourcePath = path.join(tmpRoot, 'missing-source.csv');
+            sidecar.filename = sidecar.lazyGrid.sourcePath;
+            fs.writeFileSync(sidecarPath, JSON.stringify(sidecar), 'utf8');
+
+            handle = await startServeFolder({ dir: outDir, port: 0, host: '127.0.0.1' });
+            const fallbackMeta = (await (await fetch(`${handle.url}vsp/meta`)).json()) as {
+                plot: boolean;
+                source: string;
+            };
+            assert.strictEqual(fallbackMeta.plot, true);
+            assert.strictEqual(fallbackMeta.source, 'chunks');
+            const fallbackRes = await fetch(`${handle.url}vsp/plot`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ x: 'X', y: ['Sin(x)'] })
+            });
+            assert.strictEqual(fallbackRes.status, 200);
+            const fallback = (await fallbackRes.json()) as {
+                drawnPoints: number;
+                filteredData: { rowData: Array<Record<string, unknown>> };
+            };
+            assert.ok(fallback.drawnPoints > 0);
+            assert.strictEqual(fallback.filteredData.rowData.length, fallback.drawnPoints);
+        } finally {
+            if (handle) {
+                await handle.close();
+            }
             await cfg.update(
                 'largeFiles.lazyGridThresholdMb',
                 prev === undefined ? undefined : prev,

@@ -299,6 +299,8 @@ export type PlotBudgetPayload = {
     downsampled: boolean;
     totalPoints: number;
     drawnPoints: number;
+    /** Source indices kept when downsampled (for projecting original cell values). */
+    indices?: number[];
 };
 
 /** Apply a point budget to a plot payload (main series + each subplot). */
@@ -308,7 +310,7 @@ export function applyPlotPointBudget<
     info: T,
     maxPoints: number,
     mode: DecimationMode = 'minmax'
-): T & { downsampled: boolean; totalPoints: number; drawnPoints: number } {
+): T & { downsampled: boolean; totalPoints: number; drawnPoints: number; indices?: number[] } {
     const ds = decimatePlotData(info.data as (number | null)[][], maxPoints, mode);
     const subplots = info.subplots?.map(sp => {
         const spd = decimatePlotData(sp.data as (number | null)[][], maxPoints, mode);
@@ -322,6 +324,7 @@ export function applyPlotPointBudget<
         decor,
         downsampled: ds.downsampled,
         totalPoints: ds.totalPoints,
-        drawnPoints: ds.drawnPoints
+        drawnPoints: ds.drawnPoints,
+        indices: ds.indices
     };
 }

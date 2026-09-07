@@ -15,7 +15,7 @@ Or invoke the CLI directly — see [`docs/cli.md`](../../docs/cli.md).
 | File | Purpose |
 |---|---|
 | `plot-sample.sh` | Sample CSV → offline plot |
-| `grid-sample.sh` | Sample CSV → offline grid |
+| `grid-sample.sh` | Sample CSV → offline grid (`vsplotter serve out/…` for sidecar Plot Selected) |
 | `dash-gate-card.sh` | Bundled Gate Card template → offline dashboard |
 | `dash-feature-showcase.sh` | Bundled Feature Showcase template → offline dashboard |
 | `dash-check.sh` | Headless `--check`: **PASS** / **WARN** / **FAIL** / expr / when (+ `list` / install smoke) |

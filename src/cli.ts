@@ -111,6 +111,29 @@ async function main(): Promise<number> {
 
     loadConfigFlag(flagString(parsed.flags, 'config'));
 
+    if (parsed.command === 'serve') {
+        const dir = parsed.positionals[0];
+        if (!dir) {
+            console.error('serve requires a directory (emitted grid folder)\n');
+            process.stdout.write(HELP_TEXT);
+            return 2;
+        }
+        try {
+            const { runServeFolder, parseServePort, parseServeHost } = await import(
+                './cli/serveFolder.js'
+            );
+            await runServeFolder({
+                dir,
+                port: parseServePort(flagString(parsed.flags, 'port')),
+                host: parseServeHost(flagString(parsed.flags, 'host'))
+            });
+            return 0;
+        } catch (err) {
+            console.error(err instanceof Error ? err.message : String(err));
+            return 1;
+        }
+    }
+
     // Load engine modules only after stub + config overrides are in place.
     const { emitPlot } = await import('./cli/emitPlot.js');
     const { emitGrid } = await import('./cli/emitGrid.js');

@@ -117,7 +117,9 @@ Very large inputs used to crash both the IDE and the CLI. See
   the gate.
 - **CLI `vsplotter grid`** on large CSV writes chunked sidecars (`grid-chunks/`)
   instead of inlining every row. JSON and `--max-rows N` still embed. Open the
-  folder with a static server so the page can `fetch` chunks.
+  folder with **`vsplotter serve <dir>`** so the page can `fetch` chunks and
+  **Plot Selected** can read the original CSV (or chunks if the source file is
+  gone). A static server (`npx serve`) can scroll the grid but cannot plot.
 - **CLI `vsplotter plot`** defaults to `plot.maxRenderPoints` (pass `--max-points 0`
   for every sample).
 
@@ -153,6 +155,7 @@ npm install && npm run compile
 # Plot / grid / dashboard → open out/.../index.html in a browser
 node out/cli.js plot media/data/sampledata.csv --x X --y "Sin(x)" "Cos(x)" --out out/sample-plot
 node out/cli.js grid media/data/sampledata.csv --out out/sample-grid
+node out/cli.js serve out/sample-grid
 node out/cli.js dash gate-card --out out/gate-card
 node out/cli.js dash gate-card --pdf out/gate-card.pdf
 node out/cli.js dash gate-card --pdf out/gate-dark.pdf --pdf-theme dark

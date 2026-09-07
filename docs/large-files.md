@@ -551,8 +551,12 @@ not evaluated host-side). **Save / Copy CSV** streams from the offset index.
 
 CSV at or above `lazyGridThresholdMb` emits `grid-chunks/NNNN.json` plus a small
 `index.html`. The offline page uses the same infinite row model and `fetch`es
-chunks. Serve the folder over HTTP (`npx serve out/my-grid`) — some browsers
-block `file://` fetch. `--max-rows N` still embeds a preview.
+chunks. **`vsplotter serve <dir>`** hosts the folder (default `127.0.0.1:7788`)
+and answers **Plot Selected**: it reopens the original CSV from
+`lazyGrid.sourcePath` (or `filename`) when that file is still on disk, otherwise
+walks `grid-chunks/`, then applies `plot.maxRenderPoints` (minmax) before the
+in-page plot popup. A static server (`npx serve out/my-grid`) can scroll chunks
+but Plot stays disabled. `--max-rows N` still embeds a preview.
 
 ### Phase 4 — plots
 
