@@ -1802,6 +1802,56 @@ export function realignPlotSettingsAfterColumnChange(previous: PlotSettings, nex
     );
 }
 
+/** Editable `PlotSettings.toJSON()` draft used by Edit Plot Settings. */
+export type PlotSettingsDraft = ReturnType<PlotSettings['toJSON']>;
+
+/**
+ * Copy `settings.toJSON()` onto an in-place draft, including `decor` / `enumMap`.
+ * Used after {@link realignPlotSettingsAfterColumnChange} so an X/Y edit keeps
+ * surviving decorations and drops stale `column` targets.
+ */
+export function writePlotSettingsDraft(draft: PlotSettingsDraft, settings: PlotSettings): void {
+    const j = settings.toJSON();
+    draft.x = j.x;
+    draft.y = j.y;
+    draft.opts = j.opts;
+    draft.subplots = j.subplots;
+    draft.subplotGroups = j.subplotGroups;
+    draft.overlayFiles = j.overlayFiles;
+    draft.overlayAlignMode = j.overlayAlignMode;
+    draft.plotComputedColumns = j.plotComputedColumns;
+    draft.plotComputedColumnPrefix = j.plotComputedColumnPrefix;
+    if (j.overlayTemplate) {
+        draft.overlayTemplate = true;
+    } else {
+        delete draft.overlayTemplate;
+    }
+    if (j.xColumnType && j.xColumnType !== 'auto') {
+        draft.xColumnType = j.xColumnType;
+    } else {
+        delete draft.xColumnType;
+    }
+    draft.datetimeFormat = j.datetimeFormat;
+    if (!j.datetimeFormat) {
+        delete draft.datetimeFormat;
+    }
+    if (j.datetimeTimezone && j.datetimeTimezone !== 'utc') {
+        draft.datetimeTimezone = j.datetimeTimezone;
+    } else {
+        delete draft.datetimeTimezone;
+    }
+    if (j.enumMap) {
+        draft.enumMap = j.enumMap;
+    } else {
+        delete draft.enumMap;
+    }
+    if (j.decor) {
+        draft.decor = j.decor;
+    } else {
+        delete draft.decor;
+    }
+}
+
 /**
  * Contains configuration for a single subplot.
  */

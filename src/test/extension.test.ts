@@ -203,6 +203,34 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(empty.toJSON().decor, undefined);
 	});
 
+	test('editPlotSettings writes decor through writePlotSettingsDraft', () => {
+		const src = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'extension.ts'), 'utf8');
+		assert.ok(
+			/writePlotSettingsDraft\(currentSettings/.test(src),
+			'X/Y Quick Pick must copy pruned decor onto the draft'
+		);
+	});
+
+	test('sampledata comprehensive auto-plot includes file-pattern decor', () => {
+		const raw = JSON.parse(
+			fs.readFileSync(
+				path.join(__dirname, '..', '..', 'media', 'data', 'vsplotter.sampledata.comprehensive.json'),
+				'utf8'
+			)
+		) as Record<string, unknown[]>;
+		const entries = raw['.*sampledata\\.csv$'] || [];
+		const withDecor = entries.filter(
+			(e): e is { x: string; y: string[]; decor: unknown } =>
+				!!e && typeof e === 'object' && 'decor' in e && 'x' in e
+		);
+		assert.ok(withDecor.length >= 1, 'file-pattern sampledata entry should include decor');
+		assert.ok(vsplotter.PlotSettings.isValid(withDecor[0]));
+		const s = vsplotter.PlotSettings.fromJSON(
+			withDecor[0] as Parameters<typeof vsplotter.PlotSettings.fromJSON>[0]
+		);
+		assert.ok(s.decor?.limits);
+	});
+
 	test('chart settings modal copies decor into draftOut', () => {
 		const html = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'chart.html'), 'utf8');
 		assert.ok(
