@@ -7,7 +7,7 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, cre
          PlotFileData, UserSettings, parseFile, parseCSVHeadersOnly, ParseProgress,
          AutoPlotConfig, createAllSavedPlotsForFile, getWorkspaceFilenames, SubplotLayout, SubplotLayoutChoice, GridSettings,
          detectDelimiter, computeColumnStatistics, buildGridStatisticsPresentation,
-         getActiveFile, realignPlotSettingsAfterColumnChange, overlayAutoTitle,
+         getActiveFile, realignPlotSettingsAfterColumnChange, writePlotSettingsDraft, overlayAutoTitle,
          collectRawColumnKeysForPlot, collectPhysicalCsvColumnKeysForPlot, ROW_NUM_NAME, PLOT_COMPUTED_ID_PREFIX,
          resolvePlotComputedColumnPrefix,
          analyzePlotComputedExprForBridge,
@@ -6081,59 +6081,11 @@ export async function activate(context: vscode.ExtensionContext) {
                 isFullOverlay && settings.overlayFiles
                     ? settings.overlayFiles.find(f => fs.existsSync(f)) ?? settings.overlayFiles[0]
                     : undefined;
-            let currentSettings = { ...settings.toJSON() } as {
-                x: string;
-                y: string[];
-                opts?: uPlot.Options;
-                subplots?: SubplotLayout;
-                subplotGroups?: string[][];
-                overlayFiles?: string[];
-                overlayAlignMode?: typeof OVERLAY_ALIGN_INDEX | typeof OVERLAY_ALIGN_INTERPOLATE;
-                plotComputedColumns?: Record<string, PlotComputedColumnDef>;
-                plotComputedColumnPrefix?: string;
-                overlayTemplate?: boolean;
-                xColumnType?: XColumnType;
-                datetimeFormat?: string;
-                datetimeTimezone?: DatetimeTimezone;
-                enumMap?: PlotEnumMap;
-            };
+            let currentSettings = { ...settings.toJSON() };
             let hasChanges = false;
 
             const syncCurrentFromPlotSettings = (s: PlotSettings) => {
-                const j = s.toJSON();
-                currentSettings.x = j.x;
-                currentSettings.y = j.y;
-                currentSettings.opts = j.opts;
-                currentSettings.subplots = j.subplots;
-                currentSettings.subplotGroups = j.subplotGroups;
-                currentSettings.overlayFiles = j.overlayFiles;
-                currentSettings.overlayAlignMode = j.overlayAlignMode;
-                currentSettings.plotComputedColumns = j.plotComputedColumns;
-                currentSettings.plotComputedColumnPrefix = j.plotComputedColumnPrefix;
-                if (j.overlayTemplate) {
-                    currentSettings.overlayTemplate = true;
-                } else {
-                    delete currentSettings.overlayTemplate;
-                }
-                if (j.xColumnType && j.xColumnType !== 'auto') {
-                    currentSettings.xColumnType = j.xColumnType;
-                } else {
-                    delete currentSettings.xColumnType;
-                }
-                currentSettings.datetimeFormat = j.datetimeFormat;
-                if (!j.datetimeFormat) {
-                    delete currentSettings.datetimeFormat;
-                }
-                if (j.datetimeTimezone && j.datetimeTimezone !== 'utc') {
-                    currentSettings.datetimeTimezone = j.datetimeTimezone;
-                } else {
-                    delete currentSettings.datetimeTimezone;
-                }
-                if (j.enumMap) {
-                    currentSettings.enumMap = j.enumMap;
-                } else {
-                    delete currentSettings.enumMap;
-                }
+                writePlotSettingsDraft(currentSettings, s);
             };
 
             try {

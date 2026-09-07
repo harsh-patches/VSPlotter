@@ -11,7 +11,8 @@ import {
     isValidPlotSigmaBounds,
     PlotSettings,
     prunePlotDecorForColumns,
-    realignPlotSettingsAfterColumnChange
+    realignPlotSettingsAfterColumnChange,
+    writePlotSettingsDraft
 } from '../vsplotter';
 import type { PlotDecorConfig } from '../plotDecor';
 
@@ -281,5 +282,41 @@ suite('createPlotInfo decorations', () => {
         });
         const aligned = realignPlotSettingsAfterColumnChange(previous, next);
         assert.ok(!aligned.decor || !aligned.decor.limits);
+    });
+
+    test('writePlotSettingsDraft copies pruned decor after an X/Y change', () => {
+        const draft = PlotSettings.fromJSON({
+            x: 'Time',
+            y: ['A', 'B'],
+            decor: {
+                limits: { column: 'B', max: 1 },
+                referenceLines: { column: 'A', stat: 'mean' }
+            }
+        }).toJSON();
+        const previous = PlotSettings.fromJSON(draft);
+        draft.y = ['A'];
+        const aligned = realignPlotSettingsAfterColumnChange(previous, PlotSettings.fromJSON(draft));
+        writePlotSettingsDraft(draft, aligned);
+        assert.ok(draft.decor?.referenceLines);
+        assert.ok(!draft.decor?.limits);
+        const saved = PlotSettings.fromJSON(draft);
+        assert.ok(saved.decor?.referenceLines);
+        assert.ok(!saved.decor?.limits);
+    });
+
+    test('file-pattern auto-plot JSON keeps decor through isValid/fromJSON', () => {
+        const raw = {
+            x: 'X',
+            y: ['Sin(x)', 'Cos(x)'],
+            opts: { title: 'File-pattern decorations' },
+            decor: {
+                limits: { column: 'Sin(x)', min: -0.5, max: 0.5, label: 'sin spec' },
+                annotations: 'crossings(col("Sin(x)"), 0)'
+            }
+        };
+        assert.ok(PlotSettings.isValid(raw));
+        const s = PlotSettings.fromJSON(raw as Parameters<typeof PlotSettings.fromJSON>[0]);
+        assert.deepStrictEqual(s.decor, raw.decor);
+        assert.ok(s.toJSON().decor);
     });
 });
