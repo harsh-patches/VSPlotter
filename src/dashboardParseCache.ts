@@ -11,7 +11,8 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import type { PlotFileData } from './vsplotter';
+import type { ExprTable } from './cli/evalDashExpr';
+import { plotFileRowCount, type PlotFileData } from './vsplotter';
 
 export type DashboardParseCacheStats = {
     hits: number;
@@ -23,6 +24,8 @@ type CacheEntry = {
     mtimeMs: number;
     size: number;
     data: PlotFileData;
+    /** Shared ExprTable for host evalExpr — column refs match `data.cols`. */
+    exprTable?: ExprTable;
 };
 
 type InflightEntry = {
@@ -142,6 +145,33 @@ export class DashboardParseCache {
             return hit.data;
         }
         return undefined;
+    }
+
+    /**
+     * Return a cached ExprTable for a fresh parse entry, building it once via `build`.
+     * Column arrays are shared with the cached {@link PlotFileData} (no per-eval copies).
+     */
+    getOrCreateExprTable(
+        filePath: string,
+        data: PlotFileData,
+        build: (filePath: string, data: PlotFileData) => ExprTable
+    ): ExprTable {
+        const key = DashboardParseCache.normalizeKey(filePath);
+        const entry = this.entries.get(key);
+        const rowCount = plotFileRowCount(data);
+        if (
+            entry &&
+            entry.data === data &&
+            entry.exprTable &&
+            entry.exprTable.rowCount === rowCount
+        ) {
+            return entry.exprTable;
+        }
+        const table = build(filePath, data);
+        if (entry && entry.data === data) {
+            entry.exprTable = table;
+        }
+        return table;
     }
 
     /**

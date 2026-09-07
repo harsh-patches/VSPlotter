@@ -17,12 +17,90 @@ import { ensureConvertedFile } from './formats';
 import type { LazyGridState } from './panelRegistry';
 import {
     applyColumnTypesToPlotFileData,
+    materializePlotFileRows,
+    plotFileRowCount,
     ROW_NUM_NAME,
+    truncatePlotFileToRows,
+    type DashboardOversizeChoice,
+    type DashboardOversizeOpen,
     type GridUserOptions,
     type PlotFileData,
     type RowItems,
     type UserSettings
 } from './vsplotter';
+
+export type { DashboardOversizeChoice, DashboardOversizeOpen };
+
+/** globalState key for the last Preview / Load full dashboard size-gate choice. */
+export const DASHBOARD_OVERSIZE_LAST_CHOICE_KEY = 'vsplotter.dashboardOversizeLastChoice';
+
+export const DASHBOARD_OVERSIZE_ALWAYS_PREVIEW = 'Always preview';
+export const DASHBOARD_OVERSIZE_ALWAYS_FULL = 'Always load full';
+export const DASHBOARD_OVERSIZE_LOAD_FULL = 'Load full file';
+export const DASHBOARD_OVERSIZE_CANCEL = 'Cancel';
+
+export function parseDashboardOversizeChoice(raw: unknown): DashboardOversizeChoice | undefined {
+    return raw === 'preview' || raw === 'full' ? raw : undefined;
+}
+
+export function previewFirstRowsLabel(previewRows: number): string {
+    return `Preview first ${previewRows.toLocaleString()} rows`;
+}
+
+/**
+ * Decide whether the IDE dashboard size gate should load, preview, or prompt.
+ * `thresholdMb <= 0` disables the gate (full load). A remembered last choice
+ * applies only when the setting is `last`.
+ */
+export function decideDashboardOversizeGate(opts: {
+    thresholdMb: number;
+    oversizedCount: number;
+    oversizeOpen: DashboardOversizeOpen;
+    lastChoice?: DashboardOversizeChoice;
+}): 'full' | 'preview' | 'prompt' {
+    if (!(opts.thresholdMb > 0) || opts.oversizedCount <= 0) {
+        return 'full';
+    }
+    if (opts.oversizeOpen === 'preview') {
+        return 'preview';
+    }
+    if (opts.oversizeOpen === 'full') {
+        return 'full';
+    }
+    if (
+        opts.oversizeOpen === 'last' &&
+        (opts.lastChoice === 'preview' || opts.lastChoice === 'full')
+    ) {
+        return opts.lastChoice;
+    }
+    return 'prompt';
+}
+
+export function interpretDashboardOversizePick(
+    pick: string | undefined
+): { action: DashboardOversizeChoice; remember: 'choice' | 'always' } | { action: 'cancel' } {
+    if (pick === DASHBOARD_OVERSIZE_ALWAYS_PREVIEW) {
+        return { action: 'preview', remember: 'always' };
+    }
+    if (pick === DASHBOARD_OVERSIZE_ALWAYS_FULL) {
+        return { action: 'full', remember: 'always' };
+    }
+    if (pick && pick.startsWith('Preview first')) {
+        return { action: 'preview', remember: 'choice' };
+    }
+    if (pick === DASHBOARD_OVERSIZE_LOAD_FULL) {
+        return { action: 'full', remember: 'choice' };
+    }
+    return { action: 'cancel' };
+}
+
+export interface DashboardOversizeMemory {
+    lastChoice?: DashboardOversizeChoice;
+    persistLastChoice?: (choice: DashboardOversizeChoice) => void | PromiseLike<void>;
+    persistOversizeOpen?: (mode: DashboardOversizeOpen) => void | PromiseLike<void>;
+    /** Test seam; defaults to a VS Code modal warning. */
+    ask?: (message: string, buttons: string[]) => Promise<string | undefined>;
+}
 
 export type LazyGridDecision =
     | { mode: 'lazy'; indexedPath: string; deleteAfter?: string }
@@ -389,15 +467,103 @@ export async function promptClientSideRefuse(
     return undefined;
 }
 
+/**
+ * Prompt when a dashboard would fully parse / eval oversized source files.
+ * Returns `'full'`, `{ previewRows }`, or `undefined` if cancelled.
+ * When `thresholdMb <= 0`, the gate is disabled and `'full'` is returned.
+ * `oversizeOpen` / a remembered last choice can skip the dialog.
+ */
+export async function promptDashboardFullEvalGate(
+    userSettings: UserSettings,
+    info: { files: string[]; thresholdMb: number },
+    memory?: DashboardOversizeMemory
+): Promise<'full' | { previewRows: number } | undefined> {
+    const thresholdMb = info.thresholdMb;
+    const oversized = thresholdMb > 0
+        ? info.files.filter(f => fileSizeMb(f) >= thresholdMb)
+        : [];
+    const preview = Math.max(1, userSettings.clientSidePreviewRows || 100000);
+    const decision = decideDashboardOversizeGate({
+        thresholdMb,
+        oversizedCount: oversized.length,
+        oversizeOpen: userSettings.dashboardOversizeOpen || 'prompt',
+        lastChoice: memory?.lastChoice
+    });
+    if (decision === 'preview') {
+        return { previewRows: preview };
+    }
+    if (decision === 'full') {
+        return 'full';
+    }
+
+    const labels = oversized
+        .slice(0, 3)
+        .map(f => `${path.basename(f)} (${fileSizeMb(f).toFixed(0)} MB)`)
+        .join(', ');
+    const more = oversized.length > 3 ? ` (+${oversized.length - 3} more)` : '';
+    const previewLabel = previewFirstRowsLabel(preview);
+    const buttons = [
+        previewLabel,
+        DASHBOARD_OVERSIZE_LOAD_FULL,
+        DASHBOARD_OVERSIZE_ALWAYS_PREVIEW,
+        DASHBOARD_OVERSIZE_ALWAYS_FULL,
+        DASHBOARD_OVERSIZE_CANCEL
+    ];
+    const message =
+        `Dashboard source file(s) are at or above ${thresholdMb} MB (${labels}${more}). ` +
+        `Full-file stats, checks, events, and plots can exhaust extension host memory. ` +
+        `Preview uses the first ${preview.toLocaleString()} rows for parse, eval, plots, and events ` +
+        `(not only the table widget).`;
+    const ask = memory?.ask
+        ?? (async (msg, btns) =>
+            vscode.window.showWarningMessage(msg, { modal: true }, ...btns));
+    const pick = await ask(message, buttons);
+    const interpreted = interpretDashboardOversizePick(pick);
+    if (interpreted.action === 'cancel') {
+        return undefined;
+    }
+    if (memory?.persistLastChoice) {
+        await memory.persistLastChoice(interpreted.action);
+    }
+    if (memory?.persistOversizeOpen) {
+        await memory.persistOversizeOpen(
+            interpreted.remember === 'always' ? interpreted.action : 'last'
+        );
+    }
+    return interpreted.action === 'preview' ? { previewRows: preview } : 'full';
+}
+
 /** Truncate PlotFileData to the first N rows (refuse-with-opt-in preview). */
 export function truncateToPreview(data: PlotFileData, n: number): PlotFileData {
-    if (n <= 0 || data.rowData.length <= n) {
-        return data;
+    return truncatePlotFileToRows(data, n);
+}
+
+/**
+ * Dashboard grid widget wire payload: first `maxRows` row objects (0 = all)
+ * and **no** `cols`. Posting untruncated columnar storage (or dual row+col
+ * encoding) is what threw `RangeError: Invalid string length` on Load full.
+ */
+export function prepareDashboardGridWireData(
+    data: PlotFileData,
+    maxRows: number
+): { data: PlotFileData; rowCount: number; totalRows: number; truncated: boolean } {
+    const totalRows = plotFileRowCount(data);
+    const truncated = maxRows > 0 && totalRows > maxRows;
+    let grid = truncated ? truncatePlotFileToRows(data, maxRows) : data;
+    if (!grid.rowData.length) {
+        grid = materializePlotFileRows(grid, maxRows);
+    } else if (truncated && grid.rowData.length > maxRows) {
+        grid = materializePlotFileRows(grid, maxRows);
     }
     return {
-        headers: data.headers.slice(),
-        rowData: data.rowData.slice(0, n),
-        columnTypes: data.columnTypes ? { ...data.columnTypes } : undefined
+        data: {
+            headers: grid.headers.slice(),
+            rowData: grid.rowData,
+            columnTypes: grid.columnTypes ? { ...grid.columnTypes } : undefined
+        },
+        rowCount: grid.rowData.length,
+        totalRows,
+        truncated
     };
 }
 

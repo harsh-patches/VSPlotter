@@ -265,19 +265,83 @@ export function ensurePlotFileCols(data: PlotFileData, releaseRows = false): Plo
     return data;
 }
 
+/**
+ * Keep the first `n` rows of columnar and/or row-object storage.
+ * Used by dashboard preview mode so parse / eval / plots share one row budget.
+ */
+export function truncatePlotFileToRows(data: PlotFileData, n: number): PlotFileData {
+    if (n <= 0) {
+        return data;
+    }
+    const total = plotFileRowCount(data);
+    if (total <= n) {
+        return data;
+    }
+    const cols = data.cols
+        ? Object.fromEntries(
+            Object.keys(data.cols).map(h => {
+                const col = data.cols![h];
+                return [h, col ? col.slice(0, n) : []];
+            })
+        )
+        : undefined;
+    return {
+        headers: data.headers.slice(),
+        rowData: data.rowData.length ? data.rowData.slice(0, n) : [],
+        columnTypes: data.columnTypes ? { ...data.columnTypes } : undefined,
+        cols
+    };
+}
+
+/** Slice columnar arrays to `n` rows. Shares a column when it is already ≤ `n`. */
+function slicePlotFileCols(
+    cols: NonNullable<PlotFileData['cols']>,
+    n: number
+): NonNullable<PlotFileData['cols']> {
+    const out: NonNullable<PlotFileData['cols']> = {};
+    for (const h of Object.keys(cols)) {
+        const col = cols[h];
+        out[h] = col && col.length > n ? col.slice(0, n) : col;
+    }
+    return out;
+}
+
+function plotFileColsLongerThan(cols: PlotFileData['cols'], n: number): boolean {
+    if (!cols) {
+        return false;
+    }
+    for (const h of Object.keys(cols)) {
+        const col = cols[h];
+        if (col && col.length > n) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /** Materialize the first `maxRows` row objects (0 = all) from `cols` or existing `rowData`. */
 export function materializePlotFileRows(data: PlotFileData, maxRows = 0): PlotFileData {
     const total = plotFileRowCount(data);
     const n = maxRows > 0 ? Math.min(maxRows, total) : total;
     if (data.rowData.length >= n && (maxRows <= 0 || data.rowData.length === n)) {
-        return data;
+        // rowData can already be capped while `cols` still holds the full file
+        // (dashboard grid after a columnar parse). Never keep the long arrays.
+        if (!plotFileColsLongerThan(data.cols, n)) {
+            return data;
+        }
+        return {
+            headers: data.headers.slice(),
+            rowData: data.rowData,
+            columnTypes: data.columnTypes ? { ...data.columnTypes } : undefined,
+            cols: data.cols ? slicePlotFileCols(data.cols, n) : undefined
+        };
     }
     if (data.rowData.length > n && maxRows > 0) {
         return {
             headers: data.headers.slice(),
             rowData: data.rowData.slice(0, n),
             columnTypes: data.columnTypes ? { ...data.columnTypes } : undefined,
-            cols: data.cols
+            cols: data.cols ? slicePlotFileCols(data.cols, n) : undefined
         };
     }
     ensurePlotFileCols(data);
@@ -294,7 +358,7 @@ export function materializePlotFileRows(data: PlotFileData, maxRows = 0): PlotFi
         headers: data.headers.slice(),
         rowData: rows,
         columnTypes: data.columnTypes ? { ...data.columnTypes } : undefined,
-        cols: data.cols
+        cols: data.cols ? slicePlotFileCols(data.cols, n) : undefined
     };
 }
 
@@ -5357,6 +5421,11 @@ export type GridInfo = {
 };
 
 // Type to define the settings available by the user
+/** IDE dashboard size-gate: ask, reuse last Preview/Load full, or skip. */
+export type DashboardOversizeOpen = 'prompt' | 'last' | 'preview' | 'full';
+/** Stored last action from the dashboard oversize dialog. */
+export type DashboardOversizeChoice = 'preview' | 'full';
+
 export class UserSettings {
     public readonly tickFont: string;
     public readonly gridStroke: string;
@@ -5406,6 +5475,17 @@ export class UserSettings {
     public readonly liveRefreshMaxFileSizeMb: number;
     /** Max rows a dashboard reads per source table (0 = no limit). */
     public readonly dashboardMaxTableRows: number;
+    /**
+     * IDE dashboard open: files at/above this size (MB) prompt Cancel / Preview / Load full.
+     * Default matches {@link lazyGridThresholdMb}. 0 disables the gate.
+     */
+    public readonly dashboardMaxFullEvalFileMb: number;
+    /**
+     * How the IDE size-gate dialog behaves: ask, reuse last choice, or skip
+     * with a locked preview / full load. `maxFullEvalFileMb` 0 still disables
+     * the gate entirely.
+     */
+    public readonly dashboardOversizeOpen: DashboardOversizeOpen;
     /** Max points per series rendered in dashboard plots (0 = no limit). */
     public readonly dashboardMaxPlotPoints: number;
     /** Point budget for standalone chart panels (0 = no decimation). */
@@ -5525,6 +5605,16 @@ export class UserSettings {
         this.lazyGridBlockSize = this.getConfigurationValue(vscode, 'largeFiles.gridBlockSize', 100);
         this.maxClientSideRows = this.getConfigurationValue(vscode, 'largeFiles.maxClientSideRows', 2000000);
         this.clientSidePreviewRows = this.getConfigurationValue(vscode, 'largeFiles.clientSidePreviewRows', 100000);
+        const fullEvalMb = this.getConfigurationValue(vscode, 'dashboard.maxFullEvalFileMb', undefined);
+        this.dashboardMaxFullEvalFileMb =
+            typeof fullEvalMb === 'number' && Number.isFinite(fullEvalMb)
+                ? fullEvalMb
+                : this.lazyGridThresholdMb;
+        const oversizeOpenRaw = this.getConfigurationValue(vscode, 'dashboard.oversizeOpen', 'prompt');
+        this.dashboardOversizeOpen =
+            oversizeOpenRaw === 'last' || oversizeOpenRaw === 'preview' || oversizeOpenRaw === 'full'
+                ? oversizeOpenRaw
+                : 'prompt';
         const formatHandlersRaw = this.getConfigurationValue(vscode, 'formatHandlers', {});
         this.formatHandlers =
             formatHandlersRaw && typeof formatHandlersRaw === 'object' && !Array.isArray(formatHandlersRaw)
@@ -5643,7 +5733,20 @@ function mergeAxesWithDefaults(built: uPlot.Axis[], user?: uPlot.Axis[] | null):
     if (!user || !Array.isArray(user) || user.length === 0) {
         return built;
     }
-    return built.map((b, i) => mergeAxisOntoDefault(b, user[i] ?? null));
+    const merged = built.map((b, i) => mergeAxisOntoDefault(b, user[i] ?? null));
+    // Saved extra Y axes (separate scale keys / dual precision) sit past the
+    // computed X + combined-numeric pair — keep them instead of dropping by index.
+    if (user.length > built.length) {
+        const yTemplate = built.length > 1 ? built[1] : built[0];
+        for (let i = built.length; i < user.length; i++) {
+            const extra = user[i];
+            if (!extra || typeof extra !== 'object') {
+                continue;
+            }
+            merged.push(yTemplate ? mergeAxisOntoDefault(yTemplate, extra) : extra);
+        }
+    }
+    return merged;
 }
 
 /**
@@ -5704,7 +5807,23 @@ export function sanitizeCombinedSingleChartScalesAndSeries(
         }
         const isEnumerated = enumeratedAxes.has(col);
         const s = ser as uPlot.Series & { scale?: string };
-        s.scale = isEnumerated ? col : 'numeric';
+        if (isEnumerated) {
+            s.scale = col;
+            continue;
+        }
+        const raw = s.scale;
+        // Keep an explicit non-default scale when a matching axis exists (dual-Y
+        // precision). Remap leftover `y` / missing scales onto combined `numeric`.
+        const keepCustomScale =
+            typeof raw === 'string' &&
+            raw.length > 0 &&
+            raw !== 'y' &&
+            raw !== 'numeric' &&
+            Array.isArray(options.axes) &&
+            options.axes.some(a => a && typeof a.scale === 'string' && a.scale === raw);
+        if (!keepCustomScale) {
+            s.scale = 'numeric';
+        }
     }
     const sc = options.scales as ScalesConfig | undefined;
     if (!sc || typeof sc !== 'object' || Array.isArray(sc)) {
@@ -6113,6 +6232,11 @@ export interface ParseOptions {
      * Used by plots and dashboards to avoid the 3–4× row-object amplification.
      */
     storeColumnar?: boolean;
+    /**
+     * Stop after this many data rows (0 / unset = no limit). Incremental CSV parses
+     * destroy the stream early; other paths truncate after a full read.
+     */
+    maxRows?: number;
     /** Delimiter character for CSV parsing (default: ','). Use 'auto' to auto-detect. */
     delimiter?: string;
     /**
@@ -6142,7 +6266,10 @@ export function parseCSV(filename: string, options?: ParseOptions): Promise<Plot
                     return;
                 }
 
-                if (stats.size > LARGE_FILE_THRESHOLD) {
+                const maxRows =
+                    typeof options?.maxRows === 'number' && options.maxRows > 0 ? options.maxRows : 0;
+                // Preview / row-capped loads always stream so we can stop early.
+                if (stats.size > LARGE_FILE_THRESHOLD || maxRows > 0) {
                     const streamOptions: ParseOptions = {
                         ...options,
                         onProgress: () => {}
@@ -6188,6 +6315,11 @@ export function parseCSV(filename: string, options?: ParseOptions): Promise<Plot
                     if (options?.storeColumnar) {
                         ensurePlotFileCols(result, true);
                     }
+
+                    const maxRows = options?.maxRows;
+                    if (typeof maxRows === 'number' && maxRows > 0) {
+                        result = truncatePlotFileToRows(result, maxRows);
+                    }
                     
                     resolve(result);
                 });
@@ -6195,7 +6327,7 @@ export function parseCSV(filename: string, options?: ParseOptions): Promise<Plot
             return;
         }
 
-        // Use incremental parsing with progress reporting
+        // Use incremental parsing with progress reporting (or maxRows early-stop).
         parseCSVIncremental(filename, options)
             .then(resolve)
             .catch(reject);
@@ -6448,7 +6580,9 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
         const storeInMemory = !storeColumnar && options.storeInMemory !== false; // Default to true
         const convertNumericColumns = options.convertNumericColumns ?? false;
         const columnsToInclude = options.columnsToInclude;
-        const onProgress = options.onProgress!;
+        const onProgress = options.onProgress || (() => undefined);
+        const maxRows =
+            typeof options.maxRows === 'number' && options.maxRows > 0 ? options.maxRows : 0;
         const delimiter = options.delimiter && options.delimiter !== 'auto' ? options.delimiter : ',';
 
         let headers: string[] = [];
@@ -6464,6 +6598,7 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
         let lastReportedPercentage = 0;
         let globalRowCount = 0;
         let typesInferred = false;
+        let stoppedEarly = false;
 
         // Get file size for progress calculation
         fs.stat(filename, (err, stats) => {
@@ -6478,7 +6613,39 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                 highWaterMark: chunkSize 
             });
 
+            const finish = () => {
+                const filteredHeaders = columnsToInclude
+                    ? headers.filter(h => h === ROW_NUM_NAME || columnsToInclude.includes(h))
+                    : headers;
+                const filteredColumnTypes = columnsToInclude
+                    ? Object.fromEntries(
+                        Object.entries(columnTypes).filter(([key]) =>
+                            key === ROW_NUM_NAME || columnsToInclude.includes(key)
+                        )
+                    )
+                    : columnTypes;
+                let result: PlotFileData = {
+                    headers: filteredHeaders,
+                    rowData,
+                    columnTypes: filteredColumnTypes,
+                    ...(storeColumnar ? { cols } : {})
+                };
+                if (maxRows > 0 && plotFileRowCount(result) > maxRows) {
+                    result = truncatePlotFileToRows(result, maxRows);
+                }
+                onProgress({
+                    percentage: 100,
+                    rowsParsed: plotFileRowCount(result),
+                    estimatedTotalRows: stoppedEarly ? estimatedTotalRows : plotFileRowCount(result),
+                    phase: 'complete'
+                });
+                resolve(result);
+            };
+
             stream.on('data', (chunk: string) => {
+                if (stoppedEarly) {
+                    return;
+                }
                 buffer += chunk;
                 position += chunk.length;
 
@@ -6541,9 +6708,18 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                         phase: 'parsing'
                     });
                 }
+
+                if (maxRows > 0 && rowsParsed >= maxRows) {
+                    stoppedEarly = true;
+                    stream.destroy();
+                    finish();
+                }
             });
 
             stream.on('end', () => {
+                if (stoppedEarly) {
+                    return;
+                }
                 // Process any remaining data in buffer
                 if (buffer.trim()) {
                     const { completeRows, appended: tailAppended } = processBufferIncremental(
@@ -6567,37 +6743,13 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                     rowsParsed += tailAppended || completeRows.rows.length;
                 }
 
-                // Final progress report
-                onProgress({
-                    percentage: 100,
-                    rowsParsed,
-                    estimatedTotalRows: rowsParsed,
-                    phase: 'complete'
-                });
-
-                // Filter headers to match the columns that were actually parsed
-                const filteredHeaders = columnsToInclude 
-                    ? headers.filter(h => h === ROW_NUM_NAME || columnsToInclude.includes(h))
-                    : headers;
-
-                // Filter column types to match filtered headers
-                const filteredColumnTypes = columnsToInclude
-                    ? Object.fromEntries(
-                        Object.entries(columnTypes).filter(([key]) => 
-                            key === ROW_NUM_NAME || columnsToInclude.includes(key)
-                        )
-                    )
-                    : columnTypes;
-
-                resolve({
-                    headers: filteredHeaders,
-                    rowData,
-                    columnTypes: filteredColumnTypes,
-                    ...(storeColumnar ? { cols } : {})
-                });
+                finish();
             });
 
             stream.on('error', (err) => {
+                if (stoppedEarly) {
+                    return;
+                }
                 reject(err);
             });
         });
@@ -6811,9 +6963,13 @@ export async function parseFile(filename: string, options?: ParseOptions): Promi
         const ext = path.extname(parsePath).toLowerCase();
         const asJson = outputFormat === 'json' || (!converted && ext === '.json');
         if (asJson) {
-            const jsonData = await parseJSON(parsePath);
+            let jsonData = await parseJSON(parsePath);
             if (options?.storeColumnar) {
                 ensurePlotFileCols(jsonData, true);
+            }
+            const maxRows = options?.maxRows;
+            if (typeof maxRows === 'number' && maxRows > 0) {
+                jsonData = truncatePlotFileToRows(jsonData, maxRows);
             }
             return jsonData;
         }

@@ -1094,7 +1094,30 @@
           "type": "number",
           "default": 100000,
           "minimum": 0,
-          "description": "Maximum number of rows a dashboard reads per source table. Larger files are truncated (the dashboard shows a truncation note). Set to 0 for no limit."
+          "description": "Maximum number of rows a dashboard table/grid widget embeds from the host. Larger files are truncated (the dashboard shows a truncation note). Set to 0 for no limit. This does not bound IDE host eval of stats/checks/events — see vsplotter.dashboard.maxFullEvalFileMb."
+        },
+        "vsplotter.dashboard.maxFullEvalFileMb": {
+          "type": "number",
+          "default": 25,
+          "minimum": 0,
+          "description": "When opening an IDE dashboard, if any matched source file is at or above this size (MB), prompt Cancel / Preview first N rows / Load full file before parsing (see vsplotter.dashboard.oversizeOpen). Preview uses vsplotter.largeFiles.clientSidePreviewRows for parse, eval, plots, and events (not only table widgets). Default matches lazyGridThresholdMb. Set to 0 to disable the gate (always load full, no prompt)."
+        },
+        "vsplotter.dashboard.oversizeOpen": {
+          "type": "string",
+          "enum": [
+            "prompt",
+            "last",
+            "preview",
+            "full"
+          ],
+          "enumDescriptions": [
+            "Ask each time a matched source is at or above maxFullEvalFileMb. Also clears the remembered last choice.",
+            "Reuse the last Preview or Load full choice (no dialog). Set after you pick Preview / Load full once.",
+            "Always preview the first clientSidePreviewRows rows (no dialog). Safer default for huge files.",
+            "Always load the full file (no dialog). Can exhaust extension host memory on multi-hundred-MB sources."
+          ],
+          "default": "prompt",
+          "description": "What to do when an IDE dashboard source is at or above vsplotter.dashboard.maxFullEvalFileMb. prompt asks every time. last reuses the last Preview / Load full click. preview and full skip the dialog. The modal also has Always preview / Always load full, which write this setting. Set back to prompt to ask again."
         },
         "vsplotter.dashboard.maxPlotPoints": {
           "type": "number",

@@ -8,6 +8,7 @@ import {
     clonePlotFileData,
     defaultDashboardParseConcurrency
 } from '../dashboardParseCache';
+import { plotFileDataToExprTable } from '../cli/evalDashExpr';
 import type { PlotFileData } from '../vsplotter';
 
 function makeData(label: string, rows = 1): PlotFileData {
@@ -242,6 +243,27 @@ suite('dashboardParseCache', () => {
             const cached = cache.getIfFresh(file)!;
             assert.strictEqual(cached.columnTypes!.A, 'number');
             assert.strictEqual(cached.rowData[0].A, 1);
+        } finally {
+            rmTemp(dir);
+        }
+    });
+
+    test('getOrCreateExprTable reuses one table per cached file', async () => {
+        const { dir, file } = withTempFile('expr.csv', 'X,Y\n1,2\n3,4\n');
+        const cache = new DashboardParseCache(1);
+        try {
+            const colY = [2, 4];
+            const data: PlotFileData = {
+                headers: ['X', 'Y'],
+                rowData: [],
+                cols: { X: [1, 3], Y: colY },
+                columnTypes: { X: 'number', Y: 'number' }
+            };
+            await cache.getOrParse(file, async () => data);
+            const a = cache.getOrCreateExprTable(file, data, plotFileDataToExprTable);
+            const b = cache.getOrCreateExprTable(file, data, plotFileDataToExprTable);
+            assert.strictEqual(a, b);
+            assert.strictEqual(a.cols.Y, colY);
         } finally {
             rmTemp(dir);
         }

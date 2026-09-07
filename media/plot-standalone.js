@@ -14,6 +14,8 @@ let _lazyPendingQuickFilter = '';
 /** requestId → { successCallback, failCallback } for in-flight lazy block fetches. */
 const _lazyGetRowsPending = new Map();
 const _lazyChunkCache = new Map();
+/** Defer autofit until the first lazy block arrives (placeholders have no row data). */
+let _lazyAutofitPending = false;
 
 function fetchLazyGridChunkRange(startRow, endRow) {
     const chunkSize = lazyGridConfig.chunkSize;
@@ -338,7 +340,7 @@ function applyGridTransformPresetAsNewColumn(presetId) {
     }
     let valueGetter;
     try {
-        valueGetter = new Function('params', `return ${expr}`);
+        valueGetter = compileGridValueGetterFn(expr);
     } catch (e) {
         console.error('Formula preset compile failed:', presetId, e);
         return;
@@ -735,6 +737,20 @@ function rewriteRemovedGridApiGetValue(expr) {
     );
 }
 
+/**
+ * Compile a grid valueGetter body. Returns null when AG Grid has no row data yet
+ * (infinite-model placeholders / pinned nodes) so `params.data["…"]` cannot throw.
+ */
+function compileGridValueGetterFn(expr) {
+    const inner = new Function('params', 'return ' + expr);
+    return function safeGridValueGetter(params) {
+        if (!params || params.data == null) {
+            return null;
+        }
+        return inner(params);
+    };
+}
+
 function compileGridValueGetter(colDef, computedFields) {
     const getterStr = colDefValueGetterExpr(colDef);
     if (!getterStr) {
@@ -745,7 +761,7 @@ function compileGridValueGetter(colDef, computedFields) {
     );
     colDef._valueGetterString = rewritten;
     try {
-        colDef.valueGetter = new Function('params', 'return ' + rewritten);
+        colDef.valueGetter = compileGridValueGetterFn(rewritten);
     } catch (e) {
         console.error('Invalid valueGetter for', colDef.field, ':', e);
     }
@@ -1417,6 +1433,7 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
             chunkSize: lazyOpts.chunkSize || 0
         }
         : null;
+    _lazyAutofitPending = false;
 
     // Save reference to grid data
     gridData = parsedData;
@@ -1535,6 +1552,7 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
             filter: false
         }));
         const blockSize = lazyGridConfig.blockSize;
+        _lazyAutofitPending = !!enableAutofitOnLoad;
         gridOptions = Object.assign({}, userOptions, {
             columnDefs: lazyColDefs,
             defaultColDef: Object.assign({}, userOptions.defaultColDef || {}, {
@@ -1552,6 +1570,7 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
                         fetchLazyGridChunkRange(params.startRow, params.endRow)
                             .then(function (rows) {
                                 params.successCallback(rows, lazyGridConfig.totalRows);
+                                maybeAutofitLazyGridAfterFirstBlock();
                             })
                             .catch(function () {
                                 params.failCallback();
@@ -1587,9 +1606,8 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
                         });
                     }
                 }
-                if (enableAutofitOnLoad) {
-                    autofitVisibleColumns(params.api);
-                }
+                // Autofit runs after the first successful getRows block (see
+                // maybeAutofitLazyGridAfterFirstBlock) — placeholders have no data.
                 if (rowFilterText && rowFilterText.length > 0) {
                     const rowSearchInput = document.getElementById('row-search');
                     if (rowSearchInput) {
@@ -2936,7 +2954,7 @@ function saveColumnSettings() {
         colDef._valueGetterString = valueGetterText;
         // Create function from string
         try {
-            colDef.valueGetter = new Function('params', `return ${valueGetterText}`);
+            colDef.valueGetter = compileGridValueGetterFn(valueGetterText);
         } catch (e) {
             console.error('Invalid valueGetter expression:', e);
             alert('Invalid formula syntax. Please check your JavaScript expression.');
@@ -3093,7 +3111,7 @@ function copyColumnById(sourceId) {
     const expr = makeCopyVisibleValueGetterExpression(sourceColKey);
     let valueGetter;
     try {
-        valueGetter = new Function('params', 'return ' + expr);
+        valueGetter = compileGridValueGetterFn(expr);
     } catch (e) {
         console.error('Column copy getter compile failed:', e);
         return null;
@@ -3218,7 +3236,7 @@ function insertCustomColumn() {
             const defaultResizable = defaults.resizable !== undefined ? defaults.resizable : true;
             let valueGetter;
             try {
-                valueGetter = new Function('params', 'return ' + exprStr);
+                valueGetter = compileGridValueGetterFn(exprStr);
             } catch (e) {
                 console.error('Computed column compile failed:', e);
                 return;
@@ -3273,7 +3291,7 @@ function insertCustomColumnLegacy() {
         editable: defaultEditable,
         resizable: defaultResizable,
         _valueGetterString: '0',
-        valueGetter: new Function('params', 'return 0')
+        valueGetter: compileGridValueGetterFn('0')
     };
     if (contextMenuColumn) {
         const originalIndex = gridOptions.columnDefs.findIndex(c => (c.colId || c.field) === contextMenuColumn);
@@ -3583,6 +3601,15 @@ function autofitVisibleColumns(api = gridInstance) {
         const allVisibleCols = api.getAllDisplayedColumns();
         api.autoSizeColumns(allVisibleCols.map(col => col.getColId()));
     }
+}
+
+/** Run deferred autofit once the first lazy block has real row data. */
+function maybeAutofitLazyGridAfterFirstBlock() {
+    if (!_lazyAutofitPending) {
+        return;
+    }
+    _lazyAutofitPending = false;
+    autofitVisibleColumns(gridInstance);
 }
 
 // Toggle Sidebar Collapse
@@ -4081,6 +4108,7 @@ function handleVSCodeMessage(message) {
                         }
                     }
                     pending.success(message.rows || [], message.lastRow);
+                    maybeAutofitLazyGridAfterFirstBlock();
                 }
             }
             return;

@@ -27,6 +27,8 @@ import {
     getPlotsTreeView,
     UserSettings,
     PlotSettings,
+    toPlotOptions,
+    sanitizeCombinedSingleChartScalesAndSeries,
     GridSettings,
     isExplorerFolderTreeItem,
     folderFilterFromOpenDashboardArg,
@@ -760,23 +762,26 @@ suite('GUI regression screenshots', function () {
     });
 
     test('plot — Y-axis precision (sig figs) on chart and Axes tab', async () => {
-        const settings = PlotSettings.fromJSON({
+        const settings6 = PlotSettings.fromJSON({
             x: 'X',
             y: ['Sin(x)'],
             opts: {
-                title: 'Precision: 3 sig figs',
+                title: 'Precision: 6 sig figs (Sin)',
                 axes: [
-                    { label: 'X' },
-                    { scale: 'numeric', label: 'Sin(x)', precision: 3 }
+                    { label: 'X', side: 2 },
+                    { scale: 'numeric', label: 'Sin(x)', side: 3, precision: 6 }
                 ]
             } as any
         });
+        const opts6 = toPlotOptions(settings6);
+        assert.strictEqual((opts6.axes?.[1] as { precision?: number }).precision, 6);
+
         await withTimeout(
             Promise.resolve(vscode.commands.executeCommand(
-                'vsplotter.createChart', vscode.Uri.file(SAMPLE_CSV), settings
+                'vsplotter.createChart', vscode.Uri.file(SAMPLE_CSV), settings6
             )),
             25000,
-            'createChart(precision)'
+            'createChart(precision-6)'
         );
         await sleep(4000);
         shot('23-plot-y-precision-ticks');
@@ -788,6 +793,48 @@ suite('GUI regression screenshots', function () {
         );
         await sleep(2000);
         shot('24-plot-settings-axes-precision');
+
+        await closePanels();
+
+        const dual = PlotSettings.fromJSON({
+            x: 'X',
+            y: ['Sin(x)', 'Cos(x)'],
+            subplots: 'none',
+            opts: {
+                title: 'Precision: dual Y — Sin 4 / Cos 6',
+                series: [
+                    { label: 'X' },
+                    { label: 'Sin(x)', scale: 'numeric' },
+                    { label: 'Cos(x)', scale: 'cos', stroke: '#c5860a' }
+                ],
+                scales: {
+                    x: { time: false },
+                    numeric: {},
+                    cos: {}
+                },
+                axes: [
+                    { label: 'X', side: 2, scale: 'x' },
+                    { scale: 'numeric', label: 'Sin (4 sf)', side: 3, precision: 4 },
+                    { scale: 'cos', label: 'Cos (6 sf)', side: 1, precision: 6 }
+                ]
+            } as any
+        });
+        const dualOpts = toPlotOptions(dual);
+        sanitizeCombinedSingleChartScalesAndSeries(dualOpts, dual);
+        assert.strictEqual(dualOpts.axes?.length, 3);
+        assert.strictEqual((dualOpts.axes?.[1] as { precision?: number }).precision, 4);
+        assert.strictEqual((dualOpts.axes?.[2] as { precision?: number }).precision, 6);
+        assert.strictEqual((dualOpts.series?.[2] as { scale?: string }).scale, 'cos');
+
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createChart', vscode.Uri.file(SAMPLE_CSV), dual
+            )),
+            25000,
+            'createChart(precision-dual)'
+        );
+        await sleep(4000);
+        shot('25-plot-y-precision-dual');
     });
 
     test('plot — chart decorations (limits, sigma, settings tab, subplots)', async () => {

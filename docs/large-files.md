@@ -82,11 +82,25 @@ Reading this table:
   Ask for more columns and it degrades fast: the same 300 MB file with 5
   y-columns peaks at **3796 MB**, i.e. 92 % of the heap limit. It is not safe,
   it is lucky.
-- **`dash` is already well behaved**, because it is the one surface with real
+- **`dash` is already well behaved for widget payloads**, because it is the one surface with real
   limits: `vsplotter.dashboard.maxTableRows` (100 k) and
   `vsplotter.dashboard.maxPlotPoints` (50 k). Output stays at 6.8 MB regardless
   of input size. It truncates silently rather than failing, which is its own
-  problem, but it does not crash.
+  problem, but it does not crash the **CLI embed**.
+
+**Caveat (IDE host):** table/plot caps do **not** bound host-side stats, checks,
+events, or `createPlotInfo`. Opening a JSON dashboard against a multi-hundred-MB
+CSV still fully parsed and re-walked every column until 1.10.8. IDE opens now
+prompt via `vsplotter.dashboard.maxFullEvalFileMb` (default = lazy-grid
+threshold): **Cancel** / **Preview first N rows** / **Load full file**, plus
+**Always preview** / **Always load full**. Preview
+applies `clientSidePreviewRows` to parse, eval, plots, and events.
+`vsplotter.dashboard.oversizeOpen` (`prompt` / `last` / `preview` / `full`)
+skips or locks the dialog; a one-shot Preview / Load full remembers the last
+choice (`last`). Set `oversizeOpen` back to `prompt` to ask again. Host
+`evalExpr` also shares ExprTable column refs (no per-call `.slice()` copies),
+caps large event arrays (~10k), and serializes plot/grid RPCs on oversized
+sources.
 
 The extension host has the same ceiling. Probing from inside a real VS Code
 instance (Electron 42.10.0 / Node 24.18.1) reports **heap limit 4096 MB, max
@@ -507,6 +521,13 @@ row model.
   is passed.
 - **Dashboard grids** (IDE + CLI) still honour `vsplotter.dashboard.maxTableRows`
   and show a visible truncation notice rather than refusing the whole dashboard.
+  The IDE grid RPC sends those row objects only — never the host’s full
+  columnar store — so **Load full file** cannot blow past the 512 MB
+  `postMessage` string cap. Separately, IDE dashboard **open** prompts when any
+  source is at/above `vsplotter.dashboard.maxFullEvalFileMb` (Preview / Load
+  full / Always / Cancel), because `maxTableRows` does not bound host eval of
+  stats/checks/events. `vsplotter.dashboard.oversizeOpen` can skip or lock that
+  dialog.
 
 Lazy-mode limits today: column filters are disabled in the infinite path. Header
 sort honors `gridOptions.defaultColDef.sortable` (default **false**) and any

@@ -484,7 +484,9 @@
                 titleEl.textContent = (payload && (payload.title || payload.name)) || 'Dashboard';
             }
             const nFiles = payload && payload.files ? payload.files.length : 0;
-            if (!rootEl || !rootEl.childNodes.length) {
+            if (payload && payload.previewNote) {
+                setDashStatus(payload.previewNote);
+            } else if (!rootEl || !rootEl.childNodes.length) {
                 setDashStatus(
                     nFiles > 1
                         ? 'Preparing ' + nFiles + ' files…'
@@ -2538,7 +2540,13 @@
                 const src = c.valueGetter;
                 try {
                     // eslint-disable-next-line no-new-func
-                    c.valueGetter = new Function('params', 'return ' + src);
+                    const inner = new Function('params', 'return ' + src);
+                    c.valueGetter = function safeGridValueGetter(params) {
+                        if (!params || params.data == null) {
+                            return null;
+                        }
+                        return inner(params);
+                    };
                 } catch (e) {
                     delete c.valueGetter;
                 }
@@ -2929,7 +2937,8 @@
                 placeholder.appendChild(el('div', 'dash-widget-pending', 'Loading…'));
                 container.appendChild(placeholder);
                 heavyJobs.push(
-                    (async function (ph, w) {
+                    (function (ph, w) {
+                        return async function () {
                         try {
                             // Mount into a live in-grid shell so subplot hosts inherit a
                             // definite width (detached holders measure ~0 and collapse).
@@ -2971,6 +2980,7 @@
                                 el('div', 'dash-error', (w.type || 'widget') + ' error: ' + (e && e.message ? e.message : String(e)))
                             );
                         }
+                        };
                     })(placeholder, widget)
                 );
             } else {
@@ -2978,7 +2988,13 @@
             }
         }
         if (heavyJobs.length) {
-            await Promise.all(heavyJobs);
+            if (payload && payload.serializeHeavyWidgets) {
+                for (let hi = 0; hi < heavyJobs.length; hi++) {
+                    await heavyJobs[hi]();
+                }
+            } else {
+                await Promise.all(heavyJobs.map(function (job) { return job(); }));
+            }
         }
         } finally {
             activeLayoutColumns = prevLayoutCols;
@@ -3108,7 +3124,8 @@
                 placeholder.appendChild(el('div', 'dash-widget-pending', 'Loading…'));
                 container.appendChild(placeholder);
                 heavyJobs.push(
-                    (async function (ph, w) {
+                    (function (ph, w) {
+                        return async function () {
                         try {
                             let node;
                             if (w.type === 'plot') {
@@ -3163,6 +3180,7 @@
                                 el('div', 'dash-error', (w.type || 'widget') + ' error: ' + (e && e.message ? e.message : String(e)))
                             );
                         }
+                        };
                     })(placeholder, widget)
                 );
             } else if (widget.type === 'stat') {
@@ -3181,7 +3199,13 @@
         }
 
         if (heavyJobs.length) {
-            await Promise.all(heavyJobs);
+            if (payload && payload.serializeHeavyWidgets) {
+                for (let hi = 0; hi < heavyJobs.length; hi++) {
+                    await heavyJobs[hi]();
+                }
+            } else {
+                await Promise.all(heavyJobs.map(function (job) { return job(); }));
+            }
         }
         section.appendChild(container);
         return section;

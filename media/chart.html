@@ -649,6 +649,8 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
         let fullXMin = NaN;
         let fullXMax = NaN;
         let pendingViewportReset = false;
+        /** True while IDE Copy/Save CSV awaits the host (modal/dialog); skip viewport RPC. */
+        let chartCsvExportInFlight = false;
         const csvWaiter = (typeof VSPlotterCsvExport !== 'undefined' && VSPlotterCsvExport.createWaiter)
             ? VSPlotterCsvExport.createWaiter()
             : { dispatch: function () { return false; }, waitFor: function () { return Promise.resolve({}); } };
@@ -1752,6 +1754,12 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                 renderPlotSettingsSeriesTab();
             } else if (id === 'ps-axes') {
                 renderPlotSettingsAxesTab();
+                requestAnimationFrame(function () {
+                    const prec = document.querySelector('#tab-ps-axes [data-f="precision"]');
+                    if (prec && typeof prec.scrollIntoView === 'function') {
+                        prec.scrollIntoView({ block: 'center', inline: 'nearest' });
+                    }
+                });
             } else if (id === 'ps-scales') {
                 renderPlotSettingsScalesTab();
             } else if (id === 'ps-decor') {
@@ -2287,11 +2295,10 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                     Number.isFinite(precNum) && precNum >= 1 && precNum <= 12 && Math.floor(precNum) === precNum
                         ? String(precNum)
                         : '';
-                const precisionRow =
+                const precisionGroup =
                     ai === 0
                         ? ''
-                        : '<div class="form-row">' +
-                          '<div class="form-group"><label for="ps-ax-precision-' +
+                        : '<div class="form-group"><label for="ps-ax-precision-' +
                           ai +
                           '">Precision (sig figs)</label>' +
                           '<input type="number" id="ps-ax-precision-' +
@@ -2301,8 +2308,19 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                           '" data-f="precision" min="1" max="12" step="1" value="' +
                           escapeHtml(precVal) +
                           '" placeholder="Auto" spellcheck="false">' +
-                          '<div class="hint" style="margin-top:4px;">Significant figures for tick labels and the live legend on this Y scale (1–12). Empty = auto. Combined numeric Ys share one axis; use separate scale keys for different precisions.</div></div>' +
-                          '</div>';
+                          '<div class="hint" style="margin-top:4px;">Tick and legend digits (1–12). Empty = auto. Combined numeric Ys share one axis; extra scale keys for different precisions.</div></div>';
+                const strokeGroup =
+                    '<div class="form-group"><label for="ps-ax-stroke-' +
+                    ai +
+                    '">Stroke</label>' +
+                    '<input type="text" id="ps-ax-stroke-' +
+                    ai +
+                    '" class="input ps-ax-inp" data-ai="' +
+                    ai +
+                    '" data-f="stroke" value="' +
+                    escapeHtml(ax.stroke || '') +
+                    '" placeholder="#fff or rgba(…)" spellcheck="false">' +
+                    '<div class="hint" style="margin-top:4px;">Axis line and tick color; empty uses the chart theme default.</div></div>';
                 const card = document.createElement('div');
                 card.className = 'dyn-card';
                 card.innerHTML =
@@ -2316,11 +2334,9 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                     '<div class="form-group"><label for="ps-ax-scale-' + ai + '">Scale key</label>' +
                     '<input type="text" id="ps-ax-scale-' + ai + '" class="input ps-ax-inp" data-ai="' + ai + '" data-f="scale" value="' + escapeHtml(ax.scale || '') + '" placeholder="e.g. numeric, y, or column name" spellcheck="false">' +
                     '<div class="hint" style="margin-top:4px;">Links the axis to a scale; leave empty unless you use extra scales in Advanced JSON. Data X: <code>' + xCol + '</code></div></div>' +
-                    '<div class="form-group"><label for="ps-ax-stroke-' + ai + '">Stroke</label>' +
-                    '<input type="text" id="ps-ax-stroke-' + ai + '" class="input ps-ax-inp" data-ai="' + ai + '" data-f="stroke" value="' + escapeHtml(ax.stroke || '') + '" placeholder="#fff or rgba(…)" spellcheck="false">' +
-                    '<div class="hint" style="margin-top:4px;">Axis line and tick color; empty uses the chart theme default.</div></div>' +
+                    (ai === 0 ? strokeGroup : precisionGroup) +
                     '</div>' +
-                    precisionRow +
+                    (ai === 0 ? '' : '<div class="form-row">' + strokeGroup + '</div>') +
                     '<label style="font-size:11px;"><input type="checkbox" class="ps-ax-chk" data-ai="' + ai + '" data-f="show" ' + (ax.show !== false ? 'checked' : '') + '> Show axis</label> ' +
                     '<label style="font-size:11px;margin-left:10px;"><input type="checkbox" class="ps-ax-chk" data-ai="' + ai + '" data-f="grid.show" ' + (ax.grid && ax.grid.show === false ? '' : 'checked') + '> Grid</label>';
                 wrap.appendChild(card);
@@ -3386,7 +3402,7 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
         }
 
         function requestHostViewport(xmin, xmax) {
-            if (!hostViewportDecimate || !vscode) {
+            if (!hostViewportDecimate || !vscode || chartCsvExportInFlight) {
                 return;
             }
             const key = xmin + ':' + xmax;
@@ -3735,7 +3751,10 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                         
                         newSize.width = (responsiveWidth) ? el.offsetWidth : chart.width;
                         newSize.height = (responsiveHeight) ? Math.max(el.offsetHeight - 50, 200) : chart.height;
-                        
+                        // Modal dialogs / hide can briefly report 0×0; applying that breaks axes.
+                        if (newSize.width < 16 || newSize.height < 16) {
+                            continue;
+                        }
                         if (Object.keys(newSize).length > 0) {
                             chart.setSize(newSize);
                         }
@@ -3771,6 +3790,9 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                         subplotHeight = responsiveHeight 
                             ? Math.max((mainContainer.offsetHeight / numSubplots) - 40, 150)
                             : charts[0].chart.height;
+                    }
+                    if (subplotWidth < 16 || subplotHeight < 16) {
+                        return;
                     }
                     
                     charts.forEach(c => {
@@ -4285,8 +4307,17 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                 msg.xmin = win.min;
                 msg.xmax = win.max;
             }
-            vscode.postMessage(msg);
-            return csvWaiter.waitFor('vsplotterChartCsvExportResult');
+            chartCsvExportInFlight = true;
+            if (viewportDecimateTimer) {
+                clearTimeout(viewportDecimateTimer);
+                viewportDecimateTimer = null;
+            }
+            try {
+                vscode.postMessage(msg);
+                return await csvWaiter.waitFor('vsplotterChartCsvExportResult');
+            } finally {
+                chartCsvExportInFlight = false;
+            }
         }
 
         async function copyChartDataAsCsv() {
@@ -4461,13 +4492,23 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                     const resetScales = !!(message.fullRange || pendingViewportReset);
                     pendingViewportReset = false;
                     if (n > 0) {
+                        // uPlot setData(..., false) skips redraw by design (resetScales is
+                        // really "resetAndRedraw"). Always redraw so the canvas matches the
+                        // new viewport series — otherwise a later resize (e.g. Copy confirm
+                        // modal) paints cleared paths and the plot looks empty/broken.
                         if (chart) {
                             chart.setData(message.data, resetScales);
+                            if (!resetScales) {
+                                chart.redraw(true, false);
+                            }
                         }
                         if (message.subplots && charts.length) {
                             charts.forEach(function (c, i) {
                                 if (message.subplots[i] && message.subplots[i].data) {
                                     c.chart.setData(message.subplots[i].data, resetScales);
+                                    if (!resetScales) {
+                                        c.chart.redraw(true, false);
+                                    }
                                 }
                             });
                         }

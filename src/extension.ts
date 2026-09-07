@@ -16,7 +16,6 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, cre
          subplotLayoutQuickPickItems,
          isValidPlotEnumMap,
          applyColumnTypesToPlotFileData,
-         materializePlotFileRows,
          plotFileRowCount,
          VS_OVERLAYS_CONFIG_KEY,
          VS_FORMATS_CONFIG_KEY,
@@ -47,17 +46,23 @@ import {
 import { OpenPanelRegistry, type ChartPanelState, type RegisteredChart, type RegisteredGrid, type RegisteredDashboard, type LazyGridState, normalizePanelFilePath } from './panelRegistry';
 import { LiveRefreshService } from './liveRefresh';
 import {
+    DASHBOARD_OVERSIZE_LAST_CHOICE_KEY,
     decideGridLoadMode,
     extractLazyPlotFileData,
     fileSizeMb,
     gridPlotNeedsHostExtract,
     lazyGridShellData,
     openLazyIndex,
+    parseDashboardOversizeChoice,
     promptClientSideRefuse,
+    prepareDashboardGridWireData,
+    promptDashboardFullEvalGate,
     resolveIndexableCsvPath,
     serveLazyGridRows,
     streamLazyGridCsv,
     truncateToPreview,
+    type DashboardOversizeChoice,
+    type DashboardOversizeOpen,
     type LazyPlotView
 } from './lazyGridHost';
 import { isCsvLikePath } from './csvRowIndex';
@@ -99,10 +104,12 @@ import {
 } from './dashboard';
 import {
     DashboardParseCache,
+    AsyncPool,
     clonePlotFileData,
 } from './dashboardParseCache';
 import { buildDashboardColumnPlan } from './dashboardParseColumns';
 import { plotFileDataToCliPayload } from './cli/cliTables';
+import { isStringCapError } from './cli/serialize';
 import {
     applyPlotPointBudget,
     parseDecimationMode,
@@ -120,6 +127,7 @@ import {
 } from './csvChartExport';
 import {
     buildDashExprCtx,
+    capEvalExprResult,
     evalDashExpr,
     plotFileDataToExprTable
 } from './cli/evalDashExpr';
@@ -963,6 +971,19 @@ export async function activate(context: vscode.ExtensionContext) {
     const CONSENT_MEMENTO_KEY = 'vsplotter.formatConsent';
     const PINNED_PARAMS_MEMENTO_KEY = 'vsplotter.formatPinnedParams';
 
+    const readDashboardOversizeLastChoice = (): DashboardOversizeChoice | undefined =>
+        parseDashboardOversizeChoice(context.globalState.get(DASHBOARD_OVERSIZE_LAST_CHOICE_KEY));
+    const writeDashboardOversizeLastChoice = (choice: DashboardOversizeChoice | undefined) => {
+        void context.globalState.update(DASHBOARD_OVERSIZE_LAST_CHOICE_KEY, choice);
+    };
+    const persistDashboardOversizeOpen = async (mode: DashboardOversizeOpen) => {
+        await vscode.workspace.getConfiguration('vsplotter').update(
+            'dashboard.oversizeOpen',
+            mode,
+            vscode.ConfigurationTarget.Global
+        );
+    };
+
     const loadSidecarMap = (): Record<string, ConversionSidecarRecord> => {
         const raw = context.workspaceState.get<Record<string, ConversionSidecarRecord>>(SIDECAR_MEMENTO_KEY);
         return raw && typeof raw === 'object' ? { ...raw } : {};
@@ -1609,6 +1630,22 @@ export async function activate(context: vscode.ExtensionContext) {
     const dashboardParseCaches = new WeakMap<vscode.WebviewPanel, DashboardParseCache>();
     /** Column projection plan keyed by the panel's parse cache. */
     const dashboardColumnPlans = new WeakMap<DashboardParseCache, Map<string, string[] | undefined>>();
+    /**
+     * Per-panel large-file load mode: preview row cap and whether to serialize heavy RPCs.
+     * Set by the open size gate before the first parse.
+     */
+    type DashboardLoadMode = {
+        /** When set, parse/eval/plots use at most this many rows. */
+        previewRows?: number;
+        /** Serialize plot/grid/overlayPlot RPCs (and ask the webview to mount heavy widgets one at a time). */
+        serializeHeavy: boolean;
+        /** Status note when previewing. */
+        previewNote?: string;
+    };
+    const dashboardLoadModes = new WeakMap<vscode.WebviewPanel, DashboardLoadMode>();
+    /** Same mode keyed by parse cache so load/warm helpers need not pass the panel. */
+    const dashboardCacheLoadModes = new WeakMap<DashboardParseCache, DashboardLoadMode>();
+    const dashboardHeavyPools = new WeakMap<vscode.WebviewPanel, AsyncPool>();
 
     function getDashboardParseCache(panel: vscode.WebviewPanel): DashboardParseCache {
         let cache = dashboardParseCaches.get(panel);
@@ -1617,6 +1654,28 @@ export async function activate(context: vscode.ExtensionContext) {
             dashboardParseCaches.set(panel, cache);
         }
         return cache;
+    }
+
+    function getDashboardLoadMode(panel: vscode.WebviewPanel): DashboardLoadMode {
+        return dashboardLoadModes.get(panel) || { serializeHeavy: false };
+    }
+
+    function getCacheLoadMode(cache: DashboardParseCache): DashboardLoadMode {
+        return dashboardCacheLoadModes.get(cache) || { serializeHeavy: false };
+    }
+
+    function setDashboardLoadMode(panel: vscode.WebviewPanel, cache: DashboardParseCache, mode: DashboardLoadMode): void {
+        dashboardLoadModes.set(panel, mode);
+        dashboardCacheLoadModes.set(cache, mode);
+    }
+
+    function getDashboardHeavyPool(panel: vscode.WebviewPanel): AsyncPool {
+        let pool = dashboardHeavyPools.get(panel);
+        if (!pool) {
+            pool = new AsyncPool(1);
+            dashboardHeavyPools.set(panel, pool);
+        }
+        return pool;
     }
 
     function columnsForDashboardFile(
@@ -1655,6 +1714,7 @@ export async function activate(context: vscode.ExtensionContext) {
             quiet?: boolean;
             columnsToInclude?: string[];
             storeColumnar?: boolean;
+            maxRows?: number;
         }
     ): {
         allowPrompt: false;
@@ -1662,6 +1722,7 @@ export async function activate(context: vscode.ExtensionContext) {
         onProgress?: (progress: ParseProgress) => void;
         columnsToInclude?: string[];
         storeColumnar?: boolean;
+        maxRows?: number;
     } {
         const fileLabel = extras?.progressLabel ?? path.basename(filePath);
         const opts: {
@@ -1670,11 +1731,13 @@ export async function activate(context: vscode.ExtensionContext) {
             onProgress?: (progress: ParseProgress) => void;
             columnsToInclude?: string[];
             storeColumnar?: boolean;
+            maxRows?: number;
         } = {
             allowPrompt: false,
             convertNumericColumns: extras?.convertNumericColumns,
             columnsToInclude: extras?.columnsToInclude,
-            storeColumnar: extras?.storeColumnar
+            storeColumnar: extras?.storeColumnar,
+            maxRows: extras?.maxRows
         };
         let size = 0;
         try {
@@ -1683,6 +1746,7 @@ export async function activate(context: vscode.ExtensionContext) {
             size = 0;
         }
         // quiet: no status bar and no onProgress (keeps the fast readFile path when possible).
+        // maxRows forces the incremental path inside parseCSV even without onProgress.
         if (!extras?.quiet) {
             if (shouldUseDashboardParseProgress(size)) {
                 opts.onProgress = createDashboardParseProgressReporter(
@@ -1702,11 +1766,15 @@ export async function activate(context: vscode.ExtensionContext) {
             return;
         }
         const cache = getDashboardParseCache(panel);
+        const loadMode = getCacheLoadMode(cache);
         const total = files.length;
         const warmGeneration = cache.generation;
         let completed = 0;
         // Single start/end status — avoid per-file spam fighting RPC "loading…" messages.
-        vscode.window.setStatusBarMessage(`Dashboard: warming ${total} files…`, 8000);
+        vscode.window.setStatusBarMessage(
+            loadMode.previewNote || `Dashboard: warming ${total} files…`,
+            8000
+        );
         for (const file of files) {
             let size = 0;
             try {
@@ -1723,7 +1791,8 @@ export async function activate(context: vscode.ExtensionContext) {
                     parseFile(fp, dashboardParseOptions(fp, {
                         convertNumericColumns: true,
                         quiet,
-                        columnsToInclude
+                        columnsToInclude,
+                        maxRows: loadMode.previewRows
                     }))
                 )
                 .then(() => {
@@ -1733,7 +1802,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     }
                     if (completed >= total) {
                         vscode.window.setStatusBarMessage(
-                            `Dashboard: warmed ${total} files`,
+                            loadMode.previewNote || `Dashboard: warmed ${total} files`,
                             1500
                         );
                     }
@@ -1762,12 +1831,14 @@ export async function activate(context: vscode.ExtensionContext) {
                     `parsing ${columnsToInclude.length} columns`
             );
         }
+        const loadMode = getCacheLoadMode(cache);
         return cache.getOrParse(file, (fp) =>
             parseFile(fp, dashboardParseOptions(fp, {
                 convertNumericColumns: extras?.convertNumericColumns ?? true,
                 quiet: extras?.quiet,
                 columnsToInclude,
-                storeColumnar: true
+                storeColumnar: true,
+                maxRows: loadMode.previewRows
             }))
         );
     }
@@ -1866,7 +1937,8 @@ export async function activate(context: vscode.ExtensionContext) {
                         filePath === largest
                             ? `overlay (${files.length} files)`
                             : path.basename(filePath),
-                    quiet: true
+                    quiet: true,
+                    maxRows: getCacheLoadMode(cache).previewRows
                 }),
             cache.snapshot()
         );
@@ -1890,30 +1962,25 @@ export async function activate(context: vscode.ExtensionContext) {
         );
         const fileData = await loadDashboardFileData(file, cache, { convertNumericColumns: true });
         // Copy before column-type mutation so the panel parse cache stays pristine for plots/tables.
-        let gridData = clonePlotFileData(fileData);
-        const totalRows = plotFileRowCount(gridData);
+        const cloned = clonePlotFileData(fileData);
         const maxRows = userSettings.dashboardMaxTableRows;
-        let truncated = false;
-        if (maxRows > 0 && totalRows > maxRows) {
-            gridData = materializePlotFileRows(gridData, maxRows);
-            truncated = true;
+        const wire = prepareDashboardGridWireData(cloned, maxRows);
+        applyColumnTypesToPlotFileData(wire.data, resolved.userOptions.columnTypes, true);
+        if (wire.truncated) {
             vscode.window.setStatusBarMessage(
                 `Dashboard grid ${path.basename(file)}: showing first ${maxRows.toLocaleString()} of ` +
-                    `${totalRows.toLocaleString()} rows (vsplotter.dashboard.maxTableRows)`,
+                    `${wire.totalRows.toLocaleString()} rows (vsplotter.dashboard.maxTableRows)`,
                 8000
             );
-        } else if (!gridData.rowData.length) {
-            gridData = materializePlotFileRows(gridData, 0);
         }
-        applyColumnTypesToPlotFileData(gridData, resolved.userOptions.columnTypes, true);
         return {
-            data: gridData,
+            data: wire.data,
             gridOptions: resolved.gridOptions,
             userOptions: resolved.userOptions,
             filename: file,
-            rowCount: gridData.rowData.length,
-            totalRows,
-            truncated
+            rowCount: wire.rowCount,
+            totalRows: wire.totalRows,
+            truncated: wire.truncated
         };
     }
 
@@ -1924,6 +1991,7 @@ export async function activate(context: vscode.ExtensionContext) {
     ): Promise<void> {
         const requestId = message.requestId;
         const cache = getDashboardParseCache(panel);
+        const loadMode = getDashboardLoadMode(panel);
         try {
             const assertAllowed = (file: string | undefined) => {
                 if (!file || typeof file !== 'string') {
@@ -1934,6 +2002,12 @@ export async function activate(context: vscode.ExtensionContext) {
                     throw new Error('File is not part of this dashboard: ' + path.basename(file));
                 }
             };
+            const runHeavy = async <T>(task: () => Promise<T>): Promise<T> => {
+                if (loadMode.serializeHeavy) {
+                    return getDashboardHeavyPool(panel).run(task);
+                }
+                return task();
+            };
             let result: unknown;
             switch (message.kind) {
                 case 'table':
@@ -1942,10 +2016,12 @@ export async function activate(context: vscode.ExtensionContext) {
                     break;
                 case 'plot':
                     assertAllowed(message.file);
-                    result = await buildDashboardPlot(
-                        message.file as string,
-                        message.widget as PlotWidget,
-                        cache
+                    result = await runHeavy(() =>
+                        buildDashboardPlot(
+                            message.file as string,
+                            message.widget as PlotWidget,
+                            cache
+                        )
                     );
                     break;
                 case 'overlayPlot': {
@@ -1953,23 +2029,30 @@ export async function activate(context: vscode.ExtensionContext) {
                     for (const f of list) {
                         assertAllowed(f);
                     }
-                    result = await buildDashboardOverlayPlot(
-                        list as string[],
-                        message.widget as PlotWidget,
-                        cache
+                    result = await runHeavy(() =>
+                        buildDashboardOverlayPlot(
+                            list as string[],
+                            message.widget as PlotWidget,
+                            cache
+                        )
                     );
                     break;
                 }
                 case 'grid':
                     assertAllowed(message.file);
-                    result = await buildDashboardGrid(
-                        message.file as string,
-                        message.widget as GridWidget,
-                        cache
+                    result = await runHeavy(() =>
+                        buildDashboardGrid(
+                            message.file as string,
+                            message.widget as GridWidget,
+                            cache
+                        )
                     );
                     break;
                 case 'evalExpr': {
                     assertAllowed(message.file);
+                    if (loadMode.previewNote) {
+                        vscode.window.setStatusBarMessage(loadMode.previewNote, 4000);
+                    }
                     const fileData = await loadDashboardFileData(
                         message.file as string,
                         cache,
@@ -1982,7 +2065,10 @@ export async function activate(context: vscode.ExtensionContext) {
                                 convertNumericColumns: true,
                                 quiet: true
                             });
-                            tablesByAbs.set(path.resolve(f), plotFileDataToExprTable(f, d));
+                            tablesByAbs.set(
+                                path.resolve(f),
+                                cache.getOrCreateExprTable(f, d, plotFileDataToExprTable)
+                            );
                         } catch {
                             /* skip unloadable peers */
                         }
@@ -1991,22 +2077,37 @@ export async function activate(context: vscode.ExtensionContext) {
                     if (!expr || typeof expr !== 'string') {
                         throw new Error('evalExpr missing expr');
                     }
+                    const primary =
+                        tablesByAbs.get(path.resolve(message.file as string)) ||
+                        cache.getOrCreateExprTable(
+                            message.file as string,
+                            fileData,
+                            plotFileDataToExprTable
+                        );
                     const ctx = buildDashExprCtx({
-                        primary: plotFileDataToExprTable(message.file as string, fileData),
+                        primary,
                         tablesByAbs,
                         dashboardX: (message as { dashboardX?: string }).dashboardX,
                         params: (message as { params?: Record<string, number | string> }).params
                     });
-                    result = evalDashExpr(expr, ctx);
+                    result = capEvalExprResult(evalDashExpr(expr, ctx));
                     break;
                 }
                 default:
                     throw new Error('Unknown dashboard request: ' + message.kind);
             }
-            panel.webview.postMessage({ command: 'dashResponse', requestId, ok: true, result });
+            await panel.webview.postMessage({ command: 'dashResponse', requestId, ok: true, result });
         } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            panel.webview.postMessage({ command: 'dashResponse', requestId, ok: false, error: msg });
+            const msg = isStringCapError(err)
+                ? `Dashboard ${message.kind || 'data'} is too large to send to the webview ` +
+                  `(exceeds the 512 MB JavaScript string limit). ` +
+                  `Lower vsplotter.dashboard.maxTableRows or drop unused columns.`
+                : (err instanceof Error ? err.message : String(err));
+            try {
+                await panel.webview.postMessage({ command: 'dashResponse', requestId, ok: false, error: msg });
+            } catch {
+                console.error('Dashboard response failed:', msg);
+            }
         }
     }
 
@@ -2112,6 +2213,9 @@ export async function activate(context: vscode.ExtensionContext) {
             /** Extra catalog entries for `<vsp-include dashboard="…">` (e.g. sample defs). */
             includeCatalog?: readonly DashboardDef[];
             htmlIncludes?: Record<string, unknown[]>;
+            serializeHeavyWidgets?: boolean;
+            previewRows?: number;
+            previewNote?: string;
         }
     ) {
         const userSettings = new UserSettings();
@@ -2175,7 +2279,10 @@ export async function activate(context: vscode.ExtensionContext) {
             liveRefreshEnabled: userSettings.liveRefreshEnabled,
             enumLegendShowIndex: userSettings.enumLegendShowIndex,
             interactiveExportSizeThresholdBytes: INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES,
-            toc: def.toc
+            toc: def.toc,
+            serializeHeavyWidgets: !!options?.serializeHeavyWidgets,
+            previewRows: options?.previewRows,
+            previewNote: options?.previewNote
         };
     }
 
@@ -2262,7 +2369,7 @@ export async function activate(context: vscode.ExtensionContext) {
         }
     }
 
-    function openDashboardPanel(
+    async function openDashboardPanel(
         def: DashboardDef,
         files: string[],
         baseDir: string,
@@ -2273,7 +2380,7 @@ export async function activate(context: vscode.ExtensionContext) {
             includeCatalog?: readonly DashboardDef[];
             htmlIncludes?: Record<string, unknown[]>;
         }
-    ): RegisteredDashboard | undefined {
+    ): Promise<RegisteredDashboard | undefined> {
         let panelOptions = { ...options };
         let htmlBody = options?.htmlBody;
         if (htmlBody === undefined && def.html) {
@@ -2293,6 +2400,42 @@ export async function activate(context: vscode.ExtensionContext) {
         }
 
         const userSettings = new UserSettings();
+        const baselineFile = resolveBaselineFile(def.baseline, files);
+        const allowedRpcFiles = baselineFile ? [...files, baselineFile] : files.slice();
+
+        // Size gate before any parse — same refuse/opt-in idea as oversized grids.
+        const gate = await promptDashboardFullEvalGate(userSettings, {
+            files: allowedRpcFiles,
+            thresholdMb: userSettings.dashboardMaxFullEvalFileMb
+        }, {
+            lastChoice: readDashboardOversizeLastChoice(),
+            persistLastChoice: choice => context.globalState.update(
+                DASHBOARD_OVERSIZE_LAST_CHOICE_KEY,
+                choice
+            ),
+            persistOversizeOpen: persistDashboardOversizeOpen
+        });
+        if (gate === undefined) {
+            return undefined;
+        }
+        const loadMode: DashboardLoadMode =
+            typeof gate === 'object'
+                ? {
+                    previewRows: gate.previewRows,
+                    serializeHeavy: true,
+                    previewNote:
+                        `Dashboard: using first ${gate.previewRows.toLocaleString()} rows ` +
+                        `(file ≥ ${userSettings.dashboardMaxFullEvalFileMb} MB)`
+                }
+                : {
+                    // Full load still serializes heavy RPCs when any file is over the threshold.
+                    serializeHeavy: allowedRpcFiles.some(
+                        f =>
+                            userSettings.dashboardMaxFullEvalFileMb > 0 &&
+                            fileSizeMb(f) >= userSettings.dashboardMaxFullEvalFileMb
+                    )
+                };
+
         const panel = vscode.window.createWebviewPanel(
             'vsplotterDashboard',
             def.title || def.name,
@@ -2316,19 +2459,24 @@ export async function activate(context: vscode.ExtensionContext) {
                 command: 'createDashboard',
                 data: buildDashboardPayload(def, files, baseDir, {
                     ...panelOptions,
-                    paramValues: sessionParams || panelOptions?.paramValues
+                    paramValues: sessionParams || panelOptions?.paramValues,
+                    serializeHeavyWidgets: loadMode.serializeHeavy,
+                    previewRows: loadMode.previewRows,
+                    previewNote: loadMode.previewNote
                 }),
                 // Always merge prior in-session values over defaults (first load prev is {}).
                 preserveParams: true
             });
         };
 
-        const baselineFile = resolveBaselineFile(def.baseline, files);
-        const allowedRpcFiles = baselineFile ? [...files, baselineFile] : files.slice();
-
         // Column projection plan for plot-heavy JSON dashboards (full parse when needed).
         const parseCache = getDashboardParseCache(panel);
+        setDashboardLoadMode(panel, parseCache, loadMode);
         dashboardColumnPlans.set(parseCache, buildDashboardColumnPlan(def, allowedRpcFiles));
+
+        if (loadMode.previewNote) {
+            vscode.window.setStatusBarMessage(loadMode.previewNote, 8000);
+        }
 
         // Multi-file dashboards: start parsing under a concurrency pool before RPC storms.
         warmDashboardParseCache(panel, allowedRpcFiles);
@@ -3153,7 +3301,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     files = picked;
                 }
             }
-            openDashboardPanel(def, files, baseDir, { htmlBody: resolved.htmlBody });
+            await openDashboardPanel(def, files, baseDir, { htmlBody: resolved.htmlBody });
         })
     );
 
@@ -3212,7 +3360,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     vscode.window.showWarningMessage(`No files matched dashboard "${name}".`);
                     return;
                 }
-                const entry = openDashboardPanel(def, files, baseDir, { htmlBody: resolved.htmlBody });
+                const entry = await openDashboardPanel(def, files, baseDir, { htmlBody: resolved.htmlBody });
                 if (!entry) {
                     return;
                 }
@@ -3312,7 +3460,7 @@ export async function activate(context: vscode.ExtensionContext) {
                         // Embedded source; the webview still refuses to run hooks when untrusted.
                         hookBody = manifest.hookBody;
                     }
-                    openDashboardPanel(liveDef, liveFiles, liveBaseDir, {
+                    await openDashboardPanel(liveDef, liveFiles, liveBaseDir, {
                         paramValues: manifest.params,
                         htmlBody,
                         hookBody
@@ -3356,7 +3504,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 }
                 files = picked;
             }
-            openDashboardPanel(def, files, baseDir, { htmlBody: body });
+            await openDashboardPanel(def, files, baseDir, { htmlBody: body });
         })
     );
 
@@ -3960,7 +4108,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 vscode.window.showWarningMessage('No sample files matched this dashboard.');
                 return;
             }
-            openDashboardPanel(resolved.def, files, baseDir, {
+            await openDashboardPanel(resolved.def, files, baseDir, {
                 htmlBody: resolved.htmlBody,
                 includeCatalog: defs
             });
@@ -5697,6 +5845,12 @@ export async function activate(context: vscode.ExtensionContext) {
         vscode.workspace.onDidChangeConfiguration((e) => {
             if (e.affectsConfiguration('vsplotter.openInSubPlots')) {
                 plotTreeDataProvider.refresh();
+            }
+            if (e.affectsConfiguration('vsplotter.dashboard.oversizeOpen')) {
+                const raw = vscode.workspace.getConfiguration('vsplotter').get('dashboard.oversizeOpen');
+                if (raw === 'prompt') {
+                    writeDashboardOversizeLastChoice(undefined);
+                }
             }
             if (e.affectsConfiguration('vsplotter.liveRefresh')) {
                 liveRefreshService.syncWatchers();

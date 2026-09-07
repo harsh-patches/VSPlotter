@@ -12,7 +12,7 @@ import {
 } from '../cli/serialize';
 import { checkDashboard, checkExitCode, parseJsonChecks } from '../cli/checkDash';
 import { listCatalog, parseListKind, formatListCatalogText } from '../cli/listCatalog';
-import { evalDashExpr, buildDashExprCtx, plotFileDataToExprTable } from '../cli/evalDashExpr';
+import { evalDashExpr, buildDashExprCtx, plotFileDataToExprTable, capEvalExprResult, EVAL_EXPR_MAX_EVENTS } from '../cli/evalDashExpr';
 import { emitPlot } from '../cli/emitPlot';
 import { emitGrid } from '../cli/emitGrid';
 import {
@@ -969,6 +969,23 @@ suite('VSPlotter CLI', () => {
             10
         );
         assert.throws(() => evalDashExpr("src('missing.csv').col('Temp')", ctx));
+    });
+
+    test('plotFileDataToExprTable shares columnar refs (no per-eval slice)', () => {
+        const col = [1, 2, 3, 4, 5];
+        const data = {
+            headers: ['Temp'],
+            rowData: [] as Array<Record<string, number>>,
+            cols: { Temp: col },
+            columnTypes: { Temp: 'number' as const }
+        };
+        const table = plotFileDataToExprTable('/tmp/shared.csv', data);
+        assert.strictEqual(table.cols.Temp, col);
+        const huge = Array.from({ length: EVAL_EXPR_MAX_EVENTS + 50 }, (_, i) => ({ index: i }));
+        const capped = capEvalExprResult(huge) as unknown[];
+        assert.strictEqual(capped.length, EVAL_EXPR_MAX_EVENTS);
+        assert.strictEqual((capped as { truncated?: boolean }).truncated, true);
+        assert.strictEqual((capped as { total?: number }).total, huge.length);
     });
 
     test('parseListKind aliases', () => {

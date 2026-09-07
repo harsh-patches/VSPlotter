@@ -137,7 +137,8 @@ Next: [Open as Dashboard / embedded manifests / templates / export](dashboard-co
 | Missing under a file in File Explorer | No `files`/`match`/`glob` hit, path not in the explorer scan, or `"fileExplorer": false` |
 | Blank / “template not found” | `html` / `hook` path wrong relative to workspace root — check spelling and folders |
 | Stats show `err: …` | Typo in column name inside `col('…')`, or bad expression syntax |
-| Grid says “Showing first N of M rows” | `vsplotter.dashboard.maxTableRows` (100,000). IDE stats/checks still run on the full file; offline CLI HTML evals the truncated table |
+| Grid says “Showing first N of M rows” | `vsplotter.dashboard.maxTableRows` (100,000). That cap is **webview payload only**. IDE stats/checks/events still used to run on the full file; oversized sources prompt Preview / Load full / Always / Cancel via `vsplotter.dashboard.maxFullEvalFileMb`. Silence or lock the dialog with `vsplotter.dashboard.oversizeOpen` (`prompt` / `last` / `preview` / `full`). Offline CLI HTML evals the truncated table |
+| Extension host crash `Invalid string length` on Load full | A grid widget was serializing the full columnar table. It now sends only `maxTableRows` row objects; stats/checks still use the full file after **Load full**. |
 | Plot looks thinned / missing a spike | `vsplotter.dashboard.maxPlotPoints` / `decimationMode`. Default `minmax` keeps extremes; `stride` can hide transients |
 | Y ticks are `0` / identical decimals | Small floats used to hit uPlot’s 3-digit `Intl` formatter. Reload the dashboard — ticks now keep increment-aware precision (scientific below `1e-3`). Set `opts.axes[].precision` (1–12 sig figs) or `<vsp-plot precision="N">` to pin display digits. Do not put a `values` function in JSON `opts` (it cannot serialize); custom labels still win if you set `axes[].values` to a static array |
 | “Workspace is untrusted” | Expressions/hooks are restricted until the workspace is trusted |

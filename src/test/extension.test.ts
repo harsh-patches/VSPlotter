@@ -280,6 +280,46 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(vsplotter.normalizeAxisPrecision(0), null);
 	});
 
+	test('toPlotOptions keeps axis precision and extra dual-Y axes', () => {
+		const settings = new vsplotter.PlotSettings('X', ['Sin(x)', 'Cos(x)'], {
+			series: [
+				{ label: 'X' },
+				{ label: 'Sin(x)', scale: 'numeric' },
+				{ label: 'Cos(x)', scale: 'cos' }
+			],
+			scales: { x: { time: false }, numeric: {}, cos: {} },
+			axes: [
+				{ label: 'X', side: 2 },
+				{ scale: 'numeric', label: 'Sin (4 sf)', side: 3, precision: 4 },
+				{ scale: 'cos', label: 'Cos (6 sf)', side: 1, precision: 6 }
+			]
+		} as any);
+		const options = vsplotter.toPlotOptions(settings);
+		assert.strictEqual(options.axes?.length, 3);
+		assert.strictEqual((options.axes?.[1] as { precision?: number }).precision, 4);
+		assert.strictEqual((options.axes?.[2] as { precision?: number }).precision, 6);
+		assert.strictEqual(options.axes?.[2].scale, 'cos');
+		assert.strictEqual(options.axes?.[2].side, 1);
+		assert.strictEqual((options.series?.[2] as { scale?: string }).scale, 'cos');
+		assert.ok((options.scales as { cos?: unknown }).cos);
+
+		vsplotter.sanitizeCombinedSingleChartScalesAndSeries(options, settings);
+		assert.strictEqual((options.series?.[1] as { scale?: string }).scale, 'numeric');
+		assert.strictEqual(
+			(options.series?.[2] as { scale?: string }).scale,
+			'cos',
+			'custom scale with a matching axis must survive sanitize'
+		);
+	});
+
+	test('sanitizeCombinedSingleChartScalesAndSeries remaps leftover y scale to numeric', () => {
+		const settings = new vsplotter.PlotSettings('X', ['Y']);
+		const options = vsplotter.toPlotOptions(settings);
+		(options.series![1] as { scale?: string }).scale = 'y';
+		vsplotter.sanitizeCombinedSingleChartScalesAndSeries(options, settings);
+		assert.strictEqual((options.series![1] as { scale?: string }).scale, 'numeric');
+	});
+
 	test('rewriteWebviewMediaRelativeUrls remaps csv-export and editor assets', () => {
 		const html = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'grid.html'), 'utf8');
 		const out = rewriteWebviewMediaRelativeUrls(html, 'https://webview.example/media');
@@ -1140,6 +1180,55 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(vsplotter.compileGridValueGetterExpr('params.data["x"]').ok, true);
 		const bad = vsplotter.compileGridValueGetterExpr('return 1');
 		assert.strictEqual(bad.ok, false);
+	});
+
+	test('grid valueGetters return null when params.data is missing (lazy placeholders)', () => {
+		/** Mirror media/plot-standalone.js compileGridValueGetterFn. */
+		function compileGridValueGetterFn(expr: string) {
+			const inner = new Function('params', 'return ' + expr) as (params: unknown) => unknown;
+			return function safeGridValueGetter(params: { data?: Record<string, unknown> } | null) {
+				if (!params || params.data == null) {
+					return null;
+				}
+				return inner(params);
+			};
+		}
+
+		const exprs = [
+			'params.data["Sin(x)"] + params.data["Cos(x)"]',
+			'Math.abs(params.data["Sin(x)"])',
+			'params.data["Pressure"] ? params.data["Temp"] / params.data["Pressure"] : null'
+		];
+		const getters = exprs.map(compileGridValueGetterFn);
+		for (const g of getters) {
+			assert.strictEqual(g(null), null);
+			assert.strictEqual(g({}), null);
+			assert.strictEqual(g({ data: undefined as unknown as Record<string, unknown> }), null);
+		}
+
+		const row = { 'Sin(x)': 0.5, 'Cos(x)': 0.8, Temp: 10, Pressure: 2 };
+		assert.strictEqual(getters[0]({ data: row }), 1.3);
+		assert.strictEqual(getters[1]({ data: row }), 0.5);
+		assert.strictEqual(getters[2]({ data: row }), 5);
+
+		const js = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'plot-standalone.js'), 'utf8');
+		assert.ok(
+			/function compileGridValueGetterFn\s*\(/.test(js),
+			'plot-standalone must define compileGridValueGetterFn'
+		);
+		assert.ok(
+			/colDef\.valueGetter\s*=\s*compileGridValueGetterFn\(/.test(js),
+			'compileGridValueGetter must assign via compileGridValueGetterFn'
+		);
+		assert.ok(
+			/maybeAutofitLazyGridAfterFirstBlock/.test(js) && /_lazyAutofitPending/.test(js),
+			'lazy grids must defer autofit until the first getRows block'
+		);
+		const dash = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'dashboard.js'), 'utf8');
+		assert.ok(
+			/params\.data\s*==\s*null/.test(dash),
+			'dashboard compileColumnDefs must guard missing params.data'
+		);
 	});
 
 	test('extractPlotComputedExprReferences finds bracket and getValue forms', () => {

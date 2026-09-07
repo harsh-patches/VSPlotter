@@ -157,7 +157,9 @@ In `aggregate` (or the aggregate half of `both`), JSON `type: "compare"` widgets
 
 ### Performance settings
 
-- `vsplotter.dashboard.maxTableRows` (default 100000) — truncates dashboard table/grid payloads from the host.
+- `vsplotter.dashboard.maxTableRows` (default 100000) — truncates dashboard **table/grid widget payloads** from the host. Grid RPCs send row objects only (no leftover full-file `cols`). It does **not** bound IDE host evaluation of stats, checks, events, or plot builds.
+- `vsplotter.dashboard.maxFullEvalFileMb` (default 25, same as `largeFiles.lazyGridThresholdMb`) — when opening an IDE dashboard, if any matched source is at or above this size, prompt **Cancel** / **Preview first N rows** / **Load full file** (plus **Always preview** / **Always load full**) before parsing. Preview uses `largeFiles.clientSidePreviewRows` for parse, eval, plots, and events. Set to `0` to disable the gate (always load full, no prompt).
+- `vsplotter.dashboard.oversizeOpen` (default `prompt`) — `prompt` asks every time; `last` reuses the last Preview / Load full click (no dialog); `preview` / `full` skip the dialog with that action. **Always preview** / **Always load full** write this setting. Set back to `prompt` to ask again (that also clears the remembered last choice). `maxFullEvalFileMb: 0` still disables the gate entirely.
 - `vsplotter.dashboard.maxPlotPoints` (default 50000) — decimates dashboard plot series when longer (`vsplotter.decimationMode`, default minmax). Set `stride` to restore the old every-n'th sample.
 - `vsplotter.plot.maxRenderPoints` (default 100000) — standalone chart point budget; the host re-decimates on zoom.
 - `vsplotter.decimationMode` — `minmax` (default), `stride`, or `off`.

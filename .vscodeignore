@@ -12,6 +12,12 @@ out/*.backup.js
 # Any out/<subdir>/ is local CLI emit/check/test HTML (keep only out/cli/ runtime)
 out/*/**
 !out/cli/**
+# Local CLI leftovers at out/ root (keep compiled *.js only)
+out/*.pdf
+out/*.png
+out/*.html
+out/.DS_Store
+out/fake-chrome-bin
 node_modules/**
 !node_modules/hyparquet/**
 docs/**
@@ -29,6 +35,5 @@ vsc-extension-quickstart.md
 **/*.ts
 **/*.vsix
 **/.vscode-test.*
-# Local/CI visual-regression review shots (gitignored; not product assets)
-media/gifs/gui-regression-shots/**
-media/gifs/format-demo-shots/**
+# Local/CI visual-regression review shots (not product assets)
+media/gifs/*-shots/**

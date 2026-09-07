@@ -66,7 +66,7 @@ function formatMb(bytes: number): string {
     return `${(bytes / (1024 * 1024)).toFixed(0)} MB`;
 }
 
-function isStringCapError(err: unknown): boolean {
+export function isStringCapError(err: unknown): boolean {
     const msg = err instanceof Error ? err.message : String(err);
     return /Invalid string length|string longer than|ERR_STRING_TOO_LONG/i.test(msg);
 }

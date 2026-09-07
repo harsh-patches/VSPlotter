@@ -20,6 +20,7 @@ import {
     createPlotInfo,
     materializePlotFileRows,
     plotFileRowCount,
+    truncatePlotFileToRows,
     PlotSettings,
     ROW_NUM_NAME,
     UserSettings,
@@ -184,9 +185,12 @@ export function truncatePlotFileData(
     maxTableRows: number
 ): PlotFileData {
     if (maxTableRows <= 0 || plotFileRowCount(data) <= maxTableRows) {
+        if (!data.rowData.length && plotFileRowCount(data) > 0) {
+            return materializePlotFileRows(data, maxTableRows);
+        }
         return data;
     }
-    return materializePlotFileRows(data, maxTableRows);
+    return materializePlotFileRows(truncatePlotFileToRows(data, maxTableRows), maxTableRows);
 }
 
 export async function buildCliDashboardPlot(

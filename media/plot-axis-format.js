@@ -8,7 +8,8 @@
  *
  * Optional `opts.axes[i].precision` (integer 1–12 significant figures) overrides
  * the auto increment-aware tick / legend format for that Y axis and series on
- * the same scale. X / datetime / enum axes ignore it.
+ * the same scale. Trailing zeros are kept so the requested figure count is
+ * visible (`0.5` at 6 sf → `0.500000`). X / datetime / enum axes ignore it.
  */
 (function (root) {
     'use strict';
@@ -47,12 +48,23 @@
         return i;
     }
 
+    /**
+     * Format `n` to exactly `precision` significant figures, keeping trailing
+     * zeros so a request of 6 sf renders `0.500000` rather than `0.5`.
+     * Do not coerce through unary `+` — that strips the zeros `toPrecision` added.
+     */
     function formatWithPrecision(n, precision) {
-        const mag = Math.abs(n);
-        if (mag < 1e-3 || mag >= 1e6) {
-            return trimExp(n.toExponential(precision - 1));
+        if (n === 0) {
+            return Number(0).toPrecision(precision);
         }
-        return String(+n.toPrecision(precision));
+        const mag = Math.abs(n);
+        let s;
+        if (mag < 1e-3 || mag >= 1e6) {
+            s = n.toExponential(precision - 1);
+        } else {
+            s = n.toPrecision(precision);
+        }
+        return String(s).replace(/e\+/i, 'e');
     }
 
     function formatNumericTick(v, incr, precision) {
@@ -60,12 +72,12 @@
         if (n === null) {
             return '';
         }
-        if (n === 0) {
-            return '0';
-        }
         const prec = normalizePrecision(precision);
         if (prec != null) {
             return formatWithPrecision(n, prec);
+        }
+        if (n === 0) {
+            return '0';
         }
         const mag = Math.abs(n);
         const step = incr > 0 && Number.isFinite(incr) ? incr : null;
@@ -92,12 +104,12 @@
         if (n === null) {
             return '';
         }
-        if (n === 0) {
-            return '0';
-        }
         const prec = normalizePrecision(precision);
         if (prec != null) {
             return formatWithPrecision(n, prec);
+        }
+        if (n === 0) {
+            return '0';
         }
         const mag = Math.abs(n);
         if (mag < 1e-3 || mag >= 1e6) {
@@ -151,7 +163,7 @@
                 }
             }
         }
-        return Math.min(160, Math.max(56, 18 + max * 8));
+        return Math.min(180, Math.max(64, 24 + max * 8));
     }
 
     function isXAxis(axis, index) {

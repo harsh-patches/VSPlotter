@@ -104,10 +104,15 @@ Very large inputs used to crash both the IDE and the CLI. See
 - **Oversized client-side opens** (JSON, or CSV under the threshold) refuse when
   rows exceed `vsplotter.largeFiles.maxClientSideRows`, offering a preview or
   lazy loading instead of a silent full load.
-- **Dashboards** cap tables at `vsplotter.dashboard.maxTableRows` (100,000) and
+- **Dashboards** cap table/grid **widget payloads** at `vsplotter.dashboard.maxTableRows` (100,000) and
   plots at `vsplotter.dashboard.maxPlotPoints` (50,000), with a visible note when
-  a grid widget is truncated. Stat / check / events expressions on the IDE path
-  still run over the full file.
+  a grid widget is truncated. Opening an IDE dashboard against a file at/above
+  `vsplotter.dashboard.maxFullEvalFileMb` (25 MB) prompts Cancel / Preview first N
+  rows / Load full file (plus Always preview / Always load full) — Preview applies
+  `clientSidePreviewRows` to parse, eval, plots, and events (table caps alone do
+  not bound host gates). Set `vsplotter.dashboard.oversizeOpen` to `last` /
+  `preview` / `full` to skip the dialog, or `0` on `maxFullEvalFileMb` to disable
+  the gate.
 - **CLI `vsplotter grid`** on large CSV writes chunked sidecars (`grid-chunks/`)
   instead of inlining every row. JSON and `--max-rows N` still embed. Open the
   folder with a static server so the page can `fetch` chunks.
@@ -319,7 +324,7 @@ You can also configure groups interactively via `Edit Plot Settings` → `Subplo
 
 Dashboards compose plots and grids into one panel over **one or many** files. Open from the **VSPlotter** activity-bar **Dashboards** tree, a dashboard nested under a matching **File Explorer** file (binds to that file only), **VSPlotter: Open Dashboard** (`Ctrl+Alt+B`), folder right-click in the VS Code Explorer or on a folder in the Plots **File Explorer** tree (scopes sources to that folder), **Open as Dashboard** on an HTML file, or **VSPlotter: Show Sample Dashboard**. Single-file dashboards (no widget `source`, no `baseline`, not `composite`) nest under matching File Explorer files; `"fileExplorer": false` keeps them catalog-only, and `"fileExplorer": true` forces nesting even when the dashboard is multi-file. Multi-file `sections` dashboards show a table of contents by default (`"toc": false` opts out). The Plots tree starts **collapsed** on first load. **Refresh Explorer** also recursively collapses every Plots-tree node (including nested File Explorer folders) unless **`vsplotter.collapseExplorerOnRefresh`** is false. To verify auto-reload, choose **Live Refresh Dashboard**: VSPlotter copies a writable `vsplotter-live-refresh-demo.csv` into your workspace, opens it beside the dashboard, and refreshes the dashboard whenever you edit and save that CSV. Scaffold with **New Dashboard from Template** (tree **+**). Right-click a dashboard leaf for **Edit Dashboard Settings** (HTML template or JSON entry), **Duplicate**, or **Delete**.
 
-Define entries under **`__dashboards__`** in `.vscode/vsplotter.json` (JSON widgets, `include` composition, `html` template, and/or `hook`). Modes: `per-file`, `aggregate`, `both`, `sections`, `composite`. Toolbar **Export** / **VSPlotter: Export Dashboard** / **`vsplotter.exportDashboardTo`** save size-aware interactive or static HTML; **Refresh** and **Live** follow `vsplotter.liveRefresh.*`. Settings **`vsplotter.dashboard.maxTableRows`** / **`maxPlotPoints`** cap table and plot size. In Restricted Mode, expressions/hooks are disabled and HTML scripts/handlers are stripped.
+Define entries under **`__dashboards__`** in `.vscode/vsplotter.json` (JSON widgets, `include` composition, `html` template, and/or `hook`). Modes: `per-file`, `aggregate`, `both`, `sections`, `composite`. Toolbar **Export** / **VSPlotter: Export Dashboard** / **`vsplotter.exportDashboardTo`** save size-aware interactive or static HTML; **Refresh** and **Live** follow `vsplotter.liveRefresh.*`. Settings **`vsplotter.dashboard.maxTableRows`** / **`maxPlotPoints`** cap table and plot size; **`maxFullEvalFileMb`** / **`oversizeOpen`** gate oversized IDE opens. In Restricted Mode, expressions/hooks are disabled and HTML scripts/handlers are stripped.
 
 Minimal JSON example:
 
