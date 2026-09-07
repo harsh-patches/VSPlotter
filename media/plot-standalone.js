@@ -96,9 +96,52 @@ function probeCliServePlot() {
         });
 }
 
+const PLOT_POPUP_BLOCKED_MSG =
+    'The plot opens in a new window, but the browser blocked the popup.\n\n' +
+    'Allow popups for this site, then click Plot again:\n' +
+    '• Chrome / Edge: address bar → blocked-popup icon → Always allow popups from this site\n' +
+    '• Firefox: address bar → blocked icon → Allow popups\n' +
+    '• Safari: Settings → Websites → Pop-up Windows → Allow';
+
+function notifyPlotPopupBlocked() {
+    console.warn('Popup blocked — allow popups to view the plot.');
+    alert(PLOT_POPUP_BLOCKED_MSG);
+}
+
+/** Open (or reuse) the plot tab in the click turn so a later async fetch does not trip the blocker. */
+function openPlotPopupWindow(statusText) {
+    let w = null;
+    try {
+        w = window.open('about:blank', 'vsplotter-plot');
+    } catch {
+        w = null;
+    }
+    if (!w || w.closed) {
+        return null;
+    }
+    try {
+        w.document.open();
+        w.document.write(
+            '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Plotting…</title></head>' +
+                '<body style="margin:0;background:#1e1e1e;color:#ccc;font:14px system-ui,sans-serif;padding:16px">' +
+                (statusText || 'Reading plot columns…') +
+                '</body></html>'
+        );
+        w.document.close();
+    } catch {
+        /* still usable if document.write is denied */
+    }
+    return w;
+}
+
 function plotColumnsViaCliServe(xAxisField, yAxisFields, xAxisLabel, yAxisLabels) {
     if (!cliServePlotReady) {
         alert(CLI_SERVE_PLOT_TITLE);
+        return;
+    }
+    const plotWin = openPlotPopupWindow('Reading plot columns…');
+    if (!plotWin) {
+        notifyPlotPopupBlocked();
         return;
     }
     setGridLoadingStatus('Reading plot columns…');
@@ -140,10 +183,15 @@ function plotColumnsViaCliServe(xAxisField, yAxisFields, xAxisLabel, yAxisLabels
             if (!body.filteredData || !Array.isArray(body.filteredData.rowData) || !body.filteredData.rowData.length) {
                 throw new Error('Plot server returned no rows');
             }
-            openPlotInNewTab(xAxisField, yAxisFields, xAxisLabel, yAxisLabels, body.filteredData);
+            openPlotInNewTab(xAxisField, yAxisFields, xAxisLabel, yAxisLabels, body.filteredData, plotWin);
         })
         .catch(function (err) {
             setGridLoadingStatus('');
+            try {
+                plotWin.close();
+            } catch {
+                /* ignore */
+            }
             alert(err && err.message ? err.message : String(err));
         });
 }
@@ -5419,7 +5467,7 @@ function validateData(data) {
 }
 
 
-function openPlotInNewTab(xAxisColumn, columns, xLabel, yLabels, dataToPlot = null) {
+function openPlotInNewTab(xAxisColumn, columns, xLabel, yLabels, dataToPlot = null, existingWindow = null) {
 
     // Use provided data (for computed columns), otherwise use current grid data
     const fileData = dataToPlot || gridData || (createPlot.currentChart ? createPlot.currentChart.fileData : null);
@@ -5474,8 +5522,14 @@ function openPlotInNewTab(xAxisColumn, columns, xLabel, yLabels, dataToPlot = nu
     );
     const assetBase = new URL('./', window.location.href).href;
 
-    const newWindow = window.open();
+    const newWindow =
+        existingWindow && !existingWindow.closed ? existingWindow : openPlotPopupWindow('Plotting…');
     if (newWindow) {
+        try {
+            newWindow.document.open();
+        } catch {
+            /* already writable */
+        }
         newWindow.document.write(`
             <!DOCTYPE html>
             <html>
@@ -5565,7 +5619,7 @@ function openPlotInNewTab(xAxisColumn, columns, xLabel, yLabels, dataToPlot = nu
         `);
         newWindow.document.close();
     } else {
-        console.warn('Popup blocked — allow popups to view the plot, or plot from the VS Code extension.');
+        notifyPlotPopupBlocked();
     }
 }
 

@@ -82,7 +82,7 @@ For a local dry-run before publish: `npm run compile && npm pack`, then `npm ins
 | `list` | Discover dashboards, format converters, and HTML templates |
 | `doctor` | Diagnose install root, Node, Chrome (PDF), catalogs, and formats |
 
-Open `index.html` in a browser (`file://` or any static file server). CLI **plots** hide IDE-only toolbar actions (Settings / Refresh / Live); **Copy** and **Save as PNG** use browser APIs, and **Copy data (CSV)** / **Save data as CSV** download `${basename}-export.csv` the same way (offline export can only include points embedded in the page — use `--max-points 0` if you need every sample). CLI **dashboards** hide the IDE toolbar. CLI **grids** support in-browser Plot with enum/string axis labels (same path as `plot-standalone` — may open a popup window) and the same CSV copy/download as the IDE grid (filter + sort + displayed columns). **Sidecar** (large-CSV) grids need `vsplotter serve <dir>` for Plot Selected — a static server such as `npx serve` can scroll chunks but has no plot host.
+Open `index.html` in a browser (`file://` or any static file server). CLI **plots** hide IDE-only toolbar actions (Settings / Refresh / Live); **Copy** writes a PNG via the browser clipboard (needs a [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Secure_Contexts) — `http://127.0.0.1` from `vsplotter serve` is reliable; some browsers block image writes on `file://`) and **Save as PNG** downloads in the browser. **Copy data (CSV)** / **Save data as CSV** use `writeText` / download `${basename}-export.csv` the same way (offline export can only include points embedded in the page — use `--max-points 0` if you need every sample). CLI **dashboards** hide the IDE toolbar. CLI **grids** support in-browser Plot with enum/string axis labels (same path as `plot-standalone` — opens a popup window; allow popups for the site if the browser blocks it) and the same CSV copy/download as the IDE grid (filter + sort + displayed columns). **Sidecar** (large-CSV) grids need `vsplotter serve <dir>` for Plot Selected — a static server such as `npx serve` can scroll chunks but has no plot host.
 
 ## Commands
 
@@ -96,6 +96,7 @@ vsplotter plot <file> [file...] --x <col> --y <col> [col...] [--out dir] [--titl
 - Two or more files → overlay via `createOverlayPlotInfo`
 - `--settings` accepts saved plot JSON (`x`, `y`, `opts`, `subplots`, …) — same shape as Saved Plot Settings. Use `opts.axes[].precision` (1–12) for Y-axis significant figures; omit for auto tick/legend formatting.
 - `--max-points <n>` caps embedded points per series (minmax envelope by default; `0` = all). Default is `vsplotter.plot.maxRenderPoints` (100,000) — see [Large inputs](#large-inputs)
+- Large files log loading (size), parse progress, applying the point budget, and writing output (TTY: one updating line; non-TTY: every ~5%)
 
 Examples:
 
@@ -127,6 +128,7 @@ vsplotter grid <file> [--out dir] [--settings grid.json] [--title text] [--max-r
 
 - `--max-rows <n>` caps an **inlined** preview (`0` = all). Without the flag, large
   CSV uses chunked sidecars; JSON still refuses above `maxClientSideRows` — see [Large inputs](#large-inputs)
+- Large sidecar emits log CSV indexing and chunk-write progress (TTY: one updating line; non-TTY: every ~5%). Inlined grids log loading, parse progress, and writing output.
 
 Examples:
 
@@ -147,13 +149,15 @@ vsplotter grid /data/telemetry-300mb.csv --max-rows 500000 --out out/telemetry-g
 vsplotter serve <dir> [--port 7788] [--host 127.0.0.1]
 ```
 
-Host an emitted folder (`index.html` required) with Node's built-in HTTP server — no extra packages. Default bind is **127.0.0.1** (not the LAN); pass `--host 0.0.0.0` to opt in. Prints `http://127.0.0.1:<port>/` and runs until Ctrl-C.
+Host an emitted folder (`index.html` required) with Node's built-in HTTP server — no extra packages. Default bind is **127.0.0.1** (not the LAN); pass `--host 0.0.0.0` to opt in. Prints `http://127.0.0.1:<port>/` and runs until Ctrl-C. On start it logs whether **Plot Selected** will read the original CSV (row count) or fall back to `grid-chunks/`. **Plot Selected** logs column-read progress and the drawn/total point count.
 
 For **sidecar** grids (`grid-chunks/` + empty `rowData`), this is the CLI analogue of the IDE host:
 
 1. Browser `GET /vsp/meta` — `{ plot, source: 'csv'|'chunks'|null }`. Plot stays enabled only when `plot` is true.
 2. **Plot Selected** `POST /vsp/plot` with `{ x, y[] }`. The server reads the original CSV via the offset index when `lazyGrid.sourcePath` / `filename` still exists, otherwise walks `grid-chunks/`.
-3. Response is decimated to `vsplotter.plot.maxRenderPoints` (minmax by default, same as `vsplotter plot`) and materialized as ~100k `rowData` objects for the existing in-page plot popup.
+3. Response is decimated to `vsplotter.plot.maxRenderPoints` (minmax by default, same as `vsplotter plot`) and materialized as ~100k `rowData` objects for the existing plot popup.
+
+**Plot Selected** opens a new browser window. The page opens that window on the **Plot** click (before the `/vsp/plot` fetch) so the request is not treated as a blocked popup. If the browser still blocks it, the grid shows how to allow popups for this site (Chrome/Edge: address-bar blocked-popup icon → Always allow; Firefox: address-bar icon → Allow popups; Safari: Settings → Websites → Pop-up Windows → Allow), then click Plot again.
 
 Embedded (small-file) grids still plot entirely in the browser — `serve` is optional there (any static server, or `file://`, still works). Filter rows / host sort are not implemented for sidecar Plot Selected.
 
@@ -219,7 +223,7 @@ Prints install / environment diagnostics: Node version, resolved root (+ how it 
 
 **PDF export (`--pdf`)**
 
-- `--pdf <file.pdf>` works on **`plot`**, **`grid`**, and **`dash`**: emits the offline HTML folder, serves it on localhost, and prints to PDF with a **system** Chrome / Chromium / Edge binary
+- `--pdf <file.pdf>` works on **`plot`**, **`grid`**, and **`dash`**: emits the offline HTML folder, serves it on localhost, and prints to PDF with a **system** Chrome / Chromium / Edge binary. Logs when print starts (`[pdf] printing …`).
 - Requires a browser on the machine (or in the CI image). Override discovery with `VSPLOTTER_CHROME` or `CHROME_PATH` pointing at the executable. Discovery also checks PATH, common install locations, and a local Playwright Chromium cache when present
 - Prefers **Chrome DevTools Protocol** print: waits for `window.__VSPLOTTER_PDF_READY__` (set after dashboard `renderComplete` / plot·grid paint), then `Page.printToPDF`. Falls back to `--print-to-pdf` + `--virtual-time-budget` when CDP is unavailable
 - **Multi-page**: PDF capture expands `html` / `body` / `#dashboard-root` (`height: auto; overflow: visible`) so Chromium paginates the full dashboard document instead of clipping to the first scrollport. Tall widgets may split across pages; `.export-page` sections still force page breaks
@@ -406,8 +410,8 @@ Shell scripts and sample JSON live under [`examples/cli/`](../examples/cli/).
 
 ## Related
 
-- Plan notes: [`docs/cli-plan.md`](cli-plan.md) (direction / non-goals)
-- Large files: [`docs/large-files.md`](large-files.md) (limits, measurements, design options)
+- Plan notes: [`docs/cli-plan.md`](cli-plan.md) (shipped baseline / deferred)
+- Large files: [`docs/large-files.md`](large-files.md) (lazy grids, sidecars, `serve`, measurements)
 - Dashboard authoring: [`docs/html-dashboards.md`](html-dashboards.md)
 - Custom formats: [`docs/custom-formats.md`](custom-formats.md)
 - Extension README: [`README.md`](../README.md)

@@ -333,9 +333,10 @@ see docs/large-files.md. Sidecar Plot Selected needs vsplotter serve (not a
 static file server).
 
 Open the generated folder's index.html in a browser (file:// or a static server).
-CLI plots: Save as PNG downloads in the browser; Settings/Refresh/Live are hidden.
+CLI plots: Copy PNG uses the browser clipboard; Save as PNG downloads; Settings/Refresh/Live are hidden.
 CLI dashboards: IDE toolbar is hidden. Grid Plot supports enum axis labels.
 CLI sidecar grids: vsplotter serve <dir> for Plot Selected (CSV index, else chunks).
+Allow popups for the site if Plot opens a blocked window.
 Format converters: built-in Parquet is on by default; workspace __formats__ loads from
 .vscode/vsplotter.json (or --formats / --settings). Outputs land under .vsplotter/converted/.
 

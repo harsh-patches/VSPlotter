@@ -4621,14 +4621,8 @@ export async function activate(context: vscode.ExtensionContext) {
                     }
                     break;
                 case 'copyChartToClipboard':
-                    try {
-                        // Prefer webview `navigator.clipboard.write(ClipboardItem PNG)`.
-                        // Host has no image clipboard API; toast only when webview fell back.
-                        vscode.window.showInformationMessage('Chart copied to clipboard');
-                    } catch (error) {
-                        const errorMessage = error instanceof Error ? error.message : String(error);
-                        vscode.window.showErrorMessage(`Error copying chart: ${errorMessage}`);
-                    }
+                    // Webview owns PNG clipboard writes (ClipboardItem / execCommand).
+                    // vscode.env.clipboard is text-only — do not toast a fake success.
                     break;
             }
         });

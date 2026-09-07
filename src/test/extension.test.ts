@@ -254,6 +254,22 @@ suite('VSPlotter Test Suite', () => {
 			'chart toolbar must expose CSV copy/save'
 		);
 		assert.ok(
+			/new Item\(\{ 'image\/png': blobPromise \}\)/.test(html),
+			'PNG copy must call clipboard.write with a Promise in the click turn'
+		);
+		assert.ok(
+			/document\.execCommand\('copy'\)/.test(html),
+			'PNG copy must fall back to execCommand when image/png ClipboardItem is unsupported'
+		);
+		assert.ok(
+			/Copy failed — use Save as PNG/.test(html),
+			'PNG copy must report failure instead of claiming host clipboard success'
+		);
+		assert.ok(
+			!/vscode\.postMessage\(\{ command: 'copyChartToClipboard'/.test(html),
+			'PNG copy must not post a fake copyChartToClipboard success to the host'
+		);
+		assert.ok(
 			/data-f="precision"/.test(html) && /Precision \(sig figs\)/.test(html),
 			'Axes tab must expose Y-axis precision (sig figs)'
 		);
@@ -423,6 +439,13 @@ suite('VSPlotter Test Suite', () => {
 		assert.ok(
 			/function configureLazyRowSearchInput/.test(js) && /isCliChunkLazyGrid/.test(js),
 			'chunked CLI sidecar grids must disable Filter rows'
+		);
+		assert.ok(
+			/function openPlotPopupWindow/.test(js) &&
+				/openPlotPopupWindow\('Reading plot columns…'\)/.test(js) &&
+				/PLOT_POPUP_BLOCKED_MSG/.test(js) &&
+				/Always allow popups from this site/.test(js),
+			'CLI Plot Selected must open the plot window in the click turn and explain how to allow popups'
 		);
 	});
 

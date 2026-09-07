@@ -6,6 +6,7 @@ import * as fs from 'fs';
 import * as http from 'http';
 import * as path from 'path';
 import { extractLazyPlotFileData, openLazyIndex } from '../lazyGridHost';
+import { cliInfoLog, createCliCountProgressReporter, formatCliSizeSuffix } from './cliLog';
 import type { LazyGridState } from '../panelRegistry';
 import { applyPlotPointBudget, parseDecimationMode } from '../plotDecimate';
 import {
@@ -318,6 +319,10 @@ export function startServeFolder(opts: ServeFolderOptions): Promise<ServeFolderH
     let lazy: LazyGridState | undefined;
     let source: ServePlotMeta['source'] = null;
     if (csvPath) {
+        cliInfoLog(
+            'serve',
+            `opening CSV index ${path.basename(csvPath)}${formatCliSizeSuffix(csvPath)}…`
+        );
         try {
             lazy = openLazyIndex(
                 csvPath,
@@ -326,12 +331,20 @@ export function startServeFolder(opts: ServeFolderOptions): Promise<ServeFolderH
                 info?.csvDelimiter
             );
             source = 'csv';
+            cliInfoLog(
+                'serve',
+                `indexed ${lazy.index.rowCount.toLocaleString()} rows (Plot Selected from CSV)`
+            );
         } catch {
             lazy = undefined;
             source = listChunkFiles(root).length > 0 ? 'chunks' : null;
+            if (source === 'chunks') {
+                cliInfoLog('serve', 'CSV index failed; Plot Selected will use grid-chunks/');
+            }
         }
     } else if (listChunkFiles(root).length > 0) {
         source = 'chunks';
+        cliInfoLog('serve', 'Plot Selected from grid-chunks/ (source CSV not found)');
     }
 
     const physicalHeaders = new Set<string>(
@@ -382,14 +395,32 @@ export function startServeFolder(opts: ServeFolderOptions): Promise<ServeFolderH
             throw err;
         }
 
+        cliInfoLog(
+            'serve',
+            `reading plot columns (${x} vs ${y.join(', ')})…`
+        );
         let extracted: { data: PlotFileData; omitted: string[] };
         if (source === 'csv' && lazy) {
+            let progress: ReturnType<typeof createCliCountProgressReporter> | undefined;
             extracted = await extractLazyPlotFileData(lazy, {
                 x,
                 y,
-                userOptions
+                userOptions,
+                onProgress: (done, total) => {
+                    if (!progress) {
+                        progress = createCliCountProgressReporter(
+                            'serve',
+                            (d, t, pct) =>
+                                `reading columns: ${pct}% (${d.toLocaleString()}/${t.toLocaleString()} rows)`,
+                            total
+                        );
+                    }
+                    progress.update(done);
+                }
             });
+            progress?.finish();
         } else {
+            cliInfoLog('serve', 'reading grid-chunks…');
             const headers =
                 info?.data?.headers && info.data.headers.length
                     ? info.data.headers
@@ -421,8 +452,15 @@ export function startServeFolder(opts: ServeFolderOptions): Promise<ServeFolderH
 
         const yKeep = extracted.data.headers.filter(h => h !== x);
         const aligned = alignedFromPlotFile(extracted.data, x, yKeep);
+        cliInfoLog('serve', 'applying point budget…');
         const budgeted = applyPlotPointBudget({ data: aligned }, maxPoints, decimMode);
         const rowData = projectRowData(extracted.data, extracted.data.headers, budgeted.indices);
+        cliInfoLog(
+            'serve',
+            `plot ready: ${budgeted.drawnPoints.toLocaleString()} of ` +
+            `${budgeted.totalPoints.toLocaleString()} points` +
+            (budgeted.downsampled ? ' (minmax)' : '')
+        );
         return {
             filteredData: {
                 headers: extracted.data.headers.slice(),

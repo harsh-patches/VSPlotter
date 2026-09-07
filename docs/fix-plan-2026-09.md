@@ -1,11 +1,10 @@
 # Fix plan — dashboard file binding, grid formula chaining, tree-view refresh
 
-Status: **plan only, nothing implemented**. Written for a follow-up agent. Every diagnosis below was
-reproduced in this repo; the reproduction commands are in [Appendix A](#appendix-a--reproduction-harness)
-and the raw transcripts are quoted inline.
+Status: **shipped in 1.10.8**. Kept as the diagnosis and implementation notes for those
+fixes. Do not re-implement.
 
-**Implement this plan first.** Chart decorations, CSV export, and plot decimation wait until these
-fixes land. Decimation is a follow-up plan entirely — see [`plans/README.md`](plans/README.md).
+Every diagnosis below was reproduced in this repo; the reproduction commands are in
+[Appendix A](#appendix-a--reproduction-harness) and the raw transcripts are quoted inline.
 
 ### Decisions (2026-09-03)
 

@@ -1,15 +1,16 @@
 # Large files
 
 **Shipped in 1.10.8:** lazy IDE CSV/TSV grids, CLI `grid-chunks/` sidecars, plot
-min/max decimation with host zoom, and an IDE dashboard size-gate. Jump to
-[Implemented behaviour](#implemented-behaviour) for settings and limits.
+min/max decimation with host zoom, and an IDE dashboard size-gate. Settings and
+limits are in [Implemented behaviour](#implemented-behaviour) (first section).
 
-The rest of this page is the measured baseline and design notes behind those
+Everything after that is the measured baseline and design notes behind those
 defaults. Phase 1 (global `PlotFileData` rewrite) remains skipped; plots and
 dashboards store selected columns instead. Numbers come from
 [`scripts/large-file-bench.js`](../scripts/large-file-bench.js) and
 [`scripts/large-file-spike/`](../scripts/large-file-spike/).
 
+- [Implemented behaviour](#implemented-behaviour)
 - [Summary](#summary)
 - [Measured baseline](#measured-baseline)
 - [Why it breaks](#why-it-breaks)
@@ -17,15 +18,97 @@ dashboards store selected columns instead. Numbers come from
 - [Spike results](#spike-results)
 - [Options](#options)
 - [Recommendation](#recommendation)
-- [Implemented behaviour](#implemented-behaviour)
 - [Reproducing](#reproducing)
+
+---
+
+## Implemented behaviour
+
+### Phase 0 — string-cap guards (CLI)
+
+- Single-pass `escapeJsonForScript`; compact sidecars above 32 MB
+- Actionable errors when a payload still exceeds the 512 MB string cap
+- `--max-rows` / `--max-points` on `grid` / `plot` / `dash`
+
+### Phase 2 — threshold-switched lazy grids (IDE)
+
+CSV/TSV grids at or above `vsplotter.largeFiles.lazyGridThresholdMb` (default
+**25 MB**) open with a host-side byte-offset index (`src/csvRowIndex.ts`) and AG
+Grid Community `rowModelType: 'infinite'`. The webview requests blocks over
+`vsplotterGridGetRows`; the host serves them via `readCsvRowBlock` (and a
+permutation for sort / quick filter). Smaller files keep the classic client-side
+row model.
+
+| Setting | Default | Role |
+|---|---|---|
+| `vsplotter.largeFiles.lazyGridThresholdMb` | `25` | Size switch; `0` = always lazy for CSV |
+| `vsplotter.largeFiles.gridBlockSize` | `100` | Rows per infinite-model block |
+| `vsplotter.largeFiles.maxClientSideRows` | `2_000_000` | Refuse full in-memory opens above this |
+| `vsplotter.largeFiles.clientSidePreviewRows` | `100_000` | Preview size offered on refuse |
+
+**Refuse with opt-in (not silent truncate):**
+
+- **IDE grids** over `maxClientSideRows` (JSON, or CSV under the lazy threshold)
+  show a modal: *Open with lazy loading* (CSV) / *Open first N rows* / *Cancel*.
+- **CLI `grid`** on CSV at/above the lazy threshold writes chunked sidecars
+  (no refuse). The inline path (JSON, small CSV, or `--max-rows`) still refuses
+  when rows exceed `maxClientSideRows` unless `--max-rows N` (or `0` for all)
+  is passed.
+- **Dashboard grids** (IDE + CLI) still honour `vsplotter.dashboard.maxTableRows`
+  and show a visible truncation notice rather than refusing the whole dashboard.
+  The IDE grid RPC sends those row objects only — never the host’s full
+  columnar store — so **Load full file** cannot blow past the 512 MB
+  `postMessage` string cap. Separately, IDE dashboard **open** prompts when any
+  source is at/above `vsplotter.dashboard.maxFullEvalFileMb` (Preview / Load
+  full / Always / Cancel), because `maxTableRows` does not bound host eval of
+  stats/checks/events. `vsplotter.dashboard.oversizeOpen` can skip or lock that
+  dialog.
+
+Lazy-mode limits today: column filters are disabled in the infinite path. Header
+sort honors `gridOptions.defaultColDef.sortable` (default **false**) and any
+per-column override; when enabled, sort and quick filter run host-side via a
+row permutation. **Filter rows…** stays enabled on IDE lazy grids (the host
+scans for matches); chunked CLI sidecar grids disable the box because chunks
+are unfiltered file-order slices. Column statistics are
+skipped for lazy grids. **Plot Selected** (and grid-linked chart refresh) reads
+the chosen source columns from the offset index into columnar arrays — not the
+empty webview shell or the current scroll cache — and honors sort / quick filter.
+The grid status line and VS Code window progress update while those columns are
+read (`N` is `plotFileRowCount`, not the empty `rowData` shell). An empty
+scroll-cache extract is not treated as a successful 0-row plot.
+Computed formula columns are omitted with a warning (AG Grid `valueGetter`s are
+not evaluated host-side). **Save / Copy CSV** streams from the offset index.
+
+### Phase 3 — CLI grid sidecars
+
+CSV at or above `lazyGridThresholdMb` emits `grid-chunks/NNNN.json` plus a small
+`index.html`. The offline page uses the same infinite row model and `fetch`es
+chunks. **`vsplotter serve <dir>`** hosts the folder (default `127.0.0.1:7788`)
+and answers **Plot Selected**: it reopens the original CSV from
+`lazyGrid.sourcePath` (or `filename`) when that file is still on disk, otherwise
+walks `grid-chunks/`, then applies `plot.maxRenderPoints` (minmax) before the
+plot popup (opened on the Plot click so the later fetch does not trip the
+browser’s popup blocker; a blocked popup shows how to allow this site). A static server (`npx serve out/my-grid`) can scroll chunks
+but Plot stays disabled. `--max-rows N` still embeds a preview. Sidecar emits log
+CSV indexing and chunk-write progress; `serve` logs when it opens the CSV index
+or falls back to chunks, then column-read progress on **Plot Selected**. `plot`
+logs loading, parse progress, the point budget, and writing output.
+
+### Phase 4 — plots
+
+Standalone charts default to `vsplotter.plot.maxRenderPoints` (100,000) with
+`minmax` decimation. The host keeps the full series and re-decimates the current
+x-window on zoom; **double-click** restores the full-range envelope (not the
+already-sliced window). Dashboard plots use `maxPlotPoints` (50,000) with the
+same algorithm. `vsplotter.decimationMode` = `stride` restores the old every-n'th
+sample. Plot/dashboard parses store columns, not row objects.
 
 ---
 
 ## Summary
 
-Three separate things are being conflated as "crashing on large files", and they
-have different fixes:
+Before 1.10.8, three separate things were conflated as "crashing on large files",
+and they had different fixes:
 
 1. **A hard ceiling at ~120–180 MB of CSV, unrelated to available RAM.** Both the
    CLI and the extension host serialize the whole table into a single JavaScript
@@ -54,6 +137,10 @@ stop doing, not from the grid drawing fewer rows.
 ---
 
 ## Measured baseline
+
+These numbers were recorded **before** the 1.10.8 mitigations. A 150 MB CSV
+`grid` now writes `grid-chunks/` instead of failing with `Invalid string length`.
+See [Implemented behaviour](#implemented-behaviour) for current settings.
 
 Environment: Node v22.14.0 linux/x64, 15.6 GB RAM, V8 heap limit 4144 MB, max
 string 512 MB. Fixture: synthetic CSV, 8 columns (5 numeric, 2 text, 1 index),
@@ -490,85 +577,6 @@ Two things worth deciding early, because they shape the design:
 
 ---
 
-## Implemented behaviour
-
-### Phase 0 — string-cap guards (CLI)
-
-- Single-pass `escapeJsonForScript`; compact sidecars above 32 MB
-- Actionable errors when a payload still exceeds the 512 MB string cap
-- `--max-rows` / `--max-points` on `grid` / `plot` / `dash`
-
-### Phase 2 — threshold-switched lazy grids (IDE)
-
-CSV/TSV grids at or above `vsplotter.largeFiles.lazyGridThresholdMb` (default
-**25 MB**) open with a host-side byte-offset index (`src/csvRowIndex.ts`) and AG
-Grid Community `rowModelType: 'infinite'`. The webview requests blocks over
-`vsplotterGridGetRows`; the host serves them via `readCsvRowBlock` (and a
-permutation for sort / quick filter). Smaller files keep the classic client-side
-row model.
-
-| Setting | Default | Role |
-|---|---|---|
-| `vsplotter.largeFiles.lazyGridThresholdMb` | `25` | Size switch; `0` = always lazy for CSV |
-| `vsplotter.largeFiles.gridBlockSize` | `100` | Rows per infinite-model block |
-| `vsplotter.largeFiles.maxClientSideRows` | `2_000_000` | Refuse full in-memory opens above this |
-| `vsplotter.largeFiles.clientSidePreviewRows` | `100_000` | Preview size offered on refuse |
-
-**Refuse with opt-in (not silent truncate):**
-
-- **IDE grids** over `maxClientSideRows` (JSON, or CSV under the lazy threshold)
-  show a modal: *Open with lazy loading* (CSV) / *Open first N rows* / *Cancel*.
-- **CLI `grid`** on CSV at/above the lazy threshold writes chunked sidecars
-  (no refuse). The inline path (JSON, small CSV, or `--max-rows`) still refuses
-  when rows exceed `maxClientSideRows` unless `--max-rows N` (or `0` for all)
-  is passed.
-- **Dashboard grids** (IDE + CLI) still honour `vsplotter.dashboard.maxTableRows`
-  and show a visible truncation notice rather than refusing the whole dashboard.
-  The IDE grid RPC sends those row objects only — never the host’s full
-  columnar store — so **Load full file** cannot blow past the 512 MB
-  `postMessage` string cap. Separately, IDE dashboard **open** prompts when any
-  source is at/above `vsplotter.dashboard.maxFullEvalFileMb` (Preview / Load
-  full / Always / Cancel), because `maxTableRows` does not bound host eval of
-  stats/checks/events. `vsplotter.dashboard.oversizeOpen` can skip or lock that
-  dialog.
-
-Lazy-mode limits today: column filters are disabled in the infinite path. Header
-sort honors `gridOptions.defaultColDef.sortable` (default **false**) and any
-per-column override; when enabled, sort and quick filter run host-side via a
-row permutation. **Filter rows…** stays enabled on IDE lazy grids (the host
-scans for matches); chunked CLI sidecar grids disable the box because chunks
-are unfiltered file-order slices. Column statistics are
-skipped for lazy grids. **Plot Selected** (and grid-linked chart refresh) reads
-the chosen source columns from the offset index into columnar arrays — not the
-empty webview shell or the current scroll cache — and honors sort / quick filter.
-The grid status line and VS Code window progress update while those columns are
-read (`N` is `plotFileRowCount`, not the empty `rowData` shell). An empty
-scroll-cache extract is not treated as a successful 0-row plot.
-Computed formula columns are omitted with a warning (AG Grid `valueGetter`s are
-not evaluated host-side). **Save / Copy CSV** streams from the offset index.
-
-### Phase 3 — CLI grid sidecars
-
-CSV at or above `lazyGridThresholdMb` emits `grid-chunks/NNNN.json` plus a small
-`index.html`. The offline page uses the same infinite row model and `fetch`es
-chunks. **`vsplotter serve <dir>`** hosts the folder (default `127.0.0.1:7788`)
-and answers **Plot Selected**: it reopens the original CSV from
-`lazyGrid.sourcePath` (or `filename`) when that file is still on disk, otherwise
-walks `grid-chunks/`, then applies `plot.maxRenderPoints` (minmax) before the
-in-page plot popup. A static server (`npx serve out/my-grid`) can scroll chunks
-but Plot stays disabled. `--max-rows N` still embeds a preview.
-
-### Phase 4 — plots
-
-Standalone charts default to `vsplotter.plot.maxRenderPoints` (100,000) with
-`minmax` decimation. The host keeps the full series and re-decimates the current
-x-window on zoom; **double-click** restores the full-range envelope (not the
-already-sliced window). Dashboard plots use `maxPlotPoints` (50,000) with the
-same algorithm. `vsplotter.decimationMode` = `stride` restores the old every-n'th
-sample. Plot/dashboard parses store columns, not row objects.
-
----
-
 ## Reproducing
 
 ```bash
@@ -597,6 +605,6 @@ The spike probe prefers Playwright (already used by
 
 ## See also
 
-- [CLI guide](cli.md) — `--max-rows` / `--max-points` and the emitted folder layout
-- [Dashboard configuration](dashboard-configuration.md) — `maxTableRows` / `maxPlotPoints`
-- [CLI direction and deferred items](cli-plan.md)
+- [CLI guide](cli.md) — `serve`, `--max-rows` / `--max-points`, and the emitted folder layout
+- [Dashboard configuration](dashboard-configuration.md) — `maxTableRows` / `maxPlotPoints` / `maxFullEvalFileMb`
+- [CLI baseline and deferred items](cli-plan.md)

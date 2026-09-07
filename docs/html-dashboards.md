@@ -163,6 +163,7 @@ Next: [Open as Dashboard / embedded manifests / templates / export](dashboard-co
 
 - Documentation index: [`docs/README.md`](README.md)
 - [CLI — offline dashboards & `--check`](cli.md) — `vsplotter dash` for HTML templates **and** JSON `__dashboards__` / named defs (declarative limits/timing)
+- [Large files](large-files.md) — dashboard size-gate (`maxFullEvalFileMb` / `oversizeOpen`), table/plot caps
 - [README — Dashboards](../README.md#dashboards) — overview and commands
 - [Custom file formats](custom-formats.md) — Parquet / HDF5 / converters used by dashboard `parseFile` / `api.load`
 - JSON schema: [`schemas/vsplotter.json`](../schemas/vsplotter.json) (`__dashboards__`, widgets, `__overlays__`)

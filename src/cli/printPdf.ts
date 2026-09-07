@@ -7,6 +7,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { URL } from 'url';
 import { serveStaticDir } from './localStaticServer';
+import { cliInfoLog } from './cliLog';
 
 const PATH_CANDIDATES = [
     'google-chrome-stable',
@@ -994,6 +995,10 @@ export async function printHtmlPdf(opts: PrintHtmlPdfOptions): Promise<string> {
 
     const server = await serveStaticDir(htmlDir);
     const url = buildPrintUrl(server.baseUrl, { ...opts, theme, mode });
+    cliInfoLog(
+        'pdf',
+        `printing ${path.basename(htmlDir)} → ${path.basename(pdfAbs)} (${mode}, ${theme})…`
+    );
 
     try {
         try {

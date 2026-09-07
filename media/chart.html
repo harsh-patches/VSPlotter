@@ -4095,20 +4095,120 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
             }
         }
 
-        async function copyChartToClipboard() {
-            const canvas = await getChartCanvas();
-            if (!canvas) { showExportStatus('No chart to export'); return; }
-            
-            try {
-                const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
-                await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-                showExportStatus('Copied to clipboard!');
-            } catch (err) {
-                // Fallback: send data URL to extension for clipboard
-                const dataUrl = canvas.toDataURL('image/png');
-                vscode.postMessage({ command: 'copyChartToClipboard', data: { dataUrl } });
-                showExportStatus('Copied to clipboard!');
+        function canvasToPngBlob(canvas) {
+            return new Promise((resolve, reject) => {
+                if (!canvas || typeof canvas.toBlob !== 'function') {
+                    reject(new Error('No chart to export'));
+                    return;
+                }
+                canvas.toBlob(blob => {
+                    if (blob) {
+                        resolve(blob);
+                    } else {
+                        reject(new Error('PNG encode failed'));
+                    }
+                }, 'image/png');
+            });
+        }
+
+        function copyPngBlobViaExecCommand(blob) {
+            return new Promise(resolve => {
+                const url = URL.createObjectURL(blob);
+                const img = new Image();
+                img.onload = () => {
+                    const wrap = document.createElement('div');
+                    wrap.contentEditable = 'true';
+                    wrap.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;';
+                    wrap.appendChild(img);
+                    document.body.appendChild(wrap);
+                    const sel = window.getSelection();
+                    const range = document.createRange();
+                    range.selectNode(img);
+                    sel.removeAllRanges();
+                    sel.addRange(range);
+                    let ok = false;
+                    try {
+                        ok = document.execCommand('copy');
+                    } catch (_) {
+                        ok = false;
+                    }
+                    sel.removeAllRanges();
+                    if (wrap.parentNode) {
+                        wrap.parentNode.removeChild(wrap);
+                    }
+                    URL.revokeObjectURL(url);
+                    resolve(!!ok);
+                };
+                img.onerror = () => {
+                    URL.revokeObjectURL(url);
+                    resolve(false);
+                };
+                img.src = url;
+            });
+        }
+
+        function pngBlobToDataUrl(blob) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = () => reject(reader.error || new Error('read failed'));
+                reader.readAsDataURL(blob);
+            });
+        }
+
+        async function writePngBlobToClipboard(blobPromise) {
+            const Item = typeof ClipboardItem === 'function' ? ClipboardItem : null;
+            const canWrite = !!(navigator.clipboard && typeof navigator.clipboard.write === 'function' && Item);
+            // Call write() in the same turn as the click. ClipboardItem accepts a
+            // Promise so canvas export can finish without dropping user activation.
+            // (Safari / some Chromium builds reject image writes after an await.)
+            if (canWrite) {
+                try {
+                    await navigator.clipboard.write([new Item({ 'image/png': blobPromise })]);
+                    return true;
+                } catch (_) { /* try a resolved Blob next */ }
+                try {
+                    const blob = await blobPromise;
+                    await navigator.clipboard.write([new Item({ 'image/png': blob })]);
+                    return true;
+                } catch (_) { /* Linux Chromium often allows text/html but not image/png */ }
+                try {
+                    const blob = await blobPromise;
+                    const dataUrl = await pngBlobToDataUrl(blob);
+                    const html = '<img src="' + dataUrl + '" alt="chart">';
+                    await navigator.clipboard.write([
+                        new Item({ 'text/html': new Blob([html], { type: 'text/html' }) })
+                    ]);
+                    return true;
+                } catch (_) { /* execCommand next */ }
             }
+            try {
+                const blob = await blobPromise;
+                if (await copyPngBlobViaExecCommand(blob)) {
+                    return true;
+                }
+            } catch (_) { /* fail */ }
+            return false;
+        }
+
+        async function copyChartToClipboard() {
+            const blobPromise = getChartCanvas().then(canvasToPngBlob);
+            try {
+                if (await writePngBlobToClipboard(blobPromise)) {
+                    showExportStatus('Copied to clipboard!');
+                    return;
+                }
+            } catch (err) {
+                console.error('Chart clipboard copy failed:', err);
+            }
+            try {
+                await blobPromise;
+            } catch (_) {
+                showExportStatus('No chart to export');
+                return;
+            }
+            // Host has no image clipboard API — do not claim success via postMessage.
+            showExportStatus('Copy failed — use Save as PNG');
         }
 
         async function saveChartAsPng() {

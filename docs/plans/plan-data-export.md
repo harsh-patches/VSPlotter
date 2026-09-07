@@ -1,8 +1,8 @@
 # Plan — export visible data as CSV from charts and grids
 
-**Outcome:** a chart panel can copy or save the plotted series as CSV, scoped to the current zoom window. A grid panel can copy or save its table as CSV in the current filter and sort order, including derived `valueGetter` columns. Offline CLI pages download the same CSV in the browser.
+**Status: shipped in 1.10.8.** Kept for diagnosis notes; do not re-implement.
 
-**Sequence:** implement after [`docs/fix-plan-2026-09.md`](../fix-plan-2026-09.md). Decimation is a separate follow-up; do not mix it in.
+**Outcome:** a chart panel can copy or save the plotted series as CSV, scoped to the current zoom window. A grid panel can copy or save its table as CSV in the current filter and sort order, including derived `valueGetter` columns. Offline CLI pages download the same CSV in the browser.
 
 ### Decisions (2026-09-03)
 

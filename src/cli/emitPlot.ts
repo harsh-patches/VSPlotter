@@ -1,13 +1,24 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import {
+    collectPhysicalCsvColumnKeysForPlot,
     createOverlayPlotInfo,
     createPlotInfo,
+    parseCSVHeadersOnly,
+    parseFile,
     PlotSettings,
-    UserSettings
+    plotFileRowCount,
+    ROW_NUM_NAME,
+    UserSettings,
+    type PlotFileData
 } from '../vsplotter';
 import { applyPlotPointBudget, parseDecimationMode } from '../plotDecimate';
-import { cliInfoLog } from './cliLog';
+import {
+    cliInfoLog,
+    cliParseProgressForFile,
+    cliParseUsesProgress,
+    formatCliSizeSuffix
+} from './cliLog';
 import { copyDirContents, copyFile, ensureDir, mediaDir } from './paths';
 import {
     escapeJsonForScript,
@@ -50,6 +61,40 @@ const PLOT_MEDIA_LIB = [
     'codicon.ttf'
 ];
 
+async function loadPlotFileData(
+    filename: string,
+    settings: PlotSettings,
+    quiet?: boolean
+): Promise<PlotFileData> {
+    const label = path.basename(filename);
+    if (!quiet) {
+        cliInfoLog('plot', `loading ${label}${formatCliSizeSuffix(filename)}…`);
+    }
+    let columnsToInclude: string[] | undefined;
+    if (path.extname(filename).toLowerCase() !== '.json') {
+        try {
+            const headers = await parseCSVHeadersOnly(filename);
+            columnsToInclude = collectPhysicalCsvColumnKeysForPlot(settings, headers).filter(
+                c => c !== ROW_NUM_NAME
+            );
+        } catch {
+            columnsToInclude = undefined;
+        }
+    }
+    const useProgress = cliParseUsesProgress(filename);
+    const data = await parseFile(filename, {
+        allowPrompt: false,
+        convertNumericColumns: true,
+        storeColumnar: true,
+        columnsToInclude,
+        onProgress: cliParseProgressForFile('plot', filename, quiet)
+    });
+    if (!quiet && !useProgress) {
+        cliInfoLog('plot', `${label}: ${plotFileRowCount(data).toLocaleString()} rows`);
+    }
+    return data;
+}
+
 export async function emitPlot(opts: EmitPlotOptions): Promise<string> {
     const files = opts.files.map(f => path.resolve(f));
     for (const f of files) {
@@ -72,18 +117,33 @@ export async function emitPlot(opts: EmitPlotOptions): Promise<string> {
         );
     }
 
+    const quiet = opts.quiet === true;
     const userSettings = new UserSettings();
-    const info =
-        PlotSettings.isOverlay(settings)
-            ? await createOverlayPlotInfo(settings, { allowPrompt: false })
-            : await createPlotInfo(
-                  files[0],
-                  settings,
-                  userSettings.enumerateStrings,
-                  undefined,
-                  { allowPrompt: false },
-                  true
-              );
+    const info = PlotSettings.isOverlay(settings)
+        ? await createOverlayPlotInfo(settings, filePath => {
+            const abs = path.resolve(filePath);
+            if (!quiet) {
+                cliInfoLog('plot', `loading ${path.basename(abs)}${formatCliSizeSuffix(abs)}…`);
+            }
+            return {
+                allowPrompt: false,
+                onProgress: cliParseProgressForFile('plot', abs, quiet)
+            };
+        })
+        : await (async () => {
+            const fileData = await loadPlotFileData(files[0], settings, quiet);
+            if (!quiet) {
+                cliInfoLog('plot', 'building chart…');
+            }
+            return createPlotInfo(
+                files[0],
+                settings,
+                userSettings.enumerateStrings,
+                fileData,
+                { allowPrompt: false },
+                true
+            );
+        })();
 
     const outDir = path.resolve(opts.outDir);
     ensureDir(outDir);
@@ -110,6 +170,9 @@ export async function emitPlot(opts: EmitPlotOptions): Promise<string> {
             : (settingsCap ?? 100000);
     const mode = parseDecimationMode(userSettings.decimationMode);
     if (maxPoints > 0) {
+        if (!quiet) {
+            cliInfoLog('plot', 'applying point budget…');
+        }
         const ds = applyPlotPointBudget(
             {
                 data: payload.data,
@@ -123,7 +186,7 @@ export async function emitPlot(opts: EmitPlotOptions): Promise<string> {
         payload.downsampled = ds.downsampled;
         payload.totalPoints = ds.totalPoints;
         payload.drawnPoints = ds.drawnPoints;
-        if (ds.downsampled && !opts.quiet) {
+        if (ds.downsampled && !quiet) {
             cliInfoLog(
                 'plot',
                 `embedding ${ds.drawnPoints.toLocaleString()} of ` +
@@ -138,6 +201,9 @@ export async function emitPlot(opts: EmitPlotOptions): Promise<string> {
         rowCount: info.rowCount,
         remedyFlag: '--max-points'
     };
+    if (!quiet) {
+        cliInfoLog('plot', 'writing output…');
+    }
     const shellHtml = html;
     html = withStringCapContext(stringifyCtx, () => {
         const payloadJson = escapeJsonForScript(stringifyForEmit(payload, stringifyCtx));

@@ -9,9 +9,9 @@ out/test/**
 out/types/**
 out/* copy.js
 out/*.backup.js
-# Any out/<subdir>/ is local CLI emit/check/test HTML (keep only out/cli/ runtime)
+# Any out/<subdir>/ is local CLI emit/check/test HTML (keep only compiled CLI JS)
 out/*/**
-!out/cli/**
+!out/cli/**/*.js
 # Local CLI leftovers at out/ root (keep compiled *.js only)
 out/*.pdf
 out/*.png
@@ -19,7 +19,10 @@ out/*.html
 out/.DS_Store
 out/fake-chrome-bin
 node_modules/**
-!node_modules/hyparquet/**
+!node_modules/hyparquet/src/**
+!node_modules/hyparquet/package.json
+!node_modules/hyparquet/LICENSE
+!node_modules/hyparquet/README.md
 docs/**
 scripts/**
 .gitignore

@@ -1,8 +1,8 @@
 # Plan — decorations on standalone chart panels
 
-**Outcome:** a chart panel can draw limit corridors, μ±kσ bands, reference lines, and annotation markers, authored from a new **Decorations** tab in the plot-settings modal and persisted in saved plot JSON. Offline CLI plots render the same decorations. **Target dashboard feature parity** on the four decoration fields — including expression annotations — rather than a literal-only v1.
+**Status: shipped in 1.10.8.** Kept for diagnosis notes; do not re-implement.
 
-**Sequence:** implement after [`docs/fix-plan-2026-09.md`](../fix-plan-2026-09.md). Decimation is a separate follow-up; do not mix it in.
+**Outcome:** a chart panel can draw limit corridors, μ±kσ bands, reference lines, and annotation markers, authored from a new **Decorations** tab in the plot-settings modal and persisted in saved plot JSON. Offline CLI plots render the same decorations. **Target dashboard feature parity** on the four decoration fields — including expression annotations — rather than a literal-only v1.
 
 **Why:** the drawing engine already exists and ships today — `media/plot-decor.js` is loaded by `media/dashboard.js` and `media/export-runtime.js`, but never by `media/chart.html`. A chart cannot show so much as a spec limit line. This plan reuses `plot-decor.js` unchanged and adds the missing config + compute + wiring layers.
 

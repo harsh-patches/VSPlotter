@@ -1,6 +1,6 @@
 # Plan — min/max decimation and viewport-aware plotting
 
-**Status: implemented (2026-09-04), with a transport change.** The algorithm in this file shipped. For hundred-MB files the host keeps the full series and the webview receives only the budgeted envelope; zoom posts `vsplotterPlotViewport` instead of re-decimating a full copy in the page. Do not revert to “send every point to the webview” for large inputs.
+**Status: implemented in 1.10.8, with a transport change.** The algorithm in this file shipped. For hundred-MB files the host keeps the full series and the webview receives only the budgeted envelope; zoom posts `vsplotterPlotViewport` instead of re-decimating a full copy in the page. Do not revert to “send every point to the webview” for large inputs.
 
 **Outcome:** large plots keep their extremes. Stride sampling is replaced by a min/max envelope in a single shared, unit-tested module; standalone chart panels gain a point budget and recover full resolution as you zoom in; the UI says when a plot is decimated.
 

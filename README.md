@@ -29,7 +29,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - ✅ **Grid CSV export**: Copy or save the table as CSV in the current filter and sort order, including derived columns and only displayed fields (every matching row, not just the current page)
 - ✅ **Custom Delimiters**: Auto-detect or manually select CSV delimiters (comma, tab, semicolon, pipe)
 - ✅ Seamless integration with VS Code's interface
-- ✅ **CLI** (`vsplotter`): Create offline HTML plots, grids, and dashboards from files/args without opening VS Code; headless `dash --check` for CI (`when` / `timing` / `limits` / `expr`); `list` / `doctor` for discovery and install diagnostics; `plot` / `grid` / `dash --pdf` Print → PDF via system Chrome/Chromium/Edge (`--pdf-theme dark` optional) — see [CLI](#cli) and [`docs/cli.md`](docs/cli.md)
+- ✅ **CLI** (`vsplotter`): Create offline HTML plots, grids, and dashboards from files/args without opening VS Code; headless `dash --check` for CI (`when` / `timing` / `limits` / `expr`); `serve` to host an emitted folder (sidecar **Plot Selected**); `list` / `doctor` for discovery and install diagnostics; `plot` / `grid` / `dash --pdf` Print → PDF via system Chrome/Chromium/Edge (`--pdf-theme dark` optional) — see [CLI](#cli) and [`docs/cli.md`](docs/cli.md)
 
 ## Quick Start
 
@@ -119,9 +119,12 @@ Very large inputs used to crash both the IDE and the CLI. See
   instead of inlining every row. JSON and `--max-rows N` still embed. Open the
   folder with **`vsplotter serve <dir>`** so the page can `fetch` chunks and
   **Plot Selected** can read the original CSV (or chunks if the source file is
-  gone). A static server (`npx serve`) can scroll the grid but cannot plot.
+  gone). Plot opens a new window — if the browser blocks it, allow popups for
+  the site and click Plot again. A static server (`npx serve`) can scroll the
+  grid but cannot plot.
 - **CLI `vsplotter plot`** defaults to `plot.maxRenderPoints` (pass `--max-points 0`
-  for every sample).
+  for every sample). `plot` / `grid` / `dash` print load progress on files ≥ 5 MB
+  instead of sitting silent.
 
 ## Requirements
 
@@ -380,7 +383,7 @@ Column headers match the legend (computed-column prefix stripped). Datetime X va
 
 **Overlay interpolate caveat:** when overlay alignment is **interpolate**, the exported X column is the interpolated union grid the chart displays — not the raw per-file sample times. Use **row index** alignment if you need file-native X.
 
-This works for both single plots and subplot layouts. Offline `vsplotter plot` HTML uses the same buttons: Copy goes to the clipboard, Save downloads `${basename}-export.csv` in the browser.
+This works for both single plots and subplot layouts. Offline `vsplotter plot` HTML uses the same buttons: **Copy to Clipboard** writes a PNG via the browser clipboard (prefer `vsplotter serve` / `http://127.0.0.1` over `file://` if paste is empty), **Save as PNG** downloads the image, and CSV Copy/Save use `${basename}-export.csv` in the browser.
 
 ## Grid export
 
@@ -528,7 +531,7 @@ VSPlotter supports CSV files with different delimiters:
 
 ## Known Issues
 
-- Lazy (large-file) CSV/TSV grids keep header column filters off and skip computed formula columns when plotting. Plot the source columns, or open the file below `vsplotter.largeFiles.lazyGridThresholdMb`. See [Current limits](#current-limits).
+- Lazy (large-file) CSV/TSV grids keep header column filters off and skip computed formula columns when plotting. Plot the source columns, or open the file below `vsplotter.largeFiles.lazyGridThresholdMb`. Chunked CLI sidecar grids also disable **Filter rows…** (file-order slices only). See [Current limits](#current-limits).
 
 ## Release Notes
 

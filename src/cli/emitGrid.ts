@@ -14,7 +14,7 @@ import {
     UserSettings
 } from '../vsplotter';
 import { truncatePlotFileData } from './buildDashPlot';
-import { cliInfoLog } from './cliLog';
+import { cliInfoLog, cliParseProgressForFile, cliParseUsesProgress, createCliCountProgressReporter, formatCliSizeSuffix } from './cliLog';
 import { copyDirContents, copyFile, ensureDir, mediaDir } from './paths';
 import {
     escapeJsonForScript,
@@ -111,6 +111,13 @@ async function emitLazySidecarGrid(
         userSettings.csvDelimiter && userSettings.csvDelimiter !== 'auto'
             ? userSettings.csvDelimiter
             : undefined;
+    const log = !opts.quiet;
+    if (log) {
+        cliInfoLog(
+            'grid',
+            `indexing ${path.basename(file)}${formatCliSizeSuffix(file)}…`
+        );
+    }
     const index = buildCsvRowIndex(file, { delimiter: delim });
     try {
         const gridOptions = {
@@ -126,6 +133,22 @@ async function emitLazySidecarGrid(
         const chunkDir = path.join(outDir, 'grid-chunks');
         ensureDir(chunkDir);
         const chunkCount = Math.ceil(index.rowCount / LAZY_CHUNK_ROWS);
+        if (log) {
+            cliInfoLog(
+                'grid',
+                `indexed ${index.rowCount.toLocaleString()} rows, writing ` +
+                `${chunkCount.toLocaleString()} chunk(s)…`
+            );
+        }
+        const progress = log
+            ? createCliCountProgressReporter(
+                'grid',
+                (done, total, pct) =>
+                    `writing chunks: ${pct}% (${done.toLocaleString()}/${total.toLocaleString()})`,
+                chunkCount
+            )
+            : undefined;
+        progress?.update(0);
         for (let c = 0; c < chunkCount; c++) {
             const start = c * LAZY_CHUNK_ROWS;
             const rows = readCsvRowBlock(index, start, LAZY_CHUNK_ROWS, {
@@ -134,7 +157,9 @@ async function emitLazySidecarGrid(
             });
             const name = String(c).padStart(4, '0') + '.json';
             fs.writeFileSync(path.join(chunkDir, name), JSON.stringify(rows), 'utf8');
+            progress?.update(c + 1);
         }
+        progress?.finish();
         const media = mediaDir(opts.extensionRoot);
         copyDirContents(media, outDir, GRID_MEDIA_ROOT);
         copyDirContents(path.join(media, 'lib'), path.join(outDir, 'lib'), GRID_MEDIA_LIB);
@@ -211,11 +236,22 @@ export async function emitGrid(opts: EmitGridOptions): Promise<string> {
     }
 
     const columnsToInclude = gridSettings?.getColumnsToInclude();
+    const log = !opts.quiet;
+    if (log) {
+        cliInfoLog(
+            'grid',
+            `loading ${path.basename(file)}${formatCliSizeSuffix(file)}…`
+        );
+    }
     const parsed = await parseFile(file, {
         convertNumericColumns: true,
         allowPrompt: false,
-        columnsToInclude
+        columnsToInclude,
+        onProgress: cliParseProgressForFile('grid', file, opts.quiet)
     });
+    if (log && !cliParseUsesProgress(file)) {
+        cliInfoLog('grid', `${path.basename(file)}: ${parsed.rowData.length.toLocaleString()} rows`);
+    }
 
     const totalRows = parsed.rowData.length;
     const explicitMax = opts.maxRows !== undefined;
@@ -299,6 +335,9 @@ export async function emitGrid(opts: EmitGridOptions): Promise<string> {
         rowCount: fileData.rowData.length,
         remedyFlag: '--max-rows'
     };
+    if (log) {
+        cliInfoLog('grid', 'writing output…');
+    }
     const shellHtml = html;
     html = withStringCapContext(stringifyCtx, () => {
         const payloadJson = escapeJsonForScript(stringifyForEmit(payload, stringifyCtx));

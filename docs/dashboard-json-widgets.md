@@ -4,9 +4,6 @@ Use `widgets: […]` for fast grid layouts without writing HTML. The same [expre
 
 Hub: [Dashboards](html-dashboards.md) · Cookbook: [dashboard-cookbook.md](dashboard-cookbook.md)
 
-
-Use `widgets: […]` when you want a fast grid layout without writing HTML. The same [expression language](dashboard-expressions.md) powers `stat`, `check`, `events`, and plot `annotations`.
-
 ```json
 {
   "__dashboards__": {
