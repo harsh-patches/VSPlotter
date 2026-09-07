@@ -887,6 +887,26 @@ suite('GUI regression screenshots', function () {
 
         await closePanels();
 
+        const rollingSigma = PlotSettings.fromJSON({
+            x: 'X',
+            y: ['Sin(x)'],
+            opts: { title: 'Decor: rolling σ tube' } as any,
+            decor: {
+                sigmaBounds: { column: 'Sin(x)', k: 2, mode: 'series', window: 3 }
+            }
+        });
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createChart', vscode.Uri.file(SAMPLE_CSV), rollingSigma
+            )),
+            25000,
+            'createChart(decor rolling sigma)'
+        );
+        await sleep(4000);
+        shot('26-chart-decor-sigma-rolling');
+
+        await closePanels();
+
         const exprHelp = PlotSettings.fromJSON({
             x: 'X',
             y: ['Sin(x)'],

@@ -420,7 +420,7 @@ On **Settings → Decorations**, check **Expression** to type a detector express
 ```
 
 - **Limits** – Y-space corridor (optional warn band). Values outside `[min, max]` fail (inclusive bounds; a point exactly on `max` is in spec) and shade fail intervals. Column defaults to the first Y series.
-- **Sigma bands** – μ±kσ (`mode: "control"`, default `k: 2`) or a curve-following tube (`mode: "series"`). **Skipped on overlay plots** (μ±kσ of which file?). The Decorations tab greys out this section for overlays.
+- **Sigma bands** – μ±kσ (`mode: "control"`, default `k: 2`) or a curve-following tube (`mode: "series"`). Optional `window` (trailing sample count, ≥ 2) uses the same rolling mean/std as dashboard `rolling()`: control becomes a Bollinger-style rolling μ±kσ tube; series is y±k×rolling σ. Omit `window` for global μ/σ over the whole column. Keep `window` shorter than the variation you care about (a window longer than one oscillation is nearly global σ again). **Skipped on overlay plots** (μ±kσ of which file?). The Decorations tab greys out this section for overlays.
 - **Reference lines** – explicit `value`, or reduce `column` with `stat` (`min` / `max` / `mean` / `median`, default `max`). On an overlay, `stat` reduces over the **first** overlay file.
 - **Annotations** – a dashboard-style detector expression (evaluated host-side with the same evaluator as `dash --check`) **or** a literal `{ x, xEnd?, kind?, color? }[]`. Expressions apply in x-space on every subplot panel unless a point sets `series` to a Y column (then only that subplot). Enumerated columns compare as **labels** (`v === "FAIL"`), not dense codes. Limits / bands / reflines route to the panel whose Y column matches `column`. To mark where two series meet, cross their difference through 0: `crossings(col("Sin(x)").map((s, i) => s - col("Cos(x)")[i]), 0)` (`where` with a tolerance stays on sample rows instead of interpolating). Shade a categorical span with `withColor(regions(col("EnumTest"), v => v === "FAIL"), "rgba(241,76,76,0.28)")`. **Settings → Decorations → Detector expression** lists helpers (`crossings`, `transitions`, `peaks`, `regions`, `withColor`, …) and notes that `dwell` / `countWhere` / `implies` return scalars, not markers.
 
@@ -444,7 +444,7 @@ The comprehensive sample ([`media/data/vsplotter.sampledata.comprehensive.json`]
 
 Charts have **no params toolbar**. A leftover `{{params.name}}` limit bound is valid JSON (dashboard paste) but produces no overlay — the Decorations tab shows a warning. Changing X/Y columns **drops** decorations whose `column` no longer resolves; they are not retargeted. **Edit Plot Settings** keeps the surviving `decor` on the draft (and writes the pruned bundle on Save).
 
-CLI example: `node out/cli.js plot media/data/sampledata.csv --settings examples/cli/plot-decor.json --out out/decor-plot`.
+CLI example: `node out/cli.js plot media/data/sampledata.csv --settings examples/cli/plot-decor.json --out out/decor-plot` (rolling tube: [`examples/cli/plot-decor-rolling.json`](examples/cli/plot-decor-rolling.json)).
 
 The command **VSPlotter: Edit Plot Settings** adds **Overlay files** and **Overlay alignment** when the item is a multi-file overlay, and **Subplots layout** / **Subplot groups** when the overlay has at least two Y columns, so you can change which workspace files are combined (each file must include the current X and Y columns) and how metrics are split across panels.
 

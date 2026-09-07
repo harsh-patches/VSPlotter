@@ -16,6 +16,8 @@ export type DecimateResult = {
     downsampled: boolean;
     totalPoints: number;
     drawnPoints: number;
+    /** Source indices kept when downsampled (for projecting extra aligned columns such as σ bands). */
+    indices?: number[];
 };
 
 function isFiniteNum(v: unknown): v is number {
@@ -56,7 +58,7 @@ export function stridePlotData(
         indices.push(last);
     }
     const out = project(data, indices);
-    return { data: out, downsampled: true, totalPoints, drawnPoints: out[0]?.length ?? 0 };
+    return { data: out, downsampled: true, totalPoints, drawnPoints: out[0]?.length ?? 0, indices };
 }
 
 /**
@@ -122,7 +124,7 @@ export function decimatePlotData(
 
     const indices = Array.from(picked).sort((a, b) => a - b);
     const out = project(data, indices);
-    return { data: out, downsampled: true, totalPoints, drawnPoints: out[0]?.length ?? 0 };
+    return { data: out, downsampled: true, totalPoints, drawnPoints: out[0]?.length ?? 0, indices };
 }
 
 export function parseDecimationMode(raw: unknown): DecimationMode {
@@ -174,15 +176,15 @@ export function rangeCoversAlignedX(
     return lo <= extent.min && hi >= extent.max;
 }
 
-/** Inclusive x-range slice of aligned series (keeps equal lengths). */
-export function sliceAlignedByX(
+/** Inclusive x-range index span of aligned series (end is exclusive). */
+export function alignedSliceRange(
     data: readonly (readonly (number | null)[])[],
     xmin: number,
     xmax: number
-): (number | null)[][] {
+): { start: number; end: number } {
     const x = data[0];
     if (!x || !x.length) {
-        return copyAligned(data);
+        return { start: 0, end: 0 };
     }
     const lo = Math.min(xmin, xmax);
     const hi = Math.max(xmin, xmax);
@@ -202,10 +204,93 @@ export function sliceAlignedByX(
         }
         end--;
     }
-    if (start === 0 && end === x.length) {
+    return { start, end };
+}
+
+/** Inclusive x-range slice of aligned series (keeps equal lengths). */
+export function sliceAlignedByX(
+    data: readonly (readonly (number | null)[])[],
+    xmin: number,
+    xmax: number
+): (number | null)[][] {
+    if (!data.length) {
+        return copyAligned(data);
+    }
+    const { start, end } = alignedSliceRange(data, xmin, xmax);
+    if (start === 0 && end === (data[0]?.length ?? 0)) {
         return copyAligned(data);
     }
     return data.map(s => s.slice(start, end) as (number | null)[]);
+}
+
+function projectNullableSeries(arr: unknown, indices: number[]): unknown {
+    if (!Array.isArray(arr)) {
+        return arr;
+    }
+    const out: unknown[] = new Array(indices.length);
+    for (let i = 0; i < indices.length; i++) {
+        const idx = indices[i];
+        out[i] = idx >= 0 && idx < arr.length ? arr[idx] : null;
+    }
+    return out;
+}
+
+function sliceNullableSeries(arr: unknown, start: number, end: number): unknown {
+    if (!Array.isArray(arr)) {
+        return arr;
+    }
+    return arr.slice(start, end);
+}
+
+type DecorBandLike = Record<string, unknown>;
+
+function mapDecorBandArrays(
+    band: DecorBandLike,
+    mapArr: (arr: unknown) => unknown
+): DecorBandLike {
+    const next: DecorBandLike = { ...band };
+    if (Array.isArray(band.values)) {
+        next.values = mapArr(band.values);
+    }
+    if (Array.isArray(band.half)) {
+        next.half = mapArr(band.half);
+    }
+    if (Array.isArray(band.center)) {
+        next.center = mapArr(band.center);
+    }
+    if (Array.isArray(band.lower)) {
+        next.lower = mapArr(band.lower);
+    }
+    if (Array.isArray(band.upper)) {
+        next.upper = mapArr(band.upper);
+    }
+    return next;
+}
+
+/** Project per-point σ-band arrays onto decimation indices. Scalar bands unchanged. */
+export function projectDecorBands<T>(decor: T, indices: number[] | undefined): T {
+    if (!decor || !indices || !Array.isArray((decor as { bands?: unknown }).bands)) {
+        return decor;
+    }
+    const d = decor as unknown as { bands: DecorBandLike[] };
+    return {
+        ...(d as object),
+        bands: d.bands.map(b => (b && typeof b === 'object' ? mapDecorBandArrays(b, arr => projectNullableSeries(arr, indices)) : b))
+    } as T;
+}
+
+/** Slice per-point σ-band arrays to `[start, end)` (same span as {@link sliceAlignedByX}). */
+export function sliceDecorBands<T>(decor: T, start: number, end: number): T {
+    if (!decor || !Array.isArray((decor as { bands?: unknown }).bands)) {
+        return decor;
+    }
+    const d = decor as unknown as { bands: DecorBandLike[] };
+    return {
+        ...(d as object),
+        bands: d.bands.map(b =>
+            b && typeof b === 'object' ? mapDecorBandArrays(b, arr => sliceNullableSeries(arr, start, end)) : b
+        )
+    } as T;
 }
 
 export type PlotBudgetPayload = {
@@ -217,7 +302,9 @@ export type PlotBudgetPayload = {
 };
 
 /** Apply a point budget to a plot payload (main series + each subplot). */
-export function applyPlotPointBudget<T extends { data: unknown; subplots?: Array<{ data: unknown } & Record<string, unknown>> }>(
+export function applyPlotPointBudget<
+    T extends { data: unknown; subplots?: Array<{ data: unknown } & Record<string, unknown>>; decor?: unknown }
+>(
     info: T,
     maxPoints: number,
     mode: DecimationMode = 'minmax'
@@ -227,10 +314,12 @@ export function applyPlotPointBudget<T extends { data: unknown; subplots?: Array
         const spd = decimatePlotData(sp.data as (number | null)[][], maxPoints, mode);
         return { ...sp, data: spd.data };
     });
+    const decor = ds.indices ? projectDecorBands(info.decor, ds.indices) : info.decor;
     return {
         ...info,
         data: ds.data,
         subplots,
+        decor,
         downsampled: ds.downsampled,
         totalPoints: ds.totalPoints,
         drawnPoints: ds.drawnPoints

@@ -483,7 +483,7 @@ Open **VSPlotter: Show Sample Dashboard → Feature Showcase**, scaffold **Featu
 | Timing | `timing-enter` / hold / sequence / `timeUntil` gap; `matchesSequence` + State plot |
 | Series / implies | `uniformStep`, `isMonotonic`, `implies` / `violationCount` / `withColor` |
 | Chart layouts | Multi-Y, `subplots="grid"`, `overlay-sources` across `run_001…004` |
-| Sigma / refline | Control band vs `sigma-mode="series"`; `refline` |
+| Sigma / refline | Control band vs `sigma-mode="series"` vs `sigma-window` rolling tube; `refline` |
 | Composite | `source=` tags, `src()`, `when-*` cross-file window+measure |
 | Signal lab | `sampledata.csv` — sample-style `subplots="grid"` + `subplot-groups="Sin(x),Cos(x)\|EnumTest"` (enum tick labels) |
 

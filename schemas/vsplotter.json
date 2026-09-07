@@ -940,7 +940,7 @@
     },
     "SigmaBounds": {
       "type": "object",
-      "description": "Shade a ±k·σ band around a column (defaults k=2, column=first Y). mode control = horizontal μ±kσ; series = tube y±kσ following the column.",
+      "description": "Shade a ±k·σ band around a column (defaults k=2, column=first Y). mode control = horizontal μ±kσ; series = tube y±kσ following the column. Optional window (≥ 2 samples) uses trailing rolling μ/σ instead of global stats.",
       "additionalProperties": false,
       "properties": {
         "column": {
@@ -961,7 +961,12 @@
           "type": "string",
           "enum": ["control", "series"],
           "default": "control",
-          "description": "control = horizontal process-control band (default); series = curve-following y±kσ tube"
+          "description": "control = horizontal process-control band (default); series = curve-following y±kσ tube. With window, control is rolling μ±kσ (Bollinger); series is y±k×rolling σ."
+        },
+        "window": {
+          "type": "integer",
+          "minimum": 2,
+          "description": "Trailing sample count for rolling mean/std (same semantics as rolling()). Omit for global μ/σ over the whole column."
         }
       }
     },
@@ -1339,7 +1344,7 @@
           ]
         },
         "sigmaBounds": {
-          "description": "Shade ±k·σ around a column (HTML: sigma / sigma-column / sigma-mode attributes)",
+          "description": "Shade ±k·σ around a column (HTML: sigma / sigma-column / sigma-mode / sigma-window attributes)",
           "oneOf": [
             { "$ref": "#/definitions/SigmaBounds" },
             {

@@ -2541,14 +2541,17 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                 const card = document.createElement('div');
                 card.className = 'dyn-card ps-decor-sigma-row';
                 const mode = spec.mode === 'series' ? 'series' : 'control';
+                const winVal = spec.window != null && Number.isFinite(Number(spec.window)) ? spec.window : '';
                 card.innerHTML =
                     '<div class="form-row">' +
                     '<div class="form-group"><label>Column</label>' + plotSettingsDecorColumnSelectHtml(spec.column || '', 'ps-decor-sig-col') + '</div>' +
                     '<div class="form-group"><label>k</label><input type="number" class="input ps-decor-sig-k" min="0.01" step="0.5" value="' + escapeHtml(spec.k != null ? spec.k : 2) + '"></div>' +
                     '<div class="form-group"><label>Mode</label><select class="input ps-decor-sig-mode">' +
-                    '<option value="control"' + (mode === 'control' ? ' selected' : '') + '>control (μ±kσ)</option>' +
-                    '<option value="series"' + (mode === 'series' ? ' selected' : '') + '>series (y±kσ tube)</option>' +
-                    '</select></div></div>' +
+                    '<option value="control"' + (mode === 'control' ? ' selected' : '') + '>control (μ±kσ; rolling μ if window)</option>' +
+                    '<option value="series"' + (mode === 'series' ? ' selected' : '') + '>series (y±kσ tube; rolling σ if window)</option>' +
+                    '</select></div>' +
+                    '<div class="form-group"><label>Window (samples)</label><input type="number" class="input ps-decor-sig-window" min="2" step="1" value="' + escapeHtml(winVal) + '" placeholder="all data"></div>' +
+                    '</div>' +
                     '<button type="button" class="toolbar-btn" onclick="plotSettingsRemoveDecorSigma(' + i + ')"><span class="codicon codicon-trash"></span> Remove</button>';
                 sigHost.appendChild(card);
             });
@@ -2653,6 +2656,11 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                 const mode = row.querySelector('.ps-decor-sig-mode');
                 if (mode && mode.value === 'series') {
                     spec.mode = 'series';
+                }
+                const winEl = row.querySelector('.ps-decor-sig-window');
+                const win = winEl && String(winEl.value).trim() !== '' ? Math.floor(Number(winEl.value)) : NaN;
+                if (Number.isFinite(win) && win >= 2) {
+                    spec.window = win;
                 }
                 sigma.push(spec);
             });
@@ -3515,6 +3523,36 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                 };
             };
             return opts;
+        }
+
+        function applyViewportDecorBands(nextBands) {
+            const bands = lastChartPayload && lastChartPayload.decor && lastChartPayload.decor.bands;
+            if (!bands || !nextBands || !nextBands.length) {
+                return;
+            }
+            const n = Math.min(bands.length, nextBands.length);
+            for (let i = 0; i < n; i++) {
+                const dst = bands[i];
+                const src = nextBands[i];
+                if (!dst || !src) {
+                    continue;
+                }
+                if (src.values !== undefined) {
+                    dst.values = src.values;
+                }
+                if (src.half !== undefined) {
+                    dst.half = src.half;
+                }
+                if (src.center !== undefined) {
+                    dst.center = src.center;
+                }
+                if (src.lower !== undefined) {
+                    dst.lower = src.lower;
+                }
+                if (src.upper !== undefined) {
+                    dst.upper = src.upper;
+                }
+            }
         }
 
         function decorPluginsFor(decor, seriesNames) {
@@ -4492,6 +4530,9 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                     const resetScales = !!(message.fullRange || pendingViewportReset);
                     pendingViewportReset = false;
                     if (n > 0) {
+                        if (message.bands) {
+                            applyViewportDecorBands(message.bands);
+                        }
                         // uPlot setData(..., false) skips redraw by design (resetScales is
                         // really "resetAndRedraw"). Always redraw so the canvas matches the
                         // new viewport series — otherwise a later resize (e.g. Copy confirm

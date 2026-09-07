@@ -1,7 +1,9 @@
 import * as assert from 'assert';
 import {
     alignedXExtent,
+    applyPlotPointBudget,
     decimatePlotData,
+    projectDecorBands,
     rangeCoversAlignedX,
     sliceAlignedByX,
     stridePlotData
@@ -125,5 +127,44 @@ suite('plotDecimate', () => {
         const emptySlice = sliceAlignedByX(data, 10, 10.001);
         assert.strictEqual(emptySlice[0].length, 0);
         assert.strictEqual(emptySlice[1].length, 0);
+    });
+
+    test('projectDecorBands maps per-point arrays through indices', () => {
+        const decor = {
+            bands: [
+                { mode: 'series' as const, values: [10, 20, 30, 40], half: [1, 2, 3, 4], k: 2 },
+                { mode: 'control' as const, center: 0, lower: -1, upper: 1, k: 2 }
+            ]
+        };
+        const out = projectDecorBands(decor, [0, 2]);
+        const series = out.bands[0];
+        assert.ok(series.mode === 'series');
+        if (series.mode === 'series') {
+            assert.deepStrictEqual(series.values, [10, 30]);
+            assert.deepStrictEqual(series.half, [1, 3]);
+        }
+        const control = out.bands[1];
+        assert.deepStrictEqual(control, decor.bands[1]);
+    });
+
+    test('applyPlotPointBudget projects rolling bands with the same indices', () => {
+        const n = 200;
+        const x = Array.from({ length: n }, (_, i) => i);
+        const y = x.map(i => Math.sin(i / 8));
+        const half = y.map((_, i) => (i < 5 ? null : 0.1 + i * 0.001));
+        const info = {
+            data: [x, y],
+            decor: {
+                bands: [{ mode: 'series' as const, values: y.slice(), half: half.slice(), k: 2 }]
+            }
+        };
+        const capped = applyPlotPointBudget(info, 40, 'minmax');
+        assert.strictEqual(capped.downsampled, true);
+        const band = capped.decor?.bands[0];
+        assert.ok(band && band.mode === 'series');
+        if (band && band.mode === 'series' && Array.isArray(band.half)) {
+            assert.strictEqual(band.values.length, capped.data[0].length);
+            assert.strictEqual(band.half.length, capped.data[0].length);
+        }
     });
 });

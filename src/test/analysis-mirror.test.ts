@@ -62,6 +62,9 @@ suite('analysis mirror parity', () => {
         assertSame(mirror.quantiles(y, [25, 50, 75]), tsAnalysis.quantiles(y, [25, 50, 75]), 'quantiles');
         assertSame(mirror.histogram(y, 4), tsAnalysis.histogram(y, 4), 'histogram');
         assertSame(mirror.rolling(y, 3, 'mean'), tsAnalysis.rolling(y, 3, 'mean'), 'rolling');
+        assertSame(mirror.sigmaWindowStats(y, 3), tsAnalysis.sigmaWindowStats(y, 3), 'sigmaWindowStats rolling');
+        assertSame(mirror.sigmaWindowStats(a), tsAnalysis.sigmaWindowStats(a), 'sigmaWindowStats global');
+        assertSame(mirror.resolveSigmaWindow(2.9), tsAnalysis.resolveSigmaWindow(2.9), 'resolveSigmaWindow');
         assertSame(mirror.cumsum(y), tsAnalysis.cumsum(y), 'cumsum');
         assertSame(mirror.decimate(y, 2), tsAnalysis.decimate(y, 2), 'decimate');
         assertSame(mirror.resample(y, 2, false), tsAnalysis.resample(y, 2, false), 'resample');

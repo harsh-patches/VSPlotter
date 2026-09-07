@@ -114,8 +114,11 @@ import {
     applyPlotPointBudget,
     parseDecimationMode,
     sliceAlignedByX,
+    alignedSliceRange,
     decimatePlotData,
     rangeCoversAlignedX,
+    projectDecorBands,
+    sliceDecorBands,
     type DecimationMode
 } from './plotDecimate';
 import {
@@ -4241,6 +4244,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     const budget = plotBudgetFor(new UserSettings());
                     const aligned = info.data as unknown as (number | null)[][];
                     const fullRange = rangeCoversAlignedX(aligned, xmin, xmax);
+                    const range = alignedSliceRange(aligned, xmin, xmax);
                     const sliced = sliceAlignedByX(aligned, xmin, xmax);
                     const ds = decimatePlotData(sliced, budget.maxPoints, budget.mode);
                     const totalPoints = aligned[0]?.length ?? ds.totalPoints;
@@ -4252,10 +4256,13 @@ export async function activate(context: vscode.ExtensionContext) {
                             data: decimatePlotData(spSlice, budget.maxPoints, budget.mode).data
                         };
                     });
+                    const slicedDecor = sliceDecorBands(info.decor, range.start, range.end);
+                    const projectedDecor = projectDecorBands(slicedDecor, ds.indices);
                     panel.webview.postMessage({
                         command: 'vsplotterPlotViewportResult',
                         data: ds.data,
                         subplots,
+                        bands: projectedDecor?.bands,
                         drawnPoints: ds.drawnPoints,
                         totalPoints,
                         downsampled: ds.drawnPoints < totalPoints,

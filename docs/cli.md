@@ -114,6 +114,8 @@ vsplotter plot media/data/sampledata.csv --settings examples/cli/plot-settings.j
 
 # Chart decorations (limits / σ bands / reflines / annotations)
 vsplotter plot media/data/sampledata.csv --settings examples/cli/plot-decor.json --out out/decor-plot
+# Rolling ±2σ tube (3-sample window on sampledata sine)
+vsplotter plot media/data/sampledata.csv --settings examples/cli/plot-decor-rolling.json --out out/decor-rolling
 ```
 
 ### `vsplotter grid`

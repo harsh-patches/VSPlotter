@@ -2281,7 +2281,7 @@
         return 'vertical';
     }
 
-    function renderPlotInto(w, resolved, annotations, bands, refLines, limitOverlays) {
+    function renderPlotInto(w, resolved, annotations, bands, refLines, limitOverlays, fullX) {
         const subplots = resolved.subplots;
         if (subplots && subplots.length) {
             // Match chart.html createSubplots: honor subplotLayout (vertical | horizontal | grid).
@@ -2363,7 +2363,7 @@
                     { opts: opts, enumAxisConfigs: sp.enumAxisConfigs },
                     sp.data,
                     annotations,
-                    bands,
+                    alignDecorBands(bands, sp.data && sp.data[0], fullX),
                     refLines,
                     limitOverlays,
                     syncCtx
@@ -2372,7 +2372,7 @@
         } else {
             const host = el('div', 'dash-plot');
             w.appendChild(host);
-            mountUplot(host, resolved, resolved.data, annotations, bands, refLines, limitOverlays, null);
+            mountUplot(host, resolved, resolved.data, annotations, alignDecorBands(bands, resolved.data && resolved.data[0], fullX), refLines, limitOverlays, null);
         }
     }
 
@@ -2419,12 +2419,14 @@
                 annotations = [];
             }
             const bands = computeSigmaBands(widget, ctx, aggregate);
+            const xName = effectivePlotX(widget, xTable);
+            const fullX = (ctx && xName) ? ctx.col(xName).map(toNum) : null;
             const refLines = computeReferenceLines(widget, ctx, aggregate);
             const limitInfo = computeLimitOverlays(widget, ctx, aggregate);
             if (limitInfo.failEvents.length) {
                 annotations = annotations.concat(limitInfo.failEvents);
             }
-            renderPlotInto(w, resolved, annotations, bands, refLines, limitInfo.overlays);
+            renderPlotInto(w, resolved, annotations, bands, refLines, limitInfo.overlays, fullX);
             if (annotationError) {
                 w.appendChild(el('div', 'dash-error', 'annotation error: ' + annotationError));
             }
@@ -2446,22 +2448,57 @@
                 continue;
             }
             const vals = ctx.col(colName).map(toNum);
-            const s = A.std(vals);
-            if (!Number.isFinite(s)) {
-                continue;
-            }
+            const stats = A.sigmaWindowStats ? A.sigmaWindowStats(vals, cfg.window) : { kind: 'global', mean: A.mean(vals), std: A.std(vals) };
             const k = cfg.k != null ? cfg.k : 2;
             const scale = cfg.scale || 'numeric';
             const mode = cfg.mode === 'series' ? 'series' : 'control';
+            if (stats.kind === 'rolling') {
+                let any = false;
+                for (let i = 0; i < stats.std.length; i++) {
+                    if (typeof stats.std[i] === 'number' && Number.isFinite(stats.std[i])) {
+                        any = true;
+                        break;
+                    }
+                }
+                if (!any) {
+                    continue;
+                }
+                if (mode === 'series') {
+                    const half = stats.std.map(function (s) {
+                        return typeof s === 'number' && Number.isFinite(s) ? k * s : null;
+                    });
+                    bands.push({ mode: 'series', values: vals, half: half, k: k, scale: scale });
+                    continue;
+                }
+                const center = stats.mean;
+                const lower = [];
+                const upper = [];
+                for (let i = 0; i < stats.mean.length; i++) {
+                    const m = stats.mean[i];
+                    const s = stats.std[i];
+                    if (typeof m === 'number' && Number.isFinite(m) && typeof s === 'number' && Number.isFinite(s)) {
+                        lower.push(m - k * s);
+                        upper.push(m + k * s);
+                    } else {
+                        lower.push(null);
+                        upper.push(null);
+                    }
+                }
+                bands.push({ mode: 'control', center: center, lower: lower, upper: upper, k: k, scale: scale });
+                continue;
+            }
+            const s = stats.std;
+            if (!Number.isFinite(s)) {
+                continue;
+            }
             if (mode === 'series') {
                 bands.push({ mode: 'series', values: vals, half: k * s, k: k, scale: scale });
                 continue;
             }
-            const m = A.mean(vals);
+            const m = stats.mean;
             if (!Number.isFinite(m)) {
                 continue;
             }
-            // Default "numeric" matches toPlotOptions for non-enum Y series (not uPlot's "y").
             bands.push({
                 mode: 'control',
                 center: m,
@@ -2472,6 +2509,107 @@
             });
         }
         return bands;
+    }
+
+    function mapDrawnXToFullIndex(fullX, drawnX) {
+        const idx = [];
+        let j = 0;
+        for (let i = 0; i < drawnX.length; i++) {
+            const t = drawnX[i];
+            if (typeof t !== 'number' || !Number.isFinite(t)) {
+                idx.push(-1);
+                continue;
+            }
+            while (j < fullX.length) {
+                const v = fullX[j];
+                if (typeof v === 'number' && Number.isFinite(v) && v >= t) {
+                    break;
+                }
+                j++;
+            }
+            if (j < fullX.length && fullX[j] === t) {
+                idx.push(j);
+                continue;
+            }
+            let best = -1;
+            let bestD = Infinity;
+            for (let k = 0; k < fullX.length; k++) {
+                const v = fullX[k];
+                if (typeof v !== 'number' || !Number.isFinite(v)) {
+                    continue;
+                }
+                const d = Math.abs(v - t);
+                if (d < bestD) {
+                    bestD = d;
+                    best = k;
+                }
+            }
+            idx.push(best);
+        }
+        return idx;
+    }
+
+    function projectBandArrays(band, indices) {
+        if (!band) {
+            return band;
+        }
+        const next = Object.assign({}, band);
+        const pick = function (arr) {
+            if (!Array.isArray(arr)) {
+                return arr;
+            }
+            return indices.map(function (i) {
+                return i >= 0 && i < arr.length ? arr[i] : null;
+            });
+        };
+        if (Array.isArray(band.values)) {
+            next.values = pick(band.values);
+        }
+        if (Array.isArray(band.half)) {
+            next.half = pick(band.half);
+        }
+        if (Array.isArray(band.center)) {
+            next.center = pick(band.center);
+        }
+        if (Array.isArray(band.lower)) {
+            next.lower = pick(band.lower);
+        }
+        if (Array.isArray(band.upper)) {
+            next.upper = pick(band.upper);
+        }
+        return next;
+    }
+
+    function alignDecorBands(bands, drawnX, fullX) {
+        if (!bands || !bands.length || !drawnX || !fullX) {
+            return bands;
+        }
+        const n = drawnX.length;
+        if (!n) {
+            return bands;
+        }
+        const needs = bands.some(function (b) {
+            if (!b) {
+                return false;
+            }
+            if (b.mode === 'series' && b.values && b.values.length !== n) {
+                return true;
+            }
+            if (Array.isArray(b.half) && b.half.length !== n) {
+                return true;
+            }
+            if (Array.isArray(b.center) && b.center.length !== n) {
+                return true;
+            }
+            return false;
+        });
+        if (!needs) {
+            return bands;
+        }
+        const indices = mapDrawnXToFullIndex(fullX, drawnX);
+        return bands.map(function (b) {
+            return projectBandArrays(b, indices);
+        });
     }
 
     const REFLINE_STATS = { min: A.min, max: A.max, mean: A.mean, median: A.median };
@@ -3625,6 +3763,13 @@
                     column: node.getAttribute('sigma-column') || undefined,
                     mode: sigmaMode === 'series' ? 'series' : (sigmaMode === 'control' ? 'control' : undefined)
                 };
+                const sigmaWindow = node.getAttribute('sigma-window');
+                if (sigmaWindow != null && sigmaWindow !== '') {
+                    const w = Math.floor(Number(sigmaWindow));
+                    if (Number.isFinite(w) && w >= 2) {
+                        widget.sigmaBounds.window = w;
+                    }
+                }
             }
             const refline = node.getAttribute('refline');
             if (refline != null && refline !== '') {

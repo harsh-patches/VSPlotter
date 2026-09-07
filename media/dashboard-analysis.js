@@ -528,6 +528,29 @@
         return out;
     }
 
+    function resolveSigmaWindow(window) {
+        if (window === undefined || window === null || window === '') {
+            return undefined;
+        }
+        const w = Math.floor(Number(window));
+        if (!Number.isFinite(w) || w < 2) {
+            return undefined;
+        }
+        return w;
+    }
+
+    function sigmaWindowStats(y, window) {
+        const w = resolveSigmaWindow(window);
+        if (w === undefined) {
+            return { kind: 'global', mean: mean(y), std: std(y) };
+        }
+        return {
+            kind: 'rolling',
+            mean: rolling(y, w, 'mean'),
+            std: rolling(y, w, 'std')
+        };
+    }
+
     function cumsum(y) {
         const out = new Array(y.length);
         let s = 0;
@@ -983,6 +1006,8 @@
         histogram,
         corr,
         rolling,
+        resolveSigmaWindow,
+        sigmaWindowStats,
         cumsum,
         linfit,
         decimate,

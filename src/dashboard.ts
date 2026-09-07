@@ -229,7 +229,9 @@ export interface WhenGateResult {
 /**
  * ±σ band spec for dashboard plots.
  * - `mode: "control"` (default): horizontal mean ± k·σ process-control band.
+ *   With {@link SigmaBounds.window}, a Bollinger-style rolling μ±kσ tube.
  * - `mode: "series"`: tube following the column values at y ± k·σ (global population σ).
+ *   With {@link SigmaBounds.window}, half-width is k × rolling σ.
  */
 export interface SigmaBounds {
     column?: string;
@@ -238,6 +240,11 @@ export interface SigmaBounds {
     scale?: string;
     /** `"control"` = horizontal μ±kσ (default); `"series"` = curve-following y±kσ tube. */
     mode?: 'control' | 'series';
+    /**
+     * Trailing sample count for rolling μ/σ (≥ 2). Omit for global μ/σ over the
+     * whole column (same as `rolling()` window semantics).
+     */
+    window?: number;
 }
 
 /**
@@ -1186,6 +1193,9 @@ export function isValidSigmaBounds(v: unknown): v is SigmaBounds {
         return false;
     }
     if (v.mode !== undefined && v.mode !== 'control' && v.mode !== 'series') {
+        return false;
+    }
+    if (v.window !== undefined && (!isFiniteBound(v.window) || v.window < 2)) {
         return false;
     }
     return true;

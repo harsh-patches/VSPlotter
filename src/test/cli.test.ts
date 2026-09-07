@@ -1191,6 +1191,29 @@ suite('VSPlotter CLI', () => {
         assert.ok(htmlHasDecor, '__VSPLOTTER_CLI_PAYLOAD__ includes decor');
     });
 
+    test('emitPlot rolling sigmaBounds emits per-point half', async function () {
+        this.timeout(20000);
+        const outDir = path.join(tmpRoot, 'plot-decor-rolling');
+        const indexPath = await emitPlot({
+            extensionRoot: root,
+            files: [path.join(root, 'media/data/sampledata.csv')],
+            x: 'X',
+            y: ['Sin(x)'],
+            outDir,
+            settingsJson: path.join(root, 'examples/cli/plot-decor-rolling.json')
+        });
+        assert.ok(fs.existsSync(indexPath));
+        const sidecar = JSON.parse(fs.readFileSync(path.join(outDir, 'plot-info.json'), 'utf8'));
+        const band = sidecar.decor && sidecar.decor.bands && sidecar.decor.bands[0];
+        assert.ok(band, 'rolling plot has a sigma band');
+        assert.strictEqual(band.mode, 'series');
+        assert.ok(Array.isArray(band.half), 'half is per-point for windowed series mode');
+        const finite = (band.half as Array<number | null>).filter(
+            (h: number | null) => typeof h === 'number' && Number.isFinite(h)
+        );
+        assert.ok(finite.length > 0, 'rolling window produced finite half-widths');
+    });
+
     test('emitGrid writes index.html', async function () {
         this.timeout(20000);
         const outDir = path.join(tmpRoot, 'grid');

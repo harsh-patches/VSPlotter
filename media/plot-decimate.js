@@ -39,7 +39,7 @@
             indices.push(last);
         }
         const out = project(data, indices);
-        return { data: out, downsampled: true, totalPoints: totalPoints, drawnPoints: out[0] ? out[0].length : 0 };
+        return { data: out, downsampled: true, totalPoints: totalPoints, drawnPoints: out[0] ? out[0].length : 0, indices: indices };
     }
 
     function decimatePlotData(data, maxPoints, mode) {
@@ -98,7 +98,7 @@
 
         const indices = Object.keys(picked).map(Number).sort(function (a, b) { return a - b; });
         const out = project(data, indices);
-        return { data: out, downsampled: true, totalPoints: totalPoints, drawnPoints: out[0] ? out[0].length : 0 };
+        return { data: out, downsampled: true, totalPoints: totalPoints, drawnPoints: out[0] ? out[0].length : 0, indices: indices };
     }
 
     function alignedXExtent(data) {

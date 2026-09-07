@@ -487,10 +487,18 @@ suite('VSPlotter Test Suite', () => {
 			'annotations must be string or array'
 		);
 		assert.ok(
+			!vsplotter.PlotSettings.isValid({
+				x: 'Time',
+				y: ['Temp'],
+				decor: { sigmaBounds: { k: 2, window: 1 } }
+			}),
+			'window must be ≥ 2 when set'
+		);
+		assert.ok(
 			vsplotter.PlotSettings.isValid({
 				x: 'Time',
 				y: ['Temp'],
-				decor: { annotations: 'transitions(col("State"))', limits: { max: '{{params.cap}}' } }
+				decor: { sigmaBounds: { k: 2, window: 20, mode: 'series' } }
 			})
 		);
 	});

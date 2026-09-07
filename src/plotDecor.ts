@@ -8,7 +8,7 @@ import {
     max as seriesMax,
     min as seriesMin,
     regions,
-    std,
+    sigmaWindowStats,
     type EventPoint
 } from './analysis';
 import {
@@ -47,9 +47,9 @@ export type PlotDecorBundle = {
     bands?: Array<
         | {
               mode: 'control';
-              center: number;
-              lower: number;
-              upper: number;
+              center: number | (number | null)[];
+              lower: number | (number | null)[];
+              upper: number | (number | null)[];
               k: number;
               scale?: string;
               series?: string;
@@ -57,7 +57,7 @@ export type PlotDecorBundle = {
         | {
               mode: 'series';
               values: (number | null)[];
-              half: number;
+              half: number | (number | null)[];
               k: number;
               scale?: string;
               series?: string;
@@ -128,6 +128,48 @@ function seriesByName(
 
 function optionalScale(scale: string | undefined): string | undefined {
     return typeof scale === 'string' && scale.length > 0 ? scale : undefined;
+}
+
+function hasFiniteStat(arr: Array<number | null>): boolean {
+    for (let i = 0; i < arr.length; i++) {
+        const v = arr[i];
+        if (typeof v === 'number' && Number.isFinite(v)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function rollingHalf(stdArr: Array<number | null>, k: number): Array<number | null> {
+    const out: Array<number | null> = new Array(stdArr.length);
+    for (let i = 0; i < stdArr.length; i++) {
+        const s = stdArr[i];
+        out[i] = typeof s === 'number' && Number.isFinite(s) ? k * s : null;
+    }
+    return out;
+}
+
+function rollingControlBounds(
+    meanArr: Array<number | null>,
+    stdArr: Array<number | null>,
+    k: number
+): { center: Array<number | null>; lower: Array<number | null>; upper: Array<number | null> } {
+    const n = meanArr.length;
+    const center: Array<number | null> = meanArr.slice();
+    const lower: Array<number | null> = new Array(n);
+    const upper: Array<number | null> = new Array(n);
+    for (let i = 0; i < n; i++) {
+        const m = meanArr[i];
+        const s = stdArr[i];
+        if (typeof m === 'number' && Number.isFinite(m) && typeof s === 'number' && Number.isFinite(s)) {
+            lower[i] = m - k * s;
+            upper[i] = m + k * s;
+        } else {
+            lower[i] = null;
+            upper[i] = null;
+        }
+    }
+    return { center, lower, upper };
 }
 
 function isValidPlotAnnotationPoint(v: unknown): v is EventPoint {
@@ -489,18 +531,34 @@ export function computePlotDecor(
             if (!vals) {
                 continue;
             }
-            const s = std(vals);
-            if (!isFiniteNum(s)) {
-                continue;
-            }
+            const stats = sigmaWindowStats(vals, cfg.window);
             const k = isFiniteNum(cfg.k) && cfg.k > 0 ? cfg.k : 2;
             const sc = optionalScale(cfg.scale);
             const mode = cfg.mode === 'series' ? 'series' : 'control';
-            if (mode === 'series') {
-                const band: Extract<NonNullable<PlotDecorBundle['bands']>[number], { mode: 'series' }> = {
-                    mode: 'series',
-                    values: vals,
-                    half: k * s,
+            if (stats.kind === 'rolling') {
+                if (!hasFiniteStat(stats.std)) {
+                    continue;
+                }
+                if (mode === 'series') {
+                    const band: Extract<NonNullable<PlotDecorBundle['bands']>[number], { mode: 'series' }> = {
+                        mode: 'series',
+                        values: vals,
+                        half: rollingHalf(stats.std, k),
+                        k,
+                        series: colName || undefined
+                    };
+                    if (sc) {
+                        band.scale = sc;
+                    }
+                    bands.push(band);
+                    continue;
+                }
+                const bounds = rollingControlBounds(stats.mean, stats.std, k);
+                const band: Extract<NonNullable<PlotDecorBundle['bands']>[number], { mode: 'control' }> = {
+                    mode: 'control',
+                    center: bounds.center,
+                    lower: bounds.lower,
+                    upper: bounds.upper,
                     k,
                     series: colName || undefined
                 };
@@ -510,18 +568,34 @@ export function computePlotDecor(
                 bands.push(band);
                 continue;
             }
-            const m = mean(vals);
-            if (!isFiniteNum(m)) {
+            if (!isFiniteNum(stats.std)) {
                 continue;
             }
-            const lower = m - k * s;
-            const upper = m + k * s;
+            if (mode === 'series') {
+                const band: Extract<NonNullable<PlotDecorBundle['bands']>[number], { mode: 'series' }> = {
+                    mode: 'series',
+                    values: vals,
+                    half: k * stats.std,
+                    k,
+                    series: colName || undefined
+                };
+                if (sc) {
+                    band.scale = sc;
+                }
+                bands.push(band);
+                continue;
+            }
+            if (!isFiniteNum(stats.mean)) {
+                continue;
+            }
+            const lower = stats.mean - k * stats.std;
+            const upper = stats.mean + k * stats.std;
             if (!isFiniteNum(lower) || !isFiniteNum(upper)) {
                 continue;
             }
             const band: Extract<NonNullable<PlotDecorBundle['bands']>[number], { mode: 'control' }> = {
                 mode: 'control',
-                center: m,
+                center: stats.mean,
                 lower,
                 upper,
                 k,

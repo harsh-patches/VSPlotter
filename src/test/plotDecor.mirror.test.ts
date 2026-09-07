@@ -41,11 +41,27 @@ suite('plot-decor.js contract', () => {
         );
     });
 
-    test('one plugin for the annotation set, not one per event', () => {
+    test('array-valued rolling bands still yield draw plugins', () => {
         const plugins = PlotDecor.buildDecorPlugins({
-            annotations: [{ x: 1 }, { x: 2 }, { x: 3 }]
+            bands: [
+                {
+                    mode: 'control',
+                    center: [null, 1, 2],
+                    lower: [null, 0, 1],
+                    upper: [null, 2, 3],
+                    k: 2
+                },
+                {
+                    mode: 'series',
+                    values: [1, 2, 3],
+                    half: [null, 0.1, 0.2],
+                    k: 2
+                }
+            ]
         });
-        assert.strictEqual(plugins.length, 1);
-        assert.ok(typeof plugins[0].hooks?.draw === 'function');
+        assert.strictEqual(plugins.length, 2);
+        for (const p of plugins) {
+            assert.ok(typeof p.hooks?.draw === 'function');
+        }
     });
 });

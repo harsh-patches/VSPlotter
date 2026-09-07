@@ -683,6 +683,38 @@ export function rolling(
     return out;
 }
 
+/** Trailing-window size for σ bands: integer ≥ 2, else omitted (global μ/σ). */
+export function resolveSigmaWindow(window: unknown): number | undefined {
+    if (window === undefined || window === null || window === '') {
+        return undefined;
+    }
+    const w = Math.floor(Number(window));
+    if (!Number.isFinite(w) || w < 2) {
+        return undefined;
+    }
+    return w;
+}
+
+export type SigmaWindowStats =
+    | { kind: 'global'; mean: number; std: number }
+    | { kind: 'rolling'; mean: Array<number | null>; std: Array<number | null> };
+
+/**
+ * Mean and population std for sigma bands. Omit / invalid `window` → one global
+ * pair; `window ≥ 2` → trailing {@link rolling} mean and std (null until full).
+ */
+export function sigmaWindowStats(y: NumericSeries, window?: unknown): SigmaWindowStats {
+    const w = resolveSigmaWindow(window);
+    if (w === undefined) {
+        return { kind: 'global', mean: mean(y), std: std(y) };
+    }
+    return {
+        kind: 'rolling',
+        mean: rolling(y, w, 'mean'),
+        std: rolling(y, w, 'std')
+    };
+}
+
 function rollingReduce(buf: number[], stat: RollingStat): number {
     switch (stat) {
         case 'min':

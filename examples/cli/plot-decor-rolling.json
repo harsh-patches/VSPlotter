@@ -1,0 +1,15 @@
+{
+  "x": "X",
+  "y": ["Sin(x)"],
+  "opts": {
+    "title": "Rolling σ tube (3-sample window)"
+  },
+  "decor": {
+    "sigmaBounds": {
+      "column": "Sin(x)",
+      "k": 2,
+      "mode": "series",
+      "window": 3
+    }
+  }
+}
