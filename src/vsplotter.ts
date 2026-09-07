@@ -5749,13 +5749,32 @@ function applySideFromPick(ax: uPlot.Axis, pick: uPlot.Axis): uPlot.Axis {
 }
 
 /**
+ * Integer significant figures (1–12) from saved `opts.axes[].precision`, or null.
+ * Mirror of `normalizePrecision` in `media/plot-axis-format.js`.
+ */
+export function normalizeAxisPrecision(v: unknown): number | null {
+    if (v == null || v === '') {
+        return null;
+    }
+    const n = typeof v === 'number' ? v : Number(v);
+    if (!Number.isFinite(n)) {
+        return null;
+    }
+    const i = Math.trunc(n);
+    if (i < 1 || i > 12) {
+        return null;
+    }
+    return i;
+}
+
+/**
  * For **grouped** subplots only: applies saved `opts.axes` onto recomputed axes (match by `scale`, else by index).
  * - **X (index 0):** `side` always; non-empty `label` when set (Axes tab / JSON). Skips a known stale pattern:
  *   saved label {@link ROW_NUM_NAME} while the real X column is not row mode, so old full-chart ruler text
  *   does not override the X series label / column title from `toPlotOptions`.
- * **Y axes (index ≥ 1):** `side` and non-empty `label` are applied so the Axes tab can customize ruler titles.
+ * **Y axes (index ≥ 1):** `side`, non-empty `label`, and valid `precision` (sig figs) are applied.
  */
-function mergeSavedGroupedSubplotAxesOntoComputed(
+export function mergeSavedGroupedSubplotAxesOntoComputed(
     computed: uPlot.Axis[],
     saved?: uPlot.Axis[] | null,
     xColumn?: string
@@ -5800,6 +5819,10 @@ function mergeSavedGroupedSubplotAxesOntoComputed(
             !skipCombinedNumericLabel
         ) {
             out = { ...out, label: pick.label.trim() } as uPlot.Axis;
+        }
+        const prec = normalizeAxisPrecision((pick as { precision?: unknown }).precision);
+        if (prec != null) {
+            (out as { precision?: number }).precision = prec;
         }
         return out;
     });

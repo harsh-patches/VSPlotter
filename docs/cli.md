@@ -81,7 +81,7 @@ For a local dry-run before publish: `npm run compile && npm pack`, then `npm ins
 | `list` | Discover dashboards, format converters, and HTML templates |
 | `doctor` | Diagnose install root, Node, Chrome (PDF), catalogs, and formats |
 
-Open `index.html` in a browser (`file://` or any static file server). CLI **plots** hide IDE-only toolbar actions (Settings / Refresh / Live); **Copy** and **Save as PNG** use browser APIs, and **Copy data (CSV)** / **Save data as CSV** download `${basename}-export.csv` the same way. CLI **dashboards** hide the IDE toolbar. CLI **grids** support in-browser Plot with enum/string axis labels (same path as `plot-standalone` — may open a popup window) and the same CSV copy/download as the IDE grid (filter + sort + displayed columns).
+Open `index.html` in a browser (`file://` or any static file server). CLI **plots** hide IDE-only toolbar actions (Settings / Refresh / Live); **Copy** and **Save as PNG** use browser APIs, and **Copy data (CSV)** / **Save data as CSV** download `${basename}-export.csv` the same way (offline export can only include points embedded in the page — use `--max-points 0` if you need every sample). CLI **dashboards** hide the IDE toolbar. CLI **grids** support in-browser Plot with enum/string axis labels (same path as `plot-standalone` — may open a popup window) and the same CSV copy/download as the IDE grid (filter + sort + displayed columns).
 
 ## Commands
 
@@ -93,7 +93,7 @@ vsplotter plot <file> [file...] --x <col> --y <col> [col...] [--out dir] [--titl
 
 - One file → single plot via `createPlotInfo`
 - Two or more files → overlay via `createOverlayPlotInfo`
-- `--settings` accepts saved plot JSON (`x`, `y`, `opts`, `subplots`, …) — same shape as Saved Plot Settings
+- `--settings` accepts saved plot JSON (`x`, `y`, `opts`, `subplots`, …) — same shape as Saved Plot Settings. Use `opts.axes[].precision` (1–12) for Y-axis significant figures; omit for auto tick/legend formatting.
 - `--max-points <n>` caps embedded points per series (minmax envelope by default; `0` = all). Default is `vsplotter.plot.maxRenderPoints` (100,000) — see [Large inputs](#large-inputs)
 
 Examples:

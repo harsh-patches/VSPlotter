@@ -307,6 +307,19 @@ suite('VSPlotter CLI', () => {
         assert.strictEqual(horizontalWidgets[0].subplots, 'horizontal');
     });
 
+    test('collectPlotWidgetsFromHtml reads precision into opts.axes', () => {
+        const widgets = collectPlotWidgetsFromHtml(
+            '<vsp-plot x="Time" y="Temp,Pressure" precision="4"></vsp-plot>'
+        );
+        assert.strictEqual(widgets.length, 1);
+        assert.deepStrictEqual(widgets[0].opts, { axes: [{}, { precision: 4 }] });
+
+        const bad = collectPlotWidgetsFromHtml(
+            '<vsp-plot x="Time" y="Temp" precision="99"></vsp-plot>'
+        );
+        assert.strictEqual(bad[0].opts, undefined);
+    });
+
     test('emitDashboard --copy-source writes data/', async function () {
         this.timeout(30000);
         const outDir = path.join(tmpRoot, 'copy-source');

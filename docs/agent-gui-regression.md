@@ -326,7 +326,7 @@ writing config, call `plotTreeDataProvider.reloadAutoPlotConfigs(vscode)` and `a
 | D14 new from template | — | `newDashboardFromTemplate` opens a quick pick (bundled + workspace) | scaffolds HTML into `.vscode/dashboards/` + registers | `dash-template` | quick-pick hang |
 | D15 errors | bad `col('Typo')` / missing html path | open | widget shows `err:` but rest renders; missing template → clear message | `dash-error` | whole webview blank/crash |
 | D16 table truncate + host-eval | `sampledata.csv` grid+`max(col('X'))` stat; set `dashboard.maxTableRows=20` | `exportDashboardTo` / open | note `Showing first 20 of 111 rows`; stat is full-file `43.59` (not prefix ~8) | `20-dashboard-table-truncated` | note missing / stat equals truncated max |
-| X1 chart CSV export | open chart | toolbar Copy / Save CSV | zoom-window rows; datetime X as ISO; Copy confirms >50k and refuses >200k | — (**ad-hoc** — save dialog) | empty file / hang |
+| X1 chart CSV export | open chart (incl. decimated large file) | toolbar Copy / Save CSV after zoom | IDE: host source series in x-window (full resolution, not draw envelope); datetime X as ISO; Copy confirms >50k and refuses >200k | — (**ad-hoc** — save dialog) | empty file / hang / only envelope points after zoom |
 
 Widget/mode reference lives in the dashboard docs ([`html-dashboards.md`](html-dashboards.md) hub); mirror its
 column names exactly (`Time`, `Temp`, `Pressure`, `State` for runs; `Date`, `Adj Close` for

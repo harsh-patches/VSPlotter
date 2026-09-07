@@ -221,6 +221,7 @@ At least one gate among `expr` / `limits-*` / `timing-*` / `when-*` is required.
 | `limits-warn-min` / `limits-warn-max` | no | Soft band → amber corridor when warn-only (no fail-interval bands) |
 | `limits-label` | no | Caption drawn near the limit line(s) |
 | `source` | no | Bind to a matched CSV |
+| `precision` | no | Significant figures (1–12) for all numeric Y axes on this plot; omit for auto. Per-axis values still need JSON / `ui.plot` `opts.axes[].precision` |
 
 **Declarative `limits-*`** draw a green in-spec / red out-of-spec **Y corridor** (amber when status is warn-only), dashed min/max lines colored by the gate, and red vertical bands over contiguous **hard** out-of-spec episodes only. Limits are additive with `annotations`, `sigma`, and `refline`. In **aggregate/overlay** mode, constant min/max lines and Y zones still draw; per-series fail-interval bands are skipped.
 

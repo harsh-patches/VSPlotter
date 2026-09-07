@@ -759,6 +759,37 @@ suite('GUI regression screenshots', function () {
         shot('02-plot-multi-y');
     });
 
+    test('plot — Y-axis precision (sig figs) on chart and Axes tab', async () => {
+        const settings = PlotSettings.fromJSON({
+            x: 'X',
+            y: ['Sin(x)'],
+            opts: {
+                title: 'Precision: 3 sig figs',
+                axes: [
+                    { label: 'X' },
+                    { scale: 'numeric', label: 'Sin(x)', precision: 3 }
+                ]
+            } as any
+        });
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createChart', vscode.Uri.file(SAMPLE_CSV), settings
+            )),
+            25000,
+            'createChart(precision)'
+        );
+        await sleep(4000);
+        shot('23-plot-y-precision-ticks');
+
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand('vsplotter.openChartPlotSettings', 'ps-axes')),
+            10000,
+            'openChartPlotSettings(ps-axes)'
+        );
+        await sleep(2000);
+        shot('24-plot-settings-axes-precision');
+    });
+
     test('plot — chart decorations (limits, sigma, settings tab, subplots)', async () => {
         const failLimit = PlotSettings.fromJSON({
             x: 'X',

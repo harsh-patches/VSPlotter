@@ -253,6 +253,31 @@ suite('VSPlotter Test Suite', () => {
 			/copyChartDataAsCsv/.test(html) && /saveChartDataAsCsv/.test(html),
 			'chart toolbar must expose CSV copy/save'
 		);
+		assert.ok(
+			/data-f="precision"/.test(html) && /Precision \(sig figs\)/.test(html),
+			'Axes tab must expose Y-axis precision (sig figs)'
+		);
+	});
+
+	test('mergeSavedGroupedSubplotAxesOntoComputed copies precision by scale', () => {
+		const computed = [
+			{ scale: 'x', side: 2 },
+			{ scale: 'numeric', side: 3, label: 'A, B' }
+		];
+		const saved = [
+			{ label: 'X' },
+			{ scale: 'numeric', label: 'ignored-combined', precision: 5 },
+			{ scale: 'other', precision: 2 }
+		];
+		const merged = vsplotter.mergeSavedGroupedSubplotAxesOntoComputed(
+			computed as any,
+			saved as any,
+			'Time'
+		);
+		assert.strictEqual((merged[1] as any).precision, 5);
+		assert.notStrictEqual((merged[1] as any).label, 'ignored-combined');
+		assert.strictEqual(vsplotter.normalizeAxisPrecision(5), 5);
+		assert.strictEqual(vsplotter.normalizeAxisPrecision(0), null);
 	});
 
 	test('rewriteWebviewMediaRelativeUrls remaps csv-export and editor assets', () => {

@@ -5,6 +5,10 @@
  * maximumFractionDigits: 3, so 1.23e-5 and a tight 1.0012–1.0018 range both
  * collapse to identical "0" / "1.001" ticks. Functions cannot live in saved
  * JSON opts — attach them at plot mount via applyNumericAxisFormatters.
+ *
+ * Optional `opts.axes[i].precision` (integer 1–12 significant figures) overrides
+ * the auto increment-aware tick / legend format for that Y axis and series on
+ * the same scale. X / datetime / enum axes ignore it.
  */
 (function (root) {
     'use strict';
@@ -24,13 +28,44 @@
         return Number.isFinite(n) ? n : null;
     }
 
-    function formatNumericTick(v, incr) {
+    /**
+     * Integer significant figures in 1..12, or null when unset / invalid.
+     * Accepts number or numeric string from JSON / Axes tab.
+     */
+    function normalizePrecision(v) {
+        if (v == null || v === '') {
+            return null;
+        }
+        const n = typeof v === 'number' ? v : Number(v);
+        if (!Number.isFinite(n)) {
+            return null;
+        }
+        const i = Math.trunc(n);
+        if (i < 1 || i > 12) {
+            return null;
+        }
+        return i;
+    }
+
+    function formatWithPrecision(n, precision) {
+        const mag = Math.abs(n);
+        if (mag < 1e-3 || mag >= 1e6) {
+            return trimExp(n.toExponential(precision - 1));
+        }
+        return String(+n.toPrecision(precision));
+    }
+
+    function formatNumericTick(v, incr, precision) {
         const n = asFiniteNumber(v);
         if (n === null) {
             return '';
         }
         if (n === 0) {
             return '0';
+        }
+        const prec = normalizePrecision(precision);
+        if (prec != null) {
+            return formatWithPrecision(n, prec);
         }
         const mag = Math.abs(n);
         const step = incr > 0 && Number.isFinite(incr) ? incr : null;
@@ -52,13 +87,17 @@
         return n.toFixed(Math.min(dec, 12));
     }
 
-    function formatNumericValue(v) {
+    function formatNumericValue(v, precision) {
         const n = asFiniteNumber(v);
         if (n === null) {
             return '';
         }
         if (n === 0) {
             return '0';
+        }
+        const prec = normalizePrecision(precision);
+        if (prec != null) {
+            return formatWithPrecision(n, prec);
         }
         const mag = Math.abs(n);
         if (mag < 1e-3 || mag >= 1e6) {
@@ -73,8 +112,30 @@
         });
     }
 
+    function makeAxisValues(precision) {
+        const prec = normalizePrecision(precision);
+        if (prec == null) {
+            return numericAxisValues;
+        }
+        return function (_u, splits, _axisIdx, _space, foundIncr) {
+            return splits.map(function (v) {
+                return formatNumericTick(v, foundIncr, prec);
+            });
+        };
+    }
+
     function numericLegendValue(_u, v) {
         return formatNumericValue(v);
+    }
+
+    function makeLegendValue(precision) {
+        const prec = normalizePrecision(precision);
+        if (prec == null) {
+            return numericLegendValue;
+        }
+        return function (_u, v) {
+            return formatNumericValue(v, prec);
+        };
     }
 
     function numericAxisSize(_self, values) {
@@ -122,6 +183,8 @@
         if (!opts || !Array.isArray(opts.axes)) {
             return opts;
         }
+        /** @type {Map<string, number>} scale key → precision for legend matching */
+        const scalePrecision = new Map();
         for (let i = 0; i < opts.axes.length; i++) {
             const axis = opts.axes[i];
             if (!axis || typeof axis !== 'object') {
@@ -135,9 +198,18 @@
             if (axis.values != null) {
                 continue;
             }
-            axis.values = numericAxisValues;
+            const prec = xAxis ? null : normalizePrecision(axis.precision);
+            axis.values = makeAxisValues(prec);
             if (!xAxis && axis.size == null) {
                 axis.size = numericAxisSize;
+            }
+            if (!xAxis && prec != null && scaleKey) {
+                scalePrecision.set(String(scaleKey), prec);
+            }
+            // Combined numeric Y often omits scale on the axis object; series use 'numeric'.
+            if (!xAxis && prec != null && !scaleKey) {
+                scalePrecision.set('numeric', prec);
+                scalePrecision.set('y', prec);
             }
         }
         if (Array.isArray(opts.series)) {
@@ -150,13 +222,16 @@
                 if (i === 0 && xIsTime) {
                     continue;
                 }
-                s.value = numericLegendValue;
+                const serScale = s.scale != null ? String(s.scale) : (i === 0 ? 'x' : 'numeric');
+                const prec = scalePrecision.has(serScale) ? scalePrecision.get(serScale) : null;
+                s.value = makeLegendValue(prec);
             }
         }
         return opts;
     }
 
     const api = {
+        normalizePrecision: normalizePrecision,
         formatNumericTick: formatNumericTick,
         formatNumericValue: formatNumericValue,
         numericAxisValues: numericAxisValues,

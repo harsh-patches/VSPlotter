@@ -3638,6 +3638,15 @@
             if (limits) {
                 widget.limits = limits;
             }
+            const precisionRaw = node.getAttribute('precision');
+            if (precisionRaw != null && precisionRaw !== '') {
+                const n = parseInt(String(precisionRaw).trim(), 10);
+                if (Number.isFinite(n) && n >= 1 && n <= 12) {
+                    widget.opts = {
+                        axes: [{}, { precision: n }]
+                    };
+                }
+            }
             // overlay-sources="a.csv,b.csv" → multi-file overlay (same as JSON mode: aggregate)
             let plotFiles = [resolved.table.file];
             let aggregate = false;

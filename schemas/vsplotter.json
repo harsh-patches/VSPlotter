@@ -402,6 +402,12 @@
                         "examples": ["12px Arial", "14px sans-serif"]
                       }
                     }
+                  },
+                  "precision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 12,
+                    "description": "Significant figures for numeric Y-axis tick labels and the live legend on this scale. Omit for auto (increment-aware) formatting. Ignored on X, datetime, and enum axes. Combined numeric Y series share one axis — use separate scale keys for different precisions."
                   }
                 }
               }

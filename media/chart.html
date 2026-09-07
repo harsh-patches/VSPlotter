@@ -2281,6 +2281,28 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                     ai === 0
                         ? 'Ruler title for the X axis. With <strong>subplot groups</strong>, use this field or the first row on the <strong>Series</strong> tab for the shared bottom title (a saved <code>&lt;Row&gt;</code> label is ignored when X is not row mode). The legend uses Series labels, not this field.'
                         : 'Ruler title for this Y scale. The legend uses <strong>Series</strong> labels; set those there if you meant the legend.';
+                const precRaw = ax.precision;
+                const precNum = typeof precRaw === 'number' ? precRaw : Number(precRaw);
+                const precVal =
+                    Number.isFinite(precNum) && precNum >= 1 && precNum <= 12 && Math.floor(precNum) === precNum
+                        ? String(precNum)
+                        : '';
+                const precisionRow =
+                    ai === 0
+                        ? ''
+                        : '<div class="form-row">' +
+                          '<div class="form-group"><label for="ps-ax-precision-' +
+                          ai +
+                          '">Precision (sig figs)</label>' +
+                          '<input type="number" id="ps-ax-precision-' +
+                          ai +
+                          '" class="input ps-ax-inp" data-ai="' +
+                          ai +
+                          '" data-f="precision" min="1" max="12" step="1" value="' +
+                          escapeHtml(precVal) +
+                          '" placeholder="Auto" spellcheck="false">' +
+                          '<div class="hint" style="margin-top:4px;">Significant figures for tick labels and the live legend on this Y scale (1–12). Empty = auto. Combined numeric Ys share one axis; use separate scale keys for different precisions.</div></div>' +
+                          '</div>';
                 const card = document.createElement('div');
                 card.className = 'dyn-card';
                 card.innerHTML =
@@ -2298,6 +2320,7 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                     '<input type="text" id="ps-ax-stroke-' + ai + '" class="input ps-ax-inp" data-ai="' + ai + '" data-f="stroke" value="' + escapeHtml(ax.stroke || '') + '" placeholder="#fff or rgba(…)" spellcheck="false">' +
                     '<div class="hint" style="margin-top:4px;">Axis line and tick color; empty uses the chart theme default.</div></div>' +
                     '</div>' +
+                    precisionRow +
                     '<label style="font-size:11px;"><input type="checkbox" class="ps-ax-chk" data-ai="' + ai + '" data-f="show" ' + (ax.show !== false ? 'checked' : '') + '> Show axis</label> ' +
                     '<label style="font-size:11px;margin-left:10px;"><input type="checkbox" class="ps-ax-chk" data-ai="' + ai + '" data-f="grid.show" ' + (ax.grid && ax.grid.show === false ? '' : 'checked') + '> Grid</label>';
                 wrap.appendChild(card);
@@ -2937,6 +2960,17 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                 const v = inp.value.trim();
                 if (f === 'side') {
                     plotSettingsDraft.opts.axes[ai].side = v === '' ? undefined : parseInt(v, 10);
+                } else if (f === 'precision') {
+                    if (v === '') {
+                        delete plotSettingsDraft.opts.axes[ai].precision;
+                    } else {
+                        const n = parseInt(v, 10);
+                        if (Number.isFinite(n) && n >= 1 && n <= 12) {
+                            plotSettingsDraft.opts.axes[ai].precision = n;
+                        } else {
+                            delete plotSettingsDraft.opts.axes[ai].precision;
+                        }
+                    }
                 } else if (v === '') {
                     delete plotSettingsDraft.opts.axes[ai][f];
                 } else {
@@ -4045,6 +4079,31 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
             return typeof window !== 'undefined' && !!window.__VSPLOTTER_CLI_KIND__;
         }
 
+        /** Live uPlot instance (subplot wrappers store `{ chart, container }`). */
+        function liveChartUplot() {
+            if (charts && charts.length) {
+                const first = charts[0];
+                if (first && first.chart && first.chart.scales) {
+                    return first.chart;
+                }
+                if (first && first.scales) {
+                    return first;
+                }
+            }
+            return chart;
+        }
+
+        function liveChartXWindow() {
+            const u = liveChartUplot();
+            let min = NaN;
+            let max = NaN;
+            if (u && u.scales && u.scales.x) {
+                min = u.scales.x.min;
+                max = u.scales.x.max;
+            }
+            return { min: min, max: max };
+        }
+
         function chartCsvDelimiter() {
             const Csv = chartCsvApi();
             const resolve = Csv && Csv.resolveDelimiter ? Csv.resolveDelimiter : function (v) {
@@ -4159,6 +4218,7 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
             return value;
         }
 
+        /** Offline / CLI only — IDE Copy/Save use host full series via vsplotterChartCsvExport. */
         function assembleChartCsv() {
             const payload = lastChartPayload;
             if (!payload || !payload.data || !payload.data.length) {
@@ -4172,18 +4232,12 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                 const lab = seriesOpts[s] && seriesOpts[s].label;
                 headers.push(stripComputedPrefixForCsv(lab != null && lab !== '' ? lab : (s === 0 ? 'X' : ('Y' + s))));
             }
-            let min = NaN;
-            let max = NaN;
-            const u = charts && charts.length ? charts[0] : chart;
-            if (u && u.scales && u.scales.x) {
-                min = u.scales.x.min;
-                max = u.scales.x.max;
-            }
-            const useWindow = Number.isFinite(min) && Number.isFinite(max);
+            const win = liveChartXWindow();
+            const useWindow = Number.isFinite(win.min) && Number.isFinite(win.max);
             const rows = [];
             for (let i = 0; i < xs.length; i++) {
                 const x = xs[i];
-                if (useWindow && !(x >= min && x <= max)) {
+                if (useWindow && !(x >= win.min && x <= win.max)) {
                     continue;
                 }
                 const row = [];
@@ -4224,7 +4278,33 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
             return true;
         }
 
+        async function requestHostChartCsvExport(action) {
+            const win = liveChartXWindow();
+            const msg = { command: 'vsplotterChartCsvExport', action: action };
+            if (Number.isFinite(win.min) && Number.isFinite(win.max)) {
+                msg.xmin = win.min;
+                msg.xmax = win.max;
+            }
+            vscode.postMessage(msg);
+            return csvWaiter.waitFor('vsplotterChartCsvExportResult');
+        }
+
         async function copyChartDataAsCsv() {
+            if (!isChartCliOffline() && vscode) {
+                showExportStatus('Copying...');
+                const res = await requestHostChartCsvExport('copy');
+                if (res && res.ok) {
+                    const n = typeof res.rowCount === 'number' ? res.rowCount : 0;
+                    showExportStatus('Copied ' + n.toLocaleString() + ' rows to clipboard');
+                } else if (res && res.cancelled) {
+                    const n = typeof res.rowCount === 'number' ? res.rowCount : 0;
+                    const max = ((chartCsvApi() && chartCsvApi().COPY_MAX_ROWS) || 200000);
+                    showExportStatus(n > max ? 'Too many rows — use Save' : 'Copy cancelled');
+                } else {
+                    showExportStatus((res && res.error) || 'Copy failed');
+                }
+                return;
+            }
             const Csv = chartCsvApi();
             if (!Csv) {
                 showExportStatus('CSV export unavailable');
@@ -4252,17 +4332,25 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                     return;
                 }
             } catch (err) {
-                /* fall through to host */
+                /* fall through */
             }
-            if (isChartCliOffline()) {
-                showExportStatus('Copy failed');
-                return;
-            }
-            vscode.postMessage({ command: 'copyToClipboard', data: { text: text, toast: toast } });
-            showExportStatus(toast);
+            showExportStatus('Copy failed');
         }
 
         async function saveChartDataAsCsv() {
+            if (!isChartCliOffline() && vscode) {
+                showExportStatus('Saving...');
+                const res = await requestHostChartCsvExport('save');
+                if (res && res.ok) {
+                    const n = typeof res.rowCount === 'number' ? res.rowCount : 0;
+                    showExportStatus('Saved ' + n.toLocaleString() + ' rows');
+                } else if (res && res.cancelled) {
+                    showExportStatus('Save cancelled');
+                } else {
+                    showExportStatus((res && res.error) || 'Save failed');
+                }
+                return;
+            }
             const Csv = chartCsvApi();
             if (!Csv) {
                 showExportStatus('CSV export unavailable');
@@ -4274,31 +4362,11 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                 return;
             }
             const n = assembled.rows.length;
-            if (isChartCliOffline()) {
-                Csv.downloadCsvBlob(assembled.basename, assembled.headers, assembled.rows, {
-                    delimiter: assembled.delimiter,
-                    bom: true
-                });
-                showExportStatus('Downloaded ' + n.toLocaleString() + ' rows');
-                return;
-            }
-            showExportStatus('Saving...');
-            const result = await Csv.pipeCsvToHost(
-                function (msg) { vscode.postMessage(msg); },
-                csvWaiter,
-                assembled.basename,
-                assembled.headers,
-                assembled.rows,
-                { delimiter: assembled.delimiter, bom: true },
-                n
-            );
-            if (result && result.ok) {
-                showExportStatus('Saved ' + n.toLocaleString() + ' rows');
-            } else if (result && result.cancelled) {
-                showExportStatus('Save cancelled');
-            } else {
-                showExportStatus((result && result.error) || 'Save failed');
-            }
+            Csv.downloadCsvBlob(assembled.basename, assembled.headers, assembled.rows, {
+                delimiter: assembled.delimiter,
+                bom: true
+            });
+            showExportStatus('Downloaded ' + n.toLocaleString() + ' rows');
         }
 
         function syncHostSettingsFromPayload(raw) {

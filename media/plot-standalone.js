@@ -1020,6 +1020,30 @@ function getLazyGridViewState() {
     };
 }
 
+/** Row count that prefers columnar `cols` when `rowData` is an empty lazy shell. */
+function gridPlotRowCount(data) {
+    if (!data) {
+        return 0;
+    }
+    if (data.rowData && data.rowData.length > 0) {
+        return data.rowData.length;
+    }
+    if (data.cols) {
+        const headers = data.headers && data.headers.length ? data.headers : Object.keys(data.cols);
+        for (let i = 0; i < headers.length; i++) {
+            const col = data.cols[headers[i]];
+            if (col && col.length) {
+                return col.length;
+            }
+        }
+    }
+    return 0;
+}
+
+function isInfiniteOrLazyGrid() {
+    return !!(lazyGridConfig || (gridOptions && gridOptions.rowModelType === 'infinite'));
+}
+
 /**
  * Snapshot x + y columns after grid filters and sort (same shape as plotFromGrid filteredData).
  * @param {string} xKey - PlotSettings x
@@ -3813,19 +3837,25 @@ function assembleGridCsv() {
     };
 }
 
-function gridExportStatus(msg) {
+function setGridLoadingStatus(msg) {
     const el = document.getElementById('loading-status');
-    if (el) {
-        el.style.display = msg ? 'inline' : 'none';
-        el.textContent = msg || '';
-        if (msg) {
-            setTimeout(function () {
-                if (el.textContent === msg) {
-                    el.textContent = '';
-                    el.style.display = 'none';
-                }
-            }, 4000);
-        }
+    if (!el) {
+        return;
+    }
+    el.style.display = msg ? 'inline' : 'none';
+    el.textContent = msg || '';
+}
+
+function gridExportStatus(msg) {
+    setGridLoadingStatus(msg);
+    if (msg) {
+        setTimeout(function () {
+            const el = document.getElementById('loading-status');
+            if (el && el.textContent === msg) {
+                el.textContent = '';
+                el.style.display = 'none';
+            }
+        }, 4000);
     }
 }
 
@@ -4178,6 +4208,24 @@ function handleVSCodeMessage(message) {
                 }
                 break;
             }
+            case 'plotFromGridProgress': {
+                if (typeof message.message === 'string' && message.message) {
+                    setGridLoadingStatus(message.message);
+                }
+                break;
+            }
+            case 'plotFromGridDone': {
+                if (message.error) {
+                    gridExportStatus('Plot failed');
+                    break;
+                }
+                const n = Number(message.rowCount);
+                const doneMsg = Number.isFinite(n)
+                    ? 'Opened plot (' + n.toLocaleString() + ' rows)'
+                    : 'Opened plot';
+                gridExportStatus(doneMsg);
+                break;
+            }
             case 'gridDataReplace': {
                 const payload = message.data;
                 if (!payload || !gridInstance) {
@@ -4357,20 +4405,32 @@ function plotColumns(xAxisColumn, selectedColumns) {
     if (isVsCodeEnvironment() && !isCliOfflineMode()) {
         // Lazy grids hold only a scroll cache (and an empty host fileData shell).
         // Ask the host to read selected source columns from the offset index.
-        if (lazyGridConfig) {
+        const postLazyPlotFromGrid = function () {
             const view = getLazyGridViewState();
-            vscode.postMessage({
-                command: 'plotFromGrid',
-                data: {
-                    x: xAxisField,
-                    y: yAxisFields,
-                    xLabel: xAxisLabel,
-                    yLabels: yAxisLabels,
-                    lazy: true,
-                    sortModel: view.sortModel,
-                    quickFilterText: view.quickFilterText
-                }
-            });
+            setGridLoadingStatus('Reading plot columns from grid…');
+            const post = function () {
+                vscode.postMessage({
+                    command: 'plotFromGrid',
+                    data: {
+                        x: xAxisField,
+                        y: yAxisFields,
+                        xLabel: xAxisLabel,
+                        yLabels: yAxisLabels,
+                        lazy: true,
+                        sortModel: view.sortModel,
+                        quickFilterText: view.quickFilterText
+                    }
+                });
+            };
+            // Paint the status line before the host starts the (long) column read.
+            if (typeof requestAnimationFrame === 'function') {
+                requestAnimationFrame(function () { setTimeout(post, 0); });
+            } else {
+                setTimeout(post, 0);
+            }
+        };
+        if (isInfiniteOrLazyGrid()) {
+            postLazyPlotFromGrid();
             return;
         }
 
@@ -4391,19 +4451,26 @@ function plotColumns(xAxisColumn, selectedColumns) {
             
             if (hasActiveFilters || hasComputedColumns) {
                 const built = buildFilteredPlotFileDataForFields(xAxisColumn, Array.from(selectedColumns));
-                if (built.filteredData) {
+                const extractedCount = built.filteredData ? gridPlotRowCount(built.filteredData) : 0;
+                if (extractedCount > 0) {
                     dataToPlot = built.filteredData;
                     console.log(
-                        `Plotting ${built.filteredData.rowData.length} filtered rows with ${built.filteredData.headers.length} columns (out of ${gridData.rowData.length} total rows)`
+                        `Plotting ${extractedCount} filtered rows with ${built.filteredData.headers.length} columns (out of ${gridPlotRowCount(gridData)} total rows)`
                     );
+                } else if (gridPlotRowCount(gridData) === 0) {
+                    // Empty client extract + empty embedded data: this is a lazy shell
+                    // that missed infinite-row-model detection. Do not post 0 rows.
+                    postLazyPlotFromGrid();
+                    return;
                 } else {
-                    console.warn('Plot extraction failed:', built.error);
+                    console.warn('Plot extraction failed or matched 0 rows:', built.error);
+                    dataToPlot = built.filteredData || { headers: [], rowData: [] };
                 }
             } else {
                 console.log(`Using original file data (no filters or computed columns)`);
             }
         }
-        
+
         vscode.postMessage({ 
             command: 'plotFromGrid', 
             data: {
@@ -4411,7 +4478,7 @@ function plotColumns(xAxisColumn, selectedColumns) {
                 y: yAxisFields,
                 xLabel: xAxisLabel,
                 yLabels: yAxisLabels,
-                filteredData: dataToPlot  // Null if using original fileData; otherwise grid-extracted data
+                filteredData: dataToPlot
             } 
         });
     }

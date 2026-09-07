@@ -311,6 +311,16 @@ export function collectPlotWidgetsFromHtml(html: string): PlotWidgetLike[] {
                 .map(s => s.trim())
                 .filter(Boolean);
         }
+        const precisionRaw = htmlAttr(attrs, 'precision');
+        if (precisionRaw != null && precisionRaw !== '') {
+            const n = parseInt(precisionRaw.trim(), 10);
+            if (Number.isFinite(n) && n >= 1 && n <= 12) {
+                widget.opts = {
+                    ...(widget.opts && typeof widget.opts === 'object' ? widget.opts : {}),
+                    axes: [{}, { precision: n }]
+                };
+            }
+        }
         out.push(widget);
     }
     return out;

@@ -220,12 +220,20 @@ export type LazyPlotView = {
     quickFilterText?: string;
 };
 
+/** Yield so status-bar / webview updates can paint during a long host read. */
+function yieldToEventLoop(): Promise<void> {
+    return new Promise(resolve => setImmediate(resolve));
+}
+
 /**
  * Materialize x + y source columns for plot-from-grid / grid-linked refresh.
  * Honors the current sort + quick filter permutation. Computed (non-file)
  * columns cannot be evaluated host-side and are listed in `omitted`.
+ *
+ * Async so the extension host can paint progress while walking large files.
+ * Validation errors still reject the returned promise.
  */
-export function extractLazyPlotFileData(
+export async function extractLazyPlotFileData(
     lazy: LazyGridState,
     opts: {
         x: string;
@@ -233,8 +241,9 @@ export function extractLazyPlotFileData(
         sortModel?: Array<{ colId: string; sort: 'asc' | 'desc' }>;
         quickFilterText?: string;
         userOptions?: GridUserOptions;
+        onProgress?: (done: number, total: number) => void;
     }
-): { data: PlotFileData; omitted: string[] } {
+): Promise<{ data: PlotFileData; omitted: string[] }> {
     const physical = new Set(lazy.index.headers);
     const yCols = Array.isArray(opts.y) ? opts.y : [];
     const requested = [opts.x, ...yCols].filter(c => typeof c === 'string' && c.length > 0);
@@ -271,11 +280,14 @@ export function extractLazyPlotFileData(
     };
     const probe = serveLazyGridRows(lazy, viewReq, opts.userOptions);
     const total = probe.totalRows;
+    opts.onProgress?.(0, total);
     const cols: Record<string, (string | number | null)[]> = {};
     for (const h of plotCols) {
         cols[h] = new Array(total);
     }
-    const block = Math.max(256, lazy.blockSize || 100);
+    // Larger than the scroll-window block: plot extract walks the whole file.
+    const block = Math.max(4096, lazy.blockSize || 100);
+    let lastYield = Date.now();
     for (let start = 0; start < total; start += block) {
         const chunk = serveLazyGridRows(
             lazy,
@@ -290,6 +302,12 @@ export function extractLazyPlotFileData(
                 const v = row[h];
                 cols[h][dest] = v === undefined ? null : v;
             }
+        }
+        const done = Math.min(total, start + chunk.rows.length);
+        opts.onProgress?.(done, total);
+        if (Date.now() - lastYield >= 80) {
+            await yieldToEventLoop();
+            lastYield = Date.now();
         }
     }
 
@@ -312,6 +330,19 @@ export function extractLazyPlotFileData(
         },
         omitted
     };
+}
+
+/**
+ * Plot-from-grid must read the offset index when the grid is lazy / infinite,
+ * or when the host only has an empty `rowData` shell. A webview scroll-cache
+ * extract (often 0 rows) is not a successful plot.
+ */
+export function gridPlotNeedsHostExtract(opts: {
+    hasLazyIndex: boolean;
+    messageSaysLazy?: boolean;
+    hostRowCount: number;
+}): boolean {
+    return !!(opts.hasLazyIndex || opts.messageSaysLazy || opts.hostRowCount <= 0);
 }
 
 /** Headers-only PlotFileData shell used to initialize a lazy grid webview. */

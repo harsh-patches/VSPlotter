@@ -515,6 +515,9 @@ row permutation. Column statistics are
 skipped for lazy grids. **Plot Selected** (and grid-linked chart refresh) reads
 the chosen source columns from the offset index into columnar arrays — not the
 empty webview shell or the current scroll cache — and honors sort / quick filter.
+The grid status line and VS Code window progress update while those columns are
+read (`N` is `plotFileRowCount`, not the empty `rowData` shell). An empty
+scroll-cache extract is not treated as a successful 0-row plot.
 Computed formula columns are omitted with a warning (AG Grid `valueGetter`s are
 not evaluated host-side). **Save / Copy CSV** streams from the offset index.
 

@@ -5,6 +5,7 @@ import * as path from 'path';
 import {
     decideGridLoadMode,
     extractLazyPlotFileData,
+    gridPlotNeedsHostExtract,
     fileSizeMb,
     lazyGridShellData,
     openLazyIndex,
@@ -134,12 +135,12 @@ suite('lazyGridHost', () => {
         }
     });
 
-    test('extractLazyPlotFileData projects x+y and honors sort/filter', () => {
+    test('extractLazyPlotFileData projects x+y and honors sort/filter', async () => {
         const file = path.join(tmp, 'plot-extract.csv');
         fs.writeFileSync(file, 'Name,Value,Skip\nalpha,30,x\nbeta,10,y\nalphabet,20,z\n');
         const lazy = openLazyIndex(file, settings({}));
         try {
-            const all = extractLazyPlotFileData(lazy, { x: 'Name', y: ['Value'] });
+            const all = await extractLazyPlotFileData(lazy, { x: 'Name', y: ['Value'] });
             assert.deepStrictEqual(all.data.headers, ['Name', 'Value']);
             assert.strictEqual(plotFileRowCount(all.data), 3);
             assert.strictEqual(all.omitted.length, 0);
@@ -147,7 +148,7 @@ suite('lazyGridHost', () => {
             assert.strictEqual(plotFileColumn(all.data, 'Name')[0], 'alpha');
             assert.strictEqual(plotFileColumn(all.data, 'Value')[0], 30);
 
-            const filtered = extractLazyPlotFileData(lazy, {
+            const filtered = await extractLazyPlotFileData(lazy, {
                 x: 'Name',
                 y: ['Value'],
                 quickFilterText: 'alpha'
@@ -155,7 +156,7 @@ suite('lazyGridHost', () => {
             assert.strictEqual(plotFileRowCount(filtered.data), 2);
             assert.ok(plotFileColumn(filtered.data, 'Name').every(v => String(v).includes('alpha')));
 
-            const sorted = extractLazyPlotFileData(lazy, {
+            const sorted = await extractLazyPlotFileData(lazy, {
                 x: 'Name',
                 y: ['Value'],
                 sortModel: [{ colId: 'Value', sort: 'asc' }]
@@ -169,27 +170,72 @@ suite('lazyGridHost', () => {
         }
     });
 
-    test('extractLazyPlotFileData omits computed columns and rejects missing X', () => {
+    test('extractLazyPlotFileData omits computed columns and rejects missing X', async () => {
         const file = path.join(tmp, 'plot-computed.csv');
         fs.writeFileSync(file, 'A,B\n1,2\n3,4\n');
         const lazy = openLazyIndex(file, settings({}));
         try {
-            const partial = extractLazyPlotFileData(lazy, { x: 'A', y: ['B', 'formulaY'] });
+            const partial = await extractLazyPlotFileData(lazy, { x: 'A', y: ['B', 'formulaY'] });
             assert.deepStrictEqual(partial.data.headers, ['A', 'B']);
             assert.deepStrictEqual(partial.omitted, ['formulaY']);
             assert.strictEqual(plotFileRowCount(partial.data), 2);
 
-            assert.throws(
+            await assert.rejects(
                 () => extractLazyPlotFileData(lazy, { x: 'formulaX', y: ['B'] }),
                 /formulaX/
             );
-            assert.throws(
+            await assert.rejects(
                 () => extractLazyPlotFileData(lazy, { x: 'A', y: ['formulaY'] }),
                 /none of the selected Y columns/
             );
         } finally {
             lazy.index.close();
         }
+    });
+
+    test('extractLazyPlotFileData reports progress including zero then total', async () => {
+        const file = path.join(tmp, 'plot-progress.csv');
+        const lines = ['X,Y'];
+        for (let i = 0; i < 20; i++) {
+            lines.push(`${i},${i * 2}`);
+        }
+        fs.writeFileSync(file, lines.join('\n'));
+        const lazy = openLazyIndex(file, settings({ lazyGridBlockSize: 5 }));
+        try {
+            const ticks: Array<[number, number]> = [];
+            const extracted = await extractLazyPlotFileData(lazy, {
+                x: 'X',
+                y: ['Y'],
+                onProgress: (done, total) => ticks.push([done, total])
+            });
+            assert.strictEqual(plotFileRowCount(extracted.data), 20);
+            assert.ok(ticks.length >= 2, `expected start+finish progress, got ${ticks.length}`);
+            assert.deepStrictEqual(ticks[0], [0, 20]);
+            assert.deepStrictEqual(ticks[ticks.length - 1], [20, 20]);
+        } finally {
+            lazy.index.close();
+        }
+    });
+
+    test('gridPlotNeedsHostExtract ignores empty webview cache extracts', () => {
+        assert.strictEqual(
+            gridPlotNeedsHostExtract({ hasLazyIndex: true, hostRowCount: 0 }),
+            true
+        );
+        assert.strictEqual(
+            gridPlotNeedsHostExtract({ hasLazyIndex: false, messageSaysLazy: true, hostRowCount: 0 }),
+            true
+        );
+        assert.strictEqual(
+            gridPlotNeedsHostExtract({ hasLazyIndex: false, hostRowCount: 0 }),
+            true
+        );
+        assert.strictEqual(
+            gridPlotNeedsHostExtract({ hasLazyIndex: false, hostRowCount: 100 }),
+            false
+        );
+        const shell = { headers: ['X', 'Y'], rowData: [] };
+        assert.strictEqual(plotFileRowCount(shell), 0);
     });
 
     test('truncateToPreview keeps headers and caps rows', () => {

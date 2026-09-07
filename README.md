@@ -10,7 +10,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - ✅ **File types**: CSV, TSV, JSON out of the box (custom delimiters); **Parquet built-in** (hyparquet); HDF5 and other formats via **Custom file formats** (`__formats__` / `vsplotter.formatHandlers`)
 - ✅ Create plots and AG Grid tables from supported files within VS Code
 - ✅ Lightweight and high-performance plotting using [uPlot](https://github.com/leeoniya/uPlot)
-- ✅ **Numeric axis precision**: Y (and numeric X) tick labels and the live legend keep enough decimals for small floats — scientific notation below `1e-3` or at `1e6+` — instead of uPlot’s default 3-digit format collapsing them to `0`
+- ✅ **Numeric axis precision**: Y (and numeric X) tick labels and the live legend keep enough decimals for small floats — scientific notation below `1e-3` or at `1e6+` — instead of uPlot’s default 3-digit format collapsing them to `0`. Optional per–Y-axis **`opts.axes[].precision`** (1–12 significant figures) from chart Settings → Axes, saved plot JSON, dashboard widgets, or `<vsp-plot precision="N">`
 - ✅ Interactive selection of x-axis and y-axis columns (including multiple Y columns)
 - ✅ Automatic row numbering for default x-axis
 - ✅ Automatic handling of non-numeric data with enum labels; optional **`vsplotter.enumLegendShowIndex`** for `LABEL (index)` in the live legend
@@ -363,8 +363,8 @@ Charts can be exported directly from the plot panel:
 2. Use the toolbar buttons at the top of the chart panel:
    - **Copy to Clipboard** – Copies the chart as a PNG image to the system clipboard.
    - **Save as PNG** – Opens a file dialog to save the chart as a `.png` file.
-   - **Copy data (CSV)** – Copies the plotted series as CSV. Rows are limited to the current x-axis zoom window (the full series when unzoomed). Copy is meant for glanceable slices: it confirms above 50k rows and refuses above 200k (use **Save** for those).
-   - **Save data as CSV** – Streams the same windowed series to a `.csv` file (no row cap beyond what the panel already holds). UTF-8 with a BOM so Excel opens it correctly.
+   - **Copy data (CSV)** – Copies the plotted series as CSV. Rows are limited to the current x-axis zoom window (the full series when unzoomed). In the IDE, export always uses the **source series** held by the host — not the decimated draw buffer — so a zoomed large plot still copies every sample in the window. Copy is meant for glanceable slices: it confirms above 50k rows and refuses above 200k (use **Save** for those).
+   - **Save data as CSV** – Streams the same windowed series to a `.csv` file (no row cap). UTF-8 with a BOM so Excel opens it correctly. Offline `vsplotter plot` HTML exports whatever points were embedded (honour `--max-points 0` for full resolution).
 
 Column headers match the legend (computed-column prefix stripped). Datetime X values are written as ISO 8601, honoring **`datetimeTimezone`** (`utc` / `local`). Enum series export the **label**, not the dense plotting index. Subplot layouts emit **one CSV** with every series (they share the x array). Overlay series labels already include the filename prefix.
 
@@ -385,7 +385,7 @@ From any chart panel, click **Settings** (gear icon) in the toolbar to open a mo
 - **Data** – X column and Y columns (populated from CSV headers; for **overlay** plots, headers come from the first overlay file until you change the file list). For overlays, **Overlay files** lists the combined paths (**Add files…** opens a file picker; **Remove** keeps at least two files). **Overlay alignment** chooses **interpolate** (default) vs **row index** (first file’s X). Use **Select all** / **Unselect all** next to Y-axis columns when you want every column on or off the plot quickly.
 - **Layout** – Title, width/height (leave empty for automatic sizing). Subplot layout and optional **subplot groups** (each group row has **Select all** / **Unselect all**) apply to **single-file** plots and to **multi-file overlays** when you have **two or more Y columns** (each subplot stacks the same metrics across overlay files; groups use the same rules as single-file plots). On overlays, the default title (`Overlay: … vs …`, or `Overlay: …` when X is the built-in `<Row>` column) is recomputed when you change X or Y only if the title was still that default for the *previous* columns; a customized title is kept.
 - **Series** – Per–Y-series line options (label, stroke, fill, width, visibility, gaps, points).
-- **Axes** – Labels, axis **side** (dropdown: top/right/bottom/left → uPlot 0–3), scale key, stroke, grid; add extra axes if needed.
+- **Axes** – Labels, axis **side** (dropdown: top/right/bottom/left → uPlot 0–3), scale key, stroke, grid; optional **Precision (sig figs)** on Y axes (1–12; empty = auto). Combined numeric Ys share one left axis and one precision — add a second Y axis with its own scale key for different precisions. Add extra axes if needed.
 - **Scales** – Time/auto flags, direction, numeric min/max range; add custom scale keys.
 - **Decorations** – Limit corridors, μ±kσ bands, reference lines, and annotation markers (see [Chart decorations](#chart-decorations)).
 - **Legend / Cursor** – Legend and cursor visibility options.
@@ -518,7 +518,7 @@ VSPlotter supports CSV files with different delimiters:
 
 ## Known Issues
 
-- When opening large files (> 50 MB), the grid table may sometimes fail to render certain columns. This should not affect plotting.
+- Lazy (large-file) CSV/TSV grids keep header column filters off and skip computed formula columns when plotting. Plot the source columns, or open the file below `vsplotter.largeFiles.lazyGridThresholdMb`. See [Current limits](#current-limits).
 
 ## Release Notes
 
