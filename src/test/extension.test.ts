@@ -406,6 +406,45 @@ suite('VSPlotter Test Suite', () => {
 		);
 	});
 
+	test('lazy grid Filter rows fails in-flight gets before purge', () => {
+		const js = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'plot-standalone.js'), 'utf8');
+		assert.ok(
+			/function failPendingLazyGridGets/.test(js),
+			'in-flight infinite-model gets must be failed while the block is still alive'
+		);
+		assert.ok(
+			/failPendingLazyGridGets\(\);\s*\n\s*gridInstance\.purgeInfiniteCache\(\)/.test(js),
+			'Filter rows must fail pending gets before purgeInfiniteCache'
+		);
+		assert.ok(
+			/maxConcurrentDatasourceRequests:\s*-1/.test(js),
+			'lazy grids must not cap concurrent block loads (leaked slots would blank the grid)'
+		);
+		assert.ok(
+			/function configureLazyRowSearchInput/.test(js) && /isCliChunkLazyGrid/.test(js),
+			'chunked CLI sidecar grids must disable Filter rows'
+		);
+	});
+
+	test('enableAutofitOnLoad defaults to true', () => {
+		const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8'));
+		assert.strictEqual(
+			pkg.contributes.configuration.properties['vsplotter.gridUserOptions.enableAutofitOnLoad'].default,
+			true,
+			'extension setting default'
+		);
+		const src = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'vsplotter.ts'), 'utf8');
+		assert.ok(
+			/gridUserOptions\.enableAutofitOnLoad',\s*true/.test(src),
+			'UserSettings fallback must match the package.json default'
+		);
+		const js = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'plot-standalone.js'), 'utf8');
+		assert.ok(
+			/const DEFAULT_GRID_USER_OPTIONS = \{[\s\S]*?enableAutofitOnLoad:\s*true/.test(js),
+			'webview DEFAULT_GRID_USER_OPTIONS must default autofit on'
+		);
+	});
+
 	test('PlotSettings.isValid rejects malformed decor', () => {
 		assert.ok(
 			!vsplotter.PlotSettings.isValid({
@@ -5626,7 +5665,7 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(resolved.gridOptions.pagination, false);
             assert.strictEqual(resolved.gridOptions.paginationPageSize, 100000);
             assert.strictEqual(resolved.userOptions.visibleColumns, undefined);
-            assert.strictEqual(resolved.userOptions.enableAutofitOnLoad, false);
+            assert.strictEqual(resolved.userOptions.enableAutofitOnLoad, true);
             assert.strictEqual(resolved.title, undefined);
 
             // Explicit click still applies the preset

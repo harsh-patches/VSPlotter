@@ -17,6 +17,47 @@ const _lazyChunkCache = new Map();
 /** Defer autofit until the first lazy block arrives (placeholders have no row data). */
 let _lazyAutofitPending = false;
 
+/**
+ * AG Grid's RowNodeBlockLoader only decrements activeBlockLoadsCount on
+ * `loadComplete`. Purging the infinite cache while getRows is in flight
+ * destroys the block (and its listeners) first, so the slot never frees and
+ * later blocks stay blank. Fail in-flight callbacks while the block is still
+ * alive, then purge.
+ */
+function failPendingLazyGridGets() {
+    _lazyGetRowsPending.forEach(function (pending) {
+        try {
+            pending.fail();
+        } catch {
+            /* block already destroyed */
+        }
+    });
+    _lazyGetRowsPending.clear();
+}
+
+function isCliChunkLazyGrid() {
+    return !!(lazyGridConfig && lazyGridConfig.chunkBase);
+}
+
+function configureLazyRowSearchInput() {
+    const input = document.getElementById('row-search');
+    if (!input) {
+        return;
+    }
+    if (isCliChunkLazyGrid()) {
+        input.disabled = true;
+        input.value = '';
+        input.placeholder = 'Filter rows (unavailable)';
+        input.title = 'Row filter is not available for chunked CLI grids (file-order slices only).';
+        return;
+    }
+    input.disabled = false;
+    input.placeholder = 'Filter rows...';
+    input.title = lazyGridConfig
+        ? 'Filter rows across the file (host-side scan)'
+        : '';
+}
+
 function fetchLazyGridChunkRange(startRow, endRow) {
     const chunkSize = lazyGridConfig.chunkSize;
     const base = lazyGridConfig.chunkBase;
@@ -554,7 +595,7 @@ const DEFAULT_USER_GRID_OPTIONS = {
  */
 const DEFAULT_GRID_USER_OPTIONS = {
     enableColumnQuickFilter: false,
-    enableAutofitOnLoad: false,
+    enableAutofitOnLoad: true,
     rowFilterText: '',
     columnFilterText: '',
     columnFilterRegex: true,
@@ -1561,6 +1602,9 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
             rowModelType: 'infinite',
             cacheBlockSize: blockSize,
             maxBlocksInCache: 20,
+            // 0 / negative => unlimited. Guards against a leaked loader slot
+            // blanking the grid if a purge races an in-flight getRows.
+            maxConcurrentDatasourceRequests: -1,
             infiniteInitialRowCount: Math.min(blockSize, lazyGridConfig.totalRows || blockSize),
             pagination: false,
             rowData: undefined,
@@ -1610,11 +1654,14 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
                 // maybeAutofitLazyGridAfterFirstBlock) — placeholders have no data.
                 if (rowFilterText && rowFilterText.length > 0) {
                     const rowSearchInput = document.getElementById('row-search');
-                    if (rowSearchInput) {
+                    if (rowSearchInput && !rowSearchInput.disabled) {
                         rowSearchInput.value = rowFilterText;
                         filterGridRows(rowFilterText);
                     }
                 }
+            },
+            onSortChanged: function () {
+                failPendingLazyGridGets();
             },
             onColumnHeaderClicked: handleColumnHeaderClicked
         });
@@ -1646,7 +1693,7 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
                 }
                 if (rowFilterText && rowFilterText.length > 0) {
                     const rowSearchInput = document.getElementById('row-search');
-                    if (rowSearchInput) {
+                    if (rowSearchInput && !rowSearchInput.disabled) {
                         rowSearchInput.value = rowFilterText;
                         filterGridRows(rowFilterText);
                     }
@@ -1668,6 +1715,7 @@ function createGrid(parsedData, userOptions = DEFAULT_USER_GRID_OPTIONS, contain
 
     // Initialize AG Grid
     gridInstance = agGrid.createGrid(gridContainer, gridOptions);
+    configureLazyRowSearchInput();
 
     return gridInstance;
 }
@@ -1689,8 +1737,13 @@ function filterGridRows(filterText) {
         return;
     }
     if (lazyGridConfig) {
+        if (isCliChunkLazyGrid()) {
+            return;
+        }
         // Infinite model: quick filter is applied host-side on the next getRows.
         _lazyPendingQuickFilter = filterText || '';
+        setGridLoadingStatus(filterText ? 'Filtering rows…' : 'Loading rows…');
+        failPendingLazyGridGets();
         gridInstance.purgeInfiniteCache();
         return;
     }
@@ -4105,6 +4158,10 @@ function handleVSCodeMessage(message) {
                         const el = document.getElementById('row-count-text');
                         if (el) {
                             el.textContent = message.totalRows.toLocaleString() + ' (lazy)';
+                        }
+                        const statusEl = document.getElementById('loading-status');
+                        if (statusEl && /Filtering rows|Loading rows/.test(statusEl.textContent || '')) {
+                            setGridLoadingStatus('');
                         }
                     }
                     pending.success(message.rows || [], message.lastRow);

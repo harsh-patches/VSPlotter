@@ -1,11 +1,14 @@
-# Large files: what breaks, and the options for fixing it
+# Large files
 
-Status: **Phase 0 ✅, Phase 2 ✅, Phase 3 ✅ (CLI grid sidecars), Phase 4 ✅
-(plot min/max + host zoom)**. Phase 1 (global `PlotFileData` rewrite) remains
-skipped; plots/dashboards use a narrow columnar store instead. Numbers come from the harnesses in
+**Shipped in 1.10.8:** lazy IDE CSV/TSV grids, CLI `grid-chunks/` sidecars, plot
+min/max decimation with host zoom, and an IDE dashboard size-gate. Jump to
+[Implemented behaviour](#implemented-behaviour) for settings and limits.
+
+The rest of this page is the measured baseline and design notes behind those
+defaults. Phase 1 (global `PlotFileData` rewrite) remains skipped; plots and
+dashboards store selected columns instead. Numbers come from
 [`scripts/large-file-bench.js`](../scripts/large-file-bench.js) and
-[`scripts/large-file-spike/`](../scripts/large-file-spike/), which are checked in so
-every claim here is reproducible.
+[`scripts/large-file-spike/`](../scripts/large-file-spike/).
 
 - [Summary](#summary)
 - [Measured baseline](#measured-baseline)
@@ -532,7 +535,9 @@ row model.
 Lazy-mode limits today: column filters are disabled in the infinite path. Header
 sort honors `gridOptions.defaultColDef.sortable` (default **false**) and any
 per-column override; when enabled, sort and quick filter run host-side via a
-row permutation. Column statistics are
+row permutation. **Filter rows…** stays enabled on IDE lazy grids (the host
+scans for matches); chunked CLI sidecar grids disable the box because chunks
+are unfiltered file-order slices. Column statistics are
 skipped for lazy grids. **Plot Selected** (and grid-linked chart refresh) reads
 the chosen source columns from the offset index into columnar arrays — not the
 empty webview shell or the current scroll cache — and honors sort / quick filter.

@@ -213,6 +213,11 @@ color: #007bff;
     margin: 3px;
 }
 
+.text-search:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
 .grid-header input::placeholder {
     color: #888; /* Dimmed text for placeholder */
 }

@@ -11,7 +11,7 @@ Navigation index for authoring guides and contributor docs. Product overview and
 ## Data ingestion
 
 - [Custom file formats](custom-formats.md) — Parquet, HDF5, subprocess / JS converters, freshness, trust
-- [Large files](large-files.md) — lazy IDE grids, CLI grid sidecars, plot decimation, and string-cap guards
+- [Large files](large-files.md) — shipped 1.10.8: lazy IDE grids, CLI `grid-chunks/`, plot decimation, dashboard size-gate (plus the measured baseline behind those defaults)
 
 ## Dashboards
 
