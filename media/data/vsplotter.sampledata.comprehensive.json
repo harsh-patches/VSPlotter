@@ -54,6 +54,18 @@
     {
       "x": "X",
       "y": ["Sin(x)", "Cos(x)"],
+      "opts": {
+        "title": "File-pattern decorations (sin spec + zero crossings)"
+      },
+      "decor": {
+        "limits": { "column": "Sin(x)", "min": -0.5, "max": 0.5, "label": "sin spec" },
+        "referenceLines": { "column": "Cos(x)", "stat": "mean", "label": "μ Cos" },
+        "annotations": "crossings(col(\"Sin(x)\"), 0)"
+      }
+    },
+    {
+      "x": "X",
+      "y": ["Sin(x)", "Cos(x)"],
       "subplots": "none",
       "opts": {
         "title": "Full opts: scales, axes, series, legend, cursor",

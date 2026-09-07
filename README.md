@@ -266,7 +266,7 @@ Each time a plot is created, it is saved under both `File Explorer` and `Saved P
 
 VSPlotter now supports auto-plot configurations that can be saved and loaded from JSON files. This allows you to:
 
-1. Create plot configurations once and reuse them across multiple files
+1. Create plot configurations once and reuse them across multiple files (including `decor` spec limits / annotations on every matching run)
 2. Save configurations to `.vscode/vsplotter.json` for workspace-specific settings
 3. Export configurations to share with team members
 4. Import configurations from other projects
@@ -395,7 +395,7 @@ From any chart panel, click **Settings** (gear icon) in the toolbar to open a mo
 
 ### Chart decorations
 
-Standalone charts can draw the same four decoration fields as a [dashboard plot widget](docs/dashboard-json-widgets.md): `limits`, `sigmaBounds`, `referenceLines`, and `annotations`. Author them from **Settings → Decorations** or in saved plot JSON (`decor`). Offline `vsplotter plot` renders the same overlays.
+Standalone charts can draw the same four decoration fields as a [dashboard plot widget](docs/dashboard-json-widgets.md): `limits`, `sigmaBounds`, `referenceLines`, and `annotations`. Author them from **Settings → Decorations**, in saved plot JSON (`decor`), or on a **file-pattern** entry in `.vscode/vsplotter.json` so every matching run gets the same spec band. Offline `vsplotter plot` renders the same overlays.
 
 ```json
 {
@@ -415,7 +415,25 @@ Standalone charts can draw the same four decoration fields as a [dashboard plot 
 - **Reference lines** – explicit `value`, or reduce `column` with `stat` (`min` / `max` / `mean` / `median`, default `max`). On an overlay, `stat` reduces over the **first** overlay file.
 - **Annotations** – a dashboard-style detector expression (evaluated host-side with the same evaluator as `dash --check`) **or** a literal `{ x, xEnd?, kind?, color? }[]`. Expressions apply in x-space on every subplot panel; limits / bands / reflines route to the panel whose Y column matches `column`.
 
-Charts have **no params toolbar**. A leftover `{{params.name}}` limit bound is valid JSON (dashboard paste) but produces no overlay — the Decorations tab shows a warning. Changing X/Y columns **drops** decorations whose `column` no longer resolves; they are not retargeted.
+Put the same `decor` object on a file-pattern auto-plot so matching CSVs inherit it without opening Chart Settings:
+
+```json
+{
+  ".*run_.*\\.csv$": [
+    {
+      "x": "Time",
+      "y": ["Temp"],
+      "decor": {
+        "limits": { "column": "Temp", "min": 0, "max": 85, "label": "temp spec" }
+      }
+    }
+  ]
+}
+```
+
+The comprehensive sample ([`media/data/vsplotter.sampledata.comprehensive.json`](media/data/vsplotter.sampledata.comprehensive.json)) includes a `.*sampledata\\.csv$` entry with a sin spec corridor.
+
+Charts have **no params toolbar**. A leftover `{{params.name}}` limit bound is valid JSON (dashboard paste) but produces no overlay — the Decorations tab shows a warning. Changing X/Y columns **drops** decorations whose `column` no longer resolves; they are not retargeted. **Edit Plot Settings** keeps the surviving `decor` on the draft (and writes the pruned bundle on Save).
 
 CLI example: `node out/cli.js plot media/data/sampledata.csv --settings examples/cli/plot-decor.json --out out/decor-plot`.
 
