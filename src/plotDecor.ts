@@ -43,7 +43,7 @@ export type PlotDecorBundle = {
         status?: 'pass' | 'warn' | 'fail';
         series?: string;
     }>;
-    annotations?: Array<{ x: number; xEnd?: number; kind?: string; color?: string }>;
+    annotations?: Array<{ x: number; xEnd?: number; kind?: string; color?: string; series?: string }>;
     bands?: Array<
         | {
               mode: 'control';
@@ -78,6 +78,8 @@ export type ComputePlotDecorOptions = {
     isOverlay?: boolean;
     /** X column name for expression `col()` / event default-X. */
     xName?: string;
+    /** Dense enum label lists so annotation expressions compare CSV labels (`"FAIL"`), not codes. */
+    enumLabels?: Readonly<Record<string, readonly string[]>>;
 };
 
 const LIMIT_FAIL_COLOR = 'rgba(241,76,76,0.16)';
@@ -147,8 +149,9 @@ function toBundleAnnotation(ev: {
     xEnd?: number;
     kind?: string;
     color?: string;
-}): { x: number; xEnd?: number; kind?: string; color?: string } {
-    const out: { x: number; xEnd?: number; kind?: string; color?: string } = { x: ev.x };
+    series?: string;
+}): { x: number; xEnd?: number; kind?: string; color?: string; series?: string } {
+    const out: { x: number; xEnd?: number; kind?: string; color?: string; series?: string } = { x: ev.x };
     if (isFiniteNum(ev.xEnd)) {
         out.xEnd = ev.xEnd;
     }
@@ -157,6 +160,9 @@ function toBundleAnnotation(ev: {
     }
     if (typeof ev.color === 'string' && ev.color.length > 0) {
         out.color = ev.color;
+    }
+    if (typeof ev.series === 'string' && ev.series.length > 0) {
+        out.series = ev.series;
     }
     return out;
 }
@@ -295,11 +301,22 @@ function bundleHasDrawable(b: PlotDecorBundle): boolean {
 function buildExprTable(
     series: { name: string; values: (number | null)[] }[],
     xValues: (number | null)[],
-    xName?: string
+    xName?: string,
+    enumLabels?: Readonly<Record<string, readonly string[]>>
 ): ExprTable {
     const cols: Record<string, (string | number | null)[]> = {};
     for (const s of series) {
-        cols[s.name] = s.values;
+        const labels = enumLabels?.[s.name];
+        if (labels && labels.length) {
+            cols[s.name] = s.values.map(v => {
+                if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < labels.length) {
+                    return labels[v];
+                }
+                return v;
+            });
+        } else {
+            cols[s.name] = s.values;
+        }
     }
     if (xName && !cols[xName]) {
         cols[xName] = xValues;
@@ -314,14 +331,15 @@ function evaluateAnnotationExpr(
     series: { name: string; values: (number | null)[] }[],
     xValues: (number | null)[],
     xName: string | undefined,
-    warnings: string[]
-): Array<{ x: number; xEnd?: number; kind?: string; color?: string }> {
+    warnings: string[],
+    enumLabels?: Readonly<Record<string, readonly string[]>>
+): Array<{ x: number; xEnd?: number; kind?: string; color?: string; series?: string }> {
     const trimmed = expr.trim();
     if (!trimmed) {
         return [];
     }
     try {
-        const table = buildExprTable(series, xValues, xName);
+        const table = buildExprTable(series, xValues, xName, enumLabels);
         const tablesByAbs = new Map<string, ExprTable>();
         const ctx = buildDashExprCtx({
             primary: table,
@@ -333,10 +351,16 @@ function evaluateAnnotationExpr(
             warnings.push('Annotation expression did not return an array');
             return [];
         }
-        const out: Array<{ x: number; xEnd?: number; kind?: string; color?: string }> = [];
+        const out: Array<{ x: number; xEnd?: number; kind?: string; color?: string; series?: string }> = [];
         for (const item of result) {
             if (isValidPlotAnnotationPoint(item)) {
-                out.push(toBundleAnnotation(item));
+                out.push(toBundleAnnotation(item as {
+                    x: number;
+                    xEnd?: number;
+                    kind?: string;
+                    color?: string;
+                    series?: string;
+                }));
             }
         }
         return out;
@@ -370,7 +394,14 @@ export function computePlotDecor(
 
     if (typeof config.annotations === 'string') {
         annotations.push(
-            ...evaluateAnnotationExpr(config.annotations, series, xValues, options?.xName, warnings)
+            ...evaluateAnnotationExpr(
+                config.annotations,
+                series,
+                xValues,
+                options?.xName,
+                warnings,
+                options?.enumLabels
+            )
         );
     } else if (Array.isArray(config.annotations)) {
         for (const ev of config.annotations) {

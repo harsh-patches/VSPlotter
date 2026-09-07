@@ -30,6 +30,7 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, cre
          folderFilterFromOpenDashboardArg,
          type OverlayAlignMode,
          type PlotComputedColumnDef,
+         type PlotDecorConfig,
          type PlotEnumMap,
          type XColumnType,
          type DatetimeTimezone } from './vsplotter';
@@ -135,6 +136,16 @@ const SAMPLE_CHART_UOPTS = {
     legend: { show: true, live: true },
     cursor: { show: true, lock: false }
 } as uPlot.Options;
+
+/** Light demo: in-spec sin corridor, Cos mean, Sin=Cos verticals, EnumTest FAIL band. */
+const SAMPLE_CHART_DECOR: PlotDecorConfig = {
+    limits: { column: 'Sin(x)', min: -1.15, max: 1.15, label: 'sin spec' },
+    referenceLines: { column: 'Cos(x)', stat: 'mean', label: 'μ Cos' },
+    annotations:
+        'crossings(col("Sin(x)").map((s, i) => s - col("Cos(x)")[i]), 0)' +
+        '.concat(withColor(regions(col("EnumTest"), v => v === "FAIL"), "rgba(241,76,76,0.28)")' +
+        '.map(e => Object.assign(e, { series: "EnumTest" })))'
+};
 
 const LIVE_REFRESH_SAMPLE_NAME = 'Live Refresh Dashboard';
 const LIVE_REFRESH_SAMPLE_FILE = 'vsplotter-live-refresh-demo.csv';
@@ -3813,13 +3824,14 @@ export async function activate(context: vscode.ExtensionContext) {
             } = { filePath: sampleFile, dataSource: 'file' };
             registerChartWebviewPanel(panel, sampleState, sampleUserSettings, {
                 loadOnInit: async () => {
-                    const settings = new PlotSettings(
-                        'X',
-                        ['Sin(x)', 'Cos(x)', 'EnumTest'],
-                        { ...SAMPLE_CHART_UOPTS },
-                        'vertical',
-                        [['Sin(x)', 'Cos(x)'], ['Sin(x)', 'EnumTest']]
-                    );
+                    const settings = PlotSettings.fromJSON({
+                        x: 'X',
+                        y: ['Sin(x)', 'Cos(x)', 'EnumTest'],
+                        opts: { ...SAMPLE_CHART_UOPTS },
+                        subplots: 'vertical',
+                        subplotGroups: [['Sin(x)', 'Cos(x)'], ['Sin(x)', 'EnumTest']],
+                        decor: SAMPLE_CHART_DECOR
+                    });
                     return createPlotInfo(sampleFile, settings, sampleUserSettings.enumerateStrings);
                 }
             });

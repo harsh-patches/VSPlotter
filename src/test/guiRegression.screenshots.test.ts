@@ -809,6 +809,32 @@ suite('GUI regression screenshots', function () {
 
         await closePanels();
 
+        const exprHelp = PlotSettings.fromJSON({
+            x: 'X',
+            y: ['Sin(x)'],
+            opts: { title: 'Decor: detector expression' } as any,
+            decor: {
+                annotations: 'crossings(col("Sin(x)"), 0)'
+            }
+        });
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createChart', vscode.Uri.file(SAMPLE_CSV), exprHelp
+            )),
+            25000,
+            'createChart(decor expr help)'
+        );
+        await sleep(2500);
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand('vsplotter.openChartPlotSettings', 'ps-decor')),
+            10000,
+            'openChartPlotSettings(expr)'
+        );
+        await sleep(2000);
+        shot('22-chart-decor-detector-expr');
+
+        await closePanels();
+
         const subplots = PlotSettings.fromJSON({
             x: 'X',
             y: ['Sin(x)', 'Cos(x)'],

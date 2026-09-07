@@ -8127,7 +8127,8 @@ export async function createPlotInfo(
         });
     }
     plotInfo.decor = computePlotDecor(settings.decor, decorSeries, xValues, {
-        xName: settings.x
+        xName: settings.x,
+        enumLabels: enumLabelsOrUndefined
     });
 
     if (!skipTreeAdd) {

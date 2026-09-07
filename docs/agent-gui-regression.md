@@ -216,13 +216,13 @@ Fixture quick reference:
 
 | ID | Fixture | Commands | Expected | Shot | Failure signal |
 |---|---|---|---|---|---|
-| PL1 sample plot | — | `executeCommand('vsplotter.showSampleChart')` | chart webview opens (Sin/Cos + EnumTest) | `sample-plot` | no panel / blank |
+| PL1 sample plot | — | `executeCommand('vsplotter.showSampleChart')` | chart webview opens (Sin/Cos + EnumTest) with a light in-spec sin corridor, Cos mean refline, verticals where Sin(x) = Cos(x), and a red EnumTest FAIL band | `sample-plot` | no panel / blank / missing decor |
 | PL2 single Y | `sampledata.csv` | `createChart(uri, PlotSettings.fromJSON({x:'X',y:['Sin(x)']}))` | one series + axes | `plot-single-y` | timeout / blank |
 | PL3 multi Y | `sampledata.csv` | `…y:['Sin(x)','Cos(x)']` | 2 colored series | `plot-multi-y` | missing series |
 | PL4 default X | `sampledata.csv` | `PlotSettings` with no `x` | row-index X | — | throw |
 | PL5 subplots grid | `sampledata.csv` | `…opts subplots:'grid'` or `setSubplotLayout.grid` | panels split, cursor sync | `plot-subplots` | overlaid single plot |
 | PL6 subplot groups | `sampledata.csv` | settings with `subplotGroups:[['Sin(x)','Cos(x)'],['EnumTest']]` | enum on own panel | `plot-subplot-groups` | wrong grouping |
-| PL7 decorations | `sampledata.csv` | `createChart` with `decor.limits` / `sigmaBounds`+`referenceLines` / Settings tab (`openChartPlotSettings`) / subplot-routed limits | corridors, μ±kσ, Decorations tab, per-subplot overlays | `14-chart-decor-limits`, `15-chart-decor-sigma-refline`, `16-chart-decor-settings-tab`, `17-chart-decor-subplots` | missing band / settings tab blank |
+| PL7 decorations | `sampledata.csv` | `createChart` with `decor.limits` / `sigmaBounds`+`referenceLines` / Settings tab (`openChartPlotSettings`) / subplot-routed limits / expression-only annotations | corridors, μ±kσ, Decorations tab, Detector expression help, per-subplot overlays | `14-chart-decor-limits`, `15-chart-decor-sigma-refline`, `16-chart-decor-settings-tab`, `17-chart-decor-subplots`, `22-chart-decor-detector-expr` | missing band / settings tab blank / detector help missing |
 | PD1 minmax spike | generated spike CSV (20k rows, spike=42) | set `plot.maxRenderPoints=2000`, `decimationMode=minmax`; `createChart(uri, {x:'Time',y:['Signal']})` | spike visible at full zoom-out; file-info bar `20,000 (drawn N)` | `18-plot-decimation-spike-visible`, `19-plot-decimation-row-count-note` | flat sine / no `(drawn N)` |
 | PD2 zoom restore | same fixture (or 1M-row `/tmp` file) | after PD1, drag-zoom into the spike neighborhood; double-click to reset | trace sharpens; drawn-count rises toward local samples; double-click restores the full envelope | `plot-decimation-zoomed-detail` (**ad-hoc** — needs drag-zoom) | envelope stays coarse; double-click stays zoomed |
 | PD3 stride hatch | same fixture | `decimationMode=stride`; reopen | spike **absent** (contrast with PD1) | — (ad-hoc) | spike still visible (still on minmax) |

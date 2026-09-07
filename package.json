@@ -758,8 +758,8 @@
         },
         "vsplotter.gridOptions.defaultColDef.filter": {
           "type": "boolean",
-          "default": false,
-          "description": "Enable filtering for grid columns"
+          "default": true,
+          "description": "Enable filtering for grid columns (header filter menu). Lazy/infinite grids still disable column filters."
         },
         "vsplotter.gridOptions.defaultColDef.resizable": {
           "type": "boolean",

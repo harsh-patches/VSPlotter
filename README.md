@@ -41,7 +41,7 @@ Try **VSPlotter: Show Sample Dashboard** or **VSPlotter: Show Sample Plot** for 
 ## Commands
 
 - `VSPlotter: Show Sample Grid Table`: Displays a sample grid to show the extension's capabilities
-- `VSPlotter: Show Sample Plot`: Opens `media/data/sampledata.csv` with **Sin(x)** + **Cos(x)** in one subplot group, **EnumTest** (enumerated strings) in another, **vertical** layout, and saved **opts** so the plot-settings dialog demonstrates subgroups, enums, and the Series / Legend / Cursor tabs
+- `VSPlotter: Show Sample Plot`: Opens `media/data/sampledata.csv` with **Sin(x)** + **Cos(x)** in one subplot group, **EnumTest** (enumerated strings) in another, **vertical** layout, light **chart decorations** (in-spec sin corridor, Cos mean refline, verticals where Sin(x) = Cos(x), red band on EnumTest **FAIL**), and saved **opts** so the plot-settings dialog demonstrates subgroups, enums, the **Decorations** tab, and the Series / Legend / Cursor tabs
 - `VSPlotter: Create Plot from file`: Creates a plot from the selected data file
 - `VSPlotter: Create Grid Table from file`: Creates a grid table from the selected data file
 - `VSPlotter: Overlay Plot from Multiple Files`: Select multiple files and overlay their data on a single chart for comparison
@@ -86,7 +86,7 @@ For data grid visualizations, [AG Grid](https://www.ag-grid.com/) is used for a 
 - **Progressive loading**: Datasets above 50K rows load in chunks in the webview; **pagination** and **page size** always follow your VS Code settings (`vsplotter.gridOptions.*`) and optional grid JSON — they are not forced by row count.
 - **Streaming parser**: CSV files larger than 5MB use an incremental streaming parser. Plots and dashboards store selected columns in arrays (not one object per row).
 - **Plot decimation**: Series over `vsplotter.plot.maxRenderPoints` (100,000) or `vsplotter.dashboard.maxPlotPoints` (50,000) use a min/max envelope so spikes survive. Zooming a standalone chart re-decimates the window; double-click restores the full envelope. Set `vsplotter.decimationMode` to `stride` or `off` to change the algorithm.
-- **Debounced filters**: Row and column filter inputs are debounced (200ms) to avoid excessive re-rendering while typing.
+- **Debounced filters**: Row and column filter inputs are debounced (200ms) to avoid excessive re-rendering while typing. Header column filters are on by default (`vsplotter.gridOptions.defaultColDef.filter`); lazy/infinite grids still disable them.
 - **Cached cell rules**: Cell class rule functions are pre-compiled once rather than re-created on every cell render.
 - **Row buffer**: 20 rows are pre-rendered above/below the viewport for smoother scrolling.
 
@@ -395,7 +395,9 @@ From any chart panel, click **Settings** (gear icon) in the toolbar to open a mo
 
 ### Chart decorations
 
-Standalone charts can draw the same four decoration fields as a [dashboard plot widget](docs/dashboard-json-widgets.md): `limits`, `sigmaBounds`, `referenceLines`, and `annotations`. Author them from **Settings → Decorations**, in saved plot JSON (`decor`), or on a **file-pattern** entry in `.vscode/vsplotter.json` so every matching run gets the same spec band. Offline `vsplotter plot` renders the same overlays.
+Standalone charts can draw the same four decoration fields as a [dashboard plot widget](docs/dashboard-json-widgets.md): `limits`, `sigmaBounds`, `referenceLines`, and `annotations`. Author them from **Settings → Decorations**, in saved plot JSON (`decor`), or on a **file-pattern** entry in `.vscode/vsplotter.json` so every matching run gets the same spec band. **Show Sample Plot** uses a light subset (corridor + mean + Sin=Cos markers + EnumTest FAIL band). Offline `vsplotter plot` renders the same overlays.
+
+On **Settings → Decorations**, check **Expression** to type a detector expression. The tab documents context (`col('Name')`, Y-first detectors, this plot’s X column), paste-ready examples, and a detector catalog (same language as `dash --check`). The expression must return an array of event points (`x`, optional `xEnd` / `kind` / `color`).
 
 ```json
 {
@@ -413,7 +415,7 @@ Standalone charts can draw the same four decoration fields as a [dashboard plot 
 - **Limits** – Y-space corridor (optional warn band). Values outside `[min, max]` fail (inclusive bounds; a point exactly on `max` is in spec) and shade fail intervals. Column defaults to the first Y series.
 - **Sigma bands** – μ±kσ (`mode: "control"`, default `k: 2`) or a curve-following tube (`mode: "series"`). **Skipped on overlay plots** (μ±kσ of which file?). The Decorations tab greys out this section for overlays.
 - **Reference lines** – explicit `value`, or reduce `column` with `stat` (`min` / `max` / `mean` / `median`, default `max`). On an overlay, `stat` reduces over the **first** overlay file.
-- **Annotations** – a dashboard-style detector expression (evaluated host-side with the same evaluator as `dash --check`) **or** a literal `{ x, xEnd?, kind?, color? }[]`. Expressions apply in x-space on every subplot panel; limits / bands / reflines route to the panel whose Y column matches `column`.
+- **Annotations** – a dashboard-style detector expression (evaluated host-side with the same evaluator as `dash --check`) **or** a literal `{ x, xEnd?, kind?, color? }[]`. Expressions apply in x-space on every subplot panel unless a point sets `series` to a Y column (then only that subplot). Enumerated columns compare as **labels** (`v === "FAIL"`), not dense codes. Limits / bands / reflines route to the panel whose Y column matches `column`. To mark where two series meet, cross their difference through 0: `crossings(col("Sin(x)").map((s, i) => s - col("Cos(x)")[i]), 0)` (`where` with a tolerance stays on sample rows instead of interpolating). Shade a categorical span with `withColor(regions(col("EnumTest"), v => v === "FAIL"), "rgba(241,76,76,0.28)")`. **Settings → Decorations → Detector expression** lists helpers (`crossings`, `transitions`, `peaks`, `regions`, `withColor`, …) and notes that `dwell` / `countWhere` / `implies` return scalars, not markers.
 
 Put the same `decor` object on a file-pattern auto-plot so matching CSVs inherit it without opening Chart Settings:
 

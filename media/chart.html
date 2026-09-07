@@ -245,6 +245,37 @@
         }
         .subplot-group-row { border: 1px dashed var(--vscode-panel-border); padding: 8px; margin-bottom: 8px; border-radius: 4px; }
         .hint { font-size: 10px; color: #888; margin-top: 4px; }
+        .ps-decor-help {
+            font-size: 10px;
+            color: #888;
+            line-height: 1.45;
+            margin: 8px 0 0;
+        }
+        .ps-decor-help p { margin: 0 0 6px; }
+        .ps-decor-help ul {
+            margin: 0 0 8px 1.15em;
+            padding: 0;
+        }
+        .ps-decor-help li { margin: 3px 0; }
+        .ps-decor-help code,
+        .ps-decor-help pre {
+            font-family: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+            font-size: 10px;
+        }
+        .ps-decor-help pre {
+            margin: 4px 0 8px;
+            padding: 6px 8px;
+            background: var(--vscode-textCodeBlock-background, rgba(255, 255, 255, 0.04));
+            border-radius: 3px;
+            white-space: pre-wrap;
+            overflow-x: auto;
+        }
+        .ps-decor-help details { margin-top: 2px; }
+        .ps-decor-help summary {
+            cursor: pointer;
+            color: var(--vscode-textLink-foreground, #4FC1FF);
+            font-weight: 600;
+        }
         #file-info {
             margin: 0;
             padding: 5px;
@@ -509,7 +540,40 @@
                         </div>
                         <div id="ps-decor-ann-expr-wrap" style="display:none;">
                             <label for="ps-decor-ann-expr">Detector expression</label>
-                            <textarea id="ps-decor-ann-expr" class="input" rows="3" spellcheck="false" placeholder='transitions(col("State"))'></textarea>
+                            <textarea id="ps-decor-ann-expr" class="input" rows="3" spellcheck="false" placeholder='crossings(col("Sin(x)"), 0)'></textarea>
+                            <div class="ps-decor-help">
+                                <p>Host-evaluated JavaScript (same sandbox as <code>dash --check</code>). Must return an <strong>array of event points</strong> — objects with finite <code>x</code> and optional <code>xEnd</code> (interval), <code>kind</code>, and <code>color</code>. Extra fields (<code>y</code>, <code>from</code>/<code>to</code>, …) are accepted and ignored. A non-array result or a thrown error shows in the warning strip above.</p>
+                                <p><strong>Context:</strong> <code>col('Name')</code> / <code>x('Name')</code> (column values), <code>data.rowCount</code>, <code>data.headers</code>, <code>file.basename</code>, <code>Math</code>. Detectors are <strong>Y-first</strong>: X is this plot’s X column (else sample index). Helpers are top-level and under <code>events.*</code> / <code>stats.*</code>.</p>
+                                <p><strong>Examples</strong> (paste one as the whole expression):</p>
+                                <pre>crossings(col("Sin(x)"), 0)
+crossings(col("Sin(x)").map((s, i) => s - col("Cos(x)")[i]), 0)
+withColor(regions(col("EnumTest"), v => v === "FAIL"), "rgba(241,76,76,0.28)").map(e => Object.assign(e, { series: "EnumTest" }))
+crossings(col("Temp"), 100, "rising")
+transitions(col("EnumTest"))
+regions(col("Sin(x)"), v => v > 0.5)
+withColor(peaks(col("Cos(x)")), "orange")
+crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
+[firstCross(col("Sin(x)"), 0)].filter(Boolean)</pre>
+                                <details open>
+                                    <summary>Detector catalog</summary>
+                                    <ul>
+                                        <li><code>crossings(series, level, dir?)</code> — threshold crossings; <code>dir</code> is <code>'rising'</code> | <code>'falling'</code> | <code>'both'</code> (default).</li>
+                                        <li><code>firstCross(...)</code> / <code>lastCross(...)</code> — one point or <code>null</code> (wrap in an array if used here).</li>
+                                        <li><code>transitions(series)</code> — categorical / enum changes (<code>from</code> / <code>to</code>).</li>
+                                        <li><code>pulses(series, level)</code> — above-threshold intervals (<code>width</code>, <code>area</code>).</li>
+                                        <li><code>peaks(series, { minProminence?, minDistance? })</code> — local maxima.</li>
+                                        <li><code>plateaus(series, tol)</code> — flat intervals.</li>
+                                        <li><code>outliers(series, kSigma?)</code> — σ outliers (default 3).</li>
+                                        <li><code>where(series, pred)</code> — every matching sample; <code>regions(series, pred)</code> — contiguous episodes.</li>
+                                        <li><code>firstWhere(series, pred)</code> / <code>timeWhen(series, pred)</code> — first match / its x.</li>
+                                        <li><code>stepViolations(series, step, opts?)</code> / <code>monotonicViolations(series, opts?)</code> — step / monotonicity breaks.</li>
+                                        <li><code>violations(n, ante, cons)</code> — per-sample “if A then B” (index predicates).</li>
+                                        <li><code>withColor(events, cssColor)</code> — copy points with a canvas stroke / band fill. Set <code>series: 'Col'</code> on a point to draw it only on that subplot.</li>
+                                    </ul>
+                                    <p>These return a <strong>number or boolean</strong>, not markers — do not use them as the whole expression: <code>dwell</code>, <code>countWhere</code>, <code>maxDwell</code>, <code>maxRegionWidth</code>, <code>implies</code>, <code>uniformStep</code>, <code>isMonotonic</code>, <code>matchesSequence</code>.</p>
+                                </details>
+                                <p>Markers draw in <strong>x-space on every subplot</strong>. Limits / σ bands / reference lines go only to the panel whose Y matches <code>column</code>. Charts have no params toolbar and no other files — leftover <code>{{params.name}}</code> limit bounds and <code>src('other.csv')</code> do not resolve here. Uncheck <strong>Expression</strong> to place literal <code>x</code> / <code>xEnd</code> markers instead.</p>
+                            </div>
                         </div>
                         <div id="ps-decor-ann-rows-wrap">
                             <div id="ps-decor-ann-rows"></div>
@@ -3411,7 +3475,7 @@
             const pick = arr => (arr || []).filter(d => !keep || !d.series || keep.has(d.series));
             return window.VSPlotterPlotDecor.buildDecorPlugins({
                 overlays: pick(decor.overlays),
-                annotations: decor.annotations || [],
+                annotations: pick(decor.annotations),
                 bands: pick(decor.bands),
                 refLines: pick(decor.refLines)
             });
