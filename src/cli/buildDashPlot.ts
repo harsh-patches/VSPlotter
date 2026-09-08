@@ -10,8 +10,17 @@ import {
 } from '../dashboard';
 import { clonePlotFileData } from '../dashboardParseCache';
 import {
+    applyPlotPointBudget,
+    decimatePlotData,
+    parseDecimationMode,
+    type DecimationMode
+} from '../plotDecimate';
+import {
     createOverlayPlotInfo,
     createPlotInfo,
+    materializePlotFileRows,
+    plotFileRowCount,
+    truncatePlotFileToRows,
     PlotSettings,
     ROW_NUM_NAME,
     UserSettings,
@@ -48,6 +57,7 @@ export type CliDashPlotPayload = {
     datetimeTimezone?: DatetimeTimezone;
     downsampled: boolean;
     totalPoints: number;
+    drawnPoints?: number;
 };
 
 /** Wire format: fingerprint → serialized plot (same shape as IDE dashboard RPC). */
@@ -133,47 +143,23 @@ export function dashboardPlotSettingsFromWidget(
     });
 }
 
+/** @deprecated Use {@link applyPlotPointBudget} / `decimatePlotData`. Kept as a thin re-export. */
 export function downsamplePlotData(
     data: readonly (readonly (number | null)[])[],
-    maxPoints: number
-): { data: (number | null)[][]; downsampled: boolean; totalPoints: number } {
-    const totalPoints = data.length ? data[0].length : 0;
-    if (maxPoints <= 0 || totalPoints <= maxPoints) {
-        return { data: data.map(s => s.slice()), downsampled: false, totalPoints };
-    }
-    const stride = Math.ceil(totalPoints / maxPoints);
-    const out = data.map(series => {
-        const kept: (number | null)[] = [];
-        for (let i = 0; i < series.length; i += stride) {
-            kept.push(series[i]);
-        }
-        const last = series[series.length - 1];
-        if (kept.length && kept[kept.length - 1] !== last && (series.length - 1) % stride !== 0) {
-            kept.push(last);
-        }
-        return kept;
-    });
-    return { data: out, downsampled: true, totalPoints };
+    maxPoints: number,
+    mode: DecimationMode = 'minmax'
+): { data: (number | null)[][]; downsampled: boolean; totalPoints: number; drawnPoints: number } {
+    return decimatePlotData(data, maxPoints, mode);
 }
 
 export function serializeDashPlotInfo(
     info: PlotInfo,
-    maxPlotPoints: number
+    maxPlotPoints: number,
+    mode?: DecimationMode
 ): CliDashPlotPayload {
-    const ds = downsamplePlotData(
-        info.data as unknown as (number | null)[][],
-        maxPlotPoints
-    );
-    const subplots = info.subplots?.map(sp => {
-        const spd = downsamplePlotData(
-            sp.data as unknown as (number | null)[][],
-            maxPlotPoints
-        );
-        return {
-            ...sp,
-            data: spd.data
-        };
-    });
+    const decim = mode ?? parseDecimationMode(new UserSettings().decimationMode);
+    const ds = applyPlotPointBudget(info, maxPlotPoints, decim);
+    const subplots = ds.subplots;
     // Always emit subplotLayout when panels exist — dashboard.js defaults a missing
     // layout to "vertical", which made horizontal/grid CLI caches look stacked.
     const subplotLayout =
@@ -181,15 +167,16 @@ export function serializeDashPlotInfo(
             ? info.subplotLayout || 'vertical'
             : info.subplotLayout;
     return {
-        data: ds.data,
+        data: ds.data as (number | null)[][],
         opts: info.opts,
-        subplots,
+        subplots: ds.subplots,
         subplotLayout,
         enumAxisConfigs: info.enumAxisConfigs,
         xIsDatetime: info.xIsDatetime,
         datetimeTimezone: info.datetimeTimezone,
         downsampled: ds.downsampled,
-        totalPoints: ds.totalPoints
+        totalPoints: ds.totalPoints,
+        drawnPoints: ds.drawnPoints
     };
 }
 
@@ -197,14 +184,13 @@ export function truncatePlotFileData(
     data: PlotFileData,
     maxTableRows: number
 ): PlotFileData {
-    if (maxTableRows <= 0 || data.rowData.length <= maxTableRows) {
+    if (maxTableRows <= 0 || plotFileRowCount(data) <= maxTableRows) {
+        if (!data.rowData.length && plotFileRowCount(data) > 0) {
+            return materializePlotFileRows(data, maxTableRows);
+        }
         return data;
     }
-    return {
-        headers: data.headers.slice(),
-        rowData: data.rowData.slice(0, maxTableRows),
-        columnTypes: data.columnTypes ? { ...data.columnTypes } : undefined
-    };
+    return materializePlotFileRows(truncatePlotFileToRows(data, maxTableRows), maxTableRows);
 }
 
 export async function buildCliDashboardPlot(
@@ -328,6 +314,16 @@ export function collectPlotWidgetsFromHtml(html: string): PlotWidgetLike[] {
                 .split(',')
                 .map(s => s.trim())
                 .filter(Boolean);
+        }
+        const precisionRaw = htmlAttr(attrs, 'precision');
+        if (precisionRaw != null && precisionRaw !== '') {
+            const n = parseInt(precisionRaw.trim(), 10);
+            if (Number.isFinite(n) && n >= 1 && n <= 12) {
+                widget.opts = {
+                    ...(widget.opts && typeof widget.opts === 'object' ? widget.opts : {}),
+                    axes: [{}, { precision: n }]
+                };
+            }
         }
         out.push(widget);
     }

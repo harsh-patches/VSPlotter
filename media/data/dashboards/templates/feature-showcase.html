@@ -1053,9 +1053,9 @@
 
   <section class="report-section tone-plots" id="sec-sigma">
     <h2>Process variability</h2>
-    <p class="lead">Control band (μ±kσ) and series tube (y±kσ).</p>
+    <p class="lead">Control band (μ±kσ), series tube (y±kσ), and a rolling-window tube (local σ).</p>
     <details class="showcase-fold" open>
-      <summary>±σ bands <span class="fold-hint">control · series tube</span></summary>
+      <summary>±σ bands <span class="fold-hint">control · series tube · rolling</span></summary>
       <div class="showcase-fold-body">
         <div class="report-block">
           <vsp-plot source="run_001.csv" x="Time" y="Temp" sigma="2" sigma-column="Temp"
@@ -1064,6 +1064,10 @@
         <div class="report-block">
           <vsp-plot source="run_001.csv" x="Time" y="Temp" sigma="2" sigma-column="Temp" sigma-mode="series"
             title="Temp ±2σ series tube"></vsp-plot>
+        </div>
+        <div class="report-block">
+          <vsp-plot source="run_001.csv" x="Time" y="Temp" sigma="2" sigma-column="Temp" sigma-mode="series" sigma-window="20"
+            title="Temp rolling ±2σ (20 samples)"></vsp-plot>
         </div>
       </div>
     </details>

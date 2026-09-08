@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>VSPlotter spike — AG Grid infinite row model over an offset index</title>
+    <!-- v33 self-injects its theme CSS, so the bundled JS is the only asset needed. -->
+    <script src="./ag-grid-community.min.js"></script>
+    <style>
+        html, body { margin: 0; height: 100%; font-family: var(--vscode-font-family, system-ui, sans-serif); }
+        body { display: flex; flex-direction: column; background: #1e1e1e; color: #d4d4d4; }
+        #bar { padding: 10px 14px; font-size: 12.5px; line-height: 1.9; border-bottom: 1px solid #333; }
+        #bar b { color: #fff; font-weight: 600; }
+        #bar code { color: #4ec9b0; background: #252526; padding: 1px 5px; border-radius: 3px; }
+        #bar .warn { color: #ce9178; }
+        #grid { flex: 1 1 auto; min-height: 0; }
+        #jump { margin-left: 8px; }
+        #jump input { width: 110px; background: #3c3c3c; color: #d4d4d4; border: 1px solid #555; padding: 2px 6px; }
+        #jump button { background: #0e639c; color: #fff; border: 0; padding: 3px 10px; cursor: pointer; }
+    </style>
+</head>
+<body>
+    <div id="bar">
+        <b>AG Grid <span id="ver">?</span> Community</b> &middot;
+        row model <code id="rm">?</code> &middot;
+        file <code id="file">?</code> &middot;
+        total rows <code id="total">?</code>
+        <br>
+        host index memory <code id="hostmem">?</code> &middot;
+        blocks fetched <code id="blocks">0</code> &middot;
+        rows ever materialized in page <code id="mat">0</code> &middot;
+        <span id="status" class="warn">loading…</span>
+        <span id="jump">
+            jump to row <input id="jumpTo" type="number" min="0" value="0">
+            <button id="jumpGo">go</button>
+        </span>
+    </div>
+    <div id="grid" class="ag-theme-quartz-dark"></div>
+    <script>
+    (function () {
+        // Exposed so scripts/large-file-spike/probe.js can assert on real numbers.
+        var report = { ok: false, error: null, blocks: 0, materialized: 0, rowModel: null, totalRows: null };
+        window.__VSP_SPIKE__ = report;
+
+        var el = function (id) { return document.getElementById(id); };
+
+        /**
+         * Stands in for the extension host: each block request is one round trip
+         * that would become a `postMessage` in the real webview.
+         */
+        function makeDatasource(totalRows) {
+            return {
+                rowCount: totalRows,
+                getRows: function (params) {
+                    report.blocks++;
+                    el('blocks').textContent = report.blocks;
+                    fetch('/rows?start=' + params.startRow + '&end=' + params.endRow)
+                        .then(function (r) { return r.json(); })
+                        .then(function (payload) {
+                            report.materialized += payload.rows.length;
+                            el('mat').textContent = report.materialized.toLocaleString();
+                            params.successCallback(payload.rows, payload.totalRows);
+                            report.ok = true;
+                            el('status').textContent = 'serving rows lazily';
+                            el('status').className = '';
+                        })
+                        .catch(function (err) {
+                            report.error = String(err);
+                            params.failCallback();
+                            el('status').textContent = 'block fetch failed: ' + err;
+                        });
+                }
+            };
+        }
+
+        fetch('/meta')
+            .then(function (r) { return r.json(); })
+            .then(function (meta) {
+                report.totalRows = meta.totalRows;
+                report.agGridVersion = meta.agGridVersion;
+                el('ver').textContent = meta.agGridVersion;
+                el('file').textContent = meta.file + ' (' + meta.fileMb + ' MB)';
+                el('total').textContent = meta.totalRows.toLocaleString();
+                el('hostmem').textContent = meta.indexMemMb + ' MB index / ' + meta.processRssMb + ' MB RSS';
+                el('jumpTo').max = String(meta.totalRows - 1);
+
+                var api = agGrid.createGrid(el('grid'), {
+                    columnDefs: meta.headers.map(function (h) {
+                        return { field: h, width: 150, sortable: false, filter: false };
+                    }),
+                    rowModelType: 'infinite',
+                    // 100 rows/block keeps each host round trip small; 20 blocks
+                    // cached means at most ~2000 rows live in the page at once.
+                    cacheBlockSize: 100,
+                    maxBlocksInCache: 20,
+                    infiniteInitialRowCount: 100,
+                    rowBuffer: 10,
+                    suppressCellFocus: true,
+                    datasource: makeDatasource(meta.totalRows),
+                    onGridReady: function (p) {
+                        report.rowModel = p.api.getGridOption('rowModelType');
+                        el('rm').textContent = report.rowModel;
+                    }
+                });
+                window.__VSP_SPIKE_API__ = api;
+
+                el('jumpGo').addEventListener('click', function () {
+                    var n = Number(el('jumpTo').value) || 0;
+                    api.ensureIndexVisible(Math.max(0, Math.min(n, meta.totalRows - 1)), 'top');
+                });
+            })
+            .catch(function (err) {
+                report.error = String(err);
+                el('status').textContent = 'metadata fetch failed: ' + err;
+            });
+    })();
+    </script>
+</body>
+</html>

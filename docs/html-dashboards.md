@@ -61,8 +61,6 @@ flowchart LR
 
 ---
 
----
-
 ## Quick start (HTML)
 
 
@@ -120,7 +118,7 @@ Save a file next to your workspace (paths are resolved from the **workspace root
 - Right-click (or use the inline dashboard action on) a folder in the Plots **File Explorer** tree → **Open Dashboard** (same folder scope), or
 - Right-click the `.html` template → **Open as Dashboard** (see below)
 
-Dashboards with `files` / `match` / `glob` that hit File Explorer paths appear under those files by default. Set `"fileExplorer": false` in the `__dashboards__` entry or the HTML embedded manifest to keep them catalog-only.
+Single-file dashboards whose `files` / `match` / `glob` hit File Explorer paths appear under those files. Composite / `source` / `baseline` / extra-file HTML dashboards stay catalog-only unless `"fileExplorer": true`. Set `"fileExplorer": false` to keep a single-file dashboard catalog-only.
 
 Use the toolbar **File** switcher in `per-file` mode, the stacked sections in `sections` mode, or `source`-bound widgets in `composite` mode. **Open in Grid** opens the full table; live refresh honors `vsplotter.liveRefresh.enabled` when source CSVs change.
 
@@ -134,9 +132,12 @@ Next: [Open as Dashboard / embedded manifests / templates / export](dashboard-co
 | Symptom | Likely cause |
 |---|---|
 | Dashboard missing from tree | Invalid `__dashboards__` entry — check the Problems panel on `.vscode/vsplotter.json` for the reason |
-| Missing under a file in File Explorer | No `files`/`match`/`glob` hit, path not in the explorer scan, or `"fileExplorer": false` |
+| Missing under a file in File Explorer | No `files`/`match`/`glob` hit, path not in the explorer scan, `"fileExplorer": false`, or the dashboard is multi-file (composite / `source` / `baseline`) without `"fileExplorer": true` |
 | Blank / “template not found” | `html` / `hook` path wrong relative to workspace root — check spelling and folders |
 | Stats show `err: …` | Typo in column name inside `col('…')`, or bad expression syntax |
+| Grid says “Showing first N of M rows” | `vsplotter.dashboard.maxTableRows` (100,000). That cap is **webview payload only**. After **Load full**, IDE stats/checks/events still run on the full file; oversized sources prompt Preview / Load full / Always / Cancel via `vsplotter.dashboard.maxFullEvalFileMb`. Silence or lock the dialog with `vsplotter.dashboard.oversizeOpen` (`prompt` / `last` / `preview` / `full`). Offline CLI HTML evals the truncated table |
+| Plot looks thinned / missing a spike | `vsplotter.dashboard.maxPlotPoints` / `decimationMode`. Default `minmax` keeps extremes; `stride` can hide transients |
+| Y ticks are `0` / identical decimals | Small floats used to hit uPlot’s 3-digit `Intl` formatter. Reload the dashboard — ticks now keep increment-aware precision (scientific below `1e-3`). Set `opts.axes[].precision` (1–12 sig figs) or `<vsp-plot precision="N">` to pin display digits. Do not put a `values` function in JSON `opts` (it cannot serialize); custom labels still win if you set `axes[].values` to a static array |
 | “Workspace is untrusted” | Expressions/hooks are restricted until the workspace is trusted |
 | Crossings at wrong X | Set dashboard `"x": "Time"` (or your time column), or plot/events `x` when it differs. In **composite**, set `source` on the widget so a shared column name is read from the intended file — detectors never borrow X from a sibling CSV. |
 | Plot empty | HTML `y` must be comma-separated **exact** headers; JSON `y` must be a string array |
@@ -158,12 +159,11 @@ Next: [Open as Dashboard / embedded manifests / templates / export](dashboard-co
 
 ---
 
----
-
 ## Related
 
 - Documentation index: [`docs/README.md`](README.md)
 - [CLI — offline dashboards & `--check`](cli.md) — `vsplotter dash` for HTML templates **and** JSON `__dashboards__` / named defs (declarative limits/timing)
+- [Large files](large-files.md) — dashboard size-gate (`maxFullEvalFileMb` / `oversizeOpen`), table/plot caps
 - [README — Dashboards](../README.md#dashboards) — overview and commands
 - [Custom file formats](custom-formats.md) — Parquet / HDF5 / converters used by dashboard `parseFile` / `api.load`
 - JSON schema: [`schemas/vsplotter.json`](../schemas/vsplotter.json) (`__dashboards__`, widgets, `__overlays__`)

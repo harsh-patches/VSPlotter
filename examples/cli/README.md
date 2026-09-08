@@ -15,7 +15,8 @@ Or invoke the CLI directly — see [`docs/cli.md`](../../docs/cli.md).
 | File | Purpose |
 |---|---|
 | `plot-sample.sh` | Sample CSV → offline plot |
-| `grid-sample.sh` | Sample CSV → offline grid |
+| `grid-sample.sh` | Sample CSV → offline grid (`vsplotter serve out/…` for sidecar Plot Selected) |
+| `plot-formats.sh` | Built-in Parquet + custom `__formats__` converter smoke |
 | `dash-gate-card.sh` | Bundled Gate Card template → offline dashboard |
 | `dash-feature-showcase.sh` | Bundled Feature Showcase template → offline dashboard |
 | `dash-check.sh` | Headless `--check`: **PASS** / **WARN** / **FAIL** / expr / when (+ `list` / install smoke) |
@@ -25,5 +26,7 @@ Or invoke the CLI directly — see [`docs/cli.md`](../../docs/cli.md).
 | `ci-gate-warn.html` | Minimal dashboard (warn@120 / max 125 → WARN; use `--allow-warn` for exit 0) |
 | `ci-gate-fail.html` | Minimal dashboard (Peak temp ≤ 120° → FAIL) |
 | `plot-settings.json` | Example Saved Plot Settings for `--settings` |
+| `plot-decor.json` | Chart decorations (limits / σ / reflines / annotations) for `plot --settings` |
+| `plot-decor-rolling.json` | Rolling μ±kσ tube example for `plot --settings` |
 | `grid-settings.json` | Example grid options for `--settings` |
 | `config-overrides.json` | Example `--config` overrides |

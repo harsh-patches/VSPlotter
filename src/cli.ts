@@ -38,6 +38,7 @@ async function main(): Promise<number> {
         flagStrings,
         HELP_TEXT,
         parseArgs,
+        parseCountFlag,
         parsePdfMode,
         parsePdfNumber,
         parsePdfTheme
@@ -110,6 +111,29 @@ async function main(): Promise<number> {
 
     loadConfigFlag(flagString(parsed.flags, 'config'));
 
+    if (parsed.command === 'serve') {
+        const dir = parsed.positionals[0];
+        if (!dir) {
+            console.error('serve requires a directory (emitted grid folder)\n');
+            process.stdout.write(HELP_TEXT);
+            return 2;
+        }
+        try {
+            const { runServeFolder, parseServePort, parseServeHost } = await import(
+                './cli/serveFolder.js'
+            );
+            await runServeFolder({
+                dir,
+                port: parseServePort(flagString(parsed.flags, 'port')),
+                host: parseServeHost(flagString(parsed.flags, 'host'))
+            });
+            return 0;
+        } catch (err) {
+            console.error(err instanceof Error ? err.message : String(err));
+            return 1;
+        }
+    }
+
     // Load engine modules only after stub + config overrides are in place.
     const { emitPlot } = await import('./cli/emitPlot.js');
     const { emitGrid } = await import('./cli/emitGrid.js');
@@ -170,7 +194,8 @@ async function main(): Promise<number> {
                 y: y.length ? y : ['Y'],
                 outDir,
                 settingsJson,
-                title: flagString(parsed.flags, 'title')
+                title: flagString(parsed.flags, 'title'),
+                maxPoints: parseCountFlag(parsed.flags, 'max-points')
             });
             console.log(`Wrote plot → ${indexPath}`);
             if (pdfPath) {
@@ -199,7 +224,8 @@ async function main(): Promise<number> {
                 file,
                 outDir,
                 settingsJson: flagString(parsed.flags, 'settings'),
-                title: flagString(parsed.flags, 'title')
+                title: flagString(parsed.flags, 'title'),
+                maxRows: parseCountFlag(parsed.flags, 'max-rows')
             });
             console.log(`Wrote grid → ${indexPath}`);
             if (pdfPath) {
@@ -256,7 +282,8 @@ async function main(): Promise<number> {
                     console.log(`Dashboard check: ${checkResult.verdict}`);
                     for (const c of checkResult.checks) {
                         const detail = c.detail ? ` — ${c.detail}` : '';
-                        console.log(`  [${c.status.toUpperCase()}] ${c.label}${detail}`);
+                        const fileBit = c.file ? ` @ ${c.file}` : '';
+                        console.log(`  [${c.status.toUpperCase()}] ${c.label}${fileBit}${detail}`);
                     }
                 }
             }
@@ -272,6 +299,8 @@ async function main(): Promise<number> {
                     fileOverrides: fileOverrides.length ? fileOverrides : undefined,
                     title: flagString(parsed.flags, 'title'),
                     copySource: flagBool(parsed.flags, 'copy-source'),
+                    maxTableRows: parseCountFlag(parsed.flags, 'max-rows'),
+                    maxPlotPoints: parseCountFlag(parsed.flags, 'max-points'),
                     parseCache,
                     quiet: asJson
                 });

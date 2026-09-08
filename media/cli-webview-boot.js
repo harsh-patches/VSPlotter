@@ -408,7 +408,10 @@
                         deliver({ command: 'createPlot', data: payload });
                         armPlotOrGridReady('plot');
                     } else if (kind === 'grid' && payload) {
-                        deliver({ command: 'createGrid', data: payload });
+                        var gridCmd = payload.lazyGrid && payload.lazyGrid.enabled
+                            ? 'createGridInfinite'
+                            : 'createGrid';
+                        deliver({ command: gridCmd, data: payload });
                         armPlotOrGridReady('grid');
                     } else if (kind === 'dashboard' && payload) {
                         deliver({ command: 'createDashboard', data: payload });

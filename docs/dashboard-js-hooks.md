@@ -323,9 +323,17 @@ await ui.plot({
   y: ['Temp'],
   annotations: "crossings(col('Temp'), 100)",
   limits: { column: 'Temp', max: 125, warnMax: 120, label: 'max' },
-  title: 'Temp with corridor'
+  title: 'Temp with corridor',
+  opts: {
+    axes: [
+      { label: 'Time' },
+      { scale: 'numeric', label: '°C', precision: 4 }
+    ]
+  }
 });
 ```
+
+Optional `opts.axes[].precision` (integer 1–12) sets significant figures for that Y axis’s ticks and live legend; omit for auto. Same field as chart Settings → Axes and CLI `--settings`.
 
 ### `ui.grid(widget)`
 

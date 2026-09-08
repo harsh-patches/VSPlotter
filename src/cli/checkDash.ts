@@ -19,7 +19,7 @@ import {
     type TimingSpec,
     type WindowMeasureSpec
 } from '../dashboard';
-import { parseFile, UserSettings, type PlotFileData } from '../vsplotter';
+import { parseFile, plotFileColumn, plotFileRowCount, type PlotFileData } from '../vsplotter';
 import {
     cliInfoLog,
     cliParseUsesProgress,
@@ -42,6 +42,8 @@ export type CheckItemResult = {
     status: 'pass' | 'warn' | 'fail' | 'skip';
     detail?: string;
     kind: 'limits' | 'timing' | 'expr' | 'when' | 'unknown';
+    /** Matched file this row was evaluated against (multi-file sections/aggregate/both). */
+    file?: string;
 };
 
 export type CheckDashResult = {
@@ -352,20 +354,20 @@ export function parseJsonChecks(widgets: DashboardWidget[] | undefined): ParsedC
 }
 
 function seriesFromTable(data: PlotFileData, column: string): Array<number | null | undefined | string> {
-    return data.rowData.map(row => row[column] as number | null | undefined | string);
+    return plotFileColumn(data, column) as Array<number | null | undefined | string>;
 }
 
 function xSeries(data: PlotFileData, xCol?: string): Array<number | null | undefined> {
+    const n = plotFileRowCount(data);
     if (!xCol || !data.headers.includes(xCol)) {
-        return data.rowData.map((_, i) => i);
+        return Array.from({ length: n }, (_, i) => i);
     }
-    return data.rowData.map(row => {
-        const v = row[xCol];
+    return plotFileColumn(data, xCol).map(v => {
         if (v === null || v === undefined || v === '') {
             return null;
         }
-        const n = typeof v === 'number' ? v : Number(v);
-        return Number.isFinite(n) ? n : null;
+        const num = typeof v === 'number' ? v : Number(v);
+        return Number.isFinite(num) ? num : null;
     });
 }
 
@@ -434,8 +436,6 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
     );
 
     const tableCache = opts.parseCache || new Map<string, PlotFileData>();
-    const maxTableRows = new UserSettings().dashboardMaxTableRows ?? 100000;
-    const truncatedForCheck = new Set<string>();
     const quiet = opts.quiet === true;
     const fileTotal = files.length;
     const loadTable = async (filePath: string, index?: number): Promise<PlotFileData> => {
@@ -452,6 +452,7 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
             t = await parseFile(abs, {
                 convertNumericColumns: true,
                 allowPrompt: false,
+                storeColumnar: true,
                 onProgress:
                     !quiet && useProgress
                         ? createCliParseProgressReporter(label)
@@ -459,25 +460,8 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
             });
             tableCache.set(abs, t);
             if (!quiet && !useProgress) {
-                cliInfoLog('dash', `${label}: ${t.rowData.length} rows`);
+                cliInfoLog('dash', `${label}: ${plotFileRowCount(t)} rows`);
             }
-        }
-        // Match CLI embed / IDE dashboard table RPC: evaluate gates on the same
-        // truncated prefix that offline HTML/PDF widgets will see.
-        if (maxTableRows > 0 && t.rowData.length > maxTableRows) {
-            if (!truncatedForCheck.has(abs)) {
-                truncatedForCheck.add(abs);
-                console.warn(
-                    `[vsplotter] Warning: check uses first ${maxTableRows} of ` +
-                        `${t.rowData.length} rows for ${path.basename(abs)} ` +
-                        `(dashboard.maxTableRows); matches CLI embed truncation.`
-                );
-            }
-            return {
-                headers: t.headers,
-                rowData: t.rowData.slice(0, maxTableRows),
-                columnTypes: t.columnTypes
-            };
         }
         return t;
     };
@@ -499,13 +483,17 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
      * Resolve a check/when source against matched files.
      * Returns `undefined` when an explicit source cannot be matched (do not
      * silently fall back to files[0] — that evaluates the wrong CSV).
-     * When `source` is omitted, uses the first matched file (IDE default).
+     * When `source` is omitted, uses `preferred` (the section/file being
+     * evaluated) or the first matched file.
      * Matching mirrors webview `resolveFile` via {@link resolveMatchedSource}
      * (exact → path suffix → basename → loose endsWith → stem suffix).
      */
-    const resolveSource = (source?: string): string | undefined => {
+    const resolveSource = (source?: string, preferred?: string): string | undefined => {
         if (!source) {
-            return files[0];
+            return preferred || files[0];
+        }
+        if (preferred && resolveMatchedSource(source, files, preferred)) {
+            return resolveMatchedSource(source, files, preferred);
         }
         if (byBasename.has(source)) {
             return byBasename.get(source);
@@ -514,7 +502,7 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
         if (fs.existsSync(abs)) {
             return abs;
         }
-        const hit = resolveMatchedSource(source, files);
+        const hit = resolveMatchedSource(source, files, preferred);
         if (hit) {
             return hit;
         }
@@ -540,31 +528,33 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
     const checks: CheckItemResult[] = [];
     let verdict: CheckDashResult['verdict'] = parsed.length ? 'PASS' : 'SKIP';
 
-    for (const c of parsed) {
+    const mode = resolved.def.mode || 'per-file';
+    const evaluatePerFile =
+        (mode === 'sections' || mode === 'aggregate' || mode === 'both') && files.length > 1;
+
+    const evaluateOne = async (c: ParsedCheck, preferred?: string): Promise<CheckItemResult> => {
+        const fileTag = preferred;
         if (c.includeError) {
-            checks.push({
+            return {
                 label: c.label,
                 status: 'fail',
                 kind: 'unknown',
-                detail: c.includeError
-            });
-            verdict = worst(verdict, 'fail');
-            continue;
+                detail: c.includeError,
+                file: fileTag
+            };
         }
 
-        // when > timing > limits > value
         if (c.when) {
-            const winFile = resolveSource(c.when.window.source);
-            const measFile = resolveSource(c.when.measure.source);
+            const winFile = resolveSource(c.when.window.source, preferred);
+            const measFile = resolveSource(c.when.measure.source, preferred);
             if (!winFile || !fs.existsSync(winFile) || !measFile || !fs.existsSync(measFile)) {
-                checks.push({
+                return {
                     label: c.label,
                     status: 'fail',
                     kind: 'when',
-                    detail: `when source unresolved (window=${c.when.window.source}, measure=${c.when.measure.source})`
-                });
-                verdict = worst(verdict, 'fail');
-                continue;
+                    detail: `when source unresolved (window=${c.when.window.source}, measure=${c.when.measure.source})`,
+                    file: fileTag
+                };
             }
             const winData = await loadTable(winFile);
             const measData = await loadTable(measFile);
@@ -577,90 +567,83 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
                 xSeries(measData, measXName),
                 seriesFromTable(measData, c.when.measure.column)
             );
-            checks.push({
+            return {
                 label: c.label,
                 status: r.status,
                 kind: 'when',
-                detail: r.detail
-            });
-            verdict = worst(verdict, r.status);
-            continue;
+                detail: r.detail,
+                file: fileTag
+            };
         }
 
         if (c.timing) {
-            const file = resolveSource(c.source);
+            const file = resolveSource(c.source, preferred);
             if (!file || !fs.existsSync(file)) {
-                checks.push({
+                return {
                     label: c.label,
                     status: 'fail',
                     kind: 'timing',
-                    detail: `source file not found (${c.source || 'default'})`
-                });
-                verdict = worst(verdict, 'fail');
-                continue;
+                    detail: `source file not found (${c.source || 'default'})`,
+                    file: fileTag
+                };
             }
             const data = await loadTable(file);
             const series = seriesFromTable(data, c.timing.column);
             const xs = xSeries(data, xCol);
             const r = evalTimingGate(c.timing, xs, series);
-            checks.push({
+            return {
                 label: c.label,
                 status: r.status,
                 kind: 'timing',
-                detail: r.detail
-            });
-            verdict = worst(verdict, r.status);
-            continue;
+                detail: r.detail,
+                file: fileTag
+            };
         }
 
         if (c.limits && c.limits.column) {
-            const file = resolveSource(c.source);
+            const file = resolveSource(c.source, preferred);
             if (!file || !fs.existsSync(file)) {
-                checks.push({
+                return {
                     label: c.label,
                     status: 'fail',
                     kind: 'limits',
-                    detail: `source file not found (${c.source || 'default'})`
-                });
-                verdict = worst(verdict, 'fail');
-                continue;
+                    detail: `source file not found (${c.source || 'default'})`,
+                    file: fileTag
+                };
             }
             const data = await loadTable(file);
             const limits = interpolateParamsInLimit(c.limits, params);
             const colName = limits.column || c.limits.column;
             if (!colName) {
-                checks.push({
+                return {
                     label: c.label,
                     status: 'fail',
                     kind: 'limits',
-                    detail: 'limits.column required'
-                });
-                verdict = worst(verdict, 'fail');
-                continue;
+                    detail: 'limits.column required',
+                    file: fileTag
+                };
             }
             const series = seriesFromTable(data, colName);
             const r = evalLimitGate({ ...limits, column: colName }, series);
-            checks.push({
+            return {
                 label: c.label,
                 status: r.status,
                 kind: 'limits',
-                detail: r.detail
-            });
-            verdict = worst(verdict, r.status);
-            continue;
+                detail: r.detail,
+                file: fileTag
+            };
         }
 
         if (c.value) {
-            const file = resolveSource(c.source);
+            const file = resolveSource(c.source, preferred);
             if (!file || !fs.existsSync(file)) {
-                checks.push({
+                return {
                     label: c.label,
                     status: 'fail',
                     kind: 'expr',
-                    detail: `source file not found (${c.source || 'default'})`
-                });
-                verdict = worst(verdict, 'fail');
-                continue;
+                    detail: `source file not found (${c.source || 'default'})`,
+                    file: fileTag
+                };
             }
             const abs = path.resolve(file);
             let primary = tablesByAbs.get(abs);
@@ -687,32 +670,43 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
                         detail = `err: ${e instanceof Error ? e.message : String(e)}`;
                     }
                 }
-                checks.push({
+                return {
                     label: c.label,
                     status,
                     kind: 'expr',
-                    detail
-                });
-                verdict = worst(verdict, status);
+                    detail,
+                    file: fileTag
+                };
             } catch (e) {
-                checks.push({
+                return {
                     label: c.label,
                     status: 'fail',
                     kind: 'expr',
-                    detail: `err: ${e instanceof Error ? e.message : String(e)}`
-                });
-                verdict = worst(verdict, 'fail');
+                    detail: `err: ${e instanceof Error ? e.message : String(e)}`,
+                    file: fileTag
+                };
             }
-            continue;
         }
 
-        checks.push({
+        return {
             label: c.label,
             status: 'skip',
             kind: 'unknown',
-            detail: 'no when/timing/limits/expr gate'
-        });
-        verdict = worst(verdict, 'skip');
+            detail: 'no when/timing/limits/expr gate',
+            file: fileTag
+        };
+    };
+
+    const contexts: Array<string | undefined> = evaluatePerFile ? files : [undefined];
+    for (const ctxFile of contexts) {
+        for (const c of parsed) {
+            if (c.includeError && ctxFile && ctxFile !== files[0]) {
+                continue;
+            }
+            const row = await evaluateOne(c, ctxFile);
+            checks.push(row);
+            verdict = worst(verdict, row.status);
+        }
     }
 
     if (opts.strict && checks.some(c => c.status === 'skip')) {

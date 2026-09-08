@@ -59,6 +59,13 @@
     }
 
     function drawControlSigmaBand(u, band, scaleKey) {
+        if (Array.isArray(band.center) && Array.isArray(band.lower) && Array.isArray(band.upper)) {
+            drawVaryingCorridor(u, band.center, band.lower, band.upper, scaleKey, true);
+            return;
+        }
+        if (!Number.isFinite(band.upper) || !Number.isFinite(band.lower) || !Number.isFinite(band.center)) {
+            return;
+        }
         const c = u.ctx;
         const yUpper = u.valToPos(band.upper, scaleKey, true);
         const yLower = u.valToPos(band.lower, scaleKey, true);
@@ -86,14 +93,24 @@
         c.restore();
     }
 
-    function drawSeriesSigmaBand(u, band, scaleKey) {
-        const vals = band.values;
-        const half = band.half;
+    function halfAt(half, i) {
+        if (Array.isArray(half)) {
+            const h = half[i];
+            return typeof h === 'number' && Number.isFinite(h) ? h : null;
+        }
+        return typeof half === 'number' && Number.isFinite(half) ? half : null;
+    }
+
+    function finiteCoord(v) {
+        return typeof v === 'number' && Number.isFinite(v);
+    }
+
+    function drawVaryingCorridor(u, center, lower, upper, scaleKey, drawCenter) {
         const xs = u.data[0];
-        if (!vals || !xs || !Number.isFinite(half)) {
+        if (!xs || !lower || !upper) {
             return;
         }
-        const n = Math.min(vals.length, xs.length);
+        const n = Math.min(xs.length, lower.length, upper.length, center && center.length ? center.length : lower.length);
         const c = u.ctx;
         const lineW = Math.round(devicePixelRatio || 1);
         c.save();
@@ -107,11 +124,10 @@
             if (segStart < 0 || endExcl - segStart < 1) {
                 return;
             }
-            // Fill polygon: upper path forward, lower path back.
             c.beginPath();
             for (let i = segStart; i < endExcl; i++) {
                 const px = u.valToPos(xs[i], 'x', true);
-                const py = u.valToPos(vals[i] + half, scaleKey, true);
+                const py = u.valToPos(upper[i], scaleKey, true);
                 if (i === segStart) {
                     c.moveTo(px, py);
                 } else {
@@ -120,16 +136,16 @@
             }
             for (let i = endExcl - 1; i >= segStart; i--) {
                 const px = u.valToPos(xs[i], 'x', true);
-                const py = u.valToPos(vals[i] - half, scaleKey, true);
+                const py = u.valToPos(lower[i], scaleKey, true);
                 c.lineTo(px, py);
             }
             c.closePath();
             c.fill();
-            for (const sign of [1, -1]) {
+            for (const edge of [upper, lower]) {
                 c.beginPath();
                 for (let i = segStart; i < endExcl; i++) {
                     const px = u.valToPos(xs[i], 'x', true);
-                    const py = u.valToPos(vals[i] + sign * half, scaleKey, true);
+                    const py = u.valToPos(edge[i], scaleKey, true);
                     if (i === segStart) {
                         c.moveTo(px, py);
                     } else {
@@ -138,12 +154,31 @@
                 }
                 c.stroke();
             }
+            if (drawCenter && center) {
+                c.setLineDash([]);
+                c.strokeStyle = 'rgba(79,193,255,0.85)';
+                c.beginPath();
+                for (let i = segStart; i < endExcl; i++) {
+                    const px = u.valToPos(xs[i], 'x', true);
+                    const py = u.valToPos(center[i], scaleKey, true);
+                    if (i === segStart) {
+                        c.moveTo(px, py);
+                    } else {
+                        c.lineTo(px, py);
+                    }
+                }
+                c.stroke();
+                c.setLineDash([4, 3]);
+                c.strokeStyle = 'rgba(79,193,255,0.55)';
+            }
         };
 
         for (let i = 0; i < n; i++) {
-            const y = vals[i];
             const x = xs[i];
-            const ok = y != null && x != null && Number.isFinite(y) && Number.isFinite(x);
+            const lo = lower[i];
+            const hi = upper[i];
+            const mid = center ? center[i] : 0;
+            const ok = finiteCoord(x) && finiteCoord(lo) && finiteCoord(hi) && (!drawCenter || finiteCoord(mid));
             if (ok) {
                 if (segStart < 0) {
                     segStart = i;
@@ -159,6 +194,33 @@
 
         c.setLineDash([]);
         c.restore();
+    }
+
+    function drawSeriesSigmaBand(u, band, scaleKey) {
+        const vals = band.values;
+        const half = band.half;
+        const xs = u.data[0];
+        if (!vals || !xs || (half == null && half !== 0)) {
+            return;
+        }
+        if (!Array.isArray(half) && !Number.isFinite(half)) {
+            return;
+        }
+        const n = Math.min(vals.length, xs.length, Array.isArray(half) ? half.length : vals.length);
+        const lower = new Array(n);
+        const upper = new Array(n);
+        for (let i = 0; i < n; i++) {
+            const y = vals[i];
+            const h = halfAt(half, i);
+            if (finiteCoord(y) && h != null) {
+                lower[i] = y - h;
+                upper[i] = y + h;
+            } else {
+                lower[i] = null;
+                upper[i] = null;
+            }
+        }
+        drawVaryingCorridor(u, vals, lower, upper, scaleKey, false);
     }
 
     function sigmaBandPlugin(band) {

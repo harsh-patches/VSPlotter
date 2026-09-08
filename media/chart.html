@@ -245,6 +245,37 @@
         }
         .subplot-group-row { border: 1px dashed var(--vscode-panel-border); padding: 8px; margin-bottom: 8px; border-radius: 4px; }
         .hint { font-size: 10px; color: #888; margin-top: 4px; }
+        .ps-decor-help {
+            font-size: 10px;
+            color: #888;
+            line-height: 1.45;
+            margin: 8px 0 0;
+        }
+        .ps-decor-help p { margin: 0 0 6px; }
+        .ps-decor-help ul {
+            margin: 0 0 8px 1.15em;
+            padding: 0;
+        }
+        .ps-decor-help li { margin: 3px 0; }
+        .ps-decor-help code,
+        .ps-decor-help pre {
+            font-family: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+            font-size: 10px;
+        }
+        .ps-decor-help pre {
+            margin: 4px 0 8px;
+            padding: 6px 8px;
+            background: var(--vscode-textCodeBlock-background, rgba(255, 255, 255, 0.04));
+            border-radius: 3px;
+            white-space: pre-wrap;
+            overflow-x: auto;
+        }
+        .ps-decor-help details { margin-top: 2px; }
+        .ps-decor-help summary {
+            cursor: pointer;
+            color: var(--vscode-textLink-foreground, #4FC1FF);
+            font-weight: 600;
+        }
         #file-info {
             margin: 0;
             padding: 5px;
@@ -323,6 +354,8 @@
             </button>
             <button onclick="copyChartToClipboard()">📋 Copy to Clipboard</button>
             <button onclick="saveChartAsPng()">💾 Save as PNG</button>
+            <button onclick="copyChartDataAsCsv()">Copy data (CSV)</button>
+            <button onclick="saveChartDataAsCsv()">Save data as CSV</button>
             <span id="export-status" style="font-size: 11px; color: #888;"></span>
         </div>
         <div id="file-info">
@@ -345,6 +378,7 @@
                 <button type="button" class="modal-tab" data-tab="ps-series" onclick="switchPlotSettingsTab('ps-series')"><span class="codicon codicon-graph"></span> Series</button>
                 <button type="button" class="modal-tab" data-tab="ps-axes" onclick="switchPlotSettingsTab('ps-axes')"><span class="codicon codicon-symbol-ruler"></span> Axes</button>
                 <button type="button" class="modal-tab" data-tab="ps-scales" onclick="switchPlotSettingsTab('ps-scales')"><span class="codicon codicon-arrow-swap"></span> Scales</button>
+                <button type="button" class="modal-tab" data-tab="ps-decor" onclick="switchPlotSettingsTab('ps-decor')"><span class="codicon codicon-symbol-ruler"></span> Decorations</button>
                 <button type="button" class="modal-tab" data-tab="ps-legend" onclick="switchPlotSettingsTab('ps-legend')"><span class="codicon codicon-list-tree"></span> Legend / Cursor</button>
                 <button type="button" class="modal-tab" data-tab="ps-advanced" onclick="switchPlotSettingsTab('ps-advanced')"><span class="codicon codicon-json"></span> Advanced</button>
             </div>
@@ -474,6 +508,79 @@
                         <button type="button" class="toolbar-btn" onclick="plotSettingsAddScale()"><span class="codicon codicon-add"></span> Add scale</button>
                     </div>
                 </div>
+                <div id="tab-ps-decor" class="tab-content">
+                    <p class="hint" style="margin-top:0;">Limit corridors, μ±kσ bands, reference lines, and annotation markers. Same fields as a dashboard plot widget. Annotation expressions use the host evaluator (same as <code>dash --check</code>). Charts have no params toolbar — leftover <code>{{params.name}}</code> limit bounds are skipped.</p>
+                    <div id="ps-decor-warnings" class="hint" style="display:none;color:#f48771;margin-bottom:8px;"></div>
+                    <div class="form-group">
+                        <div class="ps-col-heading">
+                            <span class="ps-col-heading-label">Limits</span>
+                            <button type="button" class="toolbar-btn" onclick="plotSettingsAddDecorLimit()"><span class="codicon codicon-add"></span> Add limit</button>
+                        </div>
+                        <div id="ps-decor-limits"></div>
+                    </div>
+                    <div class="form-group" id="ps-decor-sigma-wrap">
+                        <div class="ps-col-heading">
+                            <span class="ps-col-heading-label">Sigma bands</span>
+                            <button type="button" class="toolbar-btn" id="ps-decor-sigma-add" onclick="plotSettingsAddDecorSigma()"><span class="codicon codicon-add"></span> Add band</button>
+                        </div>
+                        <p id="ps-decor-sigma-overlay-note" class="hint" style="display:none;margin-top:0;">σ bands are skipped on overlay plots (μ±kσ of which file?). Limits, valued reference lines, and annotations still apply. A <code>stat</code> reference line reduces over the first overlay file.</p>
+                        <div id="ps-decor-sigma"></div>
+                    </div>
+                    <div class="form-group">
+                        <div class="ps-col-heading">
+                            <span class="ps-col-heading-label">Reference lines</span>
+                            <button type="button" class="toolbar-btn" onclick="plotSettingsAddDecorRefline()"><span class="codicon codicon-add"></span> Add line</button>
+                        </div>
+                        <div id="ps-decor-reflines"></div>
+                    </div>
+                    <div class="form-group">
+                        <div class="ps-col-heading">
+                            <span class="ps-col-heading-label">Annotations</span>
+                            <label style="font-size:11px;"><input type="checkbox" id="ps-decor-ann-expr-mode" onchange="plotSettingsDecorAnnModeChanged()"> Expression</label>
+                        </div>
+                        <div id="ps-decor-ann-expr-wrap" style="display:none;">
+                            <label for="ps-decor-ann-expr">Detector expression</label>
+                            <textarea id="ps-decor-ann-expr" class="input" rows="3" spellcheck="false" placeholder='crossings(col("Sin(x)"), 0)'></textarea>
+                            <div class="ps-decor-help">
+                                <p>Host-evaluated JavaScript (same sandbox as <code>dash --check</code>). Must return an <strong>array of event points</strong> — objects with finite <code>x</code> and optional <code>xEnd</code> (interval), <code>kind</code>, and <code>color</code>. Extra fields (<code>y</code>, <code>from</code>/<code>to</code>, …) are accepted and ignored. A non-array result or a thrown error shows in the warning strip above.</p>
+                                <p><strong>Context:</strong> <code>col('Name')</code> / <code>x('Name')</code> (column values), <code>data.rowCount</code>, <code>data.headers</code>, <code>file.basename</code>, <code>Math</code>. Detectors are <strong>Y-first</strong>: X is this plot’s X column (else sample index). Helpers are top-level and under <code>events.*</code> / <code>stats.*</code>.</p>
+                                <p><strong>Examples</strong> (paste one as the whole expression):</p>
+                                <pre>crossings(col("Sin(x)"), 0)
+crossings(col("Sin(x)").map((s, i) => s - col("Cos(x)")[i]), 0)
+withColor(regions(col("EnumTest"), v => v === "FAIL"), "rgba(241,76,76,0.28)").map(e => Object.assign(e, { series: "EnumTest" }))
+crossings(col("Temp"), 100, "rising")
+transitions(col("EnumTest"))
+regions(col("Sin(x)"), v => v > 0.5)
+withColor(peaks(col("Cos(x)")), "orange")
+crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
+[firstCross(col("Sin(x)"), 0)].filter(Boolean)</pre>
+                                <details open>
+                                    <summary>Detector catalog</summary>
+                                    <ul>
+                                        <li><code>crossings(series, level, dir?)</code> — threshold crossings; <code>dir</code> is <code>'rising'</code> | <code>'falling'</code> | <code>'both'</code> (default).</li>
+                                        <li><code>firstCross(...)</code> / <code>lastCross(...)</code> — one point or <code>null</code> (wrap in an array if used here).</li>
+                                        <li><code>transitions(series)</code> — categorical / enum changes (<code>from</code> / <code>to</code>).</li>
+                                        <li><code>pulses(series, level)</code> — above-threshold intervals (<code>width</code>, <code>area</code>).</li>
+                                        <li><code>peaks(series, { minProminence?, minDistance? })</code> — local maxima.</li>
+                                        <li><code>plateaus(series, tol)</code> — flat intervals.</li>
+                                        <li><code>outliers(series, kSigma?)</code> — σ outliers (default 3).</li>
+                                        <li><code>where(series, pred)</code> — every matching sample; <code>regions(series, pred)</code> — contiguous episodes.</li>
+                                        <li><code>firstWhere(series, pred)</code> / <code>timeWhen(series, pred)</code> — first match / its x.</li>
+                                        <li><code>stepViolations(series, step, opts?)</code> / <code>monotonicViolations(series, opts?)</code> — step / monotonicity breaks.</li>
+                                        <li><code>violations(n, ante, cons)</code> — per-sample “if A then B” (index predicates).</li>
+                                        <li><code>withColor(events, cssColor)</code> — copy points with a canvas stroke / band fill. Set <code>series: 'Col'</code> on a point to draw it only on that subplot.</li>
+                                    </ul>
+                                    <p>These return a <strong>number or boolean</strong>, not markers — do not use them as the whole expression: <code>dwell</code>, <code>countWhere</code>, <code>maxDwell</code>, <code>maxRegionWidth</code>, <code>implies</code>, <code>uniformStep</code>, <code>isMonotonic</code>, <code>matchesSequence</code>.</p>
+                                </details>
+                                <p>Markers draw in <strong>x-space on every subplot</strong>. Limits / σ bands / reference lines go only to the panel whose Y matches <code>column</code>. Charts have no params toolbar and no other files — leftover <code>{{params.name}}</code> limit bounds and <code>src('other.csv')</code> do not resolve here. Uncheck <strong>Expression</strong> to place literal <code>x</code> / <code>xEnd</code> markers instead.</p>
+                            </div>
+                        </div>
+                        <div id="ps-decor-ann-rows-wrap">
+                            <div id="ps-decor-ann-rows"></div>
+                            <button type="button" class="toolbar-btn" style="margin-top:6px;" onclick="plotSettingsAddDecorAnnotation()"><span class="codicon codicon-add"></span> Add marker</button>
+                        </div>
+                    </div>
+                </div>
                 <div id="tab-ps-legend" class="tab-content">
                     <div class="form-group">
                         <label><input type="checkbox" id="ps-legend-show"> Show legend</label>
@@ -514,6 +621,10 @@
     <script src="{{MEDIA_URI}}/computed-column-presets.js"></script>
     <script src="{{MEDIA_URI}}/computed-column-editor.js"></script>
     <script src="{{MEDIA_URI}}/lib/uPlot.iife.min.js"></script>
+    <script src="{{MEDIA_URI}}/plot-decor.js"></script>
+    <script src="{{MEDIA_URI}}/plot-axis-format.js"></script>
+    <script src="{{MEDIA_URI}}/plot-decimate.js"></script>
+    <script src="{{MEDIA_URI}}/csv-export.js"></script>
     <script>
         let chart = null;
         let charts = []; // For subplots
@@ -532,6 +643,18 @@
 
         let chartEditorMeta = null;
         let lastChartPayload = null;
+        let hostViewportDecimate = false;
+        let viewportDecimateTimer = null;
+        let lastViewportKey = '';
+        let fullXMin = NaN;
+        let fullXMax = NaN;
+        let pendingViewportReset = false;
+        /** True while IDE Copy/Save CSV awaits the host (modal/dialog); skip viewport RPC. */
+        let chartCsvExportInFlight = false;
+        const csvWaiter = (typeof VSPlotterCsvExport !== 'undefined' && VSPlotterCsvExport.createWaiter)
+            ? VSPlotterCsvExport.createWaiter()
+            : { dispatch: function () { return false; }, waitFor: function () { return Promise.resolve({}); } };
+        let renderedChartDecorJson = null;
         let plotSettingsDraft = null;
         let columnHeadersForSettings = [];
         /** Display labels for Data tab X/Y when plot is grid-linked (field key → header text). */
@@ -887,6 +1010,9 @@
             }
             if (s.enumMap && typeof s.enumMap === 'object' && !Array.isArray(s.enumMap)) {
                 d.enumMap = deepCloneJson(s.enumMap);
+            }
+            if (s.decor && typeof s.decor === 'object' && !Array.isArray(s.decor)) {
+                d.decor = deepCloneJson(s.decor);
             }
             if (isChartDataSourceGrid()) {
                 delete d.plotComputedColumns;
@@ -1590,6 +1716,9 @@
                     return;
                 }
             }
+            if (plotSettingsActiveTab === 'ps-decor' && id !== 'ps-decor') {
+                plotSettingsCollectDecorFromDom();
+            }
             plotSettingsActiveTab = id;
             document.querySelectorAll('#plot-settings-modal .modal-tab').forEach(t => {
                 t.classList.toggle('active', t.getAttribute('data-tab') === id);
@@ -1625,8 +1754,16 @@
                 renderPlotSettingsSeriesTab();
             } else if (id === 'ps-axes') {
                 renderPlotSettingsAxesTab();
+                requestAnimationFrame(function () {
+                    const prec = document.querySelector('#tab-ps-axes [data-f="precision"]');
+                    if (prec && typeof prec.scrollIntoView === 'function') {
+                        prec.scrollIntoView({ block: 'center', inline: 'nearest' });
+                    }
+                });
             } else if (id === 'ps-scales') {
                 renderPlotSettingsScalesTab();
+            } else if (id === 'ps-decor') {
+                renderPlotSettingsDecorTab();
             } else if (id === 'ps-legend') {
                 populatePlotSettingsLegendTab();
             }
@@ -1655,6 +1792,7 @@
             renderPlotSettingsSeriesTab();
             renderPlotSettingsAxesTab();
             renderPlotSettingsScalesTab();
+            renderPlotSettingsDecorTab();
             populatePlotSettingsLegendTab();
             syncAdvancedTextareaFromDraft();
             updatePlotSettingsComputedSectionVisibility();
@@ -2151,6 +2289,38 @@
                     ai === 0
                         ? 'Ruler title for the X axis. With <strong>subplot groups</strong>, use this field or the first row on the <strong>Series</strong> tab for the shared bottom title (a saved <code>&lt;Row&gt;</code> label is ignored when X is not row mode). The legend uses Series labels, not this field.'
                         : 'Ruler title for this Y scale. The legend uses <strong>Series</strong> labels; set those there if you meant the legend.';
+                const precRaw = ax.precision;
+                const precNum = typeof precRaw === 'number' ? precRaw : Number(precRaw);
+                const precVal =
+                    Number.isFinite(precNum) && precNum >= 1 && precNum <= 12 && Math.floor(precNum) === precNum
+                        ? String(precNum)
+                        : '';
+                const precisionGroup =
+                    ai === 0
+                        ? ''
+                        : '<div class="form-group"><label for="ps-ax-precision-' +
+                          ai +
+                          '">Precision (sig figs)</label>' +
+                          '<input type="number" id="ps-ax-precision-' +
+                          ai +
+                          '" class="input ps-ax-inp" data-ai="' +
+                          ai +
+                          '" data-f="precision" min="1" max="12" step="1" value="' +
+                          escapeHtml(precVal) +
+                          '" placeholder="Auto" spellcheck="false">' +
+                          '<div class="hint" style="margin-top:4px;">Tick and legend digits (1–12). Empty = auto. Combined numeric Ys share one axis; extra scale keys for different precisions.</div></div>';
+                const strokeGroup =
+                    '<div class="form-group"><label for="ps-ax-stroke-' +
+                    ai +
+                    '">Stroke</label>' +
+                    '<input type="text" id="ps-ax-stroke-' +
+                    ai +
+                    '" class="input ps-ax-inp" data-ai="' +
+                    ai +
+                    '" data-f="stroke" value="' +
+                    escapeHtml(ax.stroke || '') +
+                    '" placeholder="#fff or rgba(…)" spellcheck="false">' +
+                    '<div class="hint" style="margin-top:4px;">Axis line and tick color; empty uses the chart theme default.</div></div>';
                 const card = document.createElement('div');
                 card.className = 'dyn-card';
                 card.innerHTML =
@@ -2164,10 +2334,9 @@
                     '<div class="form-group"><label for="ps-ax-scale-' + ai + '">Scale key</label>' +
                     '<input type="text" id="ps-ax-scale-' + ai + '" class="input ps-ax-inp" data-ai="' + ai + '" data-f="scale" value="' + escapeHtml(ax.scale || '') + '" placeholder="e.g. numeric, y, or column name" spellcheck="false">' +
                     '<div class="hint" style="margin-top:4px;">Links the axis to a scale; leave empty unless you use extra scales in Advanced JSON. Data X: <code>' + xCol + '</code></div></div>' +
-                    '<div class="form-group"><label for="ps-ax-stroke-' + ai + '">Stroke</label>' +
-                    '<input type="text" id="ps-ax-stroke-' + ai + '" class="input ps-ax-inp" data-ai="' + ai + '" data-f="stroke" value="' + escapeHtml(ax.stroke || '') + '" placeholder="#fff or rgba(…)" spellcheck="false">' +
-                    '<div class="hint" style="margin-top:4px;">Axis line and tick color; empty uses the chart theme default.</div></div>' +
+                    (ai === 0 ? strokeGroup : precisionGroup) +
                     '</div>' +
+                    (ai === 0 ? '' : '<div class="form-row">' + strokeGroup + '</div>') +
                     '<label style="font-size:11px;"><input type="checkbox" class="ps-ax-chk" data-ai="' + ai + '" data-f="show" ' + (ax.show !== false ? 'checked' : '') + '> Show axis</label> ' +
                     '<label style="font-size:11px;margin-left:10px;"><input type="checkbox" class="ps-ax-chk" data-ai="' + ai + '" data-f="grid.show" ' + (ax.grid && ax.grid.show === false ? '' : 'checked') + '> Grid</label>';
                 wrap.appendChild(card);
@@ -2251,6 +2420,412 @@
             document.getElementById('ps-cursor-show').checked = cur.show !== false;
             document.getElementById('ps-cursor-lock').checked = !!cur.lock;
             document.getElementById('ps-cursor-points').checked = !!(cur.points && cur.points.show);
+        }
+
+        function plotSettingsDecorColumnNames() {
+            const cols = [];
+            if (plotSettingsDraft && plotSettingsDraft.x) {
+                cols.push(plotSettingsDraft.x);
+            }
+            (plotSettingsDraft && plotSettingsDraft.y ? plotSettingsDraft.y : []).forEach(c => {
+                if (cols.indexOf(c) === -1) {
+                    cols.push(c);
+                }
+            });
+            (columnHeadersForSettings || []).forEach(h => {
+                if (h && cols.indexOf(h) === -1) {
+                    cols.push(h);
+                }
+            });
+            return cols;
+        }
+
+        function plotSettingsDecorColumnSelectHtml(selected, extraClass) {
+            const cols = plotSettingsDecorColumnNames();
+            let html = '<select class="input ' + (extraClass || '') + '"><option value="">(first Y)</option>';
+            cols.forEach(c => {
+                html +=
+                    '<option value="' +
+                    escapeHtml(c) +
+                    '"' +
+                    (c === selected ? ' selected' : '') +
+                    '>' +
+                    escapeHtml(plotSettingsDataColumnLabel(c)) +
+                    '</option>';
+            });
+            html += '</select>';
+            return html;
+        }
+
+        function plotSettingsDecorEnsure() {
+            if (!plotSettingsDraft.decor || typeof plotSettingsDraft.decor !== 'object' || Array.isArray(plotSettingsDraft.decor)) {
+                plotSettingsDraft.decor = {};
+            }
+            return plotSettingsDraft.decor;
+        }
+
+        function plotSettingsDecorAsList(v) {
+            if (v === undefined || v === null) {
+                return [];
+            }
+            return Array.isArray(v) ? v.slice() : [v];
+        }
+
+        function plotSettingsDecorParseNum(el) {
+            if (!el) {
+                return undefined;
+            }
+            const t = String(el.value || '').trim();
+            if (t === '') {
+                return undefined;
+            }
+            const n = Number(t);
+            return Number.isFinite(n) ? n : t;
+        }
+
+        function renderPlotSettingsDecorTab() {
+            if (!plotSettingsDraft) {
+                return;
+            }
+            const d = plotSettingsDecorEnsure();
+            const overlay = !!(chartEditorMeta && chartEditorMeta.isOverlay);
+            const sigmaNote = document.getElementById('ps-decor-sigma-overlay-note');
+            const sigmaAdd = document.getElementById('ps-decor-sigma-add');
+            const sigmaHost = document.getElementById('ps-decor-sigma');
+            if (sigmaNote) {
+                sigmaNote.style.display = overlay ? 'block' : 'none';
+            }
+            if (sigmaAdd) {
+                sigmaAdd.disabled = overlay;
+            }
+            if (sigmaHost) {
+                sigmaHost.style.opacity = overlay ? '0.45' : '1';
+                sigmaHost.style.pointerEvents = overlay ? 'none' : '';
+            }
+            const warnEl = document.getElementById('ps-decor-warnings');
+            const warns = lastChartPayload && lastChartPayload.decor && Array.isArray(lastChartPayload.decor.warnings)
+                ? lastChartPayload.decor.warnings
+                : [];
+            if (warnEl) {
+                if (warns.length) {
+                    warnEl.style.display = 'block';
+                    warnEl.textContent = warns.join(' · ');
+                } else {
+                    warnEl.style.display = 'none';
+                    warnEl.textContent = '';
+                }
+            }
+
+            const limHost = document.getElementById('ps-decor-limits');
+            limHost.innerHTML = '';
+            plotSettingsDecorAsList(d.limits).forEach((spec, i) => {
+                const card = document.createElement('div');
+                card.className = 'dyn-card ps-decor-limit-row';
+                card.innerHTML =
+                    '<div class="form-row">' +
+                    '<div class="form-group"><label>Column</label>' + plotSettingsDecorColumnSelectHtml(spec.column || '', 'ps-decor-lim-col') + '</div>' +
+                    '<div class="form-group"><label>Min</label><input type="text" class="input ps-decor-lim-min" value="' + escapeHtml(spec.min != null ? spec.min : '') + '"></div>' +
+                    '<div class="form-group"><label>Max</label><input type="text" class="input ps-decor-lim-max" value="' + escapeHtml(spec.max != null ? spec.max : '') + '"></div>' +
+                    '</div><div class="form-row">' +
+                    '<div class="form-group"><label>Warn min</label><input type="text" class="input ps-decor-lim-wmin" value="' + escapeHtml(spec.warnMin != null ? spec.warnMin : '') + '"></div>' +
+                    '<div class="form-group"><label>Warn max</label><input type="text" class="input ps-decor-lim-wmax" value="' + escapeHtml(spec.warnMax != null ? spec.warnMax : '') + '"></div>' +
+                    '<div class="form-group"><label>Label</label><input type="text" class="input ps-decor-lim-label" value="' + escapeHtml(spec.label || '') + '"></div>' +
+                    '</div>' +
+                    '<button type="button" class="toolbar-btn" onclick="plotSettingsRemoveDecorLimit(' + i + ')"><span class="codicon codicon-trash"></span> Remove</button>';
+                limHost.appendChild(card);
+            });
+
+            const sigHost = document.getElementById('ps-decor-sigma');
+            sigHost.innerHTML = '';
+            plotSettingsDecorAsList(d.sigmaBounds).forEach((spec, i) => {
+                const card = document.createElement('div');
+                card.className = 'dyn-card ps-decor-sigma-row';
+                const mode = spec.mode === 'series' ? 'series' : 'control';
+                const winVal = spec.window != null && Number.isFinite(Number(spec.window)) ? spec.window : '';
+                card.innerHTML =
+                    '<div class="form-row">' +
+                    '<div class="form-group"><label>Column</label>' + plotSettingsDecorColumnSelectHtml(spec.column || '', 'ps-decor-sig-col') + '</div>' +
+                    '<div class="form-group"><label>k</label><input type="number" class="input ps-decor-sig-k" min="0.01" step="0.5" value="' + escapeHtml(spec.k != null ? spec.k : 2) + '"></div>' +
+                    '<div class="form-group"><label>Mode</label><select class="input ps-decor-sig-mode">' +
+                    '<option value="control"' + (mode === 'control' ? ' selected' : '') + '>control (μ±kσ; rolling μ if window)</option>' +
+                    '<option value="series"' + (mode === 'series' ? ' selected' : '') + '>series (y±kσ tube; rolling σ if window)</option>' +
+                    '</select></div>' +
+                    '<div class="form-group"><label>Window (samples)</label><input type="number" class="input ps-decor-sig-window" min="2" step="1" value="' + escapeHtml(winVal) + '" placeholder="all data"></div>' +
+                    '</div>' +
+                    '<button type="button" class="toolbar-btn" onclick="plotSettingsRemoveDecorSigma(' + i + ')"><span class="codicon codicon-trash"></span> Remove</button>';
+                sigHost.appendChild(card);
+            });
+
+            const refHost = document.getElementById('ps-decor-reflines');
+            refHost.innerHTML = '';
+            plotSettingsDecorAsList(d.referenceLines).forEach((spec, i) => {
+                const card = document.createElement('div');
+                card.className = 'dyn-card ps-decor-ref-row';
+                const stat = spec.stat || 'max';
+                card.innerHTML =
+                    '<div class="form-row">' +
+                    '<div class="form-group"><label>Value</label><input type="number" class="input ps-decor-ref-value" step="any" value="' + escapeHtml(spec.value != null ? spec.value : '') + '" placeholder="or use column+stat"></div>' +
+                    '<div class="form-group"><label>Column</label>' + plotSettingsDecorColumnSelectHtml(spec.column || '', 'ps-decor-ref-col') + '</div>' +
+                    '<div class="form-group"><label>Stat</label><select class="input ps-decor-ref-stat">' +
+                    ['min', 'max', 'mean', 'median'].map(s =>
+                        '<option value="' + s + '"' + (stat === s ? ' selected' : '') + '>' + s + '</option>'
+                    ).join('') +
+                    '</select></div></div><div class="form-row">' +
+                    '<div class="form-group"><label>Label</label><input type="text" class="input ps-decor-ref-label" value="' + escapeHtml(spec.label || '') + '"></div>' +
+                    '<div class="form-group"><label>Color</label><input type="text" class="input ps-decor-ref-color" value="' + escapeHtml(spec.color || '') + '" placeholder="css color"></div>' +
+                    '</div>' +
+                    '<button type="button" class="toolbar-btn" onclick="plotSettingsRemoveDecorRefline(' + i + ')"><span class="codicon codicon-trash"></span> Remove</button>';
+                refHost.appendChild(card);
+            });
+
+            const exprMode = typeof d.annotations === 'string';
+            const exprChk = document.getElementById('ps-decor-ann-expr-mode');
+            if (exprChk) {
+                exprChk.checked = exprMode;
+            }
+            document.getElementById('ps-decor-ann-expr-wrap').style.display = exprMode ? 'block' : 'none';
+            document.getElementById('ps-decor-ann-rows-wrap').style.display = exprMode ? 'none' : 'block';
+            const ta = document.getElementById('ps-decor-ann-expr');
+            if (ta) {
+                ta.value = exprMode ? d.annotations : '';
+            }
+            const annHost = document.getElementById('ps-decor-ann-rows');
+            annHost.innerHTML = '';
+            (exprMode ? [] : plotSettingsDecorAsList(d.annotations)).forEach((ev, i) => {
+                const card = document.createElement('div');
+                card.className = 'dyn-card ps-decor-ann-row';
+                card.innerHTML =
+                    '<div class="form-row">' +
+                    '<div class="form-group"><label>x</label><input type="number" class="input ps-decor-ann-x" step="any" value="' + escapeHtml(ev.x != null ? ev.x : '') + '"></div>' +
+                    '<div class="form-group"><label>xEnd</label><input type="number" class="input ps-decor-ann-xend" step="any" value="' + escapeHtml(ev.xEnd != null ? ev.xEnd : '') + '"></div>' +
+                    '<div class="form-group"><label>kind</label><input type="text" class="input ps-decor-ann-kind" value="' + escapeHtml(ev.kind || '') + '"></div>' +
+                    '<div class="form-group"><label>color</label><input type="text" class="input ps-decor-ann-color" value="' + escapeHtml(ev.color || '') + '"></div>' +
+                    '</div>' +
+                    '<button type="button" class="toolbar-btn" onclick="plotSettingsRemoveDecorAnnotation(' + i + ')"><span class="codicon codicon-trash"></span> Remove</button>';
+                annHost.appendChild(card);
+            });
+        }
+
+        function plotSettingsCollectDecorFromDom() {
+            if (!plotSettingsDraft) {
+                return;
+            }
+            const limits = [];
+            document.querySelectorAll('.ps-decor-limit-row').forEach(row => {
+                const spec = {};
+                const col = row.querySelector('.ps-decor-lim-col');
+                if (col && col.value) {
+                    spec.column = col.value;
+                }
+                const min = plotSettingsDecorParseNum(row.querySelector('.ps-decor-lim-min'));
+                const max = plotSettingsDecorParseNum(row.querySelector('.ps-decor-lim-max'));
+                const wmin = plotSettingsDecorParseNum(row.querySelector('.ps-decor-lim-wmin'));
+                const wmax = plotSettingsDecorParseNum(row.querySelector('.ps-decor-lim-wmax'));
+                if (min !== undefined) {
+                    spec.min = min;
+                }
+                if (max !== undefined) {
+                    spec.max = max;
+                }
+                if (wmin !== undefined) {
+                    spec.warnMin = wmin;
+                }
+                if (wmax !== undefined) {
+                    spec.warnMax = wmax;
+                }
+                const lab = row.querySelector('.ps-decor-lim-label');
+                if (lab && String(lab.value).trim()) {
+                    spec.label = String(lab.value).trim();
+                }
+                if (spec.min !== undefined || spec.max !== undefined) {
+                    limits.push(spec);
+                }
+            });
+            const sigma = [];
+            document.querySelectorAll('.ps-decor-sigma-row').forEach(row => {
+                const spec = {};
+                const col = row.querySelector('.ps-decor-sig-col');
+                if (col && col.value) {
+                    spec.column = col.value;
+                }
+                const kEl = row.querySelector('.ps-decor-sig-k');
+                const k = kEl ? Number(kEl.value) : NaN;
+                if (Number.isFinite(k) && k > 0) {
+                    spec.k = k;
+                }
+                const mode = row.querySelector('.ps-decor-sig-mode');
+                if (mode && mode.value === 'series') {
+                    spec.mode = 'series';
+                }
+                const winEl = row.querySelector('.ps-decor-sig-window');
+                const win = winEl && String(winEl.value).trim() !== '' ? Math.floor(Number(winEl.value)) : NaN;
+                if (Number.isFinite(win) && win >= 2) {
+                    spec.window = win;
+                }
+                sigma.push(spec);
+            });
+            const refs = [];
+            document.querySelectorAll('.ps-decor-ref-row').forEach(row => {
+                const spec = {};
+                const valEl = row.querySelector('.ps-decor-ref-value');
+                const val = valEl && String(valEl.value).trim() !== '' ? Number(valEl.value) : NaN;
+                if (Number.isFinite(val)) {
+                    spec.value = val;
+                }
+                const col = row.querySelector('.ps-decor-ref-col');
+                if (col && col.value) {
+                    spec.column = col.value;
+                }
+                const stat = row.querySelector('.ps-decor-ref-stat');
+                if (stat && stat.value && stat.value !== 'max') {
+                    spec.stat = stat.value;
+                } else if (stat && stat.value === 'max' && !Number.isFinite(val)) {
+                    spec.stat = 'max';
+                }
+                const lab = row.querySelector('.ps-decor-ref-label');
+                if (lab && String(lab.value).trim()) {
+                    spec.label = String(lab.value).trim();
+                }
+                const color = row.querySelector('.ps-decor-ref-color');
+                if (color && String(color.value).trim()) {
+                    spec.color = String(color.value).trim();
+                }
+                if (Number.isFinite(val) || spec.column) {
+                    refs.push(spec);
+                }
+            });
+            const exprMode = document.getElementById('ps-decor-ann-expr-mode');
+            let annotations;
+            if (exprMode && exprMode.checked) {
+                const ta = document.getElementById('ps-decor-ann-expr');
+                const text = ta ? String(ta.value).trim() : '';
+                annotations = text.length ? text : undefined;
+            } else {
+                const rows = [];
+                document.querySelectorAll('.ps-decor-ann-row').forEach(row => {
+                    const xEl = row.querySelector('.ps-decor-ann-x');
+                    const x = xEl && String(xEl.value).trim() !== '' ? Number(xEl.value) : NaN;
+                    if (!Number.isFinite(x)) {
+                        return;
+                    }
+                    const ev = { x: x };
+                    const xeEl = row.querySelector('.ps-decor-ann-xend');
+                    const xe = xeEl && String(xeEl.value).trim() !== '' ? Number(xeEl.value) : NaN;
+                    if (Number.isFinite(xe)) {
+                        ev.xEnd = xe;
+                    }
+                    const kind = row.querySelector('.ps-decor-ann-kind');
+                    if (kind && String(kind.value).trim()) {
+                        ev.kind = String(kind.value).trim();
+                    }
+                    const color = row.querySelector('.ps-decor-ann-color');
+                    if (color && String(color.value).trim()) {
+                        ev.color = String(color.value).trim();
+                    }
+                    rows.push(ev);
+                });
+                annotations = rows.length ? rows : undefined;
+            }
+            const next = {};
+            if (limits.length) {
+                next.limits = limits.length === 1 ? limits[0] : limits;
+            }
+            if (sigma.length) {
+                next.sigmaBounds = sigma.length === 1 ? sigma[0] : sigma;
+            }
+            if (refs.length) {
+                next.referenceLines = refs.length === 1 ? refs[0] : refs;
+            }
+            if (annotations !== undefined) {
+                next.annotations = annotations;
+            }
+            if (Object.keys(next).length) {
+                plotSettingsDraft.decor = next;
+            } else {
+                delete plotSettingsDraft.decor;
+            }
+        }
+
+        function plotSettingsAddDecorLimit() {
+            plotSettingsCollectDecorFromDom();
+            const d = plotSettingsDecorEnsure();
+            const list = plotSettingsDecorAsList(d.limits);
+            list.push({});
+            d.limits = list;
+            renderPlotSettingsDecorTab();
+        }
+        function plotSettingsRemoveDecorLimit(i) {
+            plotSettingsCollectDecorFromDom();
+            const d = plotSettingsDecorEnsure();
+            const list = plotSettingsDecorAsList(d.limits);
+            list.splice(i, 1);
+            d.limits = list.length ? list : undefined;
+            renderPlotSettingsDecorTab();
+        }
+        function plotSettingsAddDecorSigma() {
+            if (chartEditorMeta && chartEditorMeta.isOverlay) {
+                return;
+            }
+            plotSettingsCollectDecorFromDom();
+            const d = plotSettingsDecorEnsure();
+            const list = plotSettingsDecorAsList(d.sigmaBounds);
+            list.push({ k: 2 });
+            d.sigmaBounds = list;
+            renderPlotSettingsDecorTab();
+        }
+        function plotSettingsRemoveDecorSigma(i) {
+            plotSettingsCollectDecorFromDom();
+            const d = plotSettingsDecorEnsure();
+            const list = plotSettingsDecorAsList(d.sigmaBounds);
+            list.splice(i, 1);
+            d.sigmaBounds = list.length ? list : undefined;
+            renderPlotSettingsDecorTab();
+        }
+        function plotSettingsAddDecorRefline() {
+            plotSettingsCollectDecorFromDom();
+            const d = plotSettingsDecorEnsure();
+            const list = plotSettingsDecorAsList(d.referenceLines);
+            list.push({ stat: 'max' });
+            d.referenceLines = list;
+            renderPlotSettingsDecorTab();
+        }
+        function plotSettingsRemoveDecorRefline(i) {
+            plotSettingsCollectDecorFromDom();
+            const d = plotSettingsDecorEnsure();
+            const list = plotSettingsDecorAsList(d.referenceLines);
+            list.splice(i, 1);
+            d.referenceLines = list.length ? list : undefined;
+            renderPlotSettingsDecorTab();
+        }
+        function plotSettingsAddDecorAnnotation() {
+            plotSettingsCollectDecorFromDom();
+            const d = plotSettingsDecorEnsure();
+            if (typeof d.annotations === 'string') {
+                d.annotations = [];
+            }
+            const list = plotSettingsDecorAsList(d.annotations);
+            list.push({ x: 0 });
+            d.annotations = list;
+            renderPlotSettingsDecorTab();
+        }
+        function plotSettingsRemoveDecorAnnotation(i) {
+            plotSettingsCollectDecorFromDom();
+            const d = plotSettingsDecorEnsure();
+            const list = plotSettingsDecorAsList(d.annotations);
+            list.splice(i, 1);
+            d.annotations = list.length ? list : undefined;
+            renderPlotSettingsDecorTab();
+        }
+        function plotSettingsDecorAnnModeChanged() {
+            plotSettingsCollectDecorFromDom();
+            const d = plotSettingsDecorEnsure();
+            const exprMode = document.getElementById('ps-decor-ann-expr-mode');
+            if (exprMode && exprMode.checked) {
+                d.annotations = typeof d.annotations === 'string' ? d.annotations : '';
+            } else {
+                d.annotations = Array.isArray(d.annotations) ? d.annotations : [];
+            }
+            renderPlotSettingsDecorTab();
         }
 
         function collectPlotSettingsFromDom() {
@@ -2409,6 +2984,17 @@
                 const v = inp.value.trim();
                 if (f === 'side') {
                     plotSettingsDraft.opts.axes[ai].side = v === '' ? undefined : parseInt(v, 10);
+                } else if (f === 'precision') {
+                    if (v === '') {
+                        delete plotSettingsDraft.opts.axes[ai].precision;
+                    } else {
+                        const n = parseInt(v, 10);
+                        if (Number.isFinite(n) && n >= 1 && n <= 12) {
+                            plotSettingsDraft.opts.axes[ai].precision = n;
+                        } else {
+                            delete plotSettingsDraft.opts.axes[ai].precision;
+                        }
+                    }
                 } else if (v === '') {
                     delete plotSettingsDraft.opts.axes[ai][f];
                 } else {
@@ -2441,6 +3027,7 @@
             } else {
                 delete plotSettingsDraft.opts.cursor.points;
             }
+            plotSettingsCollectDecorFromDom();
         }
 
         function savePlotSettingsFromModal() {
@@ -2547,6 +3134,12 @@
                 if (effPfx !== defaultPlotComputedPrefixFromHost) {
                     draftOut.plotComputedColumnPrefix = effPfx;
                 }
+            }
+            if (plotSettingsDraft.enumMap) {
+                draftOut.enumMap = plotSettingsDraft.enumMap;
+            }
+            if (plotSettingsDraft.decor) {
+                draftOut.decor = plotSettingsDraft.decor;
             }
             vscode.postMessage({
                 command: 'savePlotSettings',
@@ -2803,11 +3396,185 @@
         let responsiveWidth = false;
         let responsiveHeight = false;
 
+        function formatPlotRowCount(info) {
+            const total = info.totalPoints != null ? info.totalPoints : info.rowCount;
+            const drawn = info.drawnPoints != null ? info.drawnPoints : (info.data && info.data[0] ? info.data[0].length : undefined);
+            if (info.downsampled && total != null && drawn != null && drawn < total) {
+                const el = document.getElementById('row-count-text');
+                if (el && el.parentElement) {
+                    el.parentElement.title = 'Decimated for display. Zoom in to restore detail.';
+                }
+                return total.toLocaleString() + ' (drawn ' + drawn.toLocaleString() + ')';
+            }
+            return total != null ? total.toLocaleString() : '-';
+        }
+
+        function requestHostViewport(xmin, xmax) {
+            if (!hostViewportDecimate || !vscode || chartCsvExportInFlight) {
+                return;
+            }
+            const key = xmin + ':' + xmax;
+            if (key === lastViewportKey) {
+                return;
+            }
+            lastViewportKey = key;
+            vscode.postMessage({ command: 'vsplotterPlotViewport', xmin: xmin, xmax: xmax });
+        }
+
+        function rememberFullXRange(data) {
+            const xs = data && data[0];
+            if (!xs || !xs.length) {
+                return;
+            }
+            let lo = Infinity;
+            let hi = -Infinity;
+            for (let i = 0; i < xs.length; i++) {
+                const v = xs[i];
+                if (typeof v === 'number' && Number.isFinite(v)) {
+                    if (v < lo) {
+                        lo = v;
+                    }
+                    if (v > hi) {
+                        hi = v;
+                    }
+                }
+            }
+            if (Number.isFinite(lo) && Number.isFinite(hi)) {
+                fullXMin = lo;
+                fullXMax = hi;
+            }
+        }
+
+        function restoreEnvelopeFromPayload() {
+            if (!lastChartPayload || !lastChartPayload.data) {
+                return;
+            }
+            if (chart) {
+                chart.setData(lastChartPayload.data, true);
+            }
+            if (charts.length && lastChartPayload.subplots) {
+                charts.forEach(function (c, i) {
+                    const sp = lastChartPayload.subplots[i];
+                    if (c.chart && sp && sp.data) {
+                        c.chart.setData(sp.data, true);
+                    }
+                });
+            }
+            const el = document.getElementById('row-count-text');
+            if (el) {
+                el.textContent = formatPlotRowCount(lastChartPayload);
+            }
+        }
+
+        function resetDecimatedViewport() {
+            if (!hostViewportDecimate) {
+                return false;
+            }
+            pendingViewportReset = true;
+            lastViewportKey = '';
+            if (viewportDecimateTimer) {
+                clearTimeout(viewportDecimateTimer);
+                viewportDecimateTimer = null;
+            }
+            restoreEnvelopeFromPayload();
+            if (Number.isFinite(fullXMin) && Number.isFinite(fullXMax)) {
+                requestHostViewport(fullXMin, fullXMax);
+            }
+            return true;
+        }
+
+        function requestXViewportFromScale(u) {
+            if (pendingViewportReset && Number.isFinite(fullXMin) && Number.isFinite(fullXMax)) {
+                requestHostViewport(fullXMin, fullXMax);
+                return;
+            }
+            const xmin = u.scales.x.min;
+            const xmax = u.scales.x.max;
+            if (!Number.isFinite(xmin) || !Number.isFinite(xmax)) {
+                return;
+            }
+            requestHostViewport(xmin, xmax);
+        }
+
+        function attachHostViewportHook(opts) {
+            if (!hostViewportDecimate) {
+                return opts;
+            }
+            const prev = (opts.hooks && opts.hooks.setScale) || [];
+            const list = Array.isArray(prev) ? prev.slice() : (prev ? [prev] : []);
+            list.push(function (u, key) {
+                if (key !== 'x') {
+                    return;
+                }
+                if (viewportDecimateTimer) {
+                    clearTimeout(viewportDecimateTimer);
+                }
+                viewportDecimateTimer = setTimeout(function () {
+                    requestXViewportFromScale(u);
+                }, 50);
+            });
+            opts.hooks = Object.assign({}, opts.hooks || {}, { setScale: list });
+            opts.cursor = Object.assign({}, opts.cursor || {});
+            opts.cursor.bind = Object.assign({}, opts.cursor.bind || {});
+            opts.cursor.bind.dblclick = function () {
+                return function () {
+                    resetDecimatedViewport();
+                    return null;
+                };
+            };
+            return opts;
+        }
+
+        function applyViewportDecorBands(nextBands) {
+            const bands = lastChartPayload && lastChartPayload.decor && lastChartPayload.decor.bands;
+            if (!bands || !nextBands || !nextBands.length) {
+                return;
+            }
+            const n = Math.min(bands.length, nextBands.length);
+            for (let i = 0; i < n; i++) {
+                const dst = bands[i];
+                const src = nextBands[i];
+                if (!dst || !src) {
+                    continue;
+                }
+                if (src.values !== undefined) {
+                    dst.values = src.values;
+                }
+                if (src.half !== undefined) {
+                    dst.half = src.half;
+                }
+                if (src.center !== undefined) {
+                    dst.center = src.center;
+                }
+                if (src.lower !== undefined) {
+                    dst.lower = src.lower;
+                }
+                if (src.upper !== undefined) {
+                    dst.upper = src.upper;
+                }
+            }
+        }
+
+        function decorPluginsFor(decor, seriesNames) {
+            if (!decor || !window.VSPlotterPlotDecor) {
+                return [];
+            }
+            const keep = seriesNames ? new Set(seriesNames) : null;
+            const pick = arr => (arr || []).filter(d => !keep || !d.series || keep.has(d.series));
+            return window.VSPlotterPlotDecor.buildDecorPlugins({
+                overlays: pick(decor.overlays),
+                annotations: pick(decor.annotations),
+                bands: pick(decor.bands),
+                refLines: pick(decor.refLines)
+            });
+        }
+
         function createPlot(info) {
             if (!info || !info.opts) {
                 console.error('createPlot: missing info.opts', info);
                 return;
             }
+            renderedChartDecorJson = JSON.stringify(info.decor || null);
             if (!info.opts.id) {
                 info.opts.id = 'chart';
             }
@@ -2832,8 +3599,8 @@
                     el.title = info.filenames.join('\n');
                 }
             }
-            if (info.rowCount !== undefined) {
-                document.getElementById('row-count-text').textContent = info.rowCount.toLocaleString();
+            if (info.rowCount !== undefined || info.totalPoints !== undefined) {
+                document.getElementById('row-count-text').textContent = formatPlotRowCount(info);
             }
 
             charts.forEach(c => {
@@ -2863,6 +3630,9 @@
         function createSinglePlot(info, container) {
             applyEnumFunctions(info);
             applyDatetimeAxisFunctions(info);
+            if (window.VSPlotterAxisFormat) {
+                window.VSPlotterAxisFormat.applyNumericAxisFormatters(info.opts);
+            }
             
             // Track which dimensions are responsive
             responsiveWidth = (info.opts.width === null || info.opts.width === undefined || info.opts.width === 0);
@@ -2875,7 +3645,10 @@
             if (responsiveHeight) {
                 info.opts.height = Math.max(container.offsetHeight - 50, 200);
             }
-            
+
+            info.opts.plugins = decorPluginsFor(info.decor);
+            attachHostViewportHook(info.opts);
+
             container.innerHTML = '';
             chart = new uPlot(info.opts, info.data, container);
             
@@ -2971,6 +3744,7 @@
                         }
                     ]
                 };
+                attachHostViewportHook(subplotConfig.opts);
 
                 applyEnumFunctionsToSubplot(subplotConfig);
                 applyDatetimeAxisFunctions({
@@ -2979,6 +3753,14 @@
                     opts: subplotConfig.opts,
                     data: subplotConfig.data
                 });
+                if (window.VSPlotterAxisFormat) {
+                    window.VSPlotterAxisFormat.applyNumericAxisFormatters(subplotConfig.opts);
+                }
+
+                const seriesNames = Array.isArray(subplotConfig.yColumns)
+                    ? subplotConfig.yColumns
+                    : undefined;
+                subplotConfig.opts.plugins = decorPluginsFor(info.decor, seriesNames);
 
                 const subChart = new uPlot(subplotConfig.opts, subplotConfig.data, subplotDiv);
                 charts.push({ chart: subChart, container: subplotDiv });
@@ -3007,7 +3789,10 @@
                         
                         newSize.width = (responsiveWidth) ? el.offsetWidth : chart.width;
                         newSize.height = (responsiveHeight) ? Math.max(el.offsetHeight - 50, 200) : chart.height;
-                        
+                        // Modal dialogs / hide can briefly report 0×0; applying that breaks axes.
+                        if (newSize.width < 16 || newSize.height < 16) {
+                            continue;
+                        }
                         if (Object.keys(newSize).length > 0) {
                             chart.setSize(newSize);
                         }
@@ -3043,6 +3828,9 @@
                         subplotHeight = responsiveHeight 
                             ? Math.max((mainContainer.offsetHeight / numSubplots) - 40, 150)
                             : charts[0].chart.height;
+                    }
+                    if (subplotWidth < 16 || subplotHeight < 16) {
+                        return;
                     }
                     
                     charts.forEach(c => {
@@ -3307,20 +4095,120 @@
             }
         }
 
-        async function copyChartToClipboard() {
-            const canvas = await getChartCanvas();
-            if (!canvas) { showExportStatus('No chart to export'); return; }
-            
-            try {
-                const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
-                await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-                showExportStatus('Copied to clipboard!');
-            } catch (err) {
-                // Fallback: send data URL to extension for clipboard
-                const dataUrl = canvas.toDataURL('image/png');
-                vscode.postMessage({ command: 'copyChartToClipboard', data: { dataUrl } });
-                showExportStatus('Copied to clipboard!');
+        function canvasToPngBlob(canvas) {
+            return new Promise((resolve, reject) => {
+                if (!canvas || typeof canvas.toBlob !== 'function') {
+                    reject(new Error('No chart to export'));
+                    return;
+                }
+                canvas.toBlob(blob => {
+                    if (blob) {
+                        resolve(blob);
+                    } else {
+                        reject(new Error('PNG encode failed'));
+                    }
+                }, 'image/png');
+            });
+        }
+
+        function copyPngBlobViaExecCommand(blob) {
+            return new Promise(resolve => {
+                const url = URL.createObjectURL(blob);
+                const img = new Image();
+                img.onload = () => {
+                    const wrap = document.createElement('div');
+                    wrap.contentEditable = 'true';
+                    wrap.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;';
+                    wrap.appendChild(img);
+                    document.body.appendChild(wrap);
+                    const sel = window.getSelection();
+                    const range = document.createRange();
+                    range.selectNode(img);
+                    sel.removeAllRanges();
+                    sel.addRange(range);
+                    let ok = false;
+                    try {
+                        ok = document.execCommand('copy');
+                    } catch (_) {
+                        ok = false;
+                    }
+                    sel.removeAllRanges();
+                    if (wrap.parentNode) {
+                        wrap.parentNode.removeChild(wrap);
+                    }
+                    URL.revokeObjectURL(url);
+                    resolve(!!ok);
+                };
+                img.onerror = () => {
+                    URL.revokeObjectURL(url);
+                    resolve(false);
+                };
+                img.src = url;
+            });
+        }
+
+        function pngBlobToDataUrl(blob) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = () => reject(reader.error || new Error('read failed'));
+                reader.readAsDataURL(blob);
+            });
+        }
+
+        async function writePngBlobToClipboard(blobPromise) {
+            const Item = typeof ClipboardItem === 'function' ? ClipboardItem : null;
+            const canWrite = !!(navigator.clipboard && typeof navigator.clipboard.write === 'function' && Item);
+            // Call write() in the same turn as the click. ClipboardItem accepts a
+            // Promise so canvas export can finish without dropping user activation.
+            // (Safari / some Chromium builds reject image writes after an await.)
+            if (canWrite) {
+                try {
+                    await navigator.clipboard.write([new Item({ 'image/png': blobPromise })]);
+                    return true;
+                } catch (_) { /* try a resolved Blob next */ }
+                try {
+                    const blob = await blobPromise;
+                    await navigator.clipboard.write([new Item({ 'image/png': blob })]);
+                    return true;
+                } catch (_) { /* Linux Chromium often allows text/html but not image/png */ }
+                try {
+                    const blob = await blobPromise;
+                    const dataUrl = await pngBlobToDataUrl(blob);
+                    const html = '<img src="' + dataUrl + '" alt="chart">';
+                    await navigator.clipboard.write([
+                        new Item({ 'text/html': new Blob([html], { type: 'text/html' }) })
+                    ]);
+                    return true;
+                } catch (_) { /* execCommand next */ }
             }
+            try {
+                const blob = await blobPromise;
+                if (await copyPngBlobViaExecCommand(blob)) {
+                    return true;
+                }
+            } catch (_) { /* fail */ }
+            return false;
+        }
+
+        async function copyChartToClipboard() {
+            const blobPromise = getChartCanvas().then(canvasToPngBlob);
+            try {
+                if (await writePngBlobToClipboard(blobPromise)) {
+                    showExportStatus('Copied to clipboard!');
+                    return;
+                }
+            } catch (err) {
+                console.error('Chart clipboard copy failed:', err);
+            }
+            try {
+                await blobPromise;
+            } catch (_) {
+                showExportStatus('No chart to export');
+                return;
+            }
+            // Host has no image clipboard API — do not claim success via postMessage.
+            showExportStatus('Copy failed — use Save as PNG');
         }
 
         async function saveChartAsPng() {
@@ -3341,6 +4229,313 @@
             }
             vscode.postMessage({ command: 'saveChartAsPng', data: { dataUrl } });
             showExportStatus('Saving...');
+        }
+
+        function chartCsvApi() {
+            return typeof VSPlotterCsvExport !== 'undefined' ? VSPlotterCsvExport : null;
+        }
+
+        function isChartCliOffline() {
+            return typeof window !== 'undefined' && !!window.__VSPLOTTER_CLI_KIND__;
+        }
+
+        /** Live uPlot instance (subplot wrappers store `{ chart, container }`). */
+        function liveChartUplot() {
+            if (charts && charts.length) {
+                const first = charts[0];
+                if (first && first.chart && first.chart.scales) {
+                    return first.chart;
+                }
+                if (first && first.scales) {
+                    return first;
+                }
+            }
+            return chart;
+        }
+
+        function liveChartXWindow() {
+            const u = liveChartUplot();
+            let min = NaN;
+            let max = NaN;
+            if (u && u.scales && u.scales.x) {
+                min = u.scales.x.min;
+                max = u.scales.x.max;
+            }
+            return { min: min, max: max };
+        }
+
+        function chartCsvDelimiter() {
+            const Csv = chartCsvApi();
+            const resolve = Csv && Csv.resolveDelimiter ? Csv.resolveDelimiter : function (v) {
+                return v && v !== 'auto' ? v : ',';
+            };
+            return resolve(lastChartPayload && lastChartPayload.csvDelimiter);
+        }
+
+        function chartExportBasename() {
+            const Csv = chartCsvApi();
+            const files = lastChartPayload && lastChartPayload.filenames;
+            if (files && files.length === 1) {
+                return Csv ? Csv.exportBasename(files[0]) : 'chart';
+            }
+            if (files && files.length > 1) {
+                return 'overlay';
+            }
+            const el = document.getElementById('file-path-text');
+            return Csv ? Csv.exportBasename(el && el.textContent) : 'chart';
+        }
+
+        function stripComputedPrefixForCsv(label) {
+            if (typeof label !== 'string' || !label) {
+                return label;
+            }
+            const pfx = (lastChartPayload && lastChartPayload.settings && lastChartPayload.settings.plotComputedColumnPrefix)
+                || defaultPlotComputedPrefixFromHost;
+            if (pfx && label.startsWith(pfx) && label.length > pfx.length) {
+                return label.slice(pfx.length);
+            }
+            return label;
+        }
+
+        function enumColumnKeyForSeries(seriesIndex) {
+            const payload = lastChartPayload;
+            if (!payload) {
+                return undefined;
+            }
+            const settings = payload.settings || {};
+            if (seriesIndex === 0) {
+                return settings.x;
+            }
+            const series = payload.opts && payload.opts.series && payload.opts.series[seriesIndex];
+            if (series && series.scale && payload.enumLabels && payload.enumLabels[series.scale]) {
+                return series.scale;
+            }
+            const y = Array.isArray(settings.y) ? settings.y : [];
+            const data = payload.data;
+            if (y.length && data && data.length === y.length + 1) {
+                return y[seriesIndex - 1];
+            }
+            const label = series && series.label;
+            if (typeof label === 'string' && y.length) {
+                for (let k = 0; k < y.length; k++) {
+                    const yk = y[k];
+                    const disp = stripComputedPrefixForCsv(yk);
+                    if (label === yk || label === disp || label.endsWith(': ' + yk) || label.endsWith(': ' + disp)) {
+                        return yk;
+                    }
+                }
+            }
+            return undefined;
+        }
+
+        function csvCellFromSeries(seriesIndex, value) {
+            if (value === null || value === undefined) {
+                return '';
+            }
+            if (typeof value === 'number' && Number.isNaN(value)) {
+                return '';
+            }
+            const payload = lastChartPayload;
+            if (seriesIndex === 0 && payload && payload.xIsDatetime) {
+                const Csv = chartCsvApi();
+                const tz = payload.datetimeTimezone === 'local' ? 'local' : 'utc';
+                if (Csv && Csv.formatDatetimeIso) {
+                    return Csv.formatDatetimeIso(value, tz);
+                }
+            }
+            const key = enumColumnKeyForSeries(seriesIndex);
+            if (payload && key && typeof value === 'number' && Number.isFinite(value)) {
+                const labels = payload.enumLabels && payload.enumLabels[key];
+                if (Array.isArray(labels)) {
+                    const i = Math.round(value);
+                    if (labels[i] != null && labels[i] !== '') {
+                        return labels[i];
+                    }
+                }
+                const configs = payload.enumAxisConfigs || [];
+                for (let c = 0; c < configs.length; c++) {
+                    const cfg = configs[c];
+                    if (!cfg || cfg.axisName !== key) {
+                        continue;
+                    }
+                    if (cfg.valueLabels) {
+                        const k = String(Math.trunc(value));
+                        if (Object.prototype.hasOwnProperty.call(cfg.valueLabels, k)) {
+                            return cfg.valueLabels[k];
+                        }
+                        if (cfg.defaultLabel != null) {
+                            return cfg.defaultLabel;
+                        }
+                    }
+                    if (Array.isArray(cfg.labels)) {
+                        const i = Math.round(value);
+                        if (cfg.labels[i] != null && cfg.labels[i] !== '') {
+                            return cfg.labels[i];
+                        }
+                    }
+                }
+            }
+            return value;
+        }
+
+        /** Offline / CLI only — IDE Copy/Save use host full series via vsplotterChartCsvExport. */
+        function assembleChartCsv() {
+            const payload = lastChartPayload;
+            if (!payload || !payload.data || !payload.data.length) {
+                return null;
+            }
+            const data = payload.data;
+            const xs = data[0] || [];
+            const seriesOpts = (payload.opts && payload.opts.series) || [];
+            const headers = [];
+            for (let s = 0; s < data.length; s++) {
+                const lab = seriesOpts[s] && seriesOpts[s].label;
+                headers.push(stripComputedPrefixForCsv(lab != null && lab !== '' ? lab : (s === 0 ? 'X' : ('Y' + s))));
+            }
+            const win = liveChartXWindow();
+            const useWindow = Number.isFinite(win.min) && Number.isFinite(win.max);
+            const rows = [];
+            for (let i = 0; i < xs.length; i++) {
+                const x = xs[i];
+                if (useWindow && !(x >= win.min && x <= win.max)) {
+                    continue;
+                }
+                const row = [];
+                for (let s = 0; s < data.length; s++) {
+                    const col = data[s];
+                    row.push(csvCellFromSeries(s, col ? col[i] : null));
+                }
+                rows.push(row);
+            }
+            return {
+                headers: headers,
+                rows: rows,
+                delimiter: chartCsvDelimiter(),
+                basename: chartExportBasename()
+            };
+        }
+
+        async function confirmCsvCopyIfNeeded(rowCount) {
+            const Csv = chartCsvApi();
+            const max = (Csv && Csv.COPY_MAX_ROWS) || 200000;
+            const confirmAt = (Csv && Csv.COPY_CONFIRM_ROWS) || 50000;
+            if (rowCount > max) {
+                if (isChartCliOffline()) {
+                    alert(rowCount.toLocaleString() + ' rows is too large to copy. Use Save data as CSV instead.');
+                } else {
+                    vscode.postMessage({ command: 'csvCopyTooLarge', rowCount: rowCount });
+                }
+                return false;
+            }
+            if (rowCount > confirmAt) {
+                if (isChartCliOffline()) {
+                    return window.confirm('Copy ' + rowCount.toLocaleString() + ' rows to the clipboard? Large copies can freeze the browser.');
+                }
+                vscode.postMessage({ command: 'confirmCsvCopy', rowCount: rowCount });
+                const res = await csvWaiter.waitFor('csvCopyConfirmResult');
+                return !!(res && res.ok);
+            }
+            return true;
+        }
+
+        async function requestHostChartCsvExport(action) {
+            const win = liveChartXWindow();
+            const msg = { command: 'vsplotterChartCsvExport', action: action };
+            if (Number.isFinite(win.min) && Number.isFinite(win.max)) {
+                msg.xmin = win.min;
+                msg.xmax = win.max;
+            }
+            chartCsvExportInFlight = true;
+            if (viewportDecimateTimer) {
+                clearTimeout(viewportDecimateTimer);
+                viewportDecimateTimer = null;
+            }
+            try {
+                vscode.postMessage(msg);
+                return await csvWaiter.waitFor('vsplotterChartCsvExportResult');
+            } finally {
+                chartCsvExportInFlight = false;
+            }
+        }
+
+        async function copyChartDataAsCsv() {
+            if (!isChartCliOffline() && vscode) {
+                showExportStatus('Copying...');
+                const res = await requestHostChartCsvExport('copy');
+                if (res && res.ok) {
+                    const n = typeof res.rowCount === 'number' ? res.rowCount : 0;
+                    showExportStatus('Copied ' + n.toLocaleString() + ' rows to clipboard');
+                } else if (res && res.cancelled) {
+                    const n = typeof res.rowCount === 'number' ? res.rowCount : 0;
+                    const max = ((chartCsvApi() && chartCsvApi().COPY_MAX_ROWS) || 200000);
+                    showExportStatus(n > max ? 'Too many rows — use Save' : 'Copy cancelled');
+                } else {
+                    showExportStatus((res && res.error) || 'Copy failed');
+                }
+                return;
+            }
+            const Csv = chartCsvApi();
+            if (!Csv) {
+                showExportStatus('CSV export unavailable');
+                return;
+            }
+            const assembled = assembleChartCsv();
+            if (!assembled) {
+                showExportStatus('No chart to export');
+                return;
+            }
+            const n = assembled.rows.length;
+            if (!(await confirmCsvCopyIfNeeded(n))) {
+                showExportStatus(n > ((Csv && Csv.COPY_MAX_ROWS) || 200000) ? 'Too many rows — use Save' : 'Copy cancelled');
+                return;
+            }
+            const text = Csv.serializeCsvRows([assembled.headers].concat(assembled.rows), {
+                delimiter: assembled.delimiter,
+                bom: false
+            });
+            const toast = 'Copied ' + n.toLocaleString() + ' rows to clipboard';
+            try {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    await navigator.clipboard.writeText(text);
+                    showExportStatus(toast);
+                    return;
+                }
+            } catch (err) {
+                /* fall through */
+            }
+            showExportStatus('Copy failed');
+        }
+
+        async function saveChartDataAsCsv() {
+            if (!isChartCliOffline() && vscode) {
+                showExportStatus('Saving...');
+                const res = await requestHostChartCsvExport('save');
+                if (res && res.ok) {
+                    const n = typeof res.rowCount === 'number' ? res.rowCount : 0;
+                    showExportStatus('Saved ' + n.toLocaleString() + ' rows');
+                } else if (res && res.cancelled) {
+                    showExportStatus('Save cancelled');
+                } else {
+                    showExportStatus((res && res.error) || 'Save failed');
+                }
+                return;
+            }
+            const Csv = chartCsvApi();
+            if (!Csv) {
+                showExportStatus('CSV export unavailable');
+                return;
+            }
+            const assembled = assembleChartCsv();
+            if (!assembled) {
+                showExportStatus('No chart to export');
+                return;
+            }
+            const n = assembled.rows.length;
+            Csv.downloadCsvBlob(assembled.basename, assembled.headers, assembled.rows, {
+                delimiter: assembled.delimiter,
+                bom: true
+            });
+            showExportStatus('Downloaded ' + n.toLocaleString() + ' rows');
         }
 
         function syncHostSettingsFromPayload(raw) {
@@ -3388,6 +4583,10 @@
             if (!Array.isArray(payload.data) || payload.data.length === 0) {
                 return false;
             }
+            const incomingDecor = JSON.stringify(payload.decor || null);
+            if (incomingDecor !== renderedChartDecorJson) {
+                return false;
+            }
             return chart.series.length === payload.data.length;
         }
 
@@ -3397,11 +4596,13 @@
             const payload = stripEditorMeta(raw);
             lastChartPayload = payload;
 
+            hostViewportDecimate = !!payload.hostViewportDecimate;
+            lastViewportKey = '';
+            pendingViewportReset = false;
+            rememberFullXRange(payload.data);
             if (isUpdate && canIncrementalChartUpdate(payload)) {
                 chart.setData(payload.data, true);
-                if (payload.rowCount !== undefined) {
-                    document.getElementById('row-count-text').textContent = payload.rowCount.toLocaleString();
-                }
+                document.getElementById('row-count-text').textContent = formatPlotRowCount(payload);
                 updateLiveRefreshUi();
                 return;
             }
@@ -3412,6 +4613,9 @@
 
         window.addEventListener('message', event => {
             const message = event.data;
+            if (csvWaiter.dispatch(message)) {
+                return;
+            }
             switch (message.command) {
                 case 'createPlot': {
                     applyChartPayload(message.data, false);
@@ -3419,6 +4623,49 @@
                 }
                 case 'updatePlot': {
                     applyChartPayload(message.data, true);
+                    break;
+                }
+                case 'vsplotterPlotViewportResult': {
+                    const n = message.data && message.data[0] ? message.data[0].length : 0;
+                    const resetScales = !!(message.fullRange || pendingViewportReset);
+                    pendingViewportReset = false;
+                    if (n > 0) {
+                        if (message.bands) {
+                            applyViewportDecorBands(message.bands);
+                        }
+                        // uPlot setData(..., false) skips redraw by design (resetScales is
+                        // really "resetAndRedraw"). Always redraw so the canvas matches the
+                        // new viewport series — otherwise a later resize (e.g. Copy confirm
+                        // modal) paints cleared paths and the plot looks empty/broken.
+                        if (chart) {
+                            chart.setData(message.data, resetScales);
+                            if (!resetScales) {
+                                chart.redraw(true, false);
+                            }
+                        }
+                        if (message.subplots && charts.length) {
+                            charts.forEach(function (c, i) {
+                                if (message.subplots[i] && message.subplots[i].data) {
+                                    c.chart.setData(message.subplots[i].data, resetScales);
+                                    if (!resetScales) {
+                                        c.chart.redraw(true, false);
+                                    }
+                                }
+                            });
+                        }
+                        document.getElementById('row-count-text').textContent = formatPlotRowCount({
+                            totalPoints: message.totalPoints,
+                            drawnPoints: message.drawnPoints,
+                            downsampled: message.downsampled
+                        });
+                    }
+                    break;
+                }
+                case 'openPlotSettings': {
+                    openPlotSettingsModal();
+                    if (message.tab) {
+                        switchPlotSettingsTab(message.tab);
+                    }
                     break;
                 }
                 case 'liveRefreshStatus': {

@@ -27,10 +27,13 @@ import {
     getPlotsTreeView,
     UserSettings,
     PlotSettings,
+    toPlotOptions,
+    sanitizeCombinedSingleChartScalesAndSeries,
     GridSettings,
     isExplorerFolderTreeItem,
     folderFilterFromOpenDashboardArg,
 } from '../vsplotter';
+import { decideGridLoadMode } from '../lazyGridHost';
 import {
     type FormatConversionHost,
     type ConversionSidecarRecord,
@@ -70,6 +73,17 @@ function listRunCsvFiles(): string[] {
     };
     walk(RUNS_DIR);
     return out.sort();
+}
+
+/** Synthetic sine + one-sample spike for minmax decimation shots (not committed). */
+function writeSpikeCsv(filePath: string, rows: number, spikeAt: number, spike = 42): void {
+    const lines = ['Time,Signal'];
+    for (let i = 0; i < rows; i++) {
+        const y = Math.sin(i / 500) + (i === spikeAt ? spike : 0);
+        lines.push(`${i},${y}`);
+    }
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, lines.join('\n') + '\n', 'utf8');
 }
 
 function sleep(ms: number): Promise<void> {
@@ -359,9 +373,9 @@ async function preparePlotsTreeShot(): Promise<void> {
             () => undefined, () => undefined
         );
     }
-    // Expand File Explorer one level so the workspace folder is visible under the five roots.
+    // Initial load is collapsed: select File Explorer without expanding children.
     await treeView.reveal(plotTreeDataProvider.fileExplorerRoot, {
-        expand: 1, focus: true, select: true
+        expand: false, focus: true, select: true
     }).then(() => undefined, () => undefined);
     await sleep(800);
 
@@ -560,6 +574,30 @@ suite('GUI regression screenshots', function () {
                     ...sampleRaw.__dashboards__['Runs (include pack)'],
                     files: runFiles
                 },
+                'Grid truncation': {
+                    title: 'Grid truncation',
+                    mode: 'per-file',
+                    x: 'X',
+                    files: [SAMPLE_CSV],
+                    columns: 1,
+                    widgets: [
+                        {
+                            type: 'stat',
+                            label: 'Max X (full file)',
+                            value: "max(col('X'))",
+                            format: '2'
+                        },
+                        {
+                            type: 'grid',
+                            span: 1,
+                            title: 'Truncated grid',
+                            userOptions: {
+                                visibleColumns: ['X', 'Sin(x)'],
+                                enableAutofitOnLoad: true
+                            }
+                        }
+                    ]
+                },
                 'Grid cellClassRules': {
                     title: 'Grid cellClassRules',
                     mode: 'per-file',
@@ -661,6 +699,26 @@ suite('GUI regression screenshots', function () {
             undefined,
             vscode.ConfigurationTarget.Global
         );
+        await vscode.workspace.getConfiguration('vsplotter').update(
+            'plot.maxRenderPoints',
+            undefined,
+            vscode.ConfigurationTarget.Global
+        );
+        await vscode.workspace.getConfiguration('vsplotter').update(
+            'decimationMode',
+            undefined,
+            vscode.ConfigurationTarget.Global
+        );
+        await vscode.workspace.getConfiguration('vsplotter').update(
+            'largeFiles.lazyGridThresholdMb',
+            undefined,
+            vscode.ConfigurationTarget.Global
+        );
+        await vscode.workspace.getConfiguration('vsplotter').update(
+            'dashboard.maxTableRows',
+            undefined,
+            vscode.ConfigurationTarget.Global
+        );
         if (workspaceConfigPath) {
             if (originalWorkspaceConfig === undefined) {
                 if (fs.existsSync(workspaceConfigPath)) {
@@ -701,6 +759,248 @@ suite('GUI regression screenshots', function () {
         );
         await sleep(4000);
         shot('02-plot-multi-y');
+    });
+
+    test('plot — Y-axis precision (sig figs) on chart and Axes tab', async () => {
+        const settings6 = PlotSettings.fromJSON({
+            x: 'X',
+            y: ['Sin(x)'],
+            opts: {
+                title: 'Precision: 6 sig figs (Sin)',
+                axes: [
+                    { label: 'X', side: 2 },
+                    { scale: 'numeric', label: 'Sin(x)', side: 3, precision: 6 }
+                ]
+            } as any
+        });
+        const opts6 = toPlotOptions(settings6);
+        assert.strictEqual((opts6.axes?.[1] as { precision?: number }).precision, 6);
+
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createChart', vscode.Uri.file(SAMPLE_CSV), settings6
+            )),
+            25000,
+            'createChart(precision-6)'
+        );
+        await sleep(4000);
+        shot('23-plot-y-precision-ticks');
+
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand('vsplotter.openChartPlotSettings', 'ps-axes')),
+            10000,
+            'openChartPlotSettings(ps-axes)'
+        );
+        await sleep(2000);
+        shot('24-plot-settings-axes-precision');
+
+        await closePanels();
+
+        const dual = PlotSettings.fromJSON({
+            x: 'X',
+            y: ['Sin(x)', 'Cos(x)'],
+            subplots: 'none',
+            opts: {
+                title: 'Precision: dual Y — Sin 4 / Cos 6',
+                series: [
+                    { label: 'X' },
+                    { label: 'Sin(x)', scale: 'numeric' },
+                    { label: 'Cos(x)', scale: 'cos', stroke: '#c5860a' }
+                ],
+                scales: {
+                    x: { time: false },
+                    numeric: {},
+                    cos: {}
+                },
+                axes: [
+                    { label: 'X', side: 2, scale: 'x' },
+                    { scale: 'numeric', label: 'Sin (4 sf)', side: 3, precision: 4 },
+                    { scale: 'cos', label: 'Cos (6 sf)', side: 1, precision: 6 }
+                ]
+            } as any
+        });
+        const dualOpts = toPlotOptions(dual);
+        sanitizeCombinedSingleChartScalesAndSeries(dualOpts, dual);
+        assert.strictEqual(dualOpts.axes?.length, 3);
+        assert.strictEqual((dualOpts.axes?.[1] as { precision?: number }).precision, 4);
+        assert.strictEqual((dualOpts.axes?.[2] as { precision?: number }).precision, 6);
+        assert.strictEqual((dualOpts.series?.[2] as { scale?: string }).scale, 'cos');
+
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createChart', vscode.Uri.file(SAMPLE_CSV), dual
+            )),
+            25000,
+            'createChart(precision-dual)'
+        );
+        await sleep(4000);
+        shot('25-plot-y-precision-dual');
+    });
+
+    test('plot — chart decorations (limits, sigma, settings tab, subplots)', async () => {
+        const failLimit = PlotSettings.fromJSON({
+            x: 'X',
+            y: ['Sin(x)'],
+            opts: { title: 'Decor: failing limit' } as any,
+            decor: {
+                limits: { column: 'Sin(x)', min: -0.4, max: 0.4, label: 'sin spec' }
+            }
+        });
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createChart', vscode.Uri.file(SAMPLE_CSV), failLimit
+            )),
+            25000,
+            'createChart(decor limits)'
+        );
+        await sleep(4000);
+        shot('14-chart-decor-limits');
+
+        await closePanels();
+
+        const sigmaRef = PlotSettings.fromJSON({
+            x: 'X',
+            y: ['Cos(x)'],
+            opts: { title: 'Decor: σ + mean refline' } as any,
+            decor: {
+                sigmaBounds: { column: 'Cos(x)', k: 2, mode: 'control' },
+                referenceLines: { column: 'Cos(x)', stat: 'mean', label: 'μ' }
+            }
+        });
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createChart', vscode.Uri.file(SAMPLE_CSV), sigmaRef
+            )),
+            25000,
+            'createChart(decor sigma)'
+        );
+        await sleep(4000);
+        shot('15-chart-decor-sigma-refline');
+
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand('vsplotter.openChartPlotSettings', 'ps-decor')),
+            10000,
+            'openChartPlotSettings'
+        );
+        await sleep(2000);
+        shot('16-chart-decor-settings-tab');
+
+        await closePanels();
+
+        const rollingSigma = PlotSettings.fromJSON({
+            x: 'X',
+            y: ['Sin(x)'],
+            opts: { title: 'Decor: rolling σ tube' } as any,
+            decor: {
+                sigmaBounds: { column: 'Sin(x)', k: 2, mode: 'series', window: 3 }
+            }
+        });
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createChart', vscode.Uri.file(SAMPLE_CSV), rollingSigma
+            )),
+            25000,
+            'createChart(decor rolling sigma)'
+        );
+        await sleep(4000);
+        shot('26-chart-decor-sigma-rolling');
+
+        await closePanels();
+
+        const exprHelp = PlotSettings.fromJSON({
+            x: 'X',
+            y: ['Sin(x)'],
+            opts: { title: 'Decor: detector expression' } as any,
+            decor: {
+                annotations: 'crossings(col("Sin(x)"), 0)'
+            }
+        });
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createChart', vscode.Uri.file(SAMPLE_CSV), exprHelp
+            )),
+            25000,
+            'createChart(decor expr help)'
+        );
+        await sleep(2500);
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand('vsplotter.openChartPlotSettings', 'ps-decor')),
+            10000,
+            'openChartPlotSettings(expr)'
+        );
+        await sleep(2000);
+        shot('22-chart-decor-detector-expr');
+
+        await closePanels();
+
+        const subplots = PlotSettings.fromJSON({
+            x: 'X',
+            y: ['Sin(x)', 'Cos(x)'],
+            subplots: 'vertical',
+            opts: { title: 'Decor: subplot routing' } as any,
+            decor: {
+                limits: { column: 'Sin(x)', min: -0.4, max: 0.4, label: 'sin only' }
+            }
+        });
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createChart', vscode.Uri.file(SAMPLE_CSV), subplots
+            )),
+            25000,
+            'createChart(decor subplots)'
+        );
+        await sleep(4500);
+        shot('17-chart-decor-subplots');
+    });
+
+    test('plot — minmax decimation keeps a spike and shows drawn-count', async () => {
+        const spikeCsv = path.join(EXPORTS, 'decimate-spike.csv');
+        const rows = 20000;
+        const spikeAt = 10000;
+        writeSpikeCsv(spikeCsv, rows, spikeAt, 42);
+        const parsed = await parseFile(spikeCsv, { allowPrompt: false, storeColumnar: true });
+        assert.ok(parsed.headers.includes('Signal'), 'spike fixture must have Signal');
+
+        const cfg = vscode.workspace.getConfiguration('vsplotter');
+        const prevBudget = cfg.inspect('plot.maxRenderPoints')?.globalValue;
+        const prevMode = cfg.inspect('decimationMode')?.globalValue;
+        await cfg.update('plot.maxRenderPoints', 2000, vscode.ConfigurationTarget.Global);
+        await cfg.update('decimationMode', 'minmax', vscode.ConfigurationTarget.Global);
+        try {
+            const settings = PlotSettings.fromJSON({
+                x: 'Time',
+                y: ['Signal'],
+                opts: { title: 'Minmax: spike must survive' } as any
+            });
+            await withTimeout(
+                Promise.resolve(vscode.commands.executeCommand(
+                    'vsplotter.createChart', vscode.Uri.file(spikeCsv), settings
+                )),
+                25000,
+                'createChart(decimate spike)'
+            );
+            await vscode.commands.executeCommand('workbench.action.closeOtherEditors').then(
+                () => undefined, () => undefined
+            );
+            await shotUntilPainted('18-plot-decimation-spike-visible', {
+                maxMean: 0.32,
+                attempts: 6,
+                settleMs: 2000
+            });
+            // Same frame includes the file-info bar: "20,000 (drawn N)".
+            shot('19-plot-decimation-row-count-note');
+        } finally {
+            await cfg.update(
+                'plot.maxRenderPoints',
+                prevBudget === undefined ? undefined : prevBudget,
+                vscode.ConfigurationTarget.Global
+            );
+            await cfg.update(
+                'decimationMode',
+                prevMode === undefined ? undefined : prevMode,
+                vscode.ConfigurationTarget.Global
+            );
+        }
     });
 
     // Pack: grid  (matches --grep 'GUI regression.*(plot|grid)')
@@ -828,10 +1128,51 @@ suite('GUI regression screenshots', function () {
         );
     });
 
+    test('grid — lazy infinite model when threshold is 0', async () => {
+        const cfg = vscode.workspace.getConfiguration('vsplotter');
+        const prev = cfg.inspect('largeFiles.lazyGridThresholdMb')?.globalValue;
+        await cfg.update('largeFiles.lazyGridThresholdMb', 0, vscode.ConfigurationTarget.Global);
+        try {
+            const decision = decideGridLoadMode(new UserSettings(), {
+                sourcePath: SAMPLE_CSV,
+                indexedPath: SAMPLE_CSV,
+                format: 'csv'
+            });
+            assert.strictEqual(decision.mode, 'lazy', 'threshold 0 must select the infinite path');
+            await withTimeout(
+                Promise.resolve(vscode.commands.executeCommand(
+                    'vsplotter.createAGGrid', vscode.Uri.file(SAMPLE_CSV)
+                )),
+                20000,
+                'createAGGrid(lazy)'
+            );
+            await vscode.commands.executeCommand('workbench.action.closeOtherEditors').then(
+                () => undefined, () => undefined
+            );
+            await sleep(800);
+            await shotUntilPainted('21-grid-lazy-infinite', {
+                maxMean: 0.32,
+                attempts: 6,
+                settleMs: 2000
+            });
+        } finally {
+            await cfg.update(
+                'largeFiles.lazyGridThresholdMb',
+                prev === undefined ? undefined : prev,
+                vscode.ConfigurationTarget.Global
+            );
+        }
+    });
+
     // Pack: tree/explorer
     // Pack: tree / explorer
     test('tree — focus plots view and refresh explorer', async () => {
         await preparePlotsTreeShot();
+        assert.strictEqual(
+            plotTreeDataProvider.fileExplorerRoot.collapsibleState,
+            vscode.TreeItemCollapsibleState.Collapsed,
+            'File Explorer must start collapsed'
+        );
         shot('05-plots-tree');
 
         type FolderNode = {
@@ -852,8 +1193,21 @@ suite('GUI regression screenshots', function () {
             return undefined;
         };
 
-        // Deeper expand: reveal media/data (reveal expand max is 3 from a root).
         const treeView = getPlotsTreeView();
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand('vsplotter.refreshExplorer')),
+            120000,
+            'refreshExplorer'
+        );
+        await sleep(800);
+        assert.strictEqual(
+            plotTreeDataProvider.fileExplorerRoot.collapsibleState,
+            vscode.TreeItemCollapsibleState.Collapsed,
+            'Refresh Explorer must leave File Explorer collapsed'
+        );
+        shot('06-explorer-refreshed');
+
+        // Later nest / open-in-editor shots need media/data visible.
         if (treeView) {
             const dataFolder =
                 findFolder(plotTreeDataProvider.fileExplorerRoot as FolderNode, 'data') ||
@@ -868,8 +1222,7 @@ suite('GUI regression screenshots', function () {
                 }).then(() => undefined, () => undefined);
             }
         }
-        await sleep(1500);
-        shot('06-explorer-refreshed');
+        await sleep(800);
 
         // Context-menu "Open in VSCode Editor" on a File Explorer node opens the file
         // in a regular editor tab.
@@ -947,8 +1300,9 @@ suite('GUI regression screenshots', function () {
                 ? items as Array<{ label?: string; def?: { name?: string } }>
                 : [];
             return (
-                list.find(i => i.def?.name === 'Feature Showcase' || i.label === 'Feature Showcase') ||
-                list[0]
+                list.find(i =>
+                    i.def?.name === 'Runs (HTML report)' || i.label === 'Runs (HTML report)'
+                ) || list[0]
             );
         }) as unknown as typeof vscode.window.showQuickPick;
         try {
@@ -963,23 +1317,29 @@ suite('GUI regression screenshots', function () {
         } finally {
             vscode.window.showQuickPick = originalShowQuickPick;
         }
-        await sleep(3500);
         if (treeView) {
             await treeView.reveal(runsFolder as any, {
                 expand: true, focus: true, select: true
             }).then(() => undefined, () => undefined);
         }
-        await sleep(800);
-        shot('06d-explorer-folder-open-dashboard');
+        await shotUntilPainted('06d-explorer-folder-open-dashboard', {
+            maxMean: 0.32,
+            attempts: 8,
+            settleMs: 2000
+        });
 
-        // Reuse the open panel: Sources must be runs/* only (not sampledata / split).
-        // Prefer static export here — interactive Feature Showcase payloads are large and
-        // have hung / crashed the headless renderer under Xvfb.
+        // Reuse the open panel. Folder-scoped open of a runs dashboard must stay on
+        // runs/* (Feature Showcase is the wrong pick here: folder filter drops
+        // process.csv / sampledata.csv and the live view shows "source not found").
         const scopedHtml = await exportRenderedDashboard(
-            'Feature Showcase',
-            'feature-showcase-folder-scoped.html',
-            ['Feature Showcase', 'Sources:'],
+            'Runs (HTML report)',
+            'runs-html-report-folder-scoped.html',
+            ['Peak Temp', 'Sources:'],
             'static'
+        );
+        assert.ok(
+            !/source not found/i.test(scopedHtml),
+            'folder-scoped runs dashboard must not show missing composite sources'
         );
         const sourcesLine = scopedHtml.match(/Sources:\s*([^<\n]+)/);
         assert.ok(sourcesLine, 'folder-scoped export must include Sources meta line');
@@ -1280,6 +1640,38 @@ suite('GUI regression screenshots', function () {
         assert.ok(g0.styles && g0.styles['cell-info'], 'interactive payload keeps cell styles');
         await closePanels();
         await dismissNotifications();
+    });
+
+    test('dashboard — table truncation note with full-file stat', async () => {
+        const cfg = vscode.workspace.getConfiguration('vsplotter');
+        const prev = cfg.inspect('dashboard.maxTableRows')?.globalValue;
+        await cfg.update('dashboard.maxTableRows', 20, vscode.ConfigurationTarget.Global);
+        try {
+            const html = await exportRenderedDashboard(
+                'Grid truncation',
+                'grid-truncation.html',
+                [
+                    'Showing first 20 of 111 rows',
+                    'vsplotter.dashboard.maxTableRows',
+                    'Max X (full file)'
+                ]
+            );
+            assert.ok(
+                /43\.59/.test(html),
+                'stat max(X) must use the full file (43.59), not the truncated prefix (~8)'
+            );
+            assert.ok(
+                !html.includes('>8.25<') && !html.includes('>7.85<'),
+                'truncated-prefix max(X) must not appear as the stat value'
+            );
+            shot('20-dashboard-table-truncated');
+        } finally {
+            await cfg.update(
+                'dashboard.maxTableRows',
+                prev === undefined ? undefined : prev,
+                vscode.ConfigurationTarget.Global
+            );
+        }
     });
 
     // Pack: format  (matches --grep 'GUI regression.*(plot|grid)' via wording, and formats)

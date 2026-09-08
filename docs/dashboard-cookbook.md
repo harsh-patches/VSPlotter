@@ -4,8 +4,6 @@ Self-contained recipes for producing VSPlotter dashboards. Create the file(s), r
 
 Hub: [Dashboards](html-dashboards.md) · Configuration: [dashboard-configuration.md](dashboard-configuration.md) · Expressions: [dashboard-expressions.md](dashboard-expressions.md)
 
-Use this cookbook as a production checklist. Every recipe below is self-contained: create the file(s), register under `__dashboards__`, open from the Plots tree.
-
 ### Decision tree
 
 | Goal | Layer | `mode` | Start from |
@@ -14,13 +12,13 @@ Use this cookbook as a production checklist. Every recipe below is self-containe
 | Check ↔ plot “recipe cards” (limits / warn / fail) | HTML | `per-file` | Recipe B · template **Gate Card** |
 | One logical run split across CSVs (different columns) | HTML or JSON | `composite` + `source` | Recipe C · template **Split Run** |
 | Peer runs: overlay + one-row-per-file summary | JSON | `aggregate` | Recipe D |
+| Peer runs: full widget set stacked per file | JSON or HTML | `sections` | Recipe E |
+| Stock / datetime series (`Date`, `Adj Close`) | HTML | `per-file` | Recipe F · template **Finance Dashboard** |
+| Custom multi-file loop / ranked cards | JS hook | `per-file` | Recipe G |
+| Peer tickers: risk overlay + summary gates | JSON | `aggregate` | Recipe H · sample **Market Comparison (aggregate)** |
 | Peer runs: overlay + per-file drill-down | JSON | `both` | Recipe I · sample **Runs (both)** |
 | Reuse widget packs across views (no copy-paste) | JSON | any | Recipe J · sample **Runs (include pack)** |
 | HTML report shell + JSON packs (section chrome) | HTML + `<vsp-include>` | `per-file` / `sections` / `composite` | Recipe K · sample **Runs (HTML include shell)** |
-| Peer runs: full widget set stacked per file | JSON or HTML | `sections` | Recipe E |
-| Stock / datetime series (`Date`, `Adj Close`) | HTML | `per-file` | Recipe F · template **Finance Dashboard** |
-| Peer tickers: risk overlay + summary gates | JSON | `aggregate` | Recipe H · sample **Market Comparison (aggregate)** |
-| Custom multi-file loop / ranked cards | JS hook | `per-file` | Recipe G |
 | Gallery of every `<vsp-*>` feature | HTML | `composite` | Scaffold **Feature Showcase** |
 
 **Agent checklist (every dashboard):**
@@ -483,7 +481,7 @@ Open **VSPlotter: Show Sample Dashboard → Feature Showcase**, scaffold **Featu
 | Timing | `timing-enter` / hold / sequence / `timeUntil` gap; `matchesSequence` + State plot |
 | Series / implies | `uniformStep`, `isMonotonic`, `implies` / `violationCount` / `withColor` |
 | Chart layouts | Multi-Y, `subplots="grid"`, `overlay-sources` across `run_001…004` |
-| Sigma / refline | Control band vs `sigma-mode="series"`; `refline` |
+| Sigma / refline | Control band vs `sigma-mode="series"` vs `sigma-window` rolling tube; `refline` |
 | Composite | `source=` tags, `src()`, `when-*` cross-file window+measure |
 | Signal lab | `sampledata.csv` — sample-style `subplots="grid"` + `subplot-groups="Sin(x),Cos(x)\|EnumTest"` (enum tick labels) |
 

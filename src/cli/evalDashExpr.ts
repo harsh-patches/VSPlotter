@@ -5,7 +5,7 @@
 import * as path from 'path';
 import * as A from '../analysis';
 import { resolveMatchedSource } from '../dashboard';
-import type { PlotFileData } from '../vsplotter';
+import { plotFileColumn, plotFileRowCount, type PlotFileData } from '../vsplotter';
 import { rowsToCols } from './cliTables';
 
 export type ExprTable = {
@@ -15,15 +15,43 @@ export type ExprTable = {
     rowCount: number;
 };
 
+/** Cap large event arrays returned from host `evalExpr` RPCs (where / crossings / …). */
+export const EVAL_EXPR_MAX_EVENTS = 10_000;
+
+/**
+ * Build an ExprTable that **shares** column array references from `data.cols`
+ * (no `.slice()`). Callers that mutate columns must clone first.
+ */
 export function plotFileDataToExprTable(file: string, data: PlotFileData): ExprTable {
     const abs = path.resolve(file);
-    const cols = rowsToCols(data.headers, data.rowData as Record<string, unknown>[]);
+    const cols = data.cols
+        ? Object.fromEntries(
+            data.headers.map(h => [h, plotFileColumn(data, h) as (string | number | null)[]])
+        )
+        : rowsToCols(data.headers, data.rowData as Record<string, unknown>[]);
     return {
         file: abs,
         headers: data.headers.slice(),
         cols,
-        rowCount: data.rowData.length
+        rowCount: plotFileRowCount(data)
     };
+}
+
+/**
+ * Cap large arrays in an evalExpr result (events widgets often return where/crossings).
+ * Attaches non-enumerable `truncated` / `total` when truncated.
+ */
+export function capEvalExprResult(
+    result: unknown,
+    maxEvents: number = EVAL_EXPR_MAX_EVENTS
+): unknown {
+    if (!Array.isArray(result) || result.length <= maxEvents || maxEvents <= 0) {
+        return result;
+    }
+    const capped = result.slice(0, maxEvents);
+    Object.defineProperty(capped, 'truncated', { value: true, enumerable: false });
+    Object.defineProperty(capped, 'total', { value: result.length, enumerable: false });
+    return capped;
 }
 
 function basenameOf(p: string): string {

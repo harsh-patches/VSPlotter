@@ -38,7 +38,8 @@ Put optional metadata in the template itself (stripped before the fragment is in
 | `title`, `mode`, `x`, `layout`, `columns` | Same meaning as JSON `__dashboards__` |
 | `match` / `glob` | Workspace file binding |
 | `files` | Explicit absolute paths; when present after merge, bypasses `match`/`glob`. Use `{{EXTENSION}}` for paths under the extension install dir (bundled demos) |
-| `fileExplorer` | When `false`, keep catalog-only in the Plots tree. When omitted/`true`, nest under matching File Explorer files |
+| `fileExplorer` | When `false`, keep catalog-only in the Plots tree. When omitted, nest only if the dashboard is single-file. When `true`, nest even if the dashboard is multi-file |
+| `toc` | When `false`, hide the sections table of contents (shown by default for multi-file `sections`) |
 | `report`, `baseline`, `params` | Same meaning as JSON `__dashboards__` — report metadata header, baseline run designation, and declarative toolbar parameters, all self-contained in the template (see the Feature Showcase template) |
 
 **JSON deferral:** register the HTML under `__dashboards__` with only `html` (and optional `title`) — omit `match` / `mode` / `x` so the embedded manifest owns file binding and defaults. Override any field in JSON when the same template needs different bindings:
@@ -156,8 +157,12 @@ In `aggregate` (or the aggregate half of `both`), JSON `type: "compare"` widgets
 
 ### Performance settings
 
-- `vsplotter.dashboard.maxTableRows` (default 100000) — truncates dashboard table/grid payloads from the host.
-- `vsplotter.dashboard.maxPlotPoints` (default 50000) — downsamples dashboard plot series (stride) when longer.
+- `vsplotter.dashboard.maxTableRows` (default 100000) — truncates dashboard **table/grid widget payloads** from the host. Grid RPCs send row objects only (no leftover full-file `cols`). It does **not** bound IDE host evaluation of stats, checks, events, or plot builds.
+- `vsplotter.dashboard.maxFullEvalFileMb` (default 25, same as `largeFiles.lazyGridThresholdMb`) — when opening an IDE dashboard, if any matched source is at or above this size, prompt **Cancel** / **Preview first N rows** / **Load full file** (plus **Always preview** / **Always load full**) before parsing. Preview uses `largeFiles.clientSidePreviewRows` for parse, eval, plots, and events. Set to `0` to disable the gate (always load full, no prompt).
+- `vsplotter.dashboard.oversizeOpen` (default `prompt`) — `prompt` asks every time; `last` reuses the last Preview / Load full click (no dialog); `preview` / `full` skip the dialog with that action. **Always preview** / **Always load full** write this setting. Set back to `prompt` to ask again (that also clears the remembered last choice). `maxFullEvalFileMb: 0` still disables the gate entirely.
+- `vsplotter.dashboard.maxPlotPoints` (default 50000) — decimates dashboard plot series when longer (`vsplotter.decimationMode`, default minmax). Set `stride` to restore the old every-n'th sample.
+- `vsplotter.plot.maxRenderPoints` (default 100000) — standalone chart point budget; the host re-decimates on zoom.
+- `vsplotter.decimationMode` — `minmax` (default), `stride`, or `off`.
 - Dashboard live refresh honors `vsplotter.liveRefresh.maxFileSizeMb` like charts/grids.
 
 ---
@@ -192,7 +197,8 @@ Every **live** dashboard — HTML, JSON, or JS — lives under the reserved **`_
 | `match` | optional | Regex against workspace paths (`/` separators). Omit to defer to an HTML embedded manifest. |
 | `glob` | optional | VS Code file-search glob (alternative to `match`). |
 | `files` | optional | Explicit absolute paths (optional `{{EXTENSION}}` placeholder). When set, bypasses `match`/`glob`. |
-| `fileExplorer` | optional | When `false`, do not nest under File Explorer. When `true` or omitted, nest under each explorer file matched by `files` / `match` / `glob`. Opening a nested leaf binds to that one file; the **Dashboards** catalog entry still resolves the full file set. |
+| `fileExplorer` | optional | When `false`, do not nest under File Explorer. When omitted, nest under matching explorer files only if the dashboard is single-file (not `composite`, no widget/`when` `source`, no `baseline`, HTML without extra-file `source="` / `src(`). When `true`, force nesting even for multi-file dashboards. Opening a nested leaf binds to that one file; the **Dashboards** catalog entry still resolves the full file set. |
+| `toc` | optional | When `true` (default for `sections` with more than one file), show a table of contents linking to each file section. Set `false` to hide it. |
 | `mode` | optional | `per-file` (default), `aggregate`, `both`, `sections`, or `composite`. |
 | `layout` | optional | `grid` (default), `rows`, or `columns` — mainly affects JSON widget layout. |
 | `columns` | optional | Column count for `layout: "grid"` (JSON); integer ≥ 1. |
@@ -203,7 +209,7 @@ Every **live** dashboard — HTML, JSON, or JS — lives under the reserved **`_
 
 If neither `files` nor `match`/`glob` finds files, VSPlotter opens a multi-select QuickPick of workspace data files (same checkbox UI as plot/grid pickers). Empty workspaces (or **Browse folder…**) use a folder picker, then the same multi-select over files found under that folder. Right-clicking a folder in the VS Code Explorer — or a folder / workspace-folder node in the Plots **File Explorer** tree — restricts resolved `files` / `match` / `glob` to paths under that folder.
 
-Matching dashboards also appear under **File Explorer** file nodes in the Plots tree (same `files` / `match` / `glob` rules, intersected with scanned explorer paths). Set `"fileExplorer": false` in JSON or the HTML embedded manifest to opt out. Unbound dashboards (no `files`/`match`/`glob`) stay under **Dashboards** only.
+Matching dashboards also appear under **File Explorer** file nodes in the Plots tree (same `files` / `match` / `glob` rules, intersected with scanned explorer paths). Nesting is limited to **single-file** dashboards so a nested leaf can bind to the parent file. Composite dashboards, widgets (or `when`) with `source`, a `baseline`, and HTML that binds extra files (`source="` / `src(`) stay under **Dashboards** only unless you set `"fileExplorer": true`. Set `"fileExplorer": false` in JSON or the HTML embedded manifest to opt out. Unbound dashboards (no `files`/`match`/`glob`) stay under **Dashboards** only.
 
 **Path tip:** put templates and hooks under `.vscode/dashboards/` and reference them as `.vscode/dashboards/report.html` so they travel with the project.
 
@@ -256,7 +262,7 @@ For an **HTML shell** that mounts those same JSON packs with pretty section chro
 | **`per-file`** (default) | One section at a time with a **File** switcher in the toolbar. Switcher labels use the shortest unique path suffix; hover the select for the full path. HTML templates shine here. |
 | **`aggregate`** | `plot` widgets overlay all files; `stat` / `events` / `check` collapse into a one-row-per-file **summary table**. File labels use the shortest unique path suffix (full path in the tooltip) so peer runs like `run1/data.csv` and `run2/data.csv` stay distinguishable. Strongest with JSON widgets. Peer runs with a **shared schema**. |
 | **`both`** | Aggregate section on top, plus the per-file switcher below. **`grid` widgets appear only in the per-file half** (selected file); the aggregate half shows plots / compare / summary only. Pure `aggregate` mode still previews grids against the first matched file. |
-| **`sections`** | Every matched file renders as its own stacked section (same widgets/HTML) on a **single pane** — no switcher. Each section heading shows the full file path. Peer runs you want to scan together. |
+| **`sections`** | Every matched file renders as its own stacked section (same widgets/HTML) on a **single pane** — no switcher. Each section heading shows the full file path. With more than one file, a **Contents** table of contents is shown by default (`toc: false` to hide). Peer runs you want to scan together. |
 | **`composite`** | One pane; each widget/tag binds to a CSV via optional **`source`**. A **single logical run** split across files with different columns — **no join required**. |
 
 Joining / merging rows across CSVs is **not required** and is not provided by these modes. Summarize each file with its own widgets (or stack sections); optionally bind widgets to different files with `source`.

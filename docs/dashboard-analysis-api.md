@@ -344,7 +344,7 @@ Trailing window over **finite** values only; a non-finite input clears the buffe
 const smooth = api.stats.rolling(t.col('Temp'), 5, 'median');
 ```
 
-**Suggested usage:** Smoothing or trailing volatility before plotting.  
+**Suggested usage:** Smoothing or trailing volatility before plotting. Chart `sigmaBounds.window` uses the same trailing window (mean + std) for rolling σ bands.  
 **See also:** [`cumsum`](#cumsum)
 
 ---

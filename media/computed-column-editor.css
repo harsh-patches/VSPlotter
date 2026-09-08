@@ -38,11 +38,11 @@
     white-space: nowrap;
 }
 
-#vsplotter-cc-editor-modal .vsplotter-cc-expr-field {
+.vsplotter-cc-expr-field {
     position: relative;
 }
 
-#vsplotter-cc-editor-modal .vsplotter-cc-hint {
+.vsplotter-cc-hint {
     font-weight: normal;
     opacity: 0.85;
     font-size: 10px;
@@ -57,7 +57,7 @@
     font-size: 11px;
 }
 
-#vsplotter-cc-editor-modal .vsplotter-cc-ac {
+.vsplotter-cc-ac {
     position: absolute;
     left: 0;
     z-index: 5;
@@ -75,7 +75,7 @@
     font-size: 11px;
 }
 
-#vsplotter-cc-editor-modal .vsplotter-cc-ac-item {
+.vsplotter-cc-ac-item {
     padding: 4px 10px;
     cursor: pointer;
     color: var(--vscode-foreground, #ccc);
@@ -84,8 +84,8 @@
     text-overflow: ellipsis;
 }
 
-#vsplotter-cc-editor-modal .vsplotter-cc-ac-item:hover,
-#vsplotter-cc-editor-modal .vsplotter-cc-ac-item.active {
+.vsplotter-cc-ac-item:hover,
+.vsplotter-cc-ac-item.active {
     background: var(--vscode-list-activeSelectionBackground, rgba(14, 99, 156, 0.6));
     color: var(--vscode-list-activeSelectionForeground, #fff);
 }

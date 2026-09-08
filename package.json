@@ -2,7 +2,7 @@
   "name": "vsplotter",
   "displayName": "VS Plotter",
   "description": "Lightweight, high-performance plots, grids, and multi-file dashboards for CSV/JSON and convertible formats in Visual Studio Code",
-  "version": "1.10.7",
+  "version": "1.10.8",
   "publisher": "RafaelArvelo",
   "engines": {
     "vscode": "^1.60.0",
@@ -637,6 +637,11 @@
           "default": false,
           "description": "Enable automatic refresh of the file explorer when supported files change. When disabled, manual refresh is required."
         },
+        "vsplotter.collapseExplorerOnRefresh": {
+          "type": "boolean",
+          "default": true,
+          "description": "When true, Refresh Explorer recursively collapses every node in the VSPlotter Plots tree (File Explorer folders, Saved Plots, Settings, Dashboards, Formats). Config-file watcher reloads do not collapse."
+        },
         "vsplotter.fileExtensions": {
           "type": "array",
           "default": [
@@ -753,8 +758,8 @@
         },
         "vsplotter.gridOptions.defaultColDef.filter": {
           "type": "boolean",
-          "default": false,
-          "description": "Enable filtering for grid columns"
+          "default": true,
+          "description": "Enable filtering for grid columns (header filter menu). Lazy/infinite grids still disable column filters."
         },
         "vsplotter.gridOptions.defaultColDef.resizable": {
           "type": "boolean",
@@ -843,7 +848,7 @@
         },
         "vsplotter.gridUserOptions.enableAutofitOnLoad": {
           "type": "boolean",
-          "default": false,
+          "default": true,
           "description": "Enable autofit for grid columns on load."
         },
         "vsplotter.gridUserOptions.rowFilterText": {
@@ -1089,13 +1094,77 @@
           "type": "number",
           "default": 100000,
           "minimum": 0,
-          "description": "Maximum number of rows a dashboard reads per source table. Larger files are truncated (the dashboard shows a truncation note). Set to 0 for no limit."
+          "description": "Maximum number of rows a dashboard table/grid widget embeds from the host. Larger files are truncated (the dashboard shows a truncation note). Set to 0 for no limit. This does not bound IDE host eval of stats/checks/events — see vsplotter.dashboard.maxFullEvalFileMb."
+        },
+        "vsplotter.dashboard.maxFullEvalFileMb": {
+          "type": "number",
+          "default": 25,
+          "minimum": 0,
+          "description": "When opening an IDE dashboard, if any matched source file is at or above this size (MB), prompt Cancel / Preview first N rows / Load full file before parsing (see vsplotter.dashboard.oversizeOpen). Preview uses vsplotter.largeFiles.clientSidePreviewRows for parse, eval, plots, and events (not only table widgets). Default matches lazyGridThresholdMb. Set to 0 to disable the gate (always load full, no prompt)."
+        },
+        "vsplotter.dashboard.oversizeOpen": {
+          "type": "string",
+          "enum": [
+            "prompt",
+            "last",
+            "preview",
+            "full"
+          ],
+          "enumDescriptions": [
+            "Ask each time a matched source is at or above maxFullEvalFileMb. Also clears the remembered last choice.",
+            "Reuse the last Preview or Load full choice (no dialog). Set after you pick Preview / Load full once.",
+            "Always preview the first clientSidePreviewRows rows (no dialog). Safer default for huge files.",
+            "Always load the full file (no dialog). Can exhaust extension host memory on multi-hundred-MB sources."
+          ],
+          "default": "prompt",
+          "description": "What to do when an IDE dashboard source is at or above vsplotter.dashboard.maxFullEvalFileMb. prompt asks every time. last reuses the last Preview / Load full click. preview and full skip the dialog. The modal also has Always preview / Always load full, which write this setting. Set back to prompt to ask again."
         },
         "vsplotter.dashboard.maxPlotPoints": {
           "type": "number",
           "default": 50000,
           "minimum": 0,
-          "description": "Maximum number of points per series rendered in dashboard plots. Larger series are downsampled (stride). Set to 0 for no limit."
+          "description": "Maximum number of points per series rendered in dashboard plots. Larger series are decimated (minmax envelope by default; see vsplotter.decimationMode). Set to 0 for no limit."
+        },
+        "vsplotter.plot.maxRenderPoints": {
+          "type": "number",
+          "default": 100000,
+          "minimum": 0,
+          "description": "Point budget for a standalone chart panel. Larger series are decimated and the host re-decimates the current zoom window. Set to 0 to send every point (may OOM on hundred-MB files)."
+        },
+        "vsplotter.decimationMode": {
+          "type": "string",
+          "enum": [
+            "minmax",
+            "stride",
+            "off"
+          ],
+          "default": "minmax",
+          "description": "How charts and dashboards thin series that exceed the point budget. minmax keeps each bucket's extremes (spikes survive). stride is the legacy every-n'th sample. off disables decimation."
+        },
+        "vsplotter.largeFiles.lazyGridThresholdMb": {
+          "type": "number",
+          "default": 25,
+          "minimum": 0,
+          "description": "CSV/TSV grids at or above this file size (MB) use an offset index + AG Grid infinite row model instead of loading every row into memory. Set to 0 to always use lazy loading for CSV-like grids. JSON and other fully-parsed formats ignore this and use the client-side path (see maxClientSideRows)."
+        },
+        "vsplotter.largeFiles.gridBlockSize": {
+          "type": "number",
+          "default": 100,
+          "minimum": 10,
+          "maximum": 5000,
+          "description": "Rows fetched per block when a grid is in lazy (infinite) mode."
+        },
+        "vsplotter.largeFiles.maxClientSideRows": {
+          "type": "number",
+          "default": 2000000,
+          "minimum": 0,
+          "description": "Refuse a full in-memory grid open when the parsed row count would exceed this (JSON files, or CSV below the lazy threshold). Offers Open first N rows / Cancel. Set to 0 for no limit. Lazy CSV grids ignore this — they can scroll arbitrarily large files."
+        },
+        "vsplotter.largeFiles.clientSidePreviewRows": {
+          "type": "number",
+          "default": 100000,
+          "minimum": 1,
+          "description": "When a full in-memory grid open is refused, 'Open first N rows' uses this many rows."
         }
       }
     }

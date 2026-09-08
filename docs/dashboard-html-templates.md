@@ -212,6 +212,7 @@ At least one gate among `expr` / `limits-*` / `timing-*` / `when-*` is required.
 | `sigma` | no | Shade a ± *k*·σ band (`"2"` → ±2σ) |
 | `sigma-column` | no | Column for the band (defaults to first Y) |
 | `sigma-mode` | no | `control` (default): horizontal μ±kσ; `series`: tube following y±kσ |
+| `sigma-window` | no | Trailing sample count (≥ 2) for rolling μ/σ (omit = global stats). `control` → Bollinger tube; `series` → y±k×rolling σ |
 | `refline` | no | Horizontal reference line(s): comma-separated stats (`min,max,mean,median`) or a numeric constant (`125`) |
 | `refline-column` | no | Column for the reducer (defaults to first Y); ignored for numeric constants |
 | `refline-label` | no | Caption drawn near the line (applied when `refline` has a single token) |
@@ -221,6 +222,7 @@ At least one gate among `expr` / `limits-*` / `timing-*` / `when-*` is required.
 | `limits-warn-min` / `limits-warn-max` | no | Soft band → amber corridor when warn-only (no fail-interval bands) |
 | `limits-label` | no | Caption drawn near the limit line(s) |
 | `source` | no | Bind to a matched CSV |
+| `precision` | no | Significant figures (1–12) for all numeric Y axes on this plot; omit for auto. Per-axis values still need JSON / `ui.plot` `opts.axes[].precision` |
 
 **Declarative `limits-*`** draw a green in-spec / red out-of-spec **Y corridor** (amber when status is warn-only), dashed min/max lines colored by the gate, and red vertical bands over contiguous **hard** out-of-spec episodes only. Limits are additive with `annotations`, `sigma`, and `refline`. In **aggregate/overlay** mode, constant min/max lines and Y zones still draw; per-series fail-interval bands are skipped.
 
@@ -299,6 +301,16 @@ At least one gate among `expr` / `limits-*` / `timing-*` / `when-*` is required.
   sigma-column="Sin(x)"
   sigma-mode="series"
   title="Sin(x) with ±2σ series band"></vsp-plot>
+
+<!-- Rolling 3-sample tube (local σ; this sine has ~16 samples/cycle so keep window ≪ period) -->
+<vsp-plot
+  x="X"
+  y="Sin(x)"
+  sigma="2"
+  sigma-column="Sin(x)"
+  sigma-mode="series"
+  sigma-window="3"
+  title="Sin(x) rolling ±2σ tube"></vsp-plot>
 
 <!-- Global min/max reference lines (data extrema, not a fixed spec) -->
 <vsp-plot
@@ -640,6 +652,8 @@ For CSV headers like `X`, `Sin(x)`, `Cos(x)`, `EnumTest` (bundled `sampledata.cs
   title="Sin+Cos | EnumTest"></vsp-plot>
 <vsp-plot x="X" y="Sin(x)" sigma="2" sigma-column="Sin(x)" sigma-mode="series"
   title="Sin(x) ±2σ series band"></vsp-plot>
+<vsp-plot x="X" y="Sin(x)" sigma="2" sigma-column="Sin(x)" sigma-mode="series" sigma-window="3"
+  title="Sin(x) rolling ±2σ"></vsp-plot>
 <vsp-events title="EnumTest transitions" expr="transitions(col('EnumTest'))"></vsp-events>
 ```
 

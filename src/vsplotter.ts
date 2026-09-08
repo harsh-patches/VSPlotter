@@ -22,6 +22,7 @@ import {
     mergeDashboardDef,
     normalizeDashboardHtmlPath,
     shouldShowDashboardInFileExplorer,
+    isSingleFileDashboard,
     listDashboardExplorerMatches,
     intersectDashboardGlobWithExplorer,
     resolveDashboardAssetPath,
@@ -38,6 +39,24 @@ import {
     ensureConvertedFile,
     type FormatHandler,
 } from './formats';
+import {
+    computePlotDecor,
+    isValidPlotDecorConfig,
+    prunePlotDecorForColumns,
+    type PlotDecorBundle,
+    type PlotDecorConfig
+} from './plotDecor';
+
+export type { PlotDecorBundle, PlotDecorConfig } from './plotDecor';
+export {
+    computePlotDecor,
+    isValidPlotAnnotations,
+    isValidPlotDecorConfig,
+    isValidPlotLimitSpec,
+    isValidPlotReferenceLine,
+    isValidPlotSigmaBounds,
+    prunePlotDecorForColumns
+} from './plotDecor';
 
 export {
     type DatetimeTimezone,
@@ -183,8 +202,165 @@ export type RowItems = {
 export type PlotFileData = {
     headers : string[],
     rowData : RowItems[],
-    columnTypes?: { [key: string]: 'number' | 'text' | 'datetime' }
+    columnTypes?: { [key: string]: 'number' | 'text' | 'datetime' };
+    /**
+     * Columnar storage. When present, {@link rowData} may be empty — plots and
+     * dashboard expressions should read {@link plotFileColumn} instead of
+     * materializing row objects.
+     */
+    cols?: Record<string, (string | number | null)[]>;
 };
+
+/** Row count from columnar storage when `rowData` was never materialized. */
+export function plotFileRowCount(data: PlotFileData): number {
+    if (data.rowData && data.rowData.length > 0) {
+        return data.rowData.length;
+    }
+    if (data.cols) {
+        for (const h of data.headers) {
+            const col = data.cols[h];
+            if (col) {
+                return col.length;
+            }
+        }
+        const first = Object.values(data.cols)[0];
+        return first ? first.length : 0;
+    }
+    return 0;
+}
+
+/** One physical column, preferring `cols` so callers can skip row objects. */
+export function plotFileColumn(
+    data: PlotFileData,
+    key: string
+): Array<string | number | null | undefined> {
+    if (data.cols && Object.prototype.hasOwnProperty.call(data.cols, key)) {
+        return data.cols[key];
+    }
+    if (data.rowData && data.rowData.length) {
+        return data.rowData.map(row => row[key]);
+    }
+    return [];
+}
+
+/** Build columnar arrays from row objects (and drop the row copies when `releaseRows`). */
+export function ensurePlotFileCols(data: PlotFileData, releaseRows = false): PlotFileData {
+    if (data.cols && plotFileRowCount(data) > 0) {
+        return data;
+    }
+    const n = data.rowData.length;
+    const cols: Record<string, (string | number | null)[]> = {};
+    for (const h of data.headers) {
+        const col: (string | number | null)[] = new Array(n);
+        for (let i = 0; i < n; i++) {
+            const v = data.rowData[i][h];
+            col[i] = v === undefined ? null : v;
+        }
+        cols[h] = col;
+    }
+    data.cols = cols;
+    if (releaseRows) {
+        data.rowData = [];
+    }
+    return data;
+}
+
+/**
+ * Keep the first `n` rows of columnar and/or row-object storage.
+ * Used by dashboard preview mode so parse / eval / plots share one row budget.
+ */
+export function truncatePlotFileToRows(data: PlotFileData, n: number): PlotFileData {
+    if (n <= 0) {
+        return data;
+    }
+    const total = plotFileRowCount(data);
+    if (total <= n) {
+        return data;
+    }
+    const cols = data.cols
+        ? Object.fromEntries(
+            Object.keys(data.cols).map(h => {
+                const col = data.cols![h];
+                return [h, col ? col.slice(0, n) : []];
+            })
+        )
+        : undefined;
+    return {
+        headers: data.headers.slice(),
+        rowData: data.rowData.length ? data.rowData.slice(0, n) : [],
+        columnTypes: data.columnTypes ? { ...data.columnTypes } : undefined,
+        cols
+    };
+}
+
+/** Slice columnar arrays to `n` rows. Shares a column when it is already ≤ `n`. */
+function slicePlotFileCols(
+    cols: NonNullable<PlotFileData['cols']>,
+    n: number
+): NonNullable<PlotFileData['cols']> {
+    const out: NonNullable<PlotFileData['cols']> = {};
+    for (const h of Object.keys(cols)) {
+        const col = cols[h];
+        out[h] = col && col.length > n ? col.slice(0, n) : col;
+    }
+    return out;
+}
+
+function plotFileColsLongerThan(cols: PlotFileData['cols'], n: number): boolean {
+    if (!cols) {
+        return false;
+    }
+    for (const h of Object.keys(cols)) {
+        const col = cols[h];
+        if (col && col.length > n) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Materialize the first `maxRows` row objects (0 = all) from `cols` or existing `rowData`. */
+export function materializePlotFileRows(data: PlotFileData, maxRows = 0): PlotFileData {
+    const total = plotFileRowCount(data);
+    const n = maxRows > 0 ? Math.min(maxRows, total) : total;
+    if (data.rowData.length >= n && (maxRows <= 0 || data.rowData.length === n)) {
+        // rowData can already be capped while `cols` still holds the full file
+        // (dashboard grid after a columnar parse). Never keep the long arrays.
+        if (!plotFileColsLongerThan(data.cols, n)) {
+            return data;
+        }
+        return {
+            headers: data.headers.slice(),
+            rowData: data.rowData,
+            columnTypes: data.columnTypes ? { ...data.columnTypes } : undefined,
+            cols: data.cols ? slicePlotFileCols(data.cols, n) : undefined
+        };
+    }
+    if (data.rowData.length > n && maxRows > 0) {
+        return {
+            headers: data.headers.slice(),
+            rowData: data.rowData.slice(0, n),
+            columnTypes: data.columnTypes ? { ...data.columnTypes } : undefined,
+            cols: data.cols ? slicePlotFileCols(data.cols, n) : undefined
+        };
+    }
+    ensurePlotFileCols(data);
+    const rows: RowItems[] = new Array(n);
+    for (let i = 0; i < n; i++) {
+        const row: RowItems = {};
+        for (const h of data.headers) {
+            const col = data.cols?.[h];
+            row[h] = col ? (col[i] ?? null) : null;
+        }
+        rows[i] = row;
+    }
+    return {
+        headers: data.headers.slice(),
+        rowData: rows,
+        columnTypes: data.columnTypes ? { ...data.columnTypes } : undefined,
+        cols: data.cols ? slicePlotFileCols(data.cols, n) : undefined
+    };
+}
 
 // 
 /**
@@ -983,7 +1159,7 @@ export function evaluateAndMergePlotComputedColumns(
     }
     const order = topologicalSortPlotComputedKeys(comp);
     const rawKeys = collectRawColumnKeysForPlot(settings);
-    const rowCount = fileData.rowData.length;
+    const rowCount = plotFileRowCount(fileData);
     const buffers: Record<string, (number | null)[]> = {};
     for (const id of order) {
         buffers[id] = new Array(rowCount).fill(null);
@@ -1100,7 +1276,9 @@ export class PlotSettings {
          * Optional integer → string maps for X/Y columns (sparse codes kept as numeric data).
          * See {@link PlotEnumMap}.
          */
-        public readonly enumMap?: PlotEnumMap
+        public readonly enumMap?: PlotEnumMap,
+        /** Optional chart decorations (limits, sigma bands, reference lines, annotations). */
+        public readonly decor?: PlotDecorConfig
     ) {
         this.x = x;
         this.y = Array.isArray(y) ? y : [y];
@@ -1336,6 +1514,9 @@ ${alignHint}`
         if (settings.enumMap !== undefined && !isValidPlotEnumMap(settings.enumMap)) {
             return false;
         }
+        if (settings.decor !== undefined && !isValidPlotDecorConfig(settings.decor)) {
+            return false;
+        }
         return true;
     }
 
@@ -1359,6 +1540,7 @@ ${alignHint}`
         datetimeFormat?: string;
         datetimeTimezone?: DatetimeTimezone;
         enumMap?: PlotEnumMap;
+        decor?: PlotDecorConfig;
     } {
         const result: {
             x: string;
@@ -1375,6 +1557,7 @@ ${alignHint}`
             datetimeFormat?: string;
             datetimeTimezone?: DatetimeTimezone;
             enumMap?: PlotEnumMap;
+            decor?: PlotDecorConfig;
         } = {
             x: this.x,
             y: this.y
@@ -1418,6 +1601,9 @@ ${alignHint}`
         if (this.enumMap && Object.keys(this.enumMap).length > 0) {
             result.enumMap = JSON.parse(JSON.stringify(this.enumMap)) as PlotEnumMap;
         }
+        if (this.decor && Object.keys(this.decor).length > 0) {
+            result.decor = JSON.parse(JSON.stringify(this.decor)) as PlotDecorConfig;
+        }
         return result;
     }
 
@@ -1440,6 +1626,7 @@ ${alignHint}`
         datetimeFormat?: string;
         datetimeTimezone?: DatetimeTimezone;
         enumMap?: PlotEnumMap;
+        decor?: PlotDecorConfig;
     }): PlotSettings {
         const wf = getDefaultPlotComputedPrefixFromWorkspace();
         const prefix = resolvePlotComputedColumnPrefix(obj.plotComputedColumnPrefix, wf);
@@ -1455,6 +1642,7 @@ ${alignHint}`
                 : 'auto';
         const tz: DatetimeTimezone = obj.datetimeTimezone === 'local' ? 'local' : 'utc';
         const enumMap = isValidPlotEnumMap(obj.enumMap) ? obj.enumMap : undefined;
+        const decor = obj.decor !== undefined ? (obj.decor as PlotDecorConfig) : undefined;
         return new PlotSettings(
             obj.x,
             obj.y,
@@ -1469,7 +1657,8 @@ ${alignHint}`
             xColType,
             obj.datetimeFormat,
             tz,
-            enumMap
+            enumMap,
+            decor
         );
     }
 };
@@ -1544,6 +1733,17 @@ function stripSeriesAxesScalesFromOpts(opts: uPlot.Options): uPlot.Options | und
     return o as unknown as uPlot.Options;
 }
 
+/** Columns a decoration `column` field may resolve against after a settings save. */
+function plotDecorResolvableColumns(settings: PlotSettings): Set<string> {
+    const cols = new Set<string>([settings.x, ...settings.y]);
+    if (settings.plotComputedColumns) {
+        for (const k of Object.keys(settings.plotComputedColumns)) {
+            cols.add(k);
+        }
+    }
+    return cols;
+}
+
 /**
  * When X/Y columns change, drop {@link uPlot.Options.axes} and {@link uPlot.Options.scales} so
  * {@link toPlotOptions} rebuilds them (stale axis count, scale keys, and labels otherwise break the chart).
@@ -1593,7 +1793,9 @@ export function realignPlotSettingsAfterColumnChange(previous: PlotSettings, nex
             next.overlayTemplate,
             next.xColumnType,
             next.datetimeFormat,
-            next.datetimeTimezone
+            next.datetimeTimezone,
+            next.enumMap,
+            prunePlotDecorForColumns(next.decor, plotDecorResolvableColumns(next))
         );
     }
 
@@ -1658,8 +1860,60 @@ export function realignPlotSettingsAfterColumnChange(previous: PlotSettings, nex
         next.overlayTemplate,
         next.xColumnType,
         next.datetimeFormat,
-        next.datetimeTimezone
+        next.datetimeTimezone,
+        next.enumMap,
+        prunePlotDecorForColumns(next.decor, plotDecorResolvableColumns(next))
     );
+}
+
+/** Editable `PlotSettings.toJSON()` draft used by Edit Plot Settings. */
+export type PlotSettingsDraft = ReturnType<PlotSettings['toJSON']>;
+
+/**
+ * Copy `settings.toJSON()` onto an in-place draft, including `decor` / `enumMap`.
+ * Used after {@link realignPlotSettingsAfterColumnChange} so an X/Y edit keeps
+ * surviving decorations and drops stale `column` targets.
+ */
+export function writePlotSettingsDraft(draft: PlotSettingsDraft, settings: PlotSettings): void {
+    const j = settings.toJSON();
+    draft.x = j.x;
+    draft.y = j.y;
+    draft.opts = j.opts;
+    draft.subplots = j.subplots;
+    draft.subplotGroups = j.subplotGroups;
+    draft.overlayFiles = j.overlayFiles;
+    draft.overlayAlignMode = j.overlayAlignMode;
+    draft.plotComputedColumns = j.plotComputedColumns;
+    draft.plotComputedColumnPrefix = j.plotComputedColumnPrefix;
+    if (j.overlayTemplate) {
+        draft.overlayTemplate = true;
+    } else {
+        delete draft.overlayTemplate;
+    }
+    if (j.xColumnType && j.xColumnType !== 'auto') {
+        draft.xColumnType = j.xColumnType;
+    } else {
+        delete draft.xColumnType;
+    }
+    draft.datetimeFormat = j.datetimeFormat;
+    if (!j.datetimeFormat) {
+        delete draft.datetimeFormat;
+    }
+    if (j.datetimeTimezone && j.datetimeTimezone !== 'utc') {
+        draft.datetimeTimezone = j.datetimeTimezone;
+    } else {
+        delete draft.datetimeTimezone;
+    }
+    if (j.enumMap) {
+        draft.enumMap = j.enumMap;
+    } else {
+        delete draft.enumMap;
+    }
+    if (j.decor) {
+        draft.decor = j.decor;
+    } else {
+        delete draft.decor;
+    }
 }
 
 /**
@@ -1669,6 +1923,8 @@ export type SubplotConfig = {
     data: uPlot.AlignedData;
     opts: uPlot.Options;
     yAxisName: string;
+    /** Y column names drawn in this panel (subplot decoration routing). */
+    yColumns?: string[];
     /** Set when this subplot has exactly one enumerated Y column (legacy / convenience). */
     enumAxisConfig?: EnumAxisConfig;
     /** All enumerated Y columns in this subplot (e.g. grouped panel with multiple enum series). */
@@ -2018,6 +2274,8 @@ export type PlotInfo = {
     /** True when X is plotted on uPlot's time scale (Unix seconds). */
     xIsDatetime?: boolean;
     datetimeTimezone?: DatetimeTimezone;
+    /** Computed decorations for `plot-decor.js` (absent when nothing to draw). */
+    decor?: PlotDecorBundle;
 };
 
 /** Prefix scopes so TreeItem.id values are unique across all sidebar sections. */
@@ -2066,9 +2324,11 @@ export class PlotTreeItem extends vscode.TreeItem {
     /**
      * When a dashboard is nested under File Explorer, the bound CSV/data path.
      * Kept separate from {@link filename} so the item is not constructed as a file node
-     * (which would start Expanded and steal click handling from `openDashboard`).
+     * (which would start as a file node and steal click handling from `openDashboard`).
      */
     public dashboardSourceFile?: string;
+    /** True when this node was created from `.vscode/vsplotter.json` auto-plot config. */
+    public fromAutoConfig?: boolean;
 
     /**
      * Creates a new PlotTreeItem.
@@ -2081,7 +2341,7 @@ export class PlotTreeItem extends vscode.TreeItem {
         public readonly settings?: PlotSettings | GridSettings,
         idScope?: TreeIdScopeValue
     ) {
-        super(label, (settings) ? vscode.TreeItemCollapsibleState.None : vscode.TreeItemCollapsibleState.Expanded);
+        super(label, (settings) ? vscode.TreeItemCollapsibleState.None : vscode.TreeItemCollapsibleState.Collapsed);
         const uri = (filename) ? vscode.Uri.file(filename) : undefined;
         if (settings && GridSettings.isValid(settings)) {
             this.iconPath = new vscode.ThemeIcon('table');
@@ -2186,7 +2446,6 @@ export class SettingsRootItem extends PlotTreeItem {
             group.tooltip = 'Multi-file overlay templates (pick files when opening)';
             group.iconPath = new vscode.ThemeIcon('layers');
             group.contextValue = 'savedOverlaysGroup';
-            group.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
             this._overlaysGroup = group;
             this.children.unshift(group);
         }
@@ -2313,7 +2572,6 @@ export class DashboardsRootItem extends PlotTreeItem {
         this.tooltip = "Dashboards defined under __dashboards__ in .vscode/vsplotter.json. Use + to create one from a template.";
         this.iconPath = new vscode.ThemeIcon('dashboard');
         this.contextValue = 'dashboardsRootItem';
-        this.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
     }
 
     /** Clears all dashboard leaf nodes (used when reloading config). */
@@ -2335,7 +2593,6 @@ export class FormatsRootItem extends PlotTreeItem {
         this.tooltip = "Custom file-format converters: built-ins (e.g. Parquet), __formats__ in .vscode/vsplotter.json, and vsplotter.formatHandlers.";
         this.iconPath = new vscode.ThemeIcon('file-binary');
         this.contextValue = 'formatsRootItem';
-        this.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
     }
 
     /** Rebuilds the leaf nodes from the currently registered handlers. */
@@ -2453,7 +2710,7 @@ export function createDashboardTreeItem(
     const label = def.title || def.name;
     const filePath = options?.filePath;
     // Do not pass filePath as PlotTreeItem.filename — that ctor path marks the item as a
-    // file node (Expanded + file icon) and can prevent the dashboard command from firing.
+    // file node (file icon) and can prevent the dashboard command from firing.
     const item = new PlotTreeItem(
         label,
         undefined,
@@ -2524,7 +2781,6 @@ export class SavedPlotsRootItem extends PlotTreeItem {
             group.tooltip = 'Multi-file overlay plots';
             group.iconPath = new vscode.ThemeIcon('layers');
             group.contextValue = 'savedPlotsOverlaysGroup';
-            group.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
             this._overlaysGroup = group;
             this.children.unshift(group);
         }
@@ -2600,7 +2856,7 @@ export class SavedPlotsRootItem extends PlotTreeItem {
      * Adds a saved plot to the hierarchical structure.
      * @returns true if the tree changed.
      */
-    addSavedPlot(filename: string, settings: PlotSettings): boolean {
+    addSavedPlot(filename: string, settings: PlotSettings, fromAutoConfig?: boolean): boolean {
         if (PlotSettings.isOverlay(settings)) {
             return false;
         }
@@ -2613,7 +2869,6 @@ export class SavedPlotsRootItem extends PlotTreeItem {
             fileNode.tooltip = `Saved plots for ${filename}`;
             fileNode.iconPath = new vscode.ThemeIcon('file');
             fileNode.contextValue = 'savedPlotFile';
-            fileNode.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
             this.addChild(fileNode);
             this._fileNodes.set(filename, fileNode);
             changed = true;
@@ -2627,6 +2882,9 @@ export class SavedPlotsRootItem extends PlotTreeItem {
         if (!existingPlot) {
             const plotItem = new PlotTreeItem(settings.title, filename, settings, TreeIdScope.SavedPlots);
             plotItem.contextValue = 'plot'; // Make it deletable
+            if (fromAutoConfig) {
+                plotItem.fromAutoConfig = true;
+            }
             fileNode.addChild(plotItem);
             changed = true;
         }
@@ -2662,6 +2920,19 @@ export class SavedPlotsRootItem extends PlotTreeItem {
     getSavedPlotsForFile(filename: string): PlotTreeItem[] {
         const fileNode = this._fileNodes.get(filename);
         return fileNode ? fileNode.children : [];
+    }
+
+    /**
+     * Drop file folders whose plots were all pruned (e.g. auto-config reload).
+     */
+    pruneEmptyFileFolders(): void {
+        for (const [filename, fileNode] of [...this._fileNodes]) {
+            if (fileNode.children.length > 0) {
+                continue;
+            }
+            this.children = this.children.filter(child => child !== fileNode);
+            this._fileNodes.delete(filename);
+        }
     }
 
     /**
@@ -2724,7 +2995,6 @@ export class FileExplorerRootItem extends PlotTreeItem {
         this.tooltip = "Workspace files with saved plots";
         this.iconPath = new vscode.ThemeIcon('explorer-view-icon');
         this.contextValue = 'root';
-        this.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
         this._onTreeUpdate = onTreeUpdate;
     }
 
@@ -3086,7 +3356,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
      * Adds a saved plot under its associated file.
      * @returns true if the tree changed.
      */
-    addSavedPlot(filePath: string, settings: PlotSettings): boolean {
+    addSavedPlot(filePath: string, settings: PlotSettings, fromAutoConfig?: boolean): boolean {
         if (PlotSettings.isOverlay(settings)) {
             return false;
         }
@@ -3100,7 +3370,6 @@ export class FileExplorerRootItem extends PlotTreeItem {
             fileItem.tooltip = `Saved plots for ${filePath}`;
             fileItem.iconPath = new vscode.ThemeIcon('file');
             fileItem.contextValue = 'file';
-            fileItem.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
             this.addChild(fileItem);
             this._fileItemMap.set(filePath, fileItem);
             changed = true;
@@ -3113,6 +3382,9 @@ export class FileExplorerRootItem extends PlotTreeItem {
         
         if (!existingPlot) {
             const plotItem = new PlotTreeItem(settings.title, filePath, settings, TreeIdScope.Explorer);
+            if (fromAutoConfig) {
+                plotItem.fromAutoConfig = true;
+            }
             fileItem.addChild(plotItem);
             changed = true;
         }
@@ -3142,7 +3414,7 @@ export class FileExplorerRootItem extends PlotTreeItem {
      * Adds a saved grid settings under its associated file.
      * @returns true if the tree changed.
      */
-    addSavedGrid(filePath: string, settings: GridSettings): boolean {
+    addSavedGrid(filePath: string, settings: GridSettings, fromAutoConfig?: boolean): boolean {
         let changed = false;
         let fileItem = this.findFileItem(filePath);
         
@@ -3153,7 +3425,6 @@ export class FileExplorerRootItem extends PlotTreeItem {
             fileItem.tooltip = `Saved grid settings for ${filePath}`;
             fileItem.iconPath = new vscode.ThemeIcon('file');
             fileItem.contextValue = 'file';
-            fileItem.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
             this.addChild(fileItem);
             this._fileItemMap.set(filePath, fileItem);
             changed = true;
@@ -3166,6 +3437,9 @@ export class FileExplorerRootItem extends PlotTreeItem {
         
         if (!existingGrid) {
             const gridItem = new PlotTreeItem(settings.title || 'Grid Settings', filePath, settings, TreeIdScope.Explorer);
+            if (fromAutoConfig) {
+                gridItem.fromAutoConfig = true;
+            }
             fileItem.addChild(gridItem);
             changed = true;
         }
@@ -3638,28 +3912,32 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
      * Merge embedded HTML manifest (match/files/fileExplorer/…) into a registered def for tree nesting.
      * JSON fields win over embedded via {@link mergeDashboardDef}.
      */
-    private effectiveDashboardDefForTree(def: DashboardDef, baseDir: string): DashboardDef {
+    private effectiveDashboardDefForTree(
+        def: DashboardDef,
+        baseDir: string
+    ): { effective: DashboardDef; htmlBody?: string } {
         if (!def.html) {
-            return def;
+            return { effective: def };
         }
         try {
             const htmlPath =
                 resolveDashboardAssetPath(def.html, dashboardAssetSearchRoots(baseDir)) ||
                 normalizeDashboardHtmlPath(def.html, baseDir);
             if (!fs.existsSync(htmlPath)) {
-                return def;
+                return { effective: def };
             }
             const raw = fs.readFileSync(htmlPath, 'utf8');
             const { config } = parseEmbeddedDashboardManifest(raw);
-            return mergeDashboardDef(def, config);
+            return { effective: mergeDashboardDef(def, config), htmlBody: raw };
         } catch (err) {
             console.warn(`Failed to read embedded dashboard config for "${def.name}":`, err);
-            return def;
+            return { effective: def };
         }
     }
 
     /**
-     * Nest dashboards under matching File Explorer files (unless `fileExplorer: false`).
+     * Nest single-file dashboards under matching File Explorer files
+     * (`fileExplorer: false` opts out; `fileExplorer: true` forces nesting).
      */
     async attachFileExplorerDashboards(
         vscode: any = require('vscode'),
@@ -3697,8 +3975,13 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         }
 
         for (const def of this._dashboards) {
-            const effective = this.effectiveDashboardDefForTree(def, workspaceRoot);
+            const { effective, htmlBody } = this.effectiveDashboardDefForTree(def, workspaceRoot);
             if (!shouldShowDashboardInFileExplorer(effective)) {
+                continue;
+            }
+            // Nested leaves bind to one parent file. Skip multi-file dashboards unless
+            // the author set fileExplorer: true as an explicit override.
+            if (effective.fileExplorer !== true && !isSingleFileDashboard(effective, htmlBody)) {
                 continue;
             }
 
@@ -3835,13 +4118,28 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         }
     }
 
+    private pruneAutoConfigTreeNodes(): void {
+        const drop = (items: PlotTreeItem[]): PlotTreeItem[] =>
+            items.filter(item => !item.fromAutoConfig);
+        this.settingsRoot.children = drop(this.settingsRoot.children);
+        for (const fileNode of this.savedPlotsRoot.children) {
+            fileNode.children = drop(fileNode.children);
+        }
+        for (const [, fileItem] of this.fileExplorerRoot.getFileItemMap()) {
+            fileItem.children = drop(fileItem.children);
+        }
+        if (this.gridSettingsRoot) {
+            this.gridSettingsRoot.children = drop(this.gridSettingsRoot.children);
+        }
+        this.savedPlotsRoot.pruneEmptyFileFolders();
+    }
+
     /** Reloads `.vscode/vsplotter.json` (auto-plots, dashboards, templates) and refreshes the tree. */
     async reloadAutoPlotConfigs(vscode: any = require('vscode')): Promise<void> {
         const run = async () => {
             await this.loadAutoPlotConfigs(vscode);
-            // Batch node updates into a single refresh — per-plot addItem fires used to race
-            // VS Code tree registration ("Element with id explorer::… is already registered").
             this.withTreeRefreshSuspended(() => {
+                this.pruneAutoConfigTreeNodes();
                 this.syncFileMetadata(vscode);
                 this.applyOverlayAutoConfigs();
             });
@@ -3877,13 +4175,13 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                             const objAny = object as any;
                             if (GridSettings.isValid(objAny)) {
                                 const gridSettings = new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title);
-                                this.addGridItem('', gridSettings);
+                                this.addGridItem('', gridSettings, true);
                             } else {
                                 const ps = PlotSettings.fromJSON(objAny);
                                 if (PlotSettings.isOverlay(ps)) {
                                     this.addOverlayToTree(ps);
                                 } else {
-                                    this.addItem('', ps, { updateAutoConfig: false });
+                                    this.addItem('', ps, { updateAutoConfig: false, fromAutoConfig: true });
                                 }
                             }
                         }
@@ -3894,12 +4192,12 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
                                 const objAny = object as any;
                                 if (GridSettings.isValid(objAny)) {
                                     const gridSettings = new GridSettings(objAny.gridOptions, objAny.userOptions, objAny.title);
-                                    this.addGridItem(filePath, gridSettings);
+                                    this.addGridItem(filePath, gridSettings, true);
                                 } else if (PlotSettings.isValid(objAny) && PlotSettings.isOverlay(objAny)) {
                                     // Overlays are not tied to one path: use "" or __overlays__ instead of file-regex keys.
                                     continue;
                                 } else {
-                                    this.addItem(filePath, PlotSettings.fromJSON(objAny), { updateAutoConfig: false });
+                                    this.addItem(filePath, PlotSettings.fromJSON(objAny), { updateAutoConfig: false, fromAutoConfig: true });
                                 }
                             }
                         }
@@ -4112,8 +4410,9 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
      * @param settings - The PlotSettings for the new plot.
      * @param options.updateAutoConfig - When false, skip mirroring into `_autoPlotConfigs` (config reload apply).
      */
-    addItem(filename: string, settings : PlotSettings, options?: { updateAutoConfig?: boolean }) {
+    addItem(filename: string, settings : PlotSettings, options?: { updateAutoConfig?: boolean; fromAutoConfig?: boolean }) {
         const updateAutoConfig = options?.updateAutoConfig !== false;
+        const fromAutoConfig = options?.fromAutoConfig === true;
 
         if (settings && PlotSettings.isOverlay(settings)) {
             this.addOverlayPlot(settings);
@@ -4136,16 +4435,19 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         // Add a node for the settings
         if (settings && !settingsNode) {
             settingsNode = new PlotTreeItem(settings.title, undefined, settings, TreeIdScope.Settings);
+            if (fromAutoConfig) {
+                settingsNode.fromAutoConfig = true;
+            }
             this.settingsRoot.addChild(settingsNode);
             changed = true;
         }
 
         // Add saved plot under its associated file in the file explorer (only if filename is not empty)
         if (settings && PlotSettings.isValid(settings) && filename !== '') {
-            if (this.fileExplorerRoot.addSavedPlot(filename, settings)) {
+            if (this.fileExplorerRoot.addSavedPlot(filename, settings, fromAutoConfig)) {
                 changed = true;
             }
-            if (this.savedPlotsRoot.addSavedPlot(filename, settings)) {
+            if (this.savedPlotsRoot.addSavedPlot(filename, settings, fromAutoConfig)) {
                 changed = true;
             }
             
@@ -4217,7 +4519,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
      * @param filename - The full path of the file associated with the grid settings. Empty string for global settings.
      * @param settings - The GridSettings for the grid.
      */
-    addGridItem(filename: string, settings: GridSettings) {
+    addGridItem(filename: string, settings: GridSettings, fromAutoConfig?: boolean) {
         let settingsNode = this.gridSettingsRoot.children.find(item => settings && item.settings?.json === settings.json);
         let changed = false;
 
@@ -4225,6 +4527,9 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         if (settings && !settingsNode) {
             const gridNode = new PlotTreeItem(settings.title || 'Grid Settings', undefined, settings, TreeIdScope.GridSettings);
             gridNode.contextValue = 'gridSettings';
+            if (fromAutoConfig) {
+                gridNode.fromAutoConfig = true;
+            }
             gridNode.tooltip = settings.tooltip;
             gridNode.command = {
                 command: 'vsplotter.createNewGrid',
@@ -4237,7 +4542,7 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
 
         // Add saved grid settings under its associated file in the file explorer (only if filename is not empty)
         if (settings && GridSettings.isValid(settings) && filename !== '') {
-            if (this.fileExplorerRoot.addSavedGrid(filename, settings)) {
+            if (this.fileExplorerRoot.addSavedGrid(filename, settings, fromAutoConfig)) {
                 changed = true;
             }
             const prev = this._gridSettingsMap.get(filename);
@@ -4637,6 +4942,25 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
         this.fireTreeDataChanged();
     }
 
+
+    /**
+     * Collapse every non-leaf in the Plots tree (File Explorer folders, Saved Plots,
+     * Settings, Dashboards, Formats). Used after Refresh so VS Code's id-based
+     * expansion restore cannot reopen nested folders.
+     */
+    collapseAllCollapsibleNodes(): void {
+        const walk = (item: PlotTreeItem): void => {
+            if (item.collapsibleState !== vscode.TreeItemCollapsibleState.None) {
+                item.collapsibleState = vscode.TreeItemCollapsibleState.Collapsed;
+            }
+            for (const child of item.children) {
+                walk(child);
+            }
+        };
+        for (const root of this.getChildren() as PlotTreeItem[]) {
+            walk(root);
+        }
+    }
 
     /**
      * Triggers a tree data update
@@ -5097,6 +5421,11 @@ export type GridInfo = {
 };
 
 // Type to define the settings available by the user
+/** IDE dashboard size-gate: ask, reuse last Preview/Load full, or skip. */
+export type DashboardOversizeOpen = 'prompt' | 'last' | 'preview' | 'full';
+/** Stored last action from the dashboard oversize dialog. */
+export type DashboardOversizeChoice = 'preview' | 'full';
+
 export class UserSettings {
     public readonly tickFont: string;
     public readonly gridStroke: string;
@@ -5109,6 +5438,11 @@ export class UserSettings {
     /** When true, enum series live legend shows LABEL (index); when false, label only. */
     public readonly enumLegendShowIndex: boolean;
     public readonly autoRefreshFileExplorer: boolean;
+    /**
+     * When true (default), Refresh Explorer collapses all `vsplotterPlots` tree nodes.
+     * Config-watcher reloads do not collapse.
+     */
+    public readonly collapseExplorerOnRefresh: boolean;
     public readonly fileExplorerIncludePattern: string;
     public readonly fileExplorerExcludePattern: string;
     public readonly gridOptions: GridOptions;
@@ -5141,8 +5475,37 @@ export class UserSettings {
     public readonly liveRefreshMaxFileSizeMb: number;
     /** Max rows a dashboard reads per source table (0 = no limit). */
     public readonly dashboardMaxTableRows: number;
+    /**
+     * IDE dashboard open: files at/above this size (MB) prompt Cancel / Preview / Load full.
+     * Default matches {@link lazyGridThresholdMb}. 0 disables the gate.
+     */
+    public readonly dashboardMaxFullEvalFileMb: number;
+    /**
+     * How the IDE size-gate dialog behaves: ask, reuse last choice, or skip
+     * with a locked preview / full load. `maxFullEvalFileMb` 0 still disables
+     * the gate entirely.
+     */
+    public readonly dashboardOversizeOpen: DashboardOversizeOpen;
     /** Max points per series rendered in dashboard plots (0 = no limit). */
     public readonly dashboardMaxPlotPoints: number;
+    /** Point budget for standalone chart panels (0 = no decimation). */
+    public readonly plotMaxRenderPoints: number;
+    /** Decimation algorithm for charts and dashboards. */
+    public readonly decimationMode: 'minmax' | 'stride' | 'off';
+    /**
+     * CSV/TSV grids at or above this file size (MB) use an offset index + infinite
+     * row model. 0 = always lazy for CSV-like grids.
+     */
+    public readonly lazyGridThresholdMb: number;
+    /** Rows per block in lazy (infinite) grids. */
+    public readonly lazyGridBlockSize: number;
+    /**
+     * Refuse a full in-memory grid open above this row count (0 = no limit).
+     * Lazy CSV grids ignore this.
+     */
+    public readonly maxClientSideRows: number;
+    /** Preview size offered when a full in-memory open is refused. */
+    public readonly clientSidePreviewRows: number;
     /** Raw `vsplotter.formatHandlers` object from settings (same shape as `__formats__`). */
     public readonly formatHandlers: Record<string, unknown>;
     /** Global default for deleting converted outputs after parse. */
@@ -5166,6 +5529,7 @@ export class UserSettings {
         this.enumerateStrings = this.getConfigurationValue(vscode, 'enumerateStrings', true);
         this.enumLegendShowIndex = this.getConfigurationValue(vscode, 'enumLegendShowIndex', true);
         this.autoRefreshFileExplorer = this.getConfigurationValue(vscode, 'autoRefreshFileExplorer', false);
+        this.collapseExplorerOnRefresh = this.getConfigurationValue(vscode, 'collapseExplorerOnRefresh', true);
         this.fileExplorerIncludePattern = this.getConfigurationValue(vscode, 'fileExplorerIncludePattern', '');
         this.fileExplorerExcludePattern = this.getConfigurationValue(vscode, 'fileExplorerExcludePattern', '');
 
@@ -5192,7 +5556,7 @@ export class UserSettings {
         };
         this.gridUserOptions = {
             enableColumnQuickFilter: this.getConfigurationValue(vscode, 'gridUserOptions.enableColumnQuickFilter', false),
-            enableAutofitOnLoad: this.getConfigurationValue(vscode, 'gridUserOptions.enableAutofitOnLoad', false),
+            enableAutofitOnLoad: this.getConfigurationValue(vscode, 'gridUserOptions.enableAutofitOnLoad', true),
             rowFilterText: this.getConfigurationValue(vscode, 'gridUserOptions.rowFilterText', ''),
             columnFilterText: this.getConfigurationValue(vscode, 'gridUserOptions.columnFilterText', ''),
             columnFilterRegex: this.getConfigurationValue(vscode, 'gridUserOptions.columnFilterRegex', true),
@@ -5231,6 +5595,26 @@ export class UserSettings {
         this.liveRefreshMaxFileSizeMb = this.getConfigurationValue(vscode, 'liveRefresh.maxFileSizeMb', 50);
         this.dashboardMaxTableRows = this.getConfigurationValue(vscode, 'dashboard.maxTableRows', 100000);
         this.dashboardMaxPlotPoints = this.getConfigurationValue(vscode, 'dashboard.maxPlotPoints', 50000);
+        this.plotMaxRenderPoints = this.getConfigurationValue(vscode, 'plot.maxRenderPoints', 100000);
+        const decimRaw = this.getConfigurationValue(vscode, 'decimationMode', 'minmax');
+        this.decimationMode =
+            decimRaw === 'stride' || decimRaw === 'off' || decimRaw === 'minmax'
+                ? decimRaw
+                : 'minmax';
+        this.lazyGridThresholdMb = this.getConfigurationValue(vscode, 'largeFiles.lazyGridThresholdMb', 25);
+        this.lazyGridBlockSize = this.getConfigurationValue(vscode, 'largeFiles.gridBlockSize', 100);
+        this.maxClientSideRows = this.getConfigurationValue(vscode, 'largeFiles.maxClientSideRows', 2000000);
+        this.clientSidePreviewRows = this.getConfigurationValue(vscode, 'largeFiles.clientSidePreviewRows', 100000);
+        const fullEvalMb = this.getConfigurationValue(vscode, 'dashboard.maxFullEvalFileMb', undefined);
+        this.dashboardMaxFullEvalFileMb =
+            typeof fullEvalMb === 'number' && Number.isFinite(fullEvalMb)
+                ? fullEvalMb
+                : this.lazyGridThresholdMb;
+        const oversizeOpenRaw = this.getConfigurationValue(vscode, 'dashboard.oversizeOpen', 'prompt');
+        this.dashboardOversizeOpen =
+            oversizeOpenRaw === 'last' || oversizeOpenRaw === 'preview' || oversizeOpenRaw === 'full'
+                ? oversizeOpenRaw
+                : 'prompt';
         const formatHandlersRaw = this.getConfigurationValue(vscode, 'formatHandlers', {});
         this.formatHandlers =
             formatHandlersRaw && typeof formatHandlersRaw === 'object' && !Array.isArray(formatHandlersRaw)
@@ -5267,6 +5651,46 @@ export class UserSettings {
         return value;
     }
 };
+
+/**
+ * Collapse every Plots-tree node and ask the TreeView to collapseAll.
+ * VS Code restores expansion by {@link TreeItem.id}, so `collapseAll` must run
+ * after the tree paints or nested File Explorer folders reopen.
+ */
+export async function collapsePlotsTreeView(
+    vscode: any = require('vscode'),
+    options?: { provider?: PlotTreeDataProvider; settleMs?: number }
+): Promise<void> {
+    const provider = options?.provider ?? plotTreeDataProvider;
+    provider.collapseAllCollapsibleNodes();
+    provider.refresh();
+    const collapse = () =>
+        vscode.commands.executeCommand('workbench.actions.treeView.vsplotterPlots.collapseAll').then(
+            () => undefined,
+            () => undefined
+        );
+    await collapse();
+    const settleMs = options?.settleMs ?? 50;
+    if (settleMs > 0) {
+        await new Promise<void>(resolve => setTimeout(resolve, settleMs));
+        provider.collapseAllCollapsibleNodes();
+        await collapse();
+    }
+}
+
+/**
+ * Collapse the Plots tree after an explicit Refresh Explorer.
+ * Gated by {@link UserSettings.collapseExplorerOnRefresh} (default true).
+ */
+export async function collapsePlotsTreeOnRefresh(
+    vscode: any = require('vscode'),
+    options?: { provider?: PlotTreeDataProvider; settleMs?: number }
+): Promise<void> {
+    if (new UserSettings(vscode).collapseExplorerOnRefresh === false) {
+        return;
+    }
+    await collapsePlotsTreeView(vscode, options);
+}
 
 /**
  * Merges saved axis entries from plot settings onto computed defaults. When the web UI or JSON
@@ -5309,7 +5733,20 @@ function mergeAxesWithDefaults(built: uPlot.Axis[], user?: uPlot.Axis[] | null):
     if (!user || !Array.isArray(user) || user.length === 0) {
         return built;
     }
-    return built.map((b, i) => mergeAxisOntoDefault(b, user[i] ?? null));
+    const merged = built.map((b, i) => mergeAxisOntoDefault(b, user[i] ?? null));
+    // Saved extra Y axes (separate scale keys / dual precision) sit past the
+    // computed X + combined-numeric pair — keep them instead of dropping by index.
+    if (user.length > built.length) {
+        const yTemplate = built.length > 1 ? built[1] : built[0];
+        for (let i = built.length; i < user.length; i++) {
+            const extra = user[i];
+            if (!extra || typeof extra !== 'object') {
+                continue;
+            }
+            merged.push(yTemplate ? mergeAxisOntoDefault(yTemplate, extra) : extra);
+        }
+    }
+    return merged;
 }
 
 /**
@@ -5370,7 +5807,23 @@ export function sanitizeCombinedSingleChartScalesAndSeries(
         }
         const isEnumerated = enumeratedAxes.has(col);
         const s = ser as uPlot.Series & { scale?: string };
-        s.scale = isEnumerated ? col : 'numeric';
+        if (isEnumerated) {
+            s.scale = col;
+            continue;
+        }
+        const raw = s.scale;
+        // Keep an explicit non-default scale when a matching axis exists (dual-Y
+        // precision). Remap leftover `y` / missing scales onto combined `numeric`.
+        const keepCustomScale =
+            typeof raw === 'string' &&
+            raw.length > 0 &&
+            raw !== 'y' &&
+            raw !== 'numeric' &&
+            Array.isArray(options.axes) &&
+            options.axes.some(a => a && typeof a.scale === 'string' && a.scale === raw);
+        if (!keepCustomScale) {
+            s.scale = 'numeric';
+        }
     }
     const sc = options.scales as ScalesConfig | undefined;
     if (!sc || typeof sc !== 'object' || Array.isArray(sc)) {
@@ -5415,13 +5868,32 @@ function applySideFromPick(ax: uPlot.Axis, pick: uPlot.Axis): uPlot.Axis {
 }
 
 /**
+ * Integer significant figures (1–12) from saved `opts.axes[].precision`, or null.
+ * Mirror of `normalizePrecision` in `media/plot-axis-format.js`.
+ */
+export function normalizeAxisPrecision(v: unknown): number | null {
+    if (v == null || v === '') {
+        return null;
+    }
+    const n = typeof v === 'number' ? v : Number(v);
+    if (!Number.isFinite(n)) {
+        return null;
+    }
+    const i = Math.trunc(n);
+    if (i < 1 || i > 12) {
+        return null;
+    }
+    return i;
+}
+
+/**
  * For **grouped** subplots only: applies saved `opts.axes` onto recomputed axes (match by `scale`, else by index).
  * - **X (index 0):** `side` always; non-empty `label` when set (Axes tab / JSON). Skips a known stale pattern:
  *   saved label {@link ROW_NUM_NAME} while the real X column is not row mode, so old full-chart ruler text
  *   does not override the X series label / column title from `toPlotOptions`.
- * **Y axes (index ≥ 1):** `side` and non-empty `label` are applied so the Axes tab can customize ruler titles.
+ * **Y axes (index ≥ 1):** `side`, non-empty `label`, and valid `precision` (sig figs) are applied.
  */
-function mergeSavedGroupedSubplotAxesOntoComputed(
+export function mergeSavedGroupedSubplotAxesOntoComputed(
     computed: uPlot.Axis[],
     saved?: uPlot.Axis[] | null,
     xColumn?: string
@@ -5466,6 +5938,10 @@ function mergeSavedGroupedSubplotAxesOntoComputed(
             !skipCombinedNumericLabel
         ) {
             out = { ...out, label: pick.label.trim() } as uPlot.Axis;
+        }
+        const prec = normalizeAxisPrecision((pick as { precision?: unknown }).precision);
+        if (prec != null) {
+            (out as { precision?: number }).precision = prec;
         }
         return out;
     });
@@ -5751,6 +6227,16 @@ export interface ParseOptions {
      * If provided, only these columns will be parsed and stored, reducing memory usage.
      * If not provided, all columns are parsed. */
     columnsToInclude?: string[];
+    /**
+     * Store columns in {@link PlotFileData.cols} and leave `rowData` empty.
+     * Used by plots and dashboards to avoid the 3–4× row-object amplification.
+     */
+    storeColumnar?: boolean;
+    /**
+     * Stop after this many data rows (0 / unset = no limit). Incremental CSV parses
+     * destroy the stream early; other paths truncate after a full read.
+     */
+    maxRows?: number;
     /** Delimiter character for CSV parsing (default: ','). Use 'auto' to auto-detect. */
     delimiter?: string;
     /**
@@ -5780,7 +6266,10 @@ export function parseCSV(filename: string, options?: ParseOptions): Promise<Plot
                     return;
                 }
 
-                if (stats.size > LARGE_FILE_THRESHOLD) {
+                const maxRows =
+                    typeof options?.maxRows === 'number' && options.maxRows > 0 ? options.maxRows : 0;
+                // Preview / row-capped loads always stream so we can stop early.
+                if (stats.size > LARGE_FILE_THRESHOLD || maxRows > 0) {
                     const streamOptions: ParseOptions = {
                         ...options,
                         onProgress: () => {}
@@ -5822,6 +6311,15 @@ export function parseCSV(filename: string, options?: ParseOptions): Promise<Plot
                             )
                         );
                     }
+
+                    if (options?.storeColumnar) {
+                        ensurePlotFileCols(result, true);
+                    }
+
+                    const maxRows = options?.maxRows;
+                    if (typeof maxRows === 'number' && maxRows > 0) {
+                        result = truncatePlotFileToRows(result, maxRows);
+                    }
                     
                     resolve(result);
                 });
@@ -5829,7 +6327,7 @@ export function parseCSV(filename: string, options?: ParseOptions): Promise<Plot
             return;
         }
 
-        // Use incremental parsing with progress reporting
+        // Use incremental parsing with progress reporting (or maxRows early-stop).
         parseCSVIncremental(filename, options)
             .then(resolve)
             .catch(reject);
@@ -6078,14 +6576,18 @@ export function parseCSVContent(content: string, convertNumericColumns: boolean 
 export function parseCSVIncremental(filename: string, options: ParseOptions): Promise<PlotFileData> {
     return new Promise((resolve, reject) => {
         const chunkSize = options.chunkSize || 64 * 1024; // 64KB default
-        const storeInMemory = options.storeInMemory !== false; // Default to true
+        const storeColumnar = options.storeColumnar === true;
+        const storeInMemory = !storeColumnar && options.storeInMemory !== false; // Default to true
         const convertNumericColumns = options.convertNumericColumns ?? false;
         const columnsToInclude = options.columnsToInclude;
-        const onProgress = options.onProgress!;
+        const onProgress = options.onProgress || (() => undefined);
+        const maxRows =
+            typeof options.maxRows === 'number' && options.maxRows > 0 ? options.maxRows : 0;
         const delimiter = options.delimiter && options.delimiter !== 'auto' ? options.delimiter : ',';
 
         let headers: string[] = [];
         let rowData: Record<string, string | number>[] = [];
+        const cols: Record<string, (string | number | null)[]> = {};
         const columnTypes: { [key: string]: 'number' | 'text' } = {};
         let buffer = '';
         let position = 0;
@@ -6096,6 +6598,7 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
         let lastReportedPercentage = 0;
         let globalRowCount = 0;
         let typesInferred = false;
+        let stoppedEarly = false;
 
         // Get file size for progress calculation
         fs.stat(filename, (err, stats) => {
@@ -6110,7 +6613,39 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                 highWaterMark: chunkSize 
             });
 
+            const finish = () => {
+                const filteredHeaders = columnsToInclude
+                    ? headers.filter(h => h === ROW_NUM_NAME || columnsToInclude.includes(h))
+                    : headers;
+                const filteredColumnTypes = columnsToInclude
+                    ? Object.fromEntries(
+                        Object.entries(columnTypes).filter(([key]) =>
+                            key === ROW_NUM_NAME || columnsToInclude.includes(key)
+                        )
+                    )
+                    : columnTypes;
+                let result: PlotFileData = {
+                    headers: filteredHeaders,
+                    rowData,
+                    columnTypes: filteredColumnTypes,
+                    ...(storeColumnar ? { cols } : {})
+                };
+                if (maxRows > 0 && plotFileRowCount(result) > maxRows) {
+                    result = truncatePlotFileToRows(result, maxRows);
+                }
+                onProgress({
+                    percentage: 100,
+                    rowsParsed: plotFileRowCount(result),
+                    estimatedTotalRows: stoppedEarly ? estimatedTotalRows : plotFileRowCount(result),
+                    phase: 'complete'
+                });
+                resolve(result);
+            };
+
             stream.on('data', (chunk: string) => {
+                if (stoppedEarly) {
+                    return;
+                }
                 buffer += chunk;
                 position += chunk.length;
 
@@ -6127,7 +6662,7 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                 }
 
                 // Process complete rows from buffer
-                const { completeRows, remainingBuffer, inferredTypes } = processBufferIncremental(
+                const { completeRows, remainingBuffer, inferredTypes, appended } = processBufferIncremental(
                     buffer, 
                     headers, 
                     isFirstChunk,
@@ -6137,7 +6672,8 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                     convertNumericColumns,
                     typesInferred,
                     columnsToInclude,
-                    delimiter
+                    delimiter,
+                    storeColumnar ? cols : undefined
                 );
 
                 if (isFirstChunk && completeRows.headers) {
@@ -6145,7 +6681,7 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                     isFirstChunk = false;
                     
                     // Estimate total rows based on file size and average row length
-                    const avgRowLength = position / Math.max(1, completeRows.rows.length);
+                    const avgRowLength = position / Math.max(1, appended || completeRows.rows.length);
                     estimatedTotalRows = Math.floor(fileSize / avgRowLength);
                 }
                 
@@ -6157,8 +6693,8 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                     rowData.push(...completeRows.rows);
                 }
                 
-                rowsParsed += completeRows.rows.length;
-                globalRowCount += completeRows.rows.length;
+                rowsParsed += appended || completeRows.rows.length;
+                globalRowCount += appended || completeRows.rows.length;
                 buffer = remainingBuffer;
 
                 // Report parsing progress
@@ -6172,12 +6708,21 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                         phase: 'parsing'
                     });
                 }
+
+                if (maxRows > 0 && rowsParsed >= maxRows) {
+                    stoppedEarly = true;
+                    stream.destroy();
+                    finish();
+                }
             });
 
             stream.on('end', () => {
+                if (stoppedEarly) {
+                    return;
+                }
                 // Process any remaining data in buffer
                 if (buffer.trim()) {
-                    const { completeRows } = processBufferIncremental(
+                    const { completeRows, appended: tailAppended } = processBufferIncremental(
                         buffer, 
                         headers, 
                         false,
@@ -6187,42 +6732,24 @@ export function parseCSVIncremental(filename: string, options: ParseOptions): Pr
                         convertNumericColumns,
                         typesInferred,
                         columnsToInclude,
-                        delimiter
+                        delimiter,
+                        storeColumnar ? cols : undefined
                     );
                     
                     if (storeInMemory) {
                         rowData.push(...completeRows.rows);
                     }
                     
-                    rowsParsed += completeRows.rows.length;
+                    rowsParsed += tailAppended || completeRows.rows.length;
                 }
 
-                // Final progress report
-                onProgress({
-                    percentage: 100,
-                    rowsParsed,
-                    estimatedTotalRows: rowsParsed,
-                    phase: 'complete'
-                });
-
-                // Filter headers to match the columns that were actually parsed
-                const filteredHeaders = columnsToInclude 
-                    ? headers.filter(h => h === ROW_NUM_NAME || columnsToInclude.includes(h))
-                    : headers;
-
-                // Filter column types to match filtered headers
-                const filteredColumnTypes = columnsToInclude
-                    ? Object.fromEntries(
-                        Object.entries(columnTypes).filter(([key]) => 
-                            key === ROW_NUM_NAME || columnsToInclude.includes(key)
-                        )
-                    )
-                    : columnTypes;
-
-                resolve({ headers: filteredHeaders, rowData, columnTypes: filteredColumnTypes });
+                finish();
             });
 
             stream.on('error', (err) => {
+                if (stoppedEarly) {
+                    return;
+                }
                 reject(err);
             });
         });
@@ -6252,9 +6779,11 @@ function processBufferIncremental(
     convertNumericColumns: boolean = false,
     typesInferred: boolean = false,
     columnsToInclude?: string[],
-    delimiter: string = ','
-): { completeRows: { headers?: string[], rows: Record<string, string | number>[] }, remainingBuffer: string, inferredTypes: boolean } {
+    delimiter: string = ',',
+    cols?: Record<string, (string | number | null)[]>
+): { completeRows: { headers?: string[], rows: Record<string, string | number>[] }, remainingBuffer: string, inferredTypes: boolean, appended: number } {
     const rows: Record<string, string | number>[] = [];
+    let appended = 0;
     let remainingBuffer = buffer;
     let currentRow: string[] = [];
     let currentValue = '';
@@ -6324,9 +6853,9 @@ function processBufferIncremental(
             currentValue = '';
 
             if (currentRow.length > 0 && currentRow.some(v => v !== '')) {
-                if (storeInMemory) {
+                if (storeInMemory || cols) {
                     // Infer column types from first data row only
-                    if (!typesInferred && rows.length === 0) {
+                    if (!typesInferred) {
                         headers.forEach((header, index) => {
                             // Skip columns not in filter set
                             if (columnFilterSet && !columnFilterSet.has(header)) {
@@ -6347,24 +6876,46 @@ function processBufferIncremental(
                         });
                         typesInferred = true;
                     }
-                    
-                    // Build row object with optimized conversion logic (no per-row indexOf).
-                    const rowObject: Record<string, string | number> = {};
-                    for (let fi = 0; fi < filteredHeaders.length; fi++) {
-                        const key = filteredHeaders[fi];
-                        const index = headerIndex.get(key) ?? -1;
-                        const value: string =
-                            index === 0
-                                ? String(globalRowCount + rows.length + 1)
-                                : currentRow[index - 1] ?? '';
-                        if (convertNumericColumns && columnTypes[key] === 'number' && value !== '') {
-                            const num = Number(value);
-                            rowObject[key] = isNaN(num) ? value : num;
-                        } else {
-                            rowObject[key] = value;
+
+                    if (cols) {
+                        const ordinal = globalRowCount + appended + 1;
+                        for (let fi = 0; fi < filteredHeaders.length; fi++) {
+                            const key = filteredHeaders[fi];
+                            if (!cols[key]) {
+                                cols[key] = [];
+                            }
+                            const index = headerIndex.get(key) ?? -1;
+                            const value: string =
+                                index === 0
+                                    ? String(ordinal)
+                                    : currentRow[index - 1] ?? '';
+                            if (convertNumericColumns && columnTypes[key] === 'number' && value !== '') {
+                                const num = Number(value);
+                                cols[key].push(isNaN(num) ? value : num);
+                            } else {
+                                cols[key].push(value);
+                            }
                         }
+                        appended++;
+                    } else {
+                        // Build row object with optimized conversion logic (no per-row indexOf).
+                        const rowObject: Record<string, string | number> = {};
+                        for (let fi = 0; fi < filteredHeaders.length; fi++) {
+                            const key = filteredHeaders[fi];
+                            const index = headerIndex.get(key) ?? -1;
+                            const value: string =
+                                index === 0
+                                    ? String(globalRowCount + rows.length + 1)
+                                    : currentRow[index - 1] ?? '';
+                            if (convertNumericColumns && columnTypes[key] === 'number' && value !== '') {
+                                const num = Number(value);
+                                rowObject[key] = isNaN(num) ? value : num;
+                            } else {
+                                rowObject[key] = value;
+                            }
+                        }
+                        rows.push(rowObject);
                     }
-                    rows.push(rowObject);
                 }
                 lastCompleteRowEnd = i + 1;
             }
@@ -6381,7 +6932,8 @@ function processBufferIncremental(
     return {
         completeRows: { headers: isFirstChunk ? headers : undefined, rows },
         remainingBuffer,
-        inferredTypes: typesInferred
+        inferredTypes: typesInferred,
+        appended: cols ? appended : rows.length
     };
 }
 
@@ -6411,7 +6963,15 @@ export async function parseFile(filename: string, options?: ParseOptions): Promi
         const ext = path.extname(parsePath).toLowerCase();
         const asJson = outputFormat === 'json' || (!converted && ext === '.json');
         if (asJson) {
-            return await parseJSON(parsePath);
+            let jsonData = await parseJSON(parsePath);
+            if (options?.storeColumnar) {
+                ensurePlotFileCols(jsonData, true);
+            }
+            const maxRows = options?.maxRows;
+            if (typeof maxRows === 'number' && maxRows > 0) {
+                jsonData = truncatePlotFileToRows(jsonData, maxRows);
+            }
+            return jsonData;
         }
         const resolvedOptions = options ? { ...options } : {};
         if (!resolvedOptions.delimiter) {
@@ -6669,7 +7229,7 @@ export function processFileData(fileData: PlotFileData, settings: PlotSettings,
     const keys = collectKeysForProcessFileData(settings, fileData.headers);
 
     keys.forEach((key, _) => {
-        const values = fileData.rowData.map(row => row[key]);
+        const values = plotFileColumn(fileData, key);
         if (values && values.length > 0) {
             // Column absent from every row (e.g. grid-only derived name when reopening from CSV)
             if (values.every(v => v === undefined)) {
@@ -6884,6 +7444,7 @@ export function generateSubplotConfigs(
                 data: subplotData,
                 opts: subOpts,
                 yAxisName: yAxis,
+                yColumns: [yAxis],
                 enumAxisConfig: enumCfg,
                 enumAxisConfigs: enumCfg ? [enumCfg] : undefined
             });
@@ -6999,6 +7560,7 @@ export function generateSubplotConfigs(
             data: groupData,
             opts: groupOpts,
             yAxisName: group.join(', '),
+            yColumns: [...group],
             enumAxisConfig: groupEnumAxisConfigs.length === 1 ? groupEnumAxisConfigs[0] : undefined,
             enumAxisConfigs: groupEnumAxisConfigs.length > 0 ? groupEnumAxisConfigs : undefined
         });
@@ -7411,7 +7973,8 @@ export function generateOverlaySubplotConfigs(
         subplotConfigs.push({
             data: panelData,
             opts: subOpts,
-            yAxisName: group.join(', ')
+            yAxisName: group.join(', '),
+            yColumns: [...group]
         });
     });
 
@@ -7424,7 +7987,7 @@ export function generateOverlaySubplotConfigs(
  */
 export async function createOverlayPlotInfo(
     settings: PlotSettings,
-    parseOptions?: ParseOptions,
+    parseOptions?: ParseOptions | ((filePath: string) => ParseOptions | undefined),
     /** Optional pre-parsed tables keyed by absolute/normalized path (dashboard host cache). */
     preloaded?: ReadonlyMap<string, PlotFileData>
 ): Promise<PlotInfo> {
@@ -7442,10 +8005,12 @@ export async function createOverlayPlotInfo(
     for (let fileIdx = 0; fileIdx < overlayFiles.length; fileIdx++) {
         const filePath = overlayFiles[fileIdx];
         const resolvedKey = path.normalize(path.resolve(filePath));
+        const perFileOpts =
+            typeof parseOptions === 'function' ? parseOptions(filePath) : parseOptions;
         const fileData =
             preloaded?.get(resolvedKey) ??
             preloaded?.get(filePath) ??
-            (await parseFile(filePath, parseOptions));
+            (await parseFile(filePath, { ...perFileOpts, storeColumnar: perFileOpts?.storeColumnar !== false }));
         const basename = displayNames[fileIdx];
         const perFileSettings = new PlotSettings(
             xColumn,
@@ -7581,8 +8146,22 @@ export async function createOverlayPlotInfo(
         false,
         settings.xColumnType,
         settings.datetimeFormat,
-        settings.datetimeTimezone
+        settings.datetimeTimezone,
+        settings.enumMap,
+        settings.decor
     );
+
+    const firstFile = allSeriesData[0];
+    const decorSeries: { name: string; values: (number | null)[] }[] = [
+        { name: xColumn, values: firstFile?.x ?? [] }
+    ];
+    for (const yCol of yColumns) {
+        decorSeries.push({ name: yCol, values: firstFile?.y.get(yCol) ?? [] });
+    }
+    const decor = computePlotDecor(settings.decor, decorSeries, firstFile?.x ?? [], {
+        isOverlay: true,
+        xName: xColumn
+    });
 
     return {
         data: plotData,
@@ -7593,7 +8172,8 @@ export async function createOverlayPlotInfo(
         subplots: subplotConfigs,
         subplotLayout: subplotConfigs && subplotLayout !== 'none' ? subplotLayout : undefined,
         xIsDatetime: xIsDatetime || undefined,
-        datetimeTimezone: xIsDatetime ? settings.datetimeTimezone : undefined
+        datetimeTimezone: xIsDatetime ? settings.datetimeTimezone : undefined,
+        decor
     };
 }
 
@@ -7636,17 +8216,19 @@ export async function createPlotInfo(
         c => c !== ROW_NUM_NAME
     );
 
-    // Parse file with optimizations: only needed columns, convert numbers during parse
+    // Parse file with optimizations: only needed columns, convert numbers during parse.
+    // storeColumnar skips RowItems[] (the 3–4× host-memory amplification) on the plot path.
     const fileData: PlotFileData = existingData ? existingData : await parseFile(filename, {
         ...parseOptions,
         convertNumericColumns: true,  // Enable conversion during parsing
-        columnsToInclude: physicalColumns
+        columnsToInclude: physicalColumns,
+        storeColumnar: existingData ? undefined : (parseOptions?.storeColumnar !== false)
     });
 
     const userSettings = new UserSettings();
     let xIsDatetime = false;
     if (settings.x !== ROW_NUM_NAME) {
-        const xValues = fileData.rowData.map(row => row[settings.x]);
+        const xValues = plotFileColumn(fileData, settings.x);
         xIsDatetime =
             resolveXColumnMode(settings, userSettings.datetimeColumnsEnabled, xValues) === 'datetime';
     }
@@ -7713,6 +8295,21 @@ export async function createPlotInfo(
         datetimeTimezone: xIsDatetime ? settings.datetimeTimezone : undefined
     };
 
+    const xValues = (plotData[0] ?? []) as (number | null)[];
+    const decorSeries: { name: string; values: (number | null)[] }[] = [
+        { name: settings.x, values: xValues }
+    ];
+    for (let i = 0; i < settings.y.length; i++) {
+        decorSeries.push({
+            name: settings.y[i],
+            values: (plotData[i + 1] ?? []) as (number | null)[]
+        });
+    }
+    plotInfo.decor = computePlotDecor(settings.decor, decorSeries, xValues, {
+        xName: settings.x,
+        enumLabels: enumLabelsOrUndefined
+    });
+
     if (!skipTreeAdd) {
         plotTreeDataProvider.addItem(filename, settings);
     }
@@ -7736,39 +8333,34 @@ export async function createPlotInfo(
  * @returns true if the data is valid; false otherwise.
  */
 export function validateData(filename : string, data : any) {
-    
-    console.log(`Validating Data in ${filename}...`);
-
     if (!Array.isArray(data) || data.length === 0) {
-        console.error("Data must be a non-empty array.");
+        console.error(`Invalid plot data in ${filename}: Data must be a non-empty array.`);
         return false;
     }
   
     const xValues = data[0];
     if (!Array.isArray(xValues)) {
-        console.error("First element of data must be an array of X values.");
+        console.error(`Invalid plot data in ${filename}: First element of data must be an array of X values.`);
         return false;
     }
 
     for (let xi = 0; xi < xValues.length; xi++) {
         if (xValues[xi] === null || xValues[xi] === undefined) {
-            console.error('X values must not be null or undefined (uPlot requires numeric X)');
+            console.error(`Invalid plot data in ${filename}: X values must not be null or undefined (uPlot requires numeric X)`);
             return false;
         }
     }
   
     for (let i = 1; i < data.length; i++) {
       if (!Array.isArray(data[i])) {
-          console.error(`Y series ${i} is not an array.`);
+          console.error(`Invalid plot data in ${filename}: Y series ${i} is not an array.`);
           return false;
       }
       if (data[i].length !== xValues.length) {
-          console.error(`Y series ${i} length (${data[i].length}) does not match X length (${xValues.length}).`);
+          console.error(`Invalid plot data in ${filename}: Y series ${i} length (${data[i].length}) does not match X length (${xValues.length}).`);
           return false;
       }
     }
-    
-    console.log(`Data in ${filename} is valid.`);
 
     return true;
 }
@@ -7808,7 +8400,7 @@ export async function createCustomPlot(
         fileData = { headers, rowData: [] };
         
         // Start parsing the rest of the file in the background
-        backgroundParsePromise = parseFile(filename, parseOptions);
+        backgroundParsePromise = parseFile(filename, { ...parseOptions, storeColumnar: true });
     }
 
     const columns = fileData.headers;
@@ -7960,6 +8552,7 @@ export async function createAllSavedPlotsForFile(
 
     // Parse the file once
     const fileData: PlotFileData = await parseFile(filename, {
+        storeColumnar: true,
         onProgress: (progress: ParseProgress) => {
             vscode.window.setStatusBarMessage(
                 `Parsing ${path.basename(filename)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,

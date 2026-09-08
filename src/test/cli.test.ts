@@ -2,10 +2,17 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { parseArgs, flagStrings, flagBool } from '../cli/args';
+import { parseArgs, flagStrings, flagBool, parseCountFlag } from '../cli/args';
+import {
+    escapeJsonForScript,
+    stringifyForEmit,
+    stringifySidecar,
+    withStringCapContext,
+    PRETTY_SIDECAR_MAX_BYTES
+} from '../cli/serialize';
 import { checkDashboard, checkExitCode, parseJsonChecks } from '../cli/checkDash';
 import { listCatalog, parseListKind, formatListCatalogText } from '../cli/listCatalog';
-import { evalDashExpr, buildDashExprCtx, plotFileDataToExprTable } from '../cli/evalDashExpr';
+import { evalDashExpr, buildDashExprCtx, plotFileDataToExprTable, capEvalExprResult, EVAL_EXPR_MAX_EVENTS } from '../cli/evalDashExpr';
 import { emitPlot } from '../cli/emitPlot';
 import { emitGrid } from '../cli/emitGrid';
 import {
@@ -24,6 +31,7 @@ import {
     catalogAssetBaseDir
 } from '../cli/resolveDash';
 import { emitDashboard } from '../cli/emitDash';
+import { startServeFolder } from '../cli/serveFolder';
 import {
     buildCliDashPlotCache,
     cliDashPlotFingerprint,
@@ -41,6 +49,7 @@ import {
     hyparquetEntryPath
 } from '../formats';
 import { parseFile } from '../vsplotter';
+import * as vscode from 'vscode';
 
 suite('VSPlotter CLI', () => {
     const root = resolveExtensionRoot();
@@ -297,6 +306,19 @@ suite('VSPlotter CLI', () => {
         );
         assert.strictEqual(horizontalWidgets.length, 1);
         assert.strictEqual(horizontalWidgets[0].subplots, 'horizontal');
+    });
+
+    test('collectPlotWidgetsFromHtml reads precision into opts.axes', () => {
+        const widgets = collectPlotWidgetsFromHtml(
+            '<vsp-plot x="Time" y="Temp,Pressure" precision="4"></vsp-plot>'
+        );
+        assert.strictEqual(widgets.length, 1);
+        assert.deepStrictEqual(widgets[0].opts, { axes: [{}, { precision: 4 }] });
+
+        const bad = collectPlotWidgetsFromHtml(
+            '<vsp-plot x="Time" y="Temp" precision="99"></vsp-plot>'
+        );
+        assert.strictEqual(bad[0].opts, undefined);
     });
 
     test('emitDashboard --copy-source writes data/', async function () {
@@ -616,6 +638,24 @@ suite('VSPlotter CLI', () => {
         assert.ok(!result.checks.some(c => c.label === 'Value within band'));
     });
 
+    test('checkDashboard sections mode evaluates every matched file', async function () {
+        this.timeout(30000);
+        const resolved = resolveCliDashboard({ extensionRoot: root, ref: 'Runs (sections)' });
+        const result = await checkDashboard({
+            extensionRoot: root,
+            resolved,
+            quiet: true
+        });
+        assert.ok(result.files.length >= 4, 'expected four run CSVs, got ' + result.files.length);
+        const peak = result.checks.filter(c => c.label === 'Peak ≤ 125°');
+        assert.ok(peak.length >= 4, 'one Peak check per file, got ' + peak.length);
+        assert.ok(peak.some(c => c.status === 'fail'), 'run_003/004 exceed 125°');
+        assert.ok(peak.some(c => c.status === 'pass'), 'run_001/002 stay ≤ 125°');
+        assert.strictEqual(result.verdict, 'FAIL');
+        assert.strictEqual(checkExitCode(result, false), 1);
+        assert.ok(peak.every(c => !!c.file), 'each per-file row carries the file path');
+    });
+
     test('resolveCliDashboard single-def JSON file', () => {
         const resolved = resolveCliDashboard({
             extensionRoot: root,
@@ -932,6 +972,23 @@ suite('VSPlotter CLI', () => {
         assert.throws(() => evalDashExpr("src('missing.csv').col('Temp')", ctx));
     });
 
+    test('plotFileDataToExprTable shares columnar refs (no per-eval slice)', () => {
+        const col = [1, 2, 3, 4, 5];
+        const data = {
+            headers: ['Temp'],
+            rowData: [] as Array<Record<string, number>>,
+            cols: { Temp: col },
+            columnTypes: { Temp: 'number' as const }
+        };
+        const table = plotFileDataToExprTable('/tmp/shared.csv', data);
+        assert.strictEqual(table.cols.Temp, col);
+        const huge = Array.from({ length: EVAL_EXPR_MAX_EVENTS + 50 }, (_, i) => ({ index: i }));
+        const capped = capEvalExprResult(huge) as unknown[];
+        assert.strictEqual(capped.length, EVAL_EXPR_MAX_EVENTS);
+        assert.strictEqual((capped as { truncated?: boolean }).truncated, true);
+        assert.strictEqual((capped as { total?: number }).total, huge.length);
+    });
+
     test('parseListKind aliases', () => {
         assert.strictEqual(parseListKind(undefined), 'all');
         assert.strictEqual(parseListKind('dash'), 'dashboards');
@@ -975,6 +1032,13 @@ suite('VSPlotter CLI', () => {
         const p = parseArgs(['doctor', '--json']);
         assert.strictEqual(p.command, 'doctor');
         assert.strictEqual(p.flags.json, true);
+    });
+
+    test('parseArgs serve command', () => {
+        const p = parseArgs(['serve', 'out/g', '--port', '7790']);
+        assert.strictEqual(p.command, 'serve');
+        assert.deepStrictEqual(p.positionals, ['out/g']);
+        assert.strictEqual(p.flags.port, '7790');
     });
 
     test('discoverExtensionRoot prefers VSPLOTTER_ROOT over cwd decoys', () => {
@@ -1101,6 +1165,63 @@ suite('VSPlotter CLI', () => {
         assert.ok(fs.existsSync(path.join(outDir, 'plot-info.json')));
     });
 
+    test('emitPlot copies plot-decor.js and embeds decor bundle', async function () {
+        this.timeout(20000);
+        const outDir = path.join(tmpRoot, 'plot-decor');
+        const indexPath = await emitPlot({
+            extensionRoot: root,
+            files: [path.join(root, 'media/data/sampledata.csv')],
+            x: 'X',
+            y: ['Sin(x)'],
+            outDir,
+            settingsJson: path.join(root, 'examples/cli/plot-decor.json')
+        });
+        const html = fs.readFileSync(indexPath, 'utf8');
+        assert.ok(html.includes('plot-decor.js'), 'emitted HTML references plot-decor.js');
+        assert.ok(
+            fs.existsSync(path.join(outDir, 'plot-decor.js')),
+            'plot-decor.js is copied into the output dir'
+        );
+        assert.ok(html.includes('plot-axis-format.js'), 'emitted HTML references plot-axis-format.js');
+        assert.ok(
+            fs.existsSync(path.join(outDir, 'plot-axis-format.js')),
+            'plot-axis-format.js is copied into the output dir'
+        );
+        assert.ok(html.includes('csv-export.js'), 'emitted HTML references csv-export.js');
+        assert.ok(
+            fs.existsSync(path.join(outDir, 'csv-export.js')),
+            'csv-export.js is copied into the output dir'
+        );
+        const sidecar = JSON.parse(fs.readFileSync(path.join(outDir, 'plot-info.json'), 'utf8'));
+        assert.ok(sidecar.decor, 'payload sidecar contains computed decor');
+        assert.ok(Array.isArray(sidecar.decor.overlays) && sidecar.decor.overlays.length >= 1);
+        const htmlHasDecor = html.includes('"overlays"') || html.includes('decor');
+        assert.ok(htmlHasDecor, '__VSPLOTTER_CLI_PAYLOAD__ includes decor');
+    });
+
+    test('emitPlot rolling sigmaBounds emits per-point half', async function () {
+        this.timeout(20000);
+        const outDir = path.join(tmpRoot, 'plot-decor-rolling');
+        const indexPath = await emitPlot({
+            extensionRoot: root,
+            files: [path.join(root, 'media/data/sampledata.csv')],
+            x: 'X',
+            y: ['Sin(x)'],
+            outDir,
+            settingsJson: path.join(root, 'examples/cli/plot-decor-rolling.json')
+        });
+        assert.ok(fs.existsSync(indexPath));
+        const sidecar = JSON.parse(fs.readFileSync(path.join(outDir, 'plot-info.json'), 'utf8'));
+        const band = sidecar.decor && sidecar.decor.bands && sidecar.decor.bands[0];
+        assert.ok(band, 'rolling plot has a sigma band');
+        assert.strictEqual(band.mode, 'series');
+        assert.ok(Array.isArray(band.half), 'half is per-point for windowed series mode');
+        const finite = (band.half as Array<number | null>).filter(
+            (h: number | null) => typeof h === 'number' && Number.isFinite(h)
+        );
+        assert.ok(finite.length > 0, 'rolling window produced finite half-widths');
+    });
+
     test('emitGrid writes index.html', async function () {
         this.timeout(20000);
         const outDir = path.join(tmpRoot, 'grid');
@@ -1112,7 +1233,326 @@ suite('VSPlotter CLI', () => {
         assert.ok(fs.existsSync(indexPath));
         const html = fs.readFileSync(indexPath, 'utf8');
         assert.ok(html.includes('__VSPLOTTER_CLI_KIND__'));
+        assert.ok(html.includes('csv-export.js'), 'emitted grid HTML references csv-export.js');
+        assert.ok(
+            fs.existsSync(path.join(outDir, 'csv-export.js')),
+            'csv-export.js is copied into the grid output dir'
+        );
         assert.ok(fs.existsSync(path.join(outDir, 'grid-info.json')));
+    });
+
+    test('parseCountFlag accepts 0/positive and rejects the rest', () => {
+        assert.strictEqual(parseCountFlag(parseArgs(['grid', 'a.csv']).flags, 'max-rows'), undefined);
+        assert.strictEqual(parseCountFlag(parseArgs(['grid', 'a.csv', '--max-rows', '0']).flags, 'max-rows'), 0);
+        assert.strictEqual(
+            parseCountFlag(parseArgs(['grid', 'a.csv', '--max-rows', '5000']).flags, 'max-rows'),
+            5000
+        );
+        for (const bad of ['abc', '1.5', '-5']) {
+            assert.throws(
+                () => parseCountFlag(parseArgs(['grid', 'a.csv', `--max-rows=${bad}`]).flags, 'max-rows'),
+                /Invalid --max-rows/,
+                `expected --max-rows=${bad} to be rejected`
+            );
+        }
+        // `--max-rows -5` and a bare `--max-rows` both arrive as `true`; uncapping
+        // silently would run the very load the user asked to bound.
+        assert.throws(
+            () => parseCountFlag(parseArgs(['grid', 'a.csv', '--max-rows', '-5']).flags, 'max-rows'),
+            /Missing value for --max-rows/
+        );
+    });
+
+    test('escapeJsonForScript neutralizes script-breaking characters in one pass', () => {
+        assert.strictEqual(
+            escapeJsonForScript('{"a":"</script><b>&x"}'),
+            '{"a":"\\u003c/script\\u003e\\u003cb\\u003e\\u0026x"}'
+        );
+        // Idempotence matters: the output is embedded verbatim into HTML.
+        assert.ok(!escapeJsonForScript('<>&').includes('<'));
+    });
+
+    test('stringifyForEmit reports the string cap with file, rows, and remedy', () => {
+        assert.strictEqual(stringifyForEmit({ a: 1 }, { what: 'x' }), '{"a":1}');
+
+        // Force the RangeError V8 raises past MAX_STRING_LENGTH without allocating 512 MB.
+        const exploding = {
+            toJSON() {
+                throw new RangeError('Invalid string length');
+            }
+        };
+        assert.throws(
+            () => stringifyForEmit(exploding, {
+                what: 'Grid payload for run.csv',
+                rowCount: 4966842,
+                remedyFlag: '--max-rows'
+            }),
+            (err: Error) =>
+                /Grid payload for run\.csv/.test(err.message) &&
+                /4,966,842 rows/.test(err.message) &&
+                /512 MB/.test(err.message) &&
+                /--max-rows/.test(err.message) &&
+                /docs\/large-files\.md/.test(err.message)
+        );
+
+        // Unrelated failures must not be relabelled as a size problem.
+        const boom = { toJSON() { throw new TypeError('nope'); } };
+        assert.throws(() => stringifyForEmit(boom, { what: 'x' }), /nope/);
+    });
+
+    test('withStringCapContext covers escaping and HTML assembly, not just stringify', () => {
+        assert.strictEqual(withStringCapContext({ what: 'x' }, () => 'ok'), 'ok');
+
+        // Escaping and template concatenation each build another full-size string,
+        // so the cap can be crossed after JSON.stringify already succeeded.
+        assert.throws(
+            () => withStringCapContext(
+                { what: 'Grid payload for run.csv', rowCount: 10, remedyFlag: '--max-rows' },
+                () => { throw new RangeError('Invalid string length'); }
+            ),
+            /Grid payload for run\.csv \(10 rows\) is too large to serialize.*--max-rows/s
+        );
+        assert.throws(
+            () => withStringCapContext({ what: 'x' }, () => { throw new TypeError('unrelated'); }),
+            /unrelated/
+        );
+        // Without a remedy flag the message must still say what to do.
+        assert.throws(
+            () => withStringCapContext({ what: 'x' }, () => { throw new RangeError('Invalid string length'); }),
+            /Reduce the number of rows or columns/
+        );
+    });
+
+    test('stringifySidecar pretty-prints small payloads and compacts large ones', () => {
+        const small = stringifySidecar({ a: 1, b: [1, 2] }, { what: 'small' });
+        assert.ok(small.includes('\n'), 'small sidecars stay readable');
+        assert.deepStrictEqual(JSON.parse(small), { a: 1, b: [1, 2] });
+
+        const large = stringifySidecar(
+            { blob: 'x'.repeat(PRETTY_SIDECAR_MAX_BYTES + 1024) },
+            { what: 'large' }
+        );
+        assert.ok(large.length > PRETTY_SIDECAR_MAX_BYTES, 'fixture must exceed the threshold');
+        assert.ok(!large.includes('\n'), 'large sidecars are emitted compact');
+        assert.strictEqual(
+            JSON.parse(large).blob.length,
+            PRETTY_SIDECAR_MAX_BYTES + 1024,
+            'compacting must not lose data'
+        );
+    });
+
+    test('emitGrid --max-rows caps embedded rows and records the total', async function () {
+        this.timeout(20000);
+        const outDir = path.join(tmpRoot, 'grid-max-rows');
+        await emitGrid({
+            extensionRoot: root,
+            file: path.join(root, 'media/data/sampledata.csv'),
+            outDir,
+            maxRows: 5,
+            quiet: true
+        });
+        const sidecar = JSON.parse(fs.readFileSync(path.join(outDir, 'grid-info.json'), 'utf8'));
+        assert.strictEqual(sidecar.data.rowData.length, 5);
+        assert.strictEqual(sidecar.truncated, true);
+        assert.ok(sidecar.totalRows > 5, 'totalRows keeps the untruncated count');
+    });
+
+    test('emitGrid embeds every row when uncapped', async function () {
+        this.timeout(20000);
+        const outDir = path.join(tmpRoot, 'grid-uncapped');
+        await emitGrid({
+            extensionRoot: root,
+            file: path.join(root, 'media/data/sampledata.csv'),
+            outDir,
+            quiet: true
+        });
+        const sidecar = JSON.parse(fs.readFileSync(path.join(outDir, 'grid-info.json'), 'utf8'));
+        assert.strictEqual(sidecar.truncated, false);
+        assert.strictEqual(sidecar.data.rowData.length, sidecar.totalRows);
+    });
+
+    test('emitGrid refuses when rows exceed maxClientSideRows without --max-rows', async function () {
+        this.timeout(20000);
+        const cfg = vscode.workspace.getConfiguration('vsplotter');
+        const prev = cfg.inspect('largeFiles.maxClientSideRows')?.globalValue;
+        await cfg.update('largeFiles.maxClientSideRows', 3, vscode.ConfigurationTarget.Global);
+        try {
+            await assert.rejects(
+                () => emitGrid({
+                    extensionRoot: root,
+                    file: path.join(root, 'media/data/sampledata.csv'),
+                    outDir: path.join(tmpRoot, 'grid-refuse'),
+                    quiet: true
+                }),
+                /maxClientSideRows|--max-rows/
+            );
+            // Explicit --max-rows still works under the same cap.
+            await emitGrid({
+                extensionRoot: root,
+                file: path.join(root, 'media/data/sampledata.csv'),
+                outDir: path.join(tmpRoot, 'grid-refuse-ok'),
+                maxRows: 2,
+                quiet: true
+            });
+            const sidecar = JSON.parse(
+                fs.readFileSync(path.join(tmpRoot, 'grid-refuse-ok', 'grid-info.json'), 'utf8')
+            );
+            assert.strictEqual(sidecar.data.rowData.length, 2);
+            assert.strictEqual(sidecar.truncated, true);
+        } finally {
+            await cfg.update(
+                'largeFiles.maxClientSideRows',
+                prev === undefined ? undefined : prev,
+                vscode.ConfigurationTarget.Global
+            );
+        }
+    });
+
+    test('emitGrid writes chunked sidecars when lazy threshold is 0', async function () {
+        this.timeout(20000);
+        const cfg = vscode.workspace.getConfiguration('vsplotter');
+        const prev = cfg.inspect('largeFiles.lazyGridThresholdMb')?.globalValue;
+        await cfg.update('largeFiles.lazyGridThresholdMb', 0, vscode.ConfigurationTarget.Global);
+        try {
+            const outDir = path.join(tmpRoot, 'grid-sidecar');
+            await emitGrid({
+                extensionRoot: root,
+                file: path.join(root, 'media/data/sampledata.csv'),
+                outDir,
+                quiet: true
+            });
+            const sidecar = JSON.parse(fs.readFileSync(path.join(outDir, 'grid-info.json'), 'utf8'));
+            assert.ok(sidecar.lazyGrid && sidecar.lazyGrid.enabled);
+            assert.ok(sidecar.lazyGrid.chunkBase);
+            assert.ok(path.isAbsolute(sidecar.lazyGrid.sourcePath));
+            assert.ok(fs.existsSync(sidecar.lazyGrid.sourcePath));
+            assert.strictEqual(sidecar.data.rowData.length, 0);
+            const chunks = fs.readdirSync(path.join(outDir, 'grid-chunks'));
+            assert.ok(chunks.length >= 1);
+            const first = JSON.parse(fs.readFileSync(path.join(outDir, 'grid-chunks', chunks[0]), 'utf8'));
+            assert.ok(Array.isArray(first) && first.length > 0);
+
+            const embedDir = path.join(tmpRoot, 'grid-sidecar-max-rows-0');
+            await emitGrid({
+                extensionRoot: root,
+                file: path.join(root, 'media/data/sampledata.csv'),
+                outDir: embedDir,
+                maxRows: 0,
+                quiet: true
+            });
+            const embedded = JSON.parse(fs.readFileSync(path.join(embedDir, 'grid-info.json'), 'utf8'));
+            assert.ok(!embedded.lazyGrid?.enabled, '--max-rows 0 must embed, not write sidecars');
+            assert.ok(embedded.data.rowData.length > 0);
+        } finally {
+            await cfg.update(
+                'largeFiles.lazyGridThresholdMb',
+                prev === undefined ? undefined : prev,
+                vscode.ConfigurationTarget.Global
+            );
+        }
+    });
+
+    test('vsplotter serve plots sidecar from CSV index and chunk fallback', async function () {
+        this.timeout(30000);
+        const cfg = vscode.workspace.getConfiguration('vsplotter');
+        const prev = cfg.inspect('largeFiles.lazyGridThresholdMb')?.globalValue;
+        await cfg.update('largeFiles.lazyGridThresholdMb', 0, vscode.ConfigurationTarget.Global);
+        let handle: Awaited<ReturnType<typeof startServeFolder>> | undefined;
+        try {
+            const outDir = path.join(tmpRoot, 'grid-serve');
+            await emitGrid({
+                extensionRoot: root,
+                file: path.join(root, 'media/data/sampledata.csv'),
+                outDir,
+                quiet: true
+            });
+
+            handle = await startServeFolder({ dir: outDir, port: 0, host: '127.0.0.1' });
+            const metaRes = await fetch(`${handle.url}vsp/meta`);
+            assert.strictEqual(metaRes.status, 200);
+            const meta = (await metaRes.json()) as { plot: boolean; source: string };
+            assert.strictEqual(meta.plot, true);
+            assert.strictEqual(meta.source, 'csv');
+
+            const plotRes = await fetch(`${handle.url}vsp/plot`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ x: 'X', y: ['Sin(x)'] })
+            });
+            assert.strictEqual(plotRes.status, 200);
+            const plot = (await plotRes.json()) as {
+                drawnPoints: number;
+                totalPoints: number;
+                downsampled: boolean;
+                filteredData: { rowData: Array<Record<string, unknown>> };
+            };
+            assert.ok(plot.drawnPoints > 0);
+            assert.strictEqual(plot.filteredData.rowData.length, plot.drawnPoints);
+            assert.ok(plot.filteredData.rowData.some(r => r['Sin(x)'] !== null && r['Sin(x)'] !== undefined));
+            await handle.close();
+            handle = undefined;
+
+            const sidecarPath = path.join(outDir, 'grid-info.json');
+            const sidecar = JSON.parse(fs.readFileSync(sidecarPath, 'utf8'));
+            sidecar.lazyGrid.sourcePath = path.join(tmpRoot, 'missing-source.csv');
+            sidecar.filename = sidecar.lazyGrid.sourcePath;
+            fs.writeFileSync(sidecarPath, JSON.stringify(sidecar), 'utf8');
+
+            handle = await startServeFolder({ dir: outDir, port: 0, host: '127.0.0.1' });
+            const fallbackMeta = (await (await fetch(`${handle.url}vsp/meta`)).json()) as {
+                plot: boolean;
+                source: string;
+            };
+            assert.strictEqual(fallbackMeta.plot, true);
+            assert.strictEqual(fallbackMeta.source, 'chunks');
+            const fallbackRes = await fetch(`${handle.url}vsp/plot`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ x: 'X', y: ['Sin(x)'] })
+            });
+            assert.strictEqual(fallbackRes.status, 200);
+            const fallback = (await fallbackRes.json()) as {
+                drawnPoints: number;
+                filteredData: { rowData: Array<Record<string, unknown>> };
+            };
+            assert.ok(fallback.drawnPoints > 0);
+            assert.strictEqual(fallback.filteredData.rowData.length, fallback.drawnPoints);
+        } finally {
+            if (handle) {
+                await handle.close();
+            }
+            await cfg.update(
+                'largeFiles.lazyGridThresholdMb',
+                prev === undefined ? undefined : prev,
+                vscode.ConfigurationTarget.Global
+            );
+        }
+    });
+
+    test('emitPlot --max-points downsamples every series to the cap', async function () {
+        this.timeout(20000);
+        const outDir = path.join(tmpRoot, 'plot-max-points');
+        await emitPlot({
+            extensionRoot: root,
+            files: [path.join(root, 'media/data/sampledata.csv')],
+            x: 'X',
+            y: ['Sin(x)', 'Cos(x)'],
+            outDir,
+            maxPoints: 10,
+            quiet: true
+        });
+        const sidecar = JSON.parse(fs.readFileSync(path.join(outDir, 'plot-info.json'), 'utf8'));
+        assert.strictEqual(sidecar.downsampled, true);
+        assert.ok(sidecar.totalPoints > 10, 'totalPoints keeps the pre-downsample count');
+        for (const series of sidecar.data) {
+            assert.ok(
+                series.length <= 11,
+                `series length ${series.length} must stay at the cap (+1 for the retained last point)`
+            );
+        }
+        // All series must stay aligned or uPlot renders garbage.
+        const lengths = new Set(sidecar.data.map((s: unknown[]) => s.length));
+        assert.strictEqual(lengths.size, 1, 'downsampling must keep series aligned');
     });
 
     test('parseCliFormatParams parses key=value', () => {

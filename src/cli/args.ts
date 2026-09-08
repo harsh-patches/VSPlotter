@@ -1,4 +1,4 @@
-export type CliCommand = 'plot' | 'grid' | 'dash' | 'list' | 'doctor' | 'help' | 'version';
+export type CliCommand = 'plot' | 'grid' | 'dash' | 'serve' | 'list' | 'doctor' | 'help' | 'version';
 
 export type ParsedArgs = {
     command: CliCommand;
@@ -35,6 +35,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
         command !== 'plot' &&
         command !== 'grid' &&
         command !== 'dash' &&
+        command !== 'serve' &&
         command !== 'list' &&
         command !== 'doctor'
     ) {
@@ -204,12 +205,37 @@ export function parsePdfNumber(
     return n;
 }
 
+/**
+ * Parse a row/point cap flag. `0` means unlimited, matching the
+ * `vsplotter.dashboard.max*` settings. Undefined when the flag is absent.
+ */
+export function parseCountFlag(
+    flags: ParsedArgs['flags'],
+    name: string
+): number | undefined {
+    if (flags[name] === undefined) {
+        return undefined;
+    }
+    // A leading '-' makes takeValues() treat the value as the next flag, so
+    // `--max-rows -5` arrives as `true`. Reject rather than silently uncapping.
+    const raw = flagString(flags, name);
+    if (raw === undefined) {
+        throw new Error(`Missing value for --${name} (expected a non-negative integer; 0 = unlimited)\n`);
+    }
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < 0) {
+        throw new Error(`Invalid --${name} "${raw}" (expected a non-negative integer; 0 = unlimited)\n`);
+    }
+    return n;
+}
+
 export const HELP_TEXT = `vsplotter — lightweight CLI for plots, grids, and dashboards
 
 Usage:
   vsplotter plot  <file> [file...] --x <col> --y <col>[,col...] [options]
   vsplotter grid  <file> [options]
   vsplotter dash  <template-id|path.html|path.json|name> [options]
+  vsplotter serve <dir> [options]
   vsplotter list  [dashboards|formats|templates|all] [options]
   vsplotter doctor [options]
   vsplotter --help
@@ -219,6 +245,7 @@ Commands:
   plot   Build an offline HTML chart folder from CSV/JSON/Parquet/custom formats
   grid   Build an offline HTML grid folder from CSV/JSON/Parquet/custom formats
   dash   Build an offline HTML dashboard folder, Print → PDF, and/or run headless checks
+  serve  Host an emitted folder and answer Plot Selected for sidecar grids
   list   List discoverable dashboards, format converters, and HTML templates
   doctor Diagnose install root, Node, Chrome (PDF), catalogs, and formats
 
@@ -244,15 +271,25 @@ Common options:
 plot options:
   --x <column>             X column (required unless --settings)
   --y <col> [col...]       Y column(s) (required unless --settings)
+  --max-points <n>         Cap embedded points per series (0 = all; default vsplotter.plot.maxRenderPoints)
   Multiple files → overlay plot (createOverlayPlotInfo)
 
 grid options:
   --settings <file.json>   Optional gridOptions / userOptions JSON
+  --max-rows <n>           Cap an inlined preview (0 = all). Large CSV defaults
+                           to chunked sidecars; JSON still refuses above
+                           maxClientSideRows without this flag
+
+serve options:
+  --port <n>               Listen port (default 7788; 0 = ephemeral)
+  --host <addr>            Bind address (default 127.0.0.1; 0.0.0.0 for LAN)
 
 dash options:
   --settings <file.json>   .vscode/vsplotter.json or __dashboards__ catalog (name lookup)
   --name <Name>            Dashboard map key when the positional arg is a .json catalog
   --files <csv...>         Override / supply source CSVs
+  --max-rows <n>           Cap embedded table rows (default vsplotter.dashboard.maxTableRows)
+  --max-points <n>         Cap plot points per series (default vsplotter.dashboard.maxPlotPoints)
   --copy-source            Also copy source CSVs into out/data/ (unused at runtime)
   --check                  Evaluate when/timing/limits/expr gates (HTML <vsp-check> + JSON)
   --allow-warn             Exit 0 when verdict is WARN
@@ -271,6 +308,8 @@ Examples:
   vsplotter plot media/data/sampledata.csv --x X --y "Sin(x)" --pdf out/sample-plot.pdf
   vsplotter plot media/data/format-demo/run.parquet --x time --y temp pressure --out out/parquet-plot
   vsplotter grid media/data/sampledata.csv --out out/sample-grid --pdf out/sample-grid.pdf
+  vsplotter serve out/telemetry-grid
+  vsplotter serve out/telemetry-grid --port 7790 --host 127.0.0.1
   vsplotter dash gate-card --out out/gate-card
   vsplotter dash gate-card --pdf out/gate-card.pdf --pdf-theme dark
   vsplotter dash gate-card --pdf out/gate.pdf --pdf-mode static --check
@@ -287,9 +326,17 @@ Examples:
   vsplotter doctor
   vsplotter doctor --json
 
+Large inputs: a single JavaScript string cannot exceed ~512 MB. Large CSV grids
+emit chunked sidecars instead of one giant HTML file. Plots default to
+plot.maxRenderPoints (minmax). Use --max-rows / --max-points to override;
+see docs/large-files.md. Sidecar Plot Selected needs vsplotter serve (not a
+static file server).
+
 Open the generated folder's index.html in a browser (file:// or a static server).
-CLI plots: Save as PNG downloads in the browser; Settings/Refresh/Live are hidden.
+CLI plots: Copy PNG uses the browser clipboard; Save as PNG downloads; Settings/Refresh/Live are hidden.
 CLI dashboards: IDE toolbar is hidden. Grid Plot supports enum axis labels.
+CLI sidecar grids: vsplotter serve <dir> for Plot Selected (CSV index, else chunks).
+Allow popups for the site if Plot opens a blocked window.
 Format converters: built-in Parquet is on by default; workspace __formats__ loads from
 .vscode/vsplotter.json (or --formats / --settings). Outputs land under .vsplotter/converted/.
 

@@ -43,6 +43,8 @@ import {
     histogram,
     corr,
     rolling,
+    resolveSigmaWindow,
+    sigmaWindowStats,
     cumsum,
     linfit,
     decimate,
@@ -288,6 +290,28 @@ suite('analysis: stats', () => {
         assert.strictEqual(r[2], 2);
         assert.strictEqual(r[3], 3);
         assert.strictEqual(r[4], 4);
+    });
+
+    test('sigmaWindowStats global vs rolling', () => {
+        assert.strictEqual(resolveSigmaWindow(1), undefined);
+        assert.strictEqual(resolveSigmaWindow(2.9), 2);
+        const y = [1, 2, 3, 4, 5];
+        const g = sigmaWindowStats(y);
+        assert.strictEqual(g.kind, 'global');
+        if (g.kind === 'global') {
+            assert.strictEqual(g.mean, 3);
+            assert.ok(Math.abs(g.std - Math.sqrt(2)) < 1e-12);
+        }
+        const r = sigmaWindowStats(y, 1);
+        assert.strictEqual(r.kind, 'global', 'window < 2 is omitted');
+        const w = sigmaWindowStats(y, 3);
+        assert.strictEqual(w.kind, 'rolling');
+        if (w.kind === 'rolling') {
+            assert.strictEqual(w.mean[0], null);
+            assert.strictEqual(w.mean[2], 2);
+            assert.ok(w.std[0] === null);
+            assert.ok(typeof w.std[2] === 'number' && Number.isFinite(w.std[2]));
+        }
     });
 
     test('cumsum skips non-finite', () => {

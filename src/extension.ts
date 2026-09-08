@@ -2,10 +2,12 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, createOverlayPlotInfo,
          PlotTreeItem, plotTreeDataProvider, showFileQuickPick,
+         collapsePlotsTreeOnRefresh,
+         collapsePlotsTreeView,
          PlotFileData, UserSettings, parseFile, parseCSVHeadersOnly, ParseProgress,
          AutoPlotConfig, createAllSavedPlotsForFile, getWorkspaceFilenames, SubplotLayout, SubplotLayoutChoice, GridSettings,
          detectDelimiter, computeColumnStatistics, buildGridStatisticsPresentation,
-         getActiveFile, realignPlotSettingsAfterColumnChange, overlayAutoTitle,
+         getActiveFile, realignPlotSettingsAfterColumnChange, writePlotSettingsDraft, overlayAutoTitle,
          collectRawColumnKeysForPlot, collectPhysicalCsvColumnKeysForPlot, ROW_NUM_NAME, PLOT_COMPUTED_ID_PREFIX,
          resolvePlotComputedColumnPrefix,
          analyzePlotComputedExprForBridge,
@@ -14,6 +16,7 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, cre
          subplotLayoutQuickPickItems,
          isValidPlotEnumMap,
          applyColumnTypesToPlotFileData,
+         plotFileRowCount,
          VS_OVERLAYS_CONFIG_KEY,
          VS_FORMATS_CONFIG_KEY,
          getFormatRegistry,
@@ -26,9 +29,11 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, cre
          folderFilterFromOpenDashboardArg,
          type OverlayAlignMode,
          type PlotComputedColumnDef,
+         type PlotDecorConfig,
          type PlotEnumMap,
          type XColumnType,
          type DatetimeTimezone } from './vsplotter';
+import { rewriteWebviewMediaRelativeUrls } from './webviewHtml';
 import {
     type FormatConversionHost,
     type FormatHandler,
@@ -38,8 +43,29 @@ import {
     listParamOptions,
     isJsFormatHandler,
 } from './formats';
-import { OpenPanelRegistry, type ChartPanelState, type RegisteredChart, type RegisteredGrid, type RegisteredDashboard, normalizePanelFilePath } from './panelRegistry';
+import { OpenPanelRegistry, type ChartPanelState, type RegisteredChart, type RegisteredGrid, type RegisteredDashboard, type LazyGridState, normalizePanelFilePath } from './panelRegistry';
 import { LiveRefreshService } from './liveRefresh';
+import {
+    DASHBOARD_OVERSIZE_LAST_CHOICE_KEY,
+    decideGridLoadMode,
+    extractLazyPlotFileData,
+    fileSizeMb,
+    gridPlotNeedsHostExtract,
+    lazyGridShellData,
+    openLazyIndex,
+    parseDashboardOversizeChoice,
+    promptClientSideRefuse,
+    prepareDashboardGridWireData,
+    promptDashboardFullEvalGate,
+    resolveIndexableCsvPath,
+    serveLazyGridRows,
+    streamLazyGridCsv,
+    truncateToPreview,
+    type DashboardOversizeChoice,
+    type DashboardOversizeOpen,
+    type LazyPlotView
+} from './lazyGridHost';
+import { isCsvLikePath } from './csvRowIndex';
 import {
     type DashboardDef,
     type PlotWidget,
@@ -78,10 +104,36 @@ import {
 } from './dashboard';
 import {
     DashboardParseCache,
+    AsyncPool,
     clonePlotFileData,
 } from './dashboardParseCache';
 import { buildDashboardColumnPlan } from './dashboardParseColumns';
 import { plotFileDataToCliPayload } from './cli/cliTables';
+import { isStringCapError } from './cli/serialize';
+import {
+    applyPlotPointBudget,
+    parseDecimationMode,
+    sliceAlignedByX,
+    alignedSliceRange,
+    decimatePlotData,
+    rangeCoversAlignedX,
+    projectDecorBands,
+    sliceDecorBands,
+    type DecimationMode
+} from './plotDecimate';
+import {
+    assembleChartCsvFromPlotInfo,
+    csvChunks,
+    serializeAssembledChartCsv,
+    CSV_COPY_CONFIRM_ROWS,
+    CSV_COPY_MAX_ROWS
+} from './csvChartExport';
+import {
+    buildDashExprCtx,
+    capEvalExprResult,
+    evalDashExpr,
+    plotFileDataToExprTable
+} from './cli/evalDashExpr';
 import * as fs from 'fs';
 import uPlot from '../media/lib/uPlot';
 
@@ -103,6 +155,16 @@ const SAMPLE_CHART_UOPTS = {
     legend: { show: true, live: true },
     cursor: { show: true, lock: false }
 } as uPlot.Options;
+
+/** Light demo: in-spec sin corridor, Cos mean, Sin=Cos verticals, EnumTest FAIL band. */
+const SAMPLE_CHART_DECOR: PlotDecorConfig = {
+    limits: { column: 'Sin(x)', min: -1.15, max: 1.15, label: 'sin spec' },
+    referenceLines: { column: 'Cos(x)', stat: 'mean', label: 'μ Cos' },
+    annotations:
+        'crossings(col("Sin(x)").map((s, i) => s - col("Cos(x)")[i]), 0)' +
+        '.concat(withColor(regions(col("EnumTest"), v => v === "FAIL"), "rgba(241,76,76,0.28)")' +
+        '.map(e => Object.assign(e, { series: "EnumTest" })))'
+};
 
 const LIVE_REFRESH_SAMPLE_NAME = 'Live Refresh Dashboard';
 const LIVE_REFRESH_SAMPLE_FILE = 'vsplotter-live-refresh-demo.csv';
@@ -220,6 +282,376 @@ function attachEditorMeta(
 
 function effectivePlotComputedPrefix(cs: { plotComputedColumnPrefix?: string }): string {
     return resolvePlotComputedColumnPrefix(cs.plotComputedColumnPrefix, new UserSettings().plotComputedColumnPrefix);
+}
+
+/** Pass to webviews only when the user set a dialect explicitly (`auto` → omit, serializer defaults to comma). */
+function csvDelimiterForExport(userSettings: UserSettings): string | undefined {
+    const d = userSettings.csvDelimiter;
+    if (typeof d === 'string' && d.length > 0 && d !== 'auto') {
+        return d;
+    }
+    return undefined;
+}
+
+type CsvExportSession = {
+    stream: fs.WriteStream;
+    filePath: string;
+    expectedSeq: number;
+    totalRows?: number;
+    dead: boolean;
+};
+
+const csvExportByPanel = new WeakMap<vscode.WebviewPanel, CsvExportSession>();
+
+function abortCsvExportSession(panel: vscode.WebviewPanel): void {
+    const sess = csvExportByPanel.get(panel);
+    if (!sess) {
+        return;
+    }
+    csvExportByPanel.delete(panel);
+    sess.dead = true;
+    const filePath = sess.filePath;
+    const cleanup = () => {
+        try {
+            fs.unlinkSync(filePath);
+        } catch {
+            /* ignore missing / already gone */
+        }
+    };
+    if (sess.stream.destroyed) {
+        cleanup();
+        return;
+    }
+    sess.stream.once('close', cleanup);
+    sess.stream.destroy();
+}
+
+function writeCsvChunk(stream: fs.WriteStream, text: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+        const onError = (err: Error) => {
+            stream.off('error', onError);
+            reject(err);
+        };
+        stream.once('error', onError);
+        const ok = stream.write(text, 'utf8');
+        if (ok) {
+            stream.off('error', onError);
+            resolve();
+        } else {
+            stream.once('drain', () => {
+                stream.off('error', onError);
+                resolve();
+            });
+        }
+    });
+}
+
+/**
+ * Shared chart/grid host seam for chunked CSV save, copy, and copy-size confirmation.
+ * Returns true when the message was handled.
+ */
+async function handleCsvExportHostMessage(
+    panel: vscode.WebviewPanel,
+    message: { command?: string; data?: { text?: string; toast?: string }; [k: string]: unknown }
+): Promise<boolean> {
+    switch (message.command) {
+        case 'beginCsvExport': {
+            abortCsvExportSession(panel);
+            const suggestedRaw =
+                typeof message.suggestedName === 'string' && message.suggestedName.trim()
+                    ? message.suggestedName.trim()
+                    : 'export';
+            const suggestedName = /\.csv$/i.test(suggestedRaw) ? suggestedRaw : `${suggestedRaw}.csv`;
+            const totalRows = typeof message.totalRows === 'number' ? message.totalRows : undefined;
+            try {
+                const saveUri = await vscode.window.showSaveDialog({
+                    saveLabel: 'Save CSV',
+                    defaultUri: vscode.Uri.file(suggestedName),
+                    filters: { CSV: ['csv'] }
+                });
+                if (!saveUri) {
+                    panel.webview.postMessage({ command: 'csvExportResult', ok: false, cancelled: true });
+                    return true;
+                }
+                const stream = fs.createWriteStream(saveUri.fsPath, { encoding: 'utf8' });
+                const sess: CsvExportSession = {
+                    stream,
+                    filePath: saveUri.fsPath,
+                    expectedSeq: 0,
+                    totalRows,
+                    dead: false
+                };
+                csvExportByPanel.set(panel, sess);
+                stream.on('error', err => {
+                    if (sess.dead) {
+                        return;
+                    }
+                    abortCsvExportSession(panel);
+                    const errorMessage = err instanceof Error ? err.message : String(err);
+                    vscode.window.showErrorMessage(`Error saving CSV: ${errorMessage}`);
+                    panel.webview.postMessage({
+                        command: 'csvExportResult',
+                        ok: false,
+                        error: errorMessage
+                    });
+                });
+                panel.webview.postMessage({ command: 'csvExportReady' });
+            } catch (error) {
+                abortCsvExportSession(panel);
+                const errorMessage = error instanceof Error ? error.message : String(error);
+                vscode.window.showErrorMessage(`Error saving CSV: ${errorMessage}`);
+                panel.webview.postMessage({
+                    command: 'csvExportResult',
+                    ok: false,
+                    error: errorMessage
+                });
+            }
+            return true;
+        }
+        case 'csvChunk': {
+            const sess = csvExportByPanel.get(panel);
+            if (!sess || sess.dead) {
+                panel.webview.postMessage({
+                    command: 'csvExportResult',
+                    ok: false,
+                    error: 'No export in progress'
+                });
+                return true;
+            }
+            const seq = typeof message.seq === 'number' ? message.seq : -1;
+            const text = typeof message.text === 'string' ? message.text : '';
+            if (seq !== sess.expectedSeq) {
+                abortCsvExportSession(panel);
+                panel.webview.postMessage({
+                    command: 'csvExportResult',
+                    ok: false,
+                    error: 'CSV chunk sequence mismatch'
+                });
+                return true;
+            }
+            try {
+                await writeCsvChunk(sess.stream, text);
+                if (sess.dead) {
+                    return true;
+                }
+                sess.expectedSeq++;
+                panel.webview.postMessage({ command: 'csvChunkAck', seq });
+            } catch (error) {
+                abortCsvExportSession(panel);
+                const errorMessage = error instanceof Error ? error.message : String(error);
+                vscode.window.showErrorMessage(`Error saving CSV: ${errorMessage}`);
+                panel.webview.postMessage({
+                    command: 'csvExportResult',
+                    ok: false,
+                    error: errorMessage
+                });
+            }
+            return true;
+        }
+        case 'endCsvExport': {
+            const sess = csvExportByPanel.get(panel);
+            if (!sess || sess.dead) {
+                panel.webview.postMessage({ command: 'csvExportResult', ok: false, cancelled: true });
+                return true;
+            }
+            csvExportByPanel.delete(panel);
+            try {
+                await new Promise<void>((resolve, reject) => {
+                    sess.stream.end((err?: Error | null) => {
+                        if (err) {
+                            reject(err);
+                        } else {
+                            resolve();
+                        }
+                    });
+                });
+                const n = sess.totalRows;
+                const toast =
+                    typeof n === 'number'
+                        ? `CSV saved to ${path.basename(sess.filePath)} (${n.toLocaleString()} rows)`
+                        : `CSV saved to ${path.basename(sess.filePath)}`;
+                vscode.window.showInformationMessage(toast);
+                panel.webview.postMessage({ command: 'csvExportResult', ok: true, path: sess.filePath });
+            } catch (error) {
+                try {
+                    fs.unlinkSync(sess.filePath);
+                } catch {
+                    /* ignore */
+                }
+                const errorMessage = error instanceof Error ? error.message : String(error);
+                vscode.window.showErrorMessage(`Error saving CSV: ${errorMessage}`);
+                panel.webview.postMessage({
+                    command: 'csvExportResult',
+                    ok: false,
+                    error: errorMessage
+                });
+            }
+            return true;
+        }
+        case 'confirmCsvCopy': {
+            const n = typeof message.rowCount === 'number' ? message.rowCount : 0;
+            const choice = await vscode.window.showWarningMessage(
+                `Copy ${n.toLocaleString()} rows to the clipboard? Large copies can freeze the editor.`,
+                { modal: true },
+                'Copy'
+            );
+            panel.webview.postMessage({ command: 'csvCopyConfirmResult', ok: choice === 'Copy' });
+            return true;
+        }
+        case 'csvCopyTooLarge': {
+            const n = typeof message.rowCount === 'number' ? message.rowCount : 0;
+            vscode.window.showWarningMessage(
+                `${n.toLocaleString()} rows is too large to copy. Use Save data as CSV instead.`
+            );
+            return true;
+        }
+        case 'copyToClipboard': {
+            try {
+                const data = message.data || {};
+                const text = typeof data.text === 'string' ? data.text : '';
+                await vscode.env.clipboard.writeText(text);
+                const toast =
+                    typeof data.toast === 'string' && data.toast
+                        ? data.toast
+                        : 'Copied to clipboard';
+                vscode.window.showInformationMessage(toast);
+            } catch (error) {
+                const errorMessage = error instanceof Error ? error.message : String(error);
+                vscode.window.showErrorMessage(`Error copying to clipboard: ${errorMessage}`);
+            }
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
+/**
+ * IDE chart Copy/Save: assemble from host full PlotInfo (zoom window, no decimation).
+ * Never mutates plot arrays or posts data back into the webview draw buffer.
+ */
+async function handleChartCsvExportFromHost(
+    panel: vscode.WebviewPanel,
+    state: ChartPanelState,
+    message: { action?: string; xmin?: unknown; xmax?: unknown },
+    userSettings: UserSettings
+): Promise<void> {
+    const reply = (payload: {
+        ok: boolean;
+        cancelled?: boolean;
+        error?: string;
+        rowCount?: number;
+        action?: string;
+    }) => {
+        panel.webview.postMessage({ command: 'vsplotterChartCsvExportResult', ...payload });
+    };
+    const action = message.action === 'save' ? 'save' : 'copy';
+    const info = state.plotInfo;
+    if (!info || !info.data) {
+        reply({ ok: false, error: 'No chart to export', action });
+        return;
+    }
+    const xminRaw = Number(message.xmin);
+    const xmaxRaw = Number(message.xmax);
+    const useWindow = Number.isFinite(xminRaw) && Number.isFinite(xmaxRaw);
+    const delimiter = csvDelimiterForExport(userSettings);
+    const assembled = assembleChartCsvFromPlotInfo(info, {
+        xmin: useWindow ? xminRaw : undefined,
+        xmax: useWindow ? xmaxRaw : undefined,
+        delimiter,
+        filePath: state.filePath,
+        plotComputedColumnPrefix: userSettings.plotComputedColumnPrefix
+    });
+    if (!assembled) {
+        reply({ ok: false, error: 'No chart to export', action });
+        return;
+    }
+    const n = assembled.rows.length;
+    try {
+        if (action === 'copy') {
+            if (n > CSV_COPY_MAX_ROWS) {
+                vscode.window.showWarningMessage(
+                    `${n.toLocaleString()} rows is too large to copy. Use Save data as CSV instead.`
+                );
+                reply({ ok: false, cancelled: true, rowCount: n, action });
+                return;
+            }
+            if (n > CSV_COPY_CONFIRM_ROWS) {
+                const choice = await vscode.window.showWarningMessage(
+                    `Copy ${n.toLocaleString()} rows to the clipboard? Large copies can freeze the editor.`,
+                    { modal: true },
+                    'Copy'
+                );
+                if (choice !== 'Copy') {
+                    reply({ ok: false, cancelled: true, rowCount: n, action });
+                    return;
+                }
+            }
+            const text = serializeAssembledChartCsv(assembled, { bom: false });
+            await vscode.env.clipboard.writeText(text);
+            vscode.window.showInformationMessage(`Copied ${n.toLocaleString()} rows to clipboard`);
+            reply({ ok: true, rowCount: n, action });
+            return;
+        }
+
+        // Save: stream chunks from host (no webview round-trip of rows).
+        const suggestedRaw = assembled.basename || 'export';
+        const suggestedName = /\.csv$/i.test(suggestedRaw) ? suggestedRaw : `${suggestedRaw}.csv`;
+        const saveUri = await vscode.window.showSaveDialog({
+            saveLabel: 'Save CSV',
+            defaultUri: vscode.Uri.file(suggestedName),
+            filters: { CSV: ['csv'] }
+        });
+        if (!saveUri) {
+            reply({ ok: false, cancelled: true, rowCount: n, action });
+            return;
+        }
+        abortCsvExportSession(panel);
+        const stream = fs.createWriteStream(saveUri.fsPath, { encoding: 'utf8' });
+        const sess: CsvExportSession = {
+            stream,
+            filePath: saveUri.fsPath,
+            expectedSeq: 0,
+            totalRows: n,
+            dead: false
+        };
+        csvExportByPanel.set(panel, sess);
+        try {
+            for (const text of csvChunks(assembled.headers, assembled.rows, {
+                delimiter: assembled.delimiter,
+                bom: true
+            })) {
+                if (sess.dead) {
+                    reply({ ok: false, cancelled: true, rowCount: n, action });
+                    return;
+                }
+                await writeCsvChunk(stream, text);
+            }
+            csvExportByPanel.delete(panel);
+            await new Promise<void>((resolve, reject) => {
+                stream.end((err?: Error | null) => {
+                    if (err) {
+                        reject(err);
+                    } else {
+                        resolve();
+                    }
+                });
+            });
+            vscode.window.showInformationMessage(
+                `CSV saved to ${path.basename(saveUri.fsPath)} (${n.toLocaleString()} rows)`
+            );
+            reply({ ok: true, rowCount: n, action });
+        } catch (error) {
+            abortCsvExportSession(panel);
+            const errorMessage = error instanceof Error ? error.message : String(error);
+            vscode.window.showErrorMessage(`Error saving CSV: ${errorMessage}`);
+            reply({ ok: false, error: errorMessage, rowCount: n, action });
+        }
+    } catch (error) {
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        vscode.window.showErrorMessage(`Error exporting CSV: ${errorMessage}`);
+        reply({ ok: false, error: errorMessage, rowCount: n, action });
+    }
 }
 
 type OverlayAlignQuickPickItem = vscode.QuickPickItem & {
@@ -542,6 +974,19 @@ export async function activate(context: vscode.ExtensionContext) {
     const CONSENT_MEMENTO_KEY = 'vsplotter.formatConsent';
     const PINNED_PARAMS_MEMENTO_KEY = 'vsplotter.formatPinnedParams';
 
+    const readDashboardOversizeLastChoice = (): DashboardOversizeChoice | undefined =>
+        parseDashboardOversizeChoice(context.globalState.get(DASHBOARD_OVERSIZE_LAST_CHOICE_KEY));
+    const writeDashboardOversizeLastChoice = (choice: DashboardOversizeChoice | undefined) => {
+        void context.globalState.update(DASHBOARD_OVERSIZE_LAST_CHOICE_KEY, choice);
+    };
+    const persistDashboardOversizeOpen = async (mode: DashboardOversizeOpen) => {
+        await vscode.workspace.getConfiguration('vsplotter').update(
+            'dashboard.oversizeOpen',
+            mode,
+            vscode.ConfigurationTarget.Global
+        );
+    };
+
     const loadSidecarMap = (): Record<string, ConversionSidecarRecord> => {
         const raw = context.workspaceState.get<Record<string, ConversionSidecarRecord>>(SIDECAR_MEMENTO_KEY);
         return raw && typeof raw === 'object' ? { ...raw } : {};
@@ -737,6 +1182,13 @@ export async function activate(context: vscode.ExtensionContext) {
         }
     }
 
+    function plotBudgetFor(userSettings: UserSettings): { maxPoints: number; mode: DecimationMode } {
+        return {
+            maxPoints: userSettings.plotMaxRenderPoints,
+            mode: parseDecimationMode(userSettings.decimationMode)
+        };
+    }
+
     function postChartPlotMessage(
         panel: vscode.WebviewPanel,
         state: ChartPanelState,
@@ -746,16 +1198,24 @@ export async function activate(context: vscode.ExtensionContext) {
     ): void {
         state.plotInfo = plotInfo;
         panel.title = plotInfo.settings.title;
+        const csvDelimiter = csvDelimiterForExport(userSettings);
+        const budget = plotBudgetFor(userSettings);
+        const capped = applyPlotPointBudget(plotInfo, budget.maxPoints, budget.mode);
         panel.webview.postMessage({
             command,
             data: {
-                ...attachEditorMeta(plotInfo, state.filePath, state.dataSource),
+                ...attachEditorMeta(capped, state.filePath, state.dataSource),
                 plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
                 defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode,
                 datetimeColumnsEnabled: userSettings.datetimeColumnsEnabled,
                 enumLegendShowIndex: userSettings.enumLegendShowIndex,
                 liveRefreshEnabled: userSettings.liveRefreshEnabled,
-                liveRefreshPanelEnabled: state.liveRefreshEnabled
+                liveRefreshPanelEnabled: state.liveRefreshEnabled,
+                downsampled: capped.downsampled,
+                totalPoints: capped.totalPoints,
+                drawnPoints: capped.drawnPoints,
+                hostViewportDecimate: capped.downsampled,
+                ...(csvDelimiter ? { csvDelimiter } : {})
             }
         });
     }
@@ -788,12 +1248,128 @@ export async function activate(context: vscode.ExtensionContext) {
         gridInfo: T,
         userSettings: UserSettings,
         entry?: RegisteredGrid
-    ): T & { liveRefreshEnabled: boolean; liveRefreshPanelEnabled?: boolean } {
+    ): T & { liveRefreshEnabled: boolean; liveRefreshPanelEnabled?: boolean; csvDelimiter?: string } {
+        const csvDelimiter = csvDelimiterForExport(userSettings);
         return {
             ...gridInfo,
             liveRefreshEnabled: userSettings.liveRefreshEnabled,
-            liveRefreshPanelEnabled: entry?.liveRefreshEnabled
+            liveRefreshPanelEnabled: entry?.liveRefreshEnabled,
+            ...(csvDelimiter ? { csvDelimiter } : {})
         };
+    }
+
+    function yieldToUi(): Promise<void> {
+        return new Promise(resolve => setImmediate(resolve));
+    }
+
+    function formatLazyPlotReadStatus(done: number, total: number): string {
+        if (total <= 0) {
+            return 'Reading plot columns from grid…';
+        }
+        if (done <= 0) {
+            return `Reading ${total.toLocaleString()} rows from grid…`;
+        }
+        const pct = Math.min(100, (100 * done) / total);
+        return `Reading plot columns: ${pct.toFixed(0)}% (${done.toLocaleString()} / ${total.toLocaleString()} rows)`;
+    }
+
+    /**
+     * Snapshot x+y for a grid-linked plot. Lazy grids read from the host
+     * offset index (webview cache is only a scroll window). Client-side grids
+     * still extract via AG Grid so computed columns / filters stay correct.
+     */
+    async function extractPlotDataForGridPanel(
+        gridPanel: vscode.WebviewPanel,
+        x: string,
+        y: string[],
+        lazyView?: LazyPlotView,
+        hooks?: { onProgress?: (done: number, total: number) => void; lazy?: LazyGridState }
+    ): Promise<PlotFileData> {
+        const gridEntry = panelRegistry.findGridByPanel(gridPanel);
+        const lazy = hooks?.lazy ?? gridEntry?.lazy;
+        if (lazy) {
+            let view = lazyView;
+            if (view === undefined) {
+                const ex = (await postGridRpc(gridPanel, 'vsplotterGridExtractPlotData', {
+                    x,
+                    y
+                })) as {
+                    lazyExtract?: boolean;
+                    sortModel?: LazyPlotView['sortModel'];
+                    quickFilterText?: string;
+                    filteredData?: PlotFileData;
+                    error?: string;
+                };
+                if (ex.error) {
+                    throw new Error(String(ex.error));
+                }
+                if (ex.lazyExtract) {
+                    view = {
+                        sortModel: ex.sortModel,
+                        quickFilterText: ex.quickFilterText
+                    };
+                } else if (
+                    ex.filteredData &&
+                    Array.isArray(ex.filteredData.rowData) &&
+                    plotFileRowCount(ex.filteredData) > 0
+                ) {
+                    return ex.filteredData;
+                } else if (ex.filteredData && Array.isArray(ex.filteredData.rowData)) {
+                    // Infinite / lazy grids only have a scroll cache; empty rowData
+                    // is not a real 0-row extract — fall through to the host index.
+                    view = {
+                        sortModel: ex.sortModel,
+                        quickFilterText: ex.quickFilterText
+                    };
+                } else {
+                    throw new Error('Grid did not return plot data');
+                }
+            }
+            const resolvedOpts = plotTreeDataProvider.resolveEffectiveGridSettings(
+                gridEntry?.filePath ?? '',
+                new UserSettings(),
+                gridEntry?.gridSettings
+            );
+            const onProgress = hooks?.onProgress ?? ((done: number, total: number) => {
+                vscode.window.setStatusBarMessage(formatLazyPlotReadStatus(done, total), 8000);
+            });
+            if (!hooks?.onProgress) {
+                vscode.window.setStatusBarMessage('Reading plot columns from grid…', 8000);
+                await yieldToUi();
+            }
+            const extracted = await extractLazyPlotFileData(lazy, {
+                x,
+                y,
+                sortModel: view.sortModel,
+                quickFilterText: view.quickFilterText,
+                userOptions: resolvedOpts.userOptions,
+                onProgress
+            });
+            if (extracted.omitted.length) {
+                vscode.window.showWarningMessage(
+                    `Lazy grid: skipped ${extracted.omitted.join(', ')} ` +
+                    `(computed columns are not available when plotting from a lazy-loaded grid).`
+                );
+            }
+            return extracted.data;
+        }
+
+        const ex = (await postGridRpc(gridPanel, 'vsplotterGridExtractPlotData', {
+            x,
+            y
+        })) as { filteredData?: PlotFileData; error?: string };
+        if (ex.error) {
+            throw new Error(String(ex.error));
+        }
+        if (!ex.filteredData || !Array.isArray(ex.filteredData.rowData)) {
+            throw new Error('Grid did not return plot data');
+        }
+        if (plotFileRowCount(ex.filteredData) <= 0) {
+            throw new Error(
+                'No rows to plot from this grid (sort/filter may have excluded every row).'
+            );
+        }
+        return ex.filteredData;
     }
 
     async function reloadChartPanel(
@@ -830,16 +1406,11 @@ export async function activate(context: vscode.ExtensionContext) {
             if (!state.linkedGridPanel) {
                 throw new Error('Source grid was closed');
             }
-            const ex = (await postGridRpc(state.linkedGridPanel, 'vsplotterGridExtractPlotData', {
-                x: settings.x,
-                y: settings.y
-            })) as { filteredData?: PlotFileData; error?: string };
-            if (ex.error) {
-                throw new Error(String(ex.error));
-            }
-            if (!ex.filteredData || !Array.isArray(ex.filteredData.rowData)) {
-                throw new Error('Grid did not return plot data');
-            }
+            const extracted = await extractPlotDataForGridPanel(
+                state.linkedGridPanel,
+                settings.x,
+                settings.y
+            );
             if (!state.filePath) {
                 throw new Error('No file path for grid-linked plot');
             }
@@ -847,7 +1418,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 state.filePath,
                 settings,
                 userSettings.enumerateStrings,
-                ex.filteredData,
+                extracted,
                 progressOptions,
                 true
             );
@@ -888,6 +1459,40 @@ export async function activate(context: vscode.ExtensionContext) {
         const headers = await parseCSVHeadersOnly(filePath);
         const effectiveSettings = new GridSettings(undefined, gridUserOptions);
         const columnsToInclude = effectiveSettings.getColumnsToInclude(headers);
+
+        // Lazy grids: rebuild the offset index instead of a full parse.
+        if (entry.lazy || (isCsvLikePath(filePath) && (userSettings.lazyGridThresholdMb <= 0 || fileSizeMb(filePath) >= userSettings.lazyGridThresholdMb))) {
+            if (entry.lazy) {
+                try { entry.lazy.index.close(); } catch { /* ignore */ }
+                entry.lazy = undefined;
+            }
+            const resolvedPath = await resolveIndexableCsvPath(filePath, false);
+            if (resolvedPath?.format === 'csv') {
+                entry.lazy = openLazyIndex(
+                    resolvedPath.path,
+                    userSettings,
+                    columnsToInclude,
+                    userSettings.csvDelimiter
+                );
+                entry.rowCount = entry.lazy.index.rowCount;
+                const shell = lazyGridShellData(entry.lazy.index, columnsToInclude);
+                applyColumnTypesToPlotFileData(shell, gridUserOptions.columnTypes, true);
+                const gridInfo = withGridLiveRefreshPayload({
+                    data: shell,
+                    gridOptions,
+                    userOptions: gridUserOptions,
+                    filename: filePath,
+                    rowCount: entry.rowCount,
+                    userSettings,
+                    lazy: true,
+                    lazyBlockSize: entry.lazy.blockSize
+                }, userSettings, entry);
+                entry.panel.webview.postMessage({ command: 'createGridInfinite', data: gridInfo });
+                notifyGridLiveRefreshStatus(entry.panel, { ok: true });
+                return;
+            }
+        }
+
         const fileData = await parseFile(filePath, {
             convertNumericColumns: true,
             columnsToInclude,
@@ -900,6 +1505,9 @@ export async function activate(context: vscode.ExtensionContext) {
         });
         applyColumnTypesToPlotFileData(fileData, gridUserOptions.columnTypes, true);
         entry.rowCount = fileData.rowData.length;
+        // Any prior lazy index was already closed above when we entered the lazy branch
+        // but failed to re-index; otherwise we never had one.
+        entry.lazy = undefined;
         const statistics = userSettings.computeColumnStatistics
             ? buildGridStatisticsPresentation(fileData, computeColumnStatistics(fileData), gridOptions)
             : undefined;
@@ -1025,6 +1633,22 @@ export async function activate(context: vscode.ExtensionContext) {
     const dashboardParseCaches = new WeakMap<vscode.WebviewPanel, DashboardParseCache>();
     /** Column projection plan keyed by the panel's parse cache. */
     const dashboardColumnPlans = new WeakMap<DashboardParseCache, Map<string, string[] | undefined>>();
+    /**
+     * Per-panel large-file load mode: preview row cap and whether to serialize heavy RPCs.
+     * Set by the open size gate before the first parse.
+     */
+    type DashboardLoadMode = {
+        /** When set, parse/eval/plots use at most this many rows. */
+        previewRows?: number;
+        /** Serialize plot/grid/overlayPlot RPCs (and ask the webview to mount heavy widgets one at a time). */
+        serializeHeavy: boolean;
+        /** Status note when previewing. */
+        previewNote?: string;
+    };
+    const dashboardLoadModes = new WeakMap<vscode.WebviewPanel, DashboardLoadMode>();
+    /** Same mode keyed by parse cache so load/warm helpers need not pass the panel. */
+    const dashboardCacheLoadModes = new WeakMap<DashboardParseCache, DashboardLoadMode>();
+    const dashboardHeavyPools = new WeakMap<vscode.WebviewPanel, AsyncPool>();
 
     function getDashboardParseCache(panel: vscode.WebviewPanel): DashboardParseCache {
         let cache = dashboardParseCaches.get(panel);
@@ -1033,6 +1657,28 @@ export async function activate(context: vscode.ExtensionContext) {
             dashboardParseCaches.set(panel, cache);
         }
         return cache;
+    }
+
+    function getDashboardLoadMode(panel: vscode.WebviewPanel): DashboardLoadMode {
+        return dashboardLoadModes.get(panel) || { serializeHeavy: false };
+    }
+
+    function getCacheLoadMode(cache: DashboardParseCache): DashboardLoadMode {
+        return dashboardCacheLoadModes.get(cache) || { serializeHeavy: false };
+    }
+
+    function setDashboardLoadMode(panel: vscode.WebviewPanel, cache: DashboardParseCache, mode: DashboardLoadMode): void {
+        dashboardLoadModes.set(panel, mode);
+        dashboardCacheLoadModes.set(cache, mode);
+    }
+
+    function getDashboardHeavyPool(panel: vscode.WebviewPanel): AsyncPool {
+        let pool = dashboardHeavyPools.get(panel);
+        if (!pool) {
+            pool = new AsyncPool(1);
+            dashboardHeavyPools.set(panel, pool);
+        }
+        return pool;
     }
 
     function columnsForDashboardFile(
@@ -1070,12 +1716,16 @@ export async function activate(context: vscode.ExtensionContext) {
             progressLabel?: string;
             quiet?: boolean;
             columnsToInclude?: string[];
+            storeColumnar?: boolean;
+            maxRows?: number;
         }
     ): {
         allowPrompt: false;
         convertNumericColumns?: boolean;
         onProgress?: (progress: ParseProgress) => void;
         columnsToInclude?: string[];
+        storeColumnar?: boolean;
+        maxRows?: number;
     } {
         const fileLabel = extras?.progressLabel ?? path.basename(filePath);
         const opts: {
@@ -1083,10 +1733,14 @@ export async function activate(context: vscode.ExtensionContext) {
             convertNumericColumns?: boolean;
             onProgress?: (progress: ParseProgress) => void;
             columnsToInclude?: string[];
+            storeColumnar?: boolean;
+            maxRows?: number;
         } = {
             allowPrompt: false,
             convertNumericColumns: extras?.convertNumericColumns,
-            columnsToInclude: extras?.columnsToInclude
+            columnsToInclude: extras?.columnsToInclude,
+            storeColumnar: extras?.storeColumnar,
+            maxRows: extras?.maxRows
         };
         let size = 0;
         try {
@@ -1095,6 +1749,7 @@ export async function activate(context: vscode.ExtensionContext) {
             size = 0;
         }
         // quiet: no status bar and no onProgress (keeps the fast readFile path when possible).
+        // maxRows forces the incremental path inside parseCSV even without onProgress.
         if (!extras?.quiet) {
             if (shouldUseDashboardParseProgress(size)) {
                 opts.onProgress = createDashboardParseProgressReporter(
@@ -1114,11 +1769,15 @@ export async function activate(context: vscode.ExtensionContext) {
             return;
         }
         const cache = getDashboardParseCache(panel);
+        const loadMode = getCacheLoadMode(cache);
         const total = files.length;
         const warmGeneration = cache.generation;
         let completed = 0;
         // Single start/end status — avoid per-file spam fighting RPC "loading…" messages.
-        vscode.window.setStatusBarMessage(`Dashboard: warming ${total} files…`, 8000);
+        vscode.window.setStatusBarMessage(
+            loadMode.previewNote || `Dashboard: warming ${total} files…`,
+            8000
+        );
         for (const file of files) {
             let size = 0;
             try {
@@ -1135,7 +1794,8 @@ export async function activate(context: vscode.ExtensionContext) {
                     parseFile(fp, dashboardParseOptions(fp, {
                         convertNumericColumns: true,
                         quiet,
-                        columnsToInclude
+                        columnsToInclude,
+                        maxRows: loadMode.previewRows
                     }))
                 )
                 .then(() => {
@@ -1145,7 +1805,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     }
                     if (completed >= total) {
                         vscode.window.setStatusBarMessage(
-                            `Dashboard: warmed ${total} files`,
+                            loadMode.previewNote || `Dashboard: warmed ${total} files`,
                             1500
                         );
                     }
@@ -1174,11 +1834,14 @@ export async function activate(context: vscode.ExtensionContext) {
                     `parsing ${columnsToInclude.length} columns`
             );
         }
+        const loadMode = getCacheLoadMode(cache);
         return cache.getOrParse(file, (fp) =>
             parseFile(fp, dashboardParseOptions(fp, {
                 convertNumericColumns: extras?.convertNumericColumns ?? true,
                 quiet: extras?.quiet,
-                columnsToInclude
+                columnsToInclude,
+                storeColumnar: true,
+                maxRows: loadMode.previewRows
             }))
         );
     }
@@ -1207,57 +1870,22 @@ export async function activate(context: vscode.ExtensionContext) {
         });
     }
 
-    /**
-     * Stride-downsample uPlot series data (`[x, ...ys]`) so the longest series has at most
-     * `maxPoints` samples. Keeps the last sample so the range endpoint is preserved.
-     * Returns `{ data, downsampled, totalPoints }`.
-     */
-    function downsamplePlotData(
-        data: readonly (readonly (number | null)[])[],
-        maxPoints: number
-    ): { data: (number | null)[][]; downsampled: boolean; totalPoints: number } {
-        const totalPoints = data.length ? data[0].length : 0;
-        if (maxPoints <= 0 || totalPoints <= maxPoints) {
-            return { data: data.map(s => s.slice()), downsampled: false, totalPoints };
-        }
-        const stride = Math.ceil(totalPoints / maxPoints);
-        const out = data.map(series => {
-            const kept: (number | null)[] = [];
-            for (let i = 0; i < series.length; i += stride) {
-                kept.push(series[i]);
-            }
-            const last = series[series.length - 1];
-            if (kept.length && kept[kept.length - 1] !== last && (series.length - 1) % stride !== 0) {
-                kept.push(last);
-            }
-            return kept;
-        });
-        return { data: out, downsampled: true, totalPoints };
-    }
-
     function serializePlotInfo(info: PlotInfo) {
-        const maxPoints = new UserSettings().dashboardMaxPlotPoints;
-        const ds = downsamplePlotData(info.data as unknown as (number | null)[][], maxPoints);
-        const subplots = info.subplots?.map(sp => {
-            const spd = downsamplePlotData(
-                sp.data as unknown as (number | null)[][],
-                maxPoints
-            );
-            return {
-                ...sp,
-                data: spd.data
-            };
-        });
+        const userSettings = new UserSettings();
+        const maxPoints = userSettings.dashboardMaxPlotPoints;
+        const mode = parseDecimationMode(userSettings.decimationMode);
+        const ds = applyPlotPointBudget(info, maxPoints, mode);
         return {
             data: ds.data,
             opts: info.opts,
-            subplots,
+            subplots: ds.subplots,
             subplotLayout: info.subplotLayout,
             enumAxisConfigs: info.enumAxisConfigs,
             xIsDatetime: info.xIsDatetime,
             datetimeTimezone: info.datetimeTimezone,
             downsampled: ds.downsampled,
-            totalPoints: ds.totalPoints
+            totalPoints: ds.totalPoints,
+            drawnPoints: ds.drawnPoints
         };
     }
 
@@ -1306,10 +1934,15 @@ export async function activate(context: vscode.ExtensionContext) {
         // snapshot() already clones each table so overlay processFileData cannot corrupt the cache.
         const info = await createOverlayPlotInfo(
             settings,
-            dashboardParseOptions(largest, {
-                progressLabel: `overlay (${files.length} files)`,
-                quiet: true
-            }),
+            (filePath) =>
+                dashboardParseOptions(filePath, {
+                    progressLabel:
+                        filePath === largest
+                            ? `overlay (${files.length} files)`
+                            : path.basename(filePath),
+                    quiet: true,
+                    maxRows: getCacheLoadMode(cache).previewRows
+                }),
             cache.snapshot()
         );
         return serializePlotInfo(info);
@@ -1332,14 +1965,25 @@ export async function activate(context: vscode.ExtensionContext) {
         );
         const fileData = await loadDashboardFileData(file, cache, { convertNumericColumns: true });
         // Copy before column-type mutation so the panel parse cache stays pristine for plots/tables.
-        const gridData = clonePlotFileData(fileData);
-        applyColumnTypesToPlotFileData(gridData, resolved.userOptions.columnTypes, true);
+        const cloned = clonePlotFileData(fileData);
+        const maxRows = userSettings.dashboardMaxTableRows;
+        const wire = prepareDashboardGridWireData(cloned, maxRows);
+        applyColumnTypesToPlotFileData(wire.data, resolved.userOptions.columnTypes, true);
+        if (wire.truncated) {
+            vscode.window.setStatusBarMessage(
+                `Dashboard grid ${path.basename(file)}: showing first ${maxRows.toLocaleString()} of ` +
+                    `${wire.totalRows.toLocaleString()} rows (vsplotter.dashboard.maxTableRows)`,
+                8000
+            );
+        }
         return {
-            data: gridData,
+            data: wire.data,
             gridOptions: resolved.gridOptions,
             userOptions: resolved.userOptions,
             filename: file,
-            rowCount: gridData.rowData.length
+            rowCount: wire.rowCount,
+            totalRows: wire.totalRows,
+            truncated: wire.truncated
         };
     }
 
@@ -1350,6 +1994,7 @@ export async function activate(context: vscode.ExtensionContext) {
     ): Promise<void> {
         const requestId = message.requestId;
         const cache = getDashboardParseCache(panel);
+        const loadMode = getDashboardLoadMode(panel);
         try {
             const assertAllowed = (file: string | undefined) => {
                 if (!file || typeof file !== 'string') {
@@ -1360,6 +2005,12 @@ export async function activate(context: vscode.ExtensionContext) {
                     throw new Error('File is not part of this dashboard: ' + path.basename(file));
                 }
             };
+            const runHeavy = async <T>(task: () => Promise<T>): Promise<T> => {
+                if (loadMode.serializeHeavy) {
+                    return getDashboardHeavyPool(panel).run(task);
+                }
+                return task();
+            };
             let result: unknown;
             switch (message.kind) {
                 case 'table':
@@ -1368,10 +2019,12 @@ export async function activate(context: vscode.ExtensionContext) {
                     break;
                 case 'plot':
                     assertAllowed(message.file);
-                    result = await buildDashboardPlot(
-                        message.file as string,
-                        message.widget as PlotWidget,
-                        cache
+                    result = await runHeavy(() =>
+                        buildDashboardPlot(
+                            message.file as string,
+                            message.widget as PlotWidget,
+                            cache
+                        )
                     );
                     break;
                 case 'overlayPlot': {
@@ -1379,28 +2032,85 @@ export async function activate(context: vscode.ExtensionContext) {
                     for (const f of list) {
                         assertAllowed(f);
                     }
-                    result = await buildDashboardOverlayPlot(
-                        list as string[],
-                        message.widget as PlotWidget,
-                        cache
+                    result = await runHeavy(() =>
+                        buildDashboardOverlayPlot(
+                            list as string[],
+                            message.widget as PlotWidget,
+                            cache
+                        )
                     );
                     break;
                 }
                 case 'grid':
                     assertAllowed(message.file);
-                    result = await buildDashboardGrid(
-                        message.file as string,
-                        message.widget as GridWidget,
-                        cache
+                    result = await runHeavy(() =>
+                        buildDashboardGrid(
+                            message.file as string,
+                            message.widget as GridWidget,
+                            cache
+                        )
                     );
                     break;
+                case 'evalExpr': {
+                    assertAllowed(message.file);
+                    if (loadMode.previewNote) {
+                        vscode.window.setStatusBarMessage(loadMode.previewNote, 4000);
+                    }
+                    const fileData = await loadDashboardFileData(
+                        message.file as string,
+                        cache,
+                        { convertNumericColumns: true }
+                    );
+                    const tablesByAbs = new Map<string, ReturnType<typeof plotFileDataToExprTable>>();
+                    for (const f of allowedFiles) {
+                        try {
+                            const d = await loadDashboardFileData(f, cache, {
+                                convertNumericColumns: true,
+                                quiet: true
+                            });
+                            tablesByAbs.set(
+                                path.resolve(f),
+                                cache.getOrCreateExprTable(f, d, plotFileDataToExprTable)
+                            );
+                        } catch {
+                            /* skip unloadable peers */
+                        }
+                    }
+                    const expr = (message as { expr?: string }).expr;
+                    if (!expr || typeof expr !== 'string') {
+                        throw new Error('evalExpr missing expr');
+                    }
+                    const primary =
+                        tablesByAbs.get(path.resolve(message.file as string)) ||
+                        cache.getOrCreateExprTable(
+                            message.file as string,
+                            fileData,
+                            plotFileDataToExprTable
+                        );
+                    const ctx = buildDashExprCtx({
+                        primary,
+                        tablesByAbs,
+                        dashboardX: (message as { dashboardX?: string }).dashboardX,
+                        params: (message as { params?: Record<string, number | string> }).params
+                    });
+                    result = capEvalExprResult(evalDashExpr(expr, ctx));
+                    break;
+                }
                 default:
                     throw new Error('Unknown dashboard request: ' + message.kind);
             }
-            panel.webview.postMessage({ command: 'dashResponse', requestId, ok: true, result });
+            await panel.webview.postMessage({ command: 'dashResponse', requestId, ok: true, result });
         } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            panel.webview.postMessage({ command: 'dashResponse', requestId, ok: false, error: msg });
+            const msg = isStringCapError(err)
+                ? `Dashboard ${message.kind || 'data'} is too large to send to the webview ` +
+                  `(exceeds the 512 MB JavaScript string limit). ` +
+                  `Lower vsplotter.dashboard.maxTableRows or drop unused columns.`
+                : (err instanceof Error ? err.message : String(err));
+            try {
+                await panel.webview.postMessage({ command: 'dashResponse', requestId, ok: false, error: msg });
+            } catch {
+                console.error('Dashboard response failed:', msg);
+            }
         }
     }
 
@@ -1506,6 +2216,9 @@ export async function activate(context: vscode.ExtensionContext) {
             /** Extra catalog entries for `<vsp-include dashboard="…">` (e.g. sample defs). */
             includeCatalog?: readonly DashboardDef[];
             htmlIncludes?: Record<string, unknown[]>;
+            serializeHeavyWidgets?: boolean;
+            previewRows?: number;
+            previewNote?: string;
         }
     ) {
         const userSettings = new UserSettings();
@@ -1568,7 +2281,11 @@ export async function activate(context: vscode.ExtensionContext) {
             maxPlotPoints: userSettings.dashboardMaxPlotPoints,
             liveRefreshEnabled: userSettings.liveRefreshEnabled,
             enumLegendShowIndex: userSettings.enumLegendShowIndex,
-            interactiveExportSizeThresholdBytes: INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES
+            interactiveExportSizeThresholdBytes: INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES,
+            toc: def.toc,
+            serializeHeavyWidgets: !!options?.serializeHeavyWidgets,
+            previewRows: options?.previewRows,
+            previewNote: options?.previewNote
         };
     }
 
@@ -1655,7 +2372,7 @@ export async function activate(context: vscode.ExtensionContext) {
         }
     }
 
-    function openDashboardPanel(
+    async function openDashboardPanel(
         def: DashboardDef,
         files: string[],
         baseDir: string,
@@ -1666,7 +2383,7 @@ export async function activate(context: vscode.ExtensionContext) {
             includeCatalog?: readonly DashboardDef[];
             htmlIncludes?: Record<string, unknown[]>;
         }
-    ): RegisteredDashboard | undefined {
+    ): Promise<RegisteredDashboard | undefined> {
         let panelOptions = { ...options };
         let htmlBody = options?.htmlBody;
         if (htmlBody === undefined && def.html) {
@@ -1686,6 +2403,42 @@ export async function activate(context: vscode.ExtensionContext) {
         }
 
         const userSettings = new UserSettings();
+        const baselineFile = resolveBaselineFile(def.baseline, files);
+        const allowedRpcFiles = baselineFile ? [...files, baselineFile] : files.slice();
+
+        // Size gate before any parse — same refuse/opt-in idea as oversized grids.
+        const gate = await promptDashboardFullEvalGate(userSettings, {
+            files: allowedRpcFiles,
+            thresholdMb: userSettings.dashboardMaxFullEvalFileMb
+        }, {
+            lastChoice: readDashboardOversizeLastChoice(),
+            persistLastChoice: choice => context.globalState.update(
+                DASHBOARD_OVERSIZE_LAST_CHOICE_KEY,
+                choice
+            ),
+            persistOversizeOpen: persistDashboardOversizeOpen
+        });
+        if (gate === undefined) {
+            return undefined;
+        }
+        const loadMode: DashboardLoadMode =
+            typeof gate === 'object'
+                ? {
+                    previewRows: gate.previewRows,
+                    serializeHeavy: true,
+                    previewNote:
+                        `Dashboard: using first ${gate.previewRows.toLocaleString()} rows ` +
+                        `(file ≥ ${userSettings.dashboardMaxFullEvalFileMb} MB)`
+                }
+                : {
+                    // Full load still serializes heavy RPCs when any file is over the threshold.
+                    serializeHeavy: allowedRpcFiles.some(
+                        f =>
+                            userSettings.dashboardMaxFullEvalFileMb > 0 &&
+                            fileSizeMb(f) >= userSettings.dashboardMaxFullEvalFileMb
+                    )
+                };
+
         const panel = vscode.window.createWebviewPanel(
             'vsplotterDashboard',
             def.title || def.name,
@@ -1709,19 +2462,24 @@ export async function activate(context: vscode.ExtensionContext) {
                 command: 'createDashboard',
                 data: buildDashboardPayload(def, files, baseDir, {
                     ...panelOptions,
-                    paramValues: sessionParams || panelOptions?.paramValues
+                    paramValues: sessionParams || panelOptions?.paramValues,
+                    serializeHeavyWidgets: loadMode.serializeHeavy,
+                    previewRows: loadMode.previewRows,
+                    previewNote: loadMode.previewNote
                 }),
                 // Always merge prior in-session values over defaults (first load prev is {}).
                 preserveParams: true
             });
         };
 
-        const baselineFile = resolveBaselineFile(def.baseline, files);
-        const allowedRpcFiles = baselineFile ? [...files, baselineFile] : files.slice();
-
         // Column projection plan for plot-heavy JSON dashboards (full parse when needed).
         const parseCache = getDashboardParseCache(panel);
+        setDashboardLoadMode(panel, parseCache, loadMode);
         dashboardColumnPlans.set(parseCache, buildDashboardColumnPlan(def, allowedRpcFiles));
+
+        if (loadMode.previewNote) {
+            vscode.window.setStatusBarMessage(loadMode.previewNote, 8000);
+        }
 
         // Multi-file dashboards: start parsing under a concurrency pool before RPC storms.
         warmDashboardParseCache(panel, allowedRpcFiles);
@@ -2065,11 +2823,12 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
             const mediaRoot = path.join(context.extensionPath, 'media');
-            const [uPlotJs, uPlotCss, runtimeJs, decorJs, printCss] = await Promise.all([
+            const [uPlotJs, uPlotCss, runtimeJs, decorJs, axisFormatJs, printCss] = await Promise.all([
                 fs.promises.readFile(path.join(mediaRoot, 'lib', 'uPlot.iife.min.js'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, 'lib', 'uPlot.min.css'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, 'export-runtime.js'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, 'plot-decor.js'), 'utf8'),
+                fs.promises.readFile(path.join(mediaRoot, 'plot-axis-format.js'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, DASHBOARD_PRINT_CSS_FILENAME), 'utf8')
             ]);
             const manifestDef = message.manifest?.def as any;
@@ -2113,6 +2872,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 uPlotCss,
                 runtimeJs,
                 decorJs,
+                axisFormatJs,
                 printCss,
                 metaLine: message.metaLine,
                 reportMetaHtml,
@@ -2544,7 +3304,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     files = picked;
                 }
             }
-            openDashboardPanel(def, files, baseDir, { htmlBody: resolved.htmlBody });
+            await openDashboardPanel(def, files, baseDir, { htmlBody: resolved.htmlBody });
         })
     );
 
@@ -2603,7 +3363,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     vscode.window.showWarningMessage(`No files matched dashboard "${name}".`);
                     return;
                 }
-                const entry = openDashboardPanel(def, files, baseDir, { htmlBody: resolved.htmlBody });
+                const entry = await openDashboardPanel(def, files, baseDir, { htmlBody: resolved.htmlBody });
                 if (!entry) {
                     return;
                 }
@@ -2703,7 +3463,7 @@ export async function activate(context: vscode.ExtensionContext) {
                         // Embedded source; the webview still refuses to run hooks when untrusted.
                         hookBody = manifest.hookBody;
                     }
-                    openDashboardPanel(liveDef, liveFiles, liveBaseDir, {
+                    await openDashboardPanel(liveDef, liveFiles, liveBaseDir, {
                         paramValues: manifest.params,
                         htmlBody,
                         hookBody
@@ -2747,7 +3507,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 }
                 files = picked;
             }
-            openDashboardPanel(def, files, baseDir, { htmlBody: body });
+            await openDashboardPanel(def, files, baseDir, { htmlBody: body });
         })
     );
 
@@ -3351,7 +4111,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 vscode.window.showWarningMessage('No sample files matched this dashboard.');
                 return;
             }
-            openDashboardPanel(resolved.def, files, baseDir, {
+            await openDashboardPanel(resolved.def, files, baseDir, {
                 htmlBody: resolved.htmlBody,
                 includeCatalog: defs
             });
@@ -3392,13 +4152,14 @@ export async function activate(context: vscode.ExtensionContext) {
             } = { filePath: sampleFile, dataSource: 'file' };
             registerChartWebviewPanel(panel, sampleState, sampleUserSettings, {
                 loadOnInit: async () => {
-                    const settings = new PlotSettings(
-                        'X',
-                        ['Sin(x)', 'Cos(x)', 'EnumTest'],
-                        { ...SAMPLE_CHART_UOPTS },
-                        'vertical',
-                        [['Sin(x)', 'Cos(x)'], ['Sin(x)', 'EnumTest']]
-                    );
+                    const settings = PlotSettings.fromJSON({
+                        x: 'X',
+                        y: ['Sin(x)', 'Cos(x)', 'EnumTest'],
+                        opts: { ...SAMPLE_CHART_UOPTS },
+                        subplots: 'vertical',
+                        subplotGroups: [['Sin(x)', 'Cos(x)'], ['Sin(x)', 'EnumTest']],
+                        decor: SAMPLE_CHART_DECOR
+                    });
                     return createPlotInfo(sampleFile, settings, sampleUserSettings.enumerateStrings);
                 }
             });
@@ -3445,12 +4206,16 @@ export async function activate(context: vscode.ExtensionContext) {
     ): void {
         panelRegistry.registerChart({ panel, state, userSettings });
         liveRefreshService.onConfigurationOrPanelsChanged();
+        panel.onDidDispose(() => abortCsvExportSession(panel));
         panel.onDidChangeViewState(e => {
             if (e.webviewPanel.active) {
                 lastActiveChartEntry = panelRegistry.findChartByPanel(panel);
             }
         });
         panel.webview.onDidReceiveMessage(async message => {
+            if (await handleCsvExportHostMessage(panel, message)) {
+                return;
+            }
             switch (message.command) {
                 case 'initComplete':
                     try {
@@ -3463,23 +4228,52 @@ export async function activate(context: vscode.ExtensionContext) {
                             vscode.window.showErrorMessage('Plot failed to load.');
                             return;
                         }
-                        panel.webview.postMessage({
-                            command: 'createPlot',
-                            data: {
-                                ...attachEditorMeta(info, state.filePath, state.dataSource),
-                                plotComputedColumnPrefixDefault: userSettings.plotComputedColumnPrefix,
-                                defaultOverlayAlignMode: userSettings.defaultOverlayAlignMode,
-                                datetimeColumnsEnabled: userSettings.datetimeColumnsEnabled,
-                                enumLegendShowIndex: userSettings.enumLegendShowIndex,
-                                liveRefreshEnabled: userSettings.liveRefreshEnabled,
-                                liveRefreshPanelEnabled: state.liveRefreshEnabled
-                            }
-                        });
+                        postChartPlotMessage(panel, state, info, userSettings, 'createPlot');
                     } catch (error) {
                         const errorMessage = error instanceof Error ? error.message : String(error);
                         vscode.window.showErrorMessage(`Error loading plot: ${errorMessage}`);
                     }
                     break;
+                case 'vsplotterPlotViewport': {
+                    const info = state.plotInfo;
+                    const xmin = Number(message.xmin);
+                    const xmax = Number(message.xmax);
+                    if (!info || !Number.isFinite(xmin) || !Number.isFinite(xmax)) {
+                        break;
+                    }
+                    const budget = plotBudgetFor(new UserSettings());
+                    const aligned = info.data as unknown as (number | null)[][];
+                    const fullRange = rangeCoversAlignedX(aligned, xmin, xmax);
+                    const range = alignedSliceRange(aligned, xmin, xmax);
+                    const sliced = sliceAlignedByX(aligned, xmin, xmax);
+                    const ds = decimatePlotData(sliced, budget.maxPoints, budget.mode);
+                    const totalPoints = aligned[0]?.length ?? ds.totalPoints;
+                    const subplots = info.subplots?.map(sp => {
+                        const spAligned = sp.data as unknown as (number | null)[][];
+                        const spSlice = sliceAlignedByX(spAligned, xmin, xmax);
+                        return {
+                            ...sp,
+                            data: decimatePlotData(spSlice, budget.maxPoints, budget.mode).data
+                        };
+                    });
+                    const slicedDecor = sliceDecorBands(info.decor, range.start, range.end);
+                    const projectedDecor = projectDecorBands(slicedDecor, ds.indices);
+                    panel.webview.postMessage({
+                        command: 'vsplotterPlotViewportResult',
+                        data: ds.data,
+                        subplots,
+                        bands: projectedDecor?.bands,
+                        drawnPoints: ds.drawnPoints,
+                        totalPoints,
+                        downsampled: ds.drawnPoints < totalPoints,
+                        fullRange
+                    });
+                    break;
+                }
+                case 'vsplotterChartCsvExport': {
+                    await handleChartCsvExportFromHost(panel, state, message, userSettings);
+                    break;
+                }
                 case 'requestColumnHeaders': {
                     if (state.dataSource === 'grid') {
                         if (!state.linkedGridPanel) {
@@ -3712,17 +4506,11 @@ export async function activate(context: vscode.ExtensionContext) {
                         let gridExtracted: PlotFileData | undefined;
                         if (state.dataSource === 'grid' && state.linkedGridPanel) {
                             try {
-                                const ex = (await postGridRpc(state.linkedGridPanel, 'vsplotterGridExtractPlotData', {
-                                    x: toPersist.x,
-                                    y: toPersist.y
-                                })) as { filteredData?: PlotFileData; error?: string };
-                                if (ex.error) {
-                                    throw new Error(String(ex.error));
-                                }
-                                if (!ex.filteredData || !Array.isArray(ex.filteredData.rowData)) {
-                                    throw new Error('Grid did not return plot data');
-                                }
-                                gridExtracted = ex.filteredData;
+                                gridExtracted = await extractPlotDataForGridPanel(
+                                    state.linkedGridPanel,
+                                    toPersist.x,
+                                    toPersist.y
+                                );
                             } catch (err) {
                                 const msg = err instanceof Error ? err.message : String(err);
                                 panel.webview.postMessage({
@@ -3833,14 +4621,8 @@ export async function activate(context: vscode.ExtensionContext) {
                     }
                     break;
                 case 'copyChartToClipboard':
-                    try {
-                        // Prefer webview `navigator.clipboard.write(ClipboardItem PNG)`.
-                        // Host has no image clipboard API; toast only when webview fell back.
-                        vscode.window.showInformationMessage('Chart copied to clipboard');
-                    } catch (error) {
-                        const errorMessage = error instanceof Error ? error.message : String(error);
-                        vscode.window.showErrorMessage(`Error copying chart: ${errorMessage}`);
-                    }
+                    // Webview owns PNG clipboard writes (ClipboardItem / execCommand).
+                    // vscode.env.clipboard is text-only — do not toast a fake success.
                     break;
             }
         });
@@ -4294,20 +5076,101 @@ export async function activate(context: vscode.ExtensionContext) {
                 }
             }
         }
-        
-        const fileData = existingData ? existingData : (filePath.length > 1) ? await parseFile(filePath, {
-            onProgress: (progress: ParseProgress) => {
-                vscode.window.setStatusBarMessage(
-                    `Parsing ${path.basename(filePath)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,
-                    1000
-                );
-            },
-            convertNumericColumns: true,  // Grids display all columns, so convert during parsing
-            columnsToInclude: columnsToInclude  // Only parse visible columns if specified
-        }) : undefined;
 
-        if (fileData) {
+        // Threshold-switched lazy path: CSV at/above lazyGridThresholdMb uses an
+        // offset index + infinite row model instead of materializing every row.
+        let lazyState: import('./panelRegistry').LazyGridState | undefined;
+        let fileData: PlotFileData | undefined = existingData;
+        let truncatedPreview = false;
+        let previewTotalRows: number | undefined;
+
+        if (!existingData && filePath.length > 1) {
+            const resolvedPath = await resolveIndexableCsvPath(filePath, true);
+            if (resolvedPath?.format === 'csv') {
+                const decision = decideGridLoadMode(userSettings, {
+                    sourcePath: filePath,
+                    indexedPath: resolvedPath.path,
+                    format: 'csv'
+                });
+                if (decision.mode === 'lazy') {
+                    vscode.window.setStatusBarMessage(
+                        `Indexing ${path.basename(filePath)} for lazy grid…`,
+                        5000
+                    );
+                    lazyState = openLazyIndex(
+                        decision.indexedPath,
+                        userSettings,
+                        columnsToInclude,
+                        userSettings.csvDelimiter
+                    );
+                    if (resolvedPath.deleteAfter) {
+                        // Index holds the converted file open; delete on panel dispose.
+                        const toDelete = resolvedPath.deleteAfter;
+                        const prevClose = lazyState.index.close.bind(lazyState.index);
+                        lazyState.index.close = () => {
+                            prevClose();
+                            try { fs.unlinkSync(toDelete); } catch { /* ignore */ }
+                        };
+                    }
+                    fileData = lazyGridShellData(lazyState.index, columnsToInclude);
+                    applyColumnTypesToPlotFileData(fileData, gridUserOptions.columnTypes, true);
+                }
+            }
+        }
+
+        if (!fileData && !lazyState && filePath.length > 1) {
+            fileData = await parseFile(filePath, {
+                onProgress: (progress: ParseProgress) => {
+                    vscode.window.setStatusBarMessage(
+                        `Parsing ${path.basename(filePath)}: ${progress.percentage.toFixed(1)}% (${progress.rowsParsed} rows)`,
+                        1000
+                    );
+                },
+                convertNumericColumns: true,
+                columnsToInclude
+            });
+        }
+
+        if (fileData && !lazyState) {
             applyColumnTypesToPlotFileData(fileData, gridUserOptions.columnTypes, true);
+            const decision = decideGridLoadMode(userSettings, {
+                sourcePath: filePath,
+                indexedPath: filePath,
+                format: path.extname(filePath).toLowerCase() === '.json' ? 'json' : (isCsvLikePath(filePath) ? 'csv' : 'other'),
+                rowCount: fileData.rowData.length
+            });
+            if (decision.mode === 'refuse') {
+                const canLazy = isCsvLikePath(filePath);
+                const choice = await promptClientSideRefuse(userSettings, {
+                    filePath,
+                    rowCount: fileData.rowData.length,
+                    reason: decision.reason,
+                    canLazy
+                });
+                if (!choice) {
+                    return;
+                }
+                if (choice === 'lazy' && canLazy) {
+                    const resolvedPath = await resolveIndexableCsvPath(filePath, true);
+                    if (resolvedPath?.format === 'csv') {
+                        lazyState = openLazyIndex(
+                            resolvedPath.path,
+                            userSettings,
+                            columnsToInclude,
+                            userSettings.csvDelimiter
+                        );
+                        fileData = lazyGridShellData(lazyState.index, columnsToInclude);
+                        applyColumnTypesToPlotFileData(fileData, gridUserOptions.columnTypes, true);
+                    }
+                } else if (typeof choice === 'object') {
+                    previewTotalRows = fileData.rowData.length;
+                    fileData = truncateToPreview(fileData, choice.previewRows);
+                    truncatedPreview = true;
+                }
+            } else if (decision.mode === 'lazy' && !lazyState) {
+                // Size crossed the threshold but we already fully parsed (e.g. JSON
+                // converter). Keep the client-side data we have.
+            }
         }
 
         if (fileData) { 
@@ -4337,6 +5200,7 @@ export async function activate(context: vscode.ExtensionContext) {
             let sourceGridSettingsJson: string | undefined = gridSettings?.json;
             panel.onDidDispose(() => { if (activeGridPanel === panel) { activeGridPanel = undefined; } });
             panel.onDidDispose(() => { liveRefreshService.onConfigurationOrPanelsChanged(); });
+            panel.onDidDispose(() => abortCsvExportSession(panel));
             panel.onDidChangeViewState(e => { if (e.webviewPanel.active) { activeGridPanel = panel; } });
 
             if (filePath.length > 1) {
@@ -4344,26 +5208,35 @@ export async function activate(context: vscode.ExtensionContext) {
                     panel,
                     filePath,
                     gridSettings,
-                    rowCount: fileData.rowData.length
+                    rowCount: lazyState ? lazyState.index.rowCount : fileData.rowData.length,
+                    lazy: lazyState
                 });
                 liveRefreshService.onConfigurationOrPanelsChanged();
             }
             
-            const statistics = userSettings.computeColumnStatistics
+            const statistics = (!lazyState && userSettings.computeColumnStatistics)
                 ? buildGridStatisticsPresentation(fileData, computeColumnStatistics(fileData), gridOptions)
                 : undefined;
+            const rowCount = lazyState ? lazyState.index.rowCount : fileData.rowData.length;
             const gridInfo = withGridLiveRefreshPayload({
                 data : fileData,
                 gridOptions : gridOptions,
                 userOptions : gridUserOptions,
                 filename : filePath,
-                rowCount : fileData.rowData.length,
+                rowCount,
                 userSettings : userSettings,
-                statistics : statistics
+                statistics : statistics,
+                lazy: !!lazyState,
+                lazyBlockSize: lazyState?.blockSize,
+                truncatedPreview: truncatedPreview || undefined,
+                totalRows: truncatedPreview ? previewTotalRows : rowCount
             }, userSettings, panelRegistry.findGridByPanel(panel));
 
             panel.webview.onDidReceiveMessage(async message => {
                 if (completeGridRpcRequest(message)) {
+                    return;
+                }
+                if (await handleCsvExportHostMessage(panel, message)) {
                     return;
                 }
                 switch (message.command) {
@@ -4396,7 +5269,12 @@ export async function activate(context: vscode.ExtensionContext) {
                     }
                     case 'initComplete':
                         try {
-                            if (fileData.rowData.length > 50000) {
+                            if (lazyState) {
+                                panel.webview.postMessage({
+                                    command: 'createGridInfinite',
+                                    data: gridInfo
+                                });
+                            } else if (fileData.rowData.length > 50000) {
                                 await sendGridDataChunked(panel, gridInfo);
                             } else {
                                 panel.webview.postMessage({ command: 'createGrid', data: gridInfo });
@@ -4406,6 +5284,121 @@ export async function activate(context: vscode.ExtensionContext) {
                             vscode.window.showErrorMessage(`Error loading Grid: ${errorMessage}`);
                         }
                         break;
+                    case 'vsplotterLazyGridExportCsv': {
+                        const gridEntry = panelRegistry.findGridByPanel(panel);
+                        if (!gridEntry?.lazy) {
+                            vscode.window.showErrorMessage('CSV export unavailable (grid is not lazy).');
+                            break;
+                        }
+                        const save = message.save === true;
+                        const headers = Array.isArray(message.headers) ? message.headers as string[] : [];
+                        const delimiter = typeof message.delimiter === 'string' && message.delimiter
+                            ? message.delimiter
+                            : ',';
+                        const view: LazyPlotView = {
+                            sortModel: Array.isArray(message.sortModel) ? message.sortModel : undefined,
+                            quickFilterText: typeof message.quickFilterText === 'string'
+                                ? message.quickFilterText
+                                : undefined
+                        };
+                        const resolvedOpts = plotTreeDataProvider.resolveEffectiveGridSettings(
+                            gridEntry.filePath,
+                            new UserSettings(),
+                            gridEntry.gridSettings
+                        );
+                        if (!save) {
+                            const probe = serveLazyGridRows(
+                                gridEntry.lazy,
+                                { startRow: 0, endRow: 0, sortModel: view.sortModel, quickFilterText: view.quickFilterText },
+                                resolvedOpts.userOptions
+                            );
+                            if (probe.totalRows > 200000) {
+                                vscode.window.showWarningMessage(
+                                    `${probe.totalRows.toLocaleString()} rows is too large to copy. Use Save.`
+                                );
+                                break;
+                            }
+                            const parts: string[] = [];
+                            streamLazyGridCsv(gridEntry.lazy, s => parts.push(s), {
+                                headers,
+                                delimiter,
+                                bom: false,
+                                sortModel: view.sortModel,
+                                quickFilterText: view.quickFilterText,
+                                userOptions: resolvedOpts.userOptions
+                            });
+                            await vscode.env.clipboard.writeText(parts.join(''));
+                            vscode.window.setStatusBarMessage(
+                                `Copied ${probe.totalRows.toLocaleString()} rows to clipboard`,
+                                4000
+                            );
+                            break;
+                        }
+                        const suggested = path.basename(gridEntry.filePath, path.extname(gridEntry.filePath)) + '-export.csv';
+                        const saveUri = await vscode.window.showSaveDialog({
+                            saveLabel: 'Save CSV',
+                            defaultUri: vscode.Uri.file(suggested),
+                            filters: { CSV: ['csv'] }
+                        });
+                        if (!saveUri) {
+                            break;
+                        }
+                        const stream = fs.createWriteStream(saveUri.fsPath, { encoding: 'utf8' });
+                        const n = streamLazyGridCsv(gridEntry.lazy, s => stream.write(s), {
+                            headers,
+                            delimiter,
+                            bom: true,
+                            sortModel: view.sortModel,
+                            quickFilterText: view.quickFilterText,
+                            userOptions: resolvedOpts.userOptions
+                        });
+                        await new Promise<void>((resolve, reject) => {
+                            stream.end(() => resolve());
+                            stream.on('error', reject);
+                        });
+                        vscode.window.setStatusBarMessage(`Saved ${n.toLocaleString()} rows`, 4000);
+                        break;
+                    }
+                    case 'vsplotterGridGetRows': {
+                        const gridEntry = panelRegistry.findGridByPanel(panel);
+                        const requestId = message.requestId;
+                        try {
+                            if (!gridEntry?.lazy) {
+                                throw new Error('Grid is not in lazy mode');
+                            }
+                            const resolvedOpts = plotTreeDataProvider.resolveEffectiveGridSettings(
+                                gridEntry.filePath,
+                                new UserSettings(),
+                                gridEntry.gridSettings
+                            );
+                            const typed = serveLazyGridRows(
+                                gridEntry.lazy,
+                                {
+                                    startRow: Number(message.startRow) || 0,
+                                    endRow: Number(message.endRow) || 0,
+                                    sortModel: Array.isArray(message.sortModel) ? message.sortModel : undefined,
+                                    quickFilterText: typeof message.quickFilterText === 'string'
+                                        ? message.quickFilterText
+                                        : undefined
+                                },
+                                resolvedOpts.userOptions
+                            );
+                            panel.webview.postMessage({
+                                command: 'vsplotterGridGetRowsResult',
+                                requestId,
+                                rows: typed.rows,
+                                lastRow: typed.lastRow,
+                                totalRows: typed.totalRows
+                            });
+                        } catch (err) {
+                            panel.webview.postMessage({
+                                command: 'vsplotterGridGetRowsResult',
+                                requestId,
+                                error: err instanceof Error ? err.message : String(err)
+                            });
+                        }
+                        break;
+                    }
                     case 'plotFromGrid':
                         try {
                             // Build opts with custom labels if provided
@@ -4432,19 +5425,134 @@ export async function activate(context: vscode.ExtensionContext) {
                                 subplots: message.data.subplots,
                                 subplotGroups: message.data.subplotGroups
                             });
-                            // Use filtered data if provided, otherwise use the full fileData
-                            const dataToPlot = message.data.filteredData || fileData;
-                            
-                            if (message.data.filteredData) {
+                            const gridEntry = panelRegistry.findGridByPanel(panel);
+                            const lazy = gridEntry?.lazy || lazyState;
+                            const filtered = message.data.filteredData as PlotFileData | undefined;
+                            const filteredSent = !!(filtered && Array.isArray(filtered.rowData));
+                            const filteredCount = filteredSent ? plotFileRowCount(filtered!) : -1;
+                            // Lazy / infinite grids must read from the offset index. The
+                            // webview only has a scroll cache (often 0 rows), which used to
+                            // surface as "Plotting 0 rows from grid" after the extract RPC.
+                            const useLazyExtract = gridPlotNeedsHostExtract({
+                                hasLazyIndex: !!lazy,
+                                messageSaysLazy: !!message.data.lazy,
+                                hostRowCount: plotFileRowCount(fileData)
+                            });
+                            const finishGridPlot = async (dataToPlot: PlotFileData, n: number) => {
+                                await createChart(filePath, settings, dataToPlot, {
+                                    linkedGridPanel: panel
+                                });
+                                try {
+                                    panel.webview.postMessage({
+                                        command: 'plotFromGridDone',
+                                        rowCount: n
+                                    });
+                                } catch {
+                                    /* panel disposed */
+                                }
                                 vscode.window.setStatusBarMessage(
-                                    `Plotting ${message.data.filteredData.rowData.length} filtered rows`, 
+                                    `Opened plot from ${n.toLocaleString()} grid rows`,
+                                    4000
+                                );
+                            };
+                            if (useLazyExtract) {
+                                await vscode.window.withProgress(
+                                    { location: vscode.ProgressLocation.Window, title: 'VSPlotter' },
+                                    async (progress) => {
+                                        const report = (msg: string) => {
+                                            progress.report({ message: msg });
+                                            vscode.window.setStatusBarMessage(msg, 8000);
+                                            try {
+                                                panel.webview.postMessage({
+                                                    command: 'plotFromGridProgress',
+                                                    message: msg
+                                                });
+                                            } catch {
+                                                /* panel disposed */
+                                            }
+                                        };
+                                        const indexed = lazy?.index.rowCount ?? 0;
+                                        report(
+                                            indexed > 0
+                                                ? `Reading ${indexed.toLocaleString()} rows from grid…`
+                                                : 'Reading plot columns from grid…'
+                                        );
+                                        await yieldToUi();
+                                        const dataToPlot = await extractPlotDataForGridPanel(
+                                            panel,
+                                            message.data.x,
+                                            message.data.y,
+                                            {
+                                                sortModel: Array.isArray(message.data.sortModel)
+                                                    ? message.data.sortModel
+                                                    : undefined,
+                                                quickFilterText: typeof message.data.quickFilterText === 'string'
+                                                    ? message.data.quickFilterText
+                                                    : undefined
+                                            },
+                                            {
+                                                lazy,
+                                                onProgress: (done, total) =>
+                                                    report(formatLazyPlotReadStatus(done, total))
+                                            }
+                                        );
+                                        const n = plotFileRowCount(dataToPlot);
+                                        if (n <= 0) {
+                                            throw new Error(
+                                                'No rows to plot from this grid (sort/filter may have excluded every row).'
+                                            );
+                                        }
+                                        report(`Building plot from ${n.toLocaleString()} rows…`);
+                                        await yieldToUi();
+                                        await finishGridPlot(dataToPlot, n);
+                                    }
+                                );
+                            } else if (filteredCount === 0) {
+                                vscode.window.showWarningMessage(
+                                    'No rows to plot from this grid (sort/filter may have excluded every row).'
+                                );
+                                try {
+                                    panel.webview.postMessage({
+                                        command: 'plotFromGridDone',
+                                        error: 'No rows to plot'
+                                    });
+                                } catch {
+                                    /* panel disposed */
+                                }
+                                break;
+                            } else {
+                                const dataToPlot = filteredCount > 0 ? filtered! : fileData;
+                                const n = plotFileRowCount(dataToPlot);
+                                if (n <= 0) {
+                                    vscode.window.showWarningMessage(
+                                        'No rows to plot from this grid. If this is a large lazy-loaded file, reload the grid and try again.'
+                                    );
+                                    try {
+                                        panel.webview.postMessage({
+                                            command: 'plotFromGridDone',
+                                            error: 'No rows to plot'
+                                        });
+                                    } catch {
+                                        /* panel disposed */
+                                    }
+                                    break;
+                                }
+                                vscode.window.setStatusBarMessage(
+                                    `Opening plot from ${n.toLocaleString()} grid rows…`,
                                     3000
                                 );
+                                await finishGridPlot(dataToPlot, n);
                             }
-                            
-                            createChart(filePath, settings, dataToPlot, { linkedGridPanel: panel });
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
+                            try {
+                                panel.webview.postMessage({
+                                    command: 'plotFromGridDone',
+                                    error: errorMessage
+                                });
+                            } catch {
+                                /* panel disposed */
+                            }
                             vscode.window.showErrorMessage(`Error create Plot from Grid: ${errorMessage}`);
                         }
                         break;
@@ -4672,15 +5780,6 @@ export async function activate(context: vscode.ExtensionContext) {
                         }
                         break;
                     }
-                    case 'copyToClipboard':
-                        try {
-                            vscode.env.clipboard.writeText(message.data.text);
-                            vscode.window.showInformationMessage('Settings copied to clipboard');
-                        } catch (error) {
-                            const errorMessage = error instanceof Error ? error.message : String(error);
-                            vscode.window.showErrorMessage(`Error copying to clipboard: ${errorMessage}`);
-                        }
-                        break;
                     case 'analyzePlotComputedExpr': {
                         const expr = typeof message.expr === 'string' ? message.expr : '';
                         const host = message.host === 'grid' ? 'grid' : 'chart';
@@ -4708,11 +5807,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     vscode.window.showErrorMessage(`Error loading HTML file: ${err.message}`);
                     return;
                 }
-                // Replace the media URI in the HTML content
-                let updatedHtmlContent = htmlContent.replace(/.\/lib\//g, mediaUri + '/lib/');
-                updatedHtmlContent = updatedHtmlContent.replace(/.\/darktheme.css/g, mediaUri + '/darktheme.css');
-                updatedHtmlContent = updatedHtmlContent.replace(/.\/plot-standalone.js/g, mediaUri + '/plot-standalone.js');
-                panel.webview.html = updatedHtmlContent;
+                panel.webview.html = rewriteWebviewMediaRelativeUrls(htmlContent, mediaUri);
             });
         }
     }
@@ -4726,18 +5821,19 @@ export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.createNewGrid',  createNewGrid));
 
-    // Initialize the file explorer in the background (non-blocking)
-    plotTreeDataProvider.initialize().catch(error => {
-        console.error('Error initializing file explorer:', error);
-    });
-
-    // Register the plotTreeDataProvider
+    // Register the plotTreeDataProvider before initialize so collapseAll can run.
     const treeView = vscode.window.createTreeView('vsplotterPlots', {
         treeDataProvider: plotTreeDataProvider,
         showCollapseAll: true,
         manageCheckboxStateManually: false
     });
     setPlotsTreeView(treeView);
+
+    // Initialize the file explorer in the background (non-blocking). Always
+    // collapse after the first scan so the tree does not open fully expanded.
+    plotTreeDataProvider.initialize().then(() => collapsePlotsTreeView()).catch(error => {
+        console.error('Error initializing file explorer:', error);
+    });
 
     // Add the treeView to subscriptions so it gets disposed automatically
     context.subscriptions.push(treeView);
@@ -4750,6 +5846,12 @@ export async function activate(context: vscode.ExtensionContext) {
         vscode.workspace.onDidChangeConfiguration((e) => {
             if (e.affectsConfiguration('vsplotter.openInSubPlots')) {
                 plotTreeDataProvider.refresh();
+            }
+            if (e.affectsConfiguration('vsplotter.dashboard.oversizeOpen')) {
+                const raw = vscode.workspace.getConfiguration('vsplotter').get('dashboard.oversizeOpen');
+                if (raw === 'prompt') {
+                    writeDashboardOversizeLastChoice(undefined);
+                }
             }
             if (e.affectsConfiguration('vsplotter.liveRefresh')) {
                 liveRefreshService.syncWatchers();
@@ -4798,6 +5900,24 @@ export async function activate(context: vscode.ExtensionContext) {
     }
 
     context.subscriptions.push(
+        vscode.commands.registerCommand('vsplotter.openChartPlotSettings', async (tab?: string) => {
+            const entry =
+                lastActiveChartEntry ??
+                panelRegistry.getCharts().find(c => c.panel.active) ??
+                panelRegistry.getCharts()[0];
+            if (!entry) {
+                vscode.window.showWarningMessage('No open plot to edit.');
+                return;
+            }
+            entry.panel.reveal(entry.panel.viewColumn, false);
+            entry.panel.webview.postMessage({
+                command: 'openPlotSettings',
+                tab: typeof tab === 'string' && tab.length ? tab : undefined
+            });
+        })
+    );
+
+    context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.refreshPlot', async () => {
             const entry =
                 lastActiveChartEntry ??
@@ -4828,6 +5948,7 @@ export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(
         vscode.commands.registerCommand('vsplotter.refreshExplorer', async () => {
             await plotTreeDataProvider.initialize();
+            await collapsePlotsTreeOnRefresh();
         })
     );
 
@@ -5402,59 +6523,11 @@ export async function activate(context: vscode.ExtensionContext) {
                 isFullOverlay && settings.overlayFiles
                     ? settings.overlayFiles.find(f => fs.existsSync(f)) ?? settings.overlayFiles[0]
                     : undefined;
-            let currentSettings = { ...settings.toJSON() } as {
-                x: string;
-                y: string[];
-                opts?: uPlot.Options;
-                subplots?: SubplotLayout;
-                subplotGroups?: string[][];
-                overlayFiles?: string[];
-                overlayAlignMode?: typeof OVERLAY_ALIGN_INDEX | typeof OVERLAY_ALIGN_INTERPOLATE;
-                plotComputedColumns?: Record<string, PlotComputedColumnDef>;
-                plotComputedColumnPrefix?: string;
-                overlayTemplate?: boolean;
-                xColumnType?: XColumnType;
-                datetimeFormat?: string;
-                datetimeTimezone?: DatetimeTimezone;
-                enumMap?: PlotEnumMap;
-            };
+            let currentSettings = { ...settings.toJSON() };
             let hasChanges = false;
 
             const syncCurrentFromPlotSettings = (s: PlotSettings) => {
-                const j = s.toJSON();
-                currentSettings.x = j.x;
-                currentSettings.y = j.y;
-                currentSettings.opts = j.opts;
-                currentSettings.subplots = j.subplots;
-                currentSettings.subplotGroups = j.subplotGroups;
-                currentSettings.overlayFiles = j.overlayFiles;
-                currentSettings.overlayAlignMode = j.overlayAlignMode;
-                currentSettings.plotComputedColumns = j.plotComputedColumns;
-                currentSettings.plotComputedColumnPrefix = j.plotComputedColumnPrefix;
-                if (j.overlayTemplate) {
-                    currentSettings.overlayTemplate = true;
-                } else {
-                    delete currentSettings.overlayTemplate;
-                }
-                if (j.xColumnType && j.xColumnType !== 'auto') {
-                    currentSettings.xColumnType = j.xColumnType;
-                } else {
-                    delete currentSettings.xColumnType;
-                }
-                currentSettings.datetimeFormat = j.datetimeFormat;
-                if (!j.datetimeFormat) {
-                    delete currentSettings.datetimeFormat;
-                }
-                if (j.datetimeTimezone && j.datetimeTimezone !== 'utc') {
-                    currentSettings.datetimeTimezone = j.datetimeTimezone;
-                } else {
-                    delete currentSettings.datetimeTimezone;
-                }
-                if (j.enumMap) {
-                    currentSettings.enumMap = j.enumMap;
-                } else {
-                    delete currentSettings.enumMap;
-                }
+                writePlotSettingsDraft(currentSettings, s);
             };
 
             try {

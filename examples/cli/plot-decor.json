@@ -1,0 +1,26 @@
+{
+  "x": "X",
+  "y": ["Sin(x)", "Cos(x)"],
+  "opts": {
+    "title": "Chart decorations example"
+  },
+  "decor": {
+    "limits": {
+      "column": "Sin(x)",
+      "min": -0.5,
+      "max": 0.5,
+      "label": "sin spec"
+    },
+    "sigmaBounds": {
+      "column": "Cos(x)",
+      "k": 2,
+      "mode": "control"
+    },
+    "referenceLines": {
+      "column": "Cos(x)",
+      "stat": "mean",
+      "label": "μ Cos"
+    },
+    "annotations": "crossings(col(\"Sin(x)\"), 0)"
+  }
+}

@@ -5,10 +5,9 @@ import {
     paramDefaults
 } from '../dashboard';
 import { buildDashboardColumnPlan } from '../dashboardParseColumns';
-import { parseFile, UserSettings, type PlotFileData } from '../vsplotter';
+import { parseFile, plotFileRowCount, UserSettings, type PlotFileData } from '../vsplotter';
 import {
-    buildCliDashPlotCache,
-    truncatePlotFileData
+    buildCliDashPlotCache
 } from './buildDashPlot';
 import {
     buildCliTablesBundle,
@@ -21,7 +20,12 @@ import {
     type ResolvedCliDashboard
 } from './resolveDash';
 import { cliInfoLog, cliParseUsesProgress, createCliParseProgressReporter } from './cliLog';
-import { escapeJsonForScript } from './serialize';
+import {
+    escapeJsonForScript,
+    stringifyForEmit,
+    stringifySidecar,
+    withStringCapContext
+} from './serialize';
 
 export type EmitDashOptions = {
     extensionRoot: string;
@@ -33,6 +37,8 @@ export type EmitDashOptions = {
     copySource?: boolean;
     /** Cap embedded table rows (default: UserSettings.dashboardMaxTableRows). */
     maxTableRows?: number;
+    /** Cap plot points per series (default: UserSettings.dashboardMaxPlotPoints). */
+    maxPlotPoints?: number;
     /**
      * Optional shared parse cache (abs path → PlotFileData). When provided (e.g. after
      * --check), avoids re-parsing the same files for emit.
@@ -58,6 +64,7 @@ const DASH_MEDIA_ROOT = [
     'dashboard-analysis.js',
     'dashboard-hook-realm.js',
     'plot-decor.js',
+    'plot-axis-format.js',
     'export-uplot.js',
     'cli-webview-boot.js',
     'cli-dashboard-provider.js'
@@ -136,13 +143,14 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
                 convertNumericColumns: true,
                 allowPrompt: false,
                 columnsToInclude,
+                storeColumnar: true,
                 onProgress: !quiet && useProgress
                     ? createCliParseProgressReporter(label)
                     : undefined
             });
             parseCache.set(abs, data);
             if (!quiet && !useProgress) {
-                cliInfoLog('dash', `${label}: ${data.rowData.length} rows`);
+                cliInfoLog('dash', `${label}: ${plotFileRowCount(data)} rows`);
             }
         }
         const payload = plotFileDataToCliPayload(data, maxTableRows);
@@ -180,15 +188,16 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
     }
 
     const userSettings = new UserSettings();
-    const maxPlotPoints = userSettings.dashboardMaxPlotPoints || 50000;
+    const maxPlotPoints =
+        opts.maxPlotPoints ?? (userSettings.dashboardMaxPlotPoints || 50000);
 
-    // Truncated tables for plot building (same rows as the embedded CLI table bundle).
+    // Full tables for plot building (decimated later via maxPlotPoints / minmax).
     const plotByAbs = new Map<string, PlotFileData>();
     for (const f of files) {
         const abs = path.resolve(f);
         const full = parseCache.get(abs);
         if (full) {
-            plotByAbs.set(abs, truncatePlotFileData(full, maxTableRows));
+            plotByAbs.set(abs, full);
         }
     }
 
@@ -231,7 +240,8 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
         maxPlotPoints,
         liveRefreshEnabled: false,
         enumLegendShowIndex: true,
-        interactiveExportSizeThresholdBytes: 8 * 1024 * 1024
+        interactiveExportSizeThresholdBytes: 8 * 1024 * 1024,
+        toc: defWithFiles.toc
     };
 
     const outDir = path.resolve(opts.outDir);
@@ -267,10 +277,21 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
     if (!quiet) {
         cliInfoLog('dash', 'embedding tables and writing output…');
     }
-    const tablesJson = escapeJsonForScript(JSON.stringify(bundle));
-    const payloadJson = escapeJsonForScript(JSON.stringify(dashPayload));
-    const plotCacheJson = escapeJsonForScript(JSON.stringify(plotCache));
-    const boot = `
+    const rowCount = Object.values(bundle.payloads).reduce((n, p) => n + p.rowCount, 0);
+    const remedyFlag = '--max-rows';
+    const emitCtx = { what: `Dashboard "${defWithFiles.name}"`, rowCount, remedyFlag };
+    const shellHtml = shell;
+    shell = withStringCapContext(emitCtx, () => {
+        const tablesJson = escapeJsonForScript(
+            stringifyForEmit(bundle, { what: `Dashboard tables for "${defWithFiles.name}"`, rowCount, remedyFlag })
+        );
+        const payloadJson = escapeJsonForScript(
+            stringifyForEmit(dashPayload, { what: `Dashboard payload for "${defWithFiles.name}"`, remedyFlag })
+        );
+        const plotCacheJson = escapeJsonForScript(
+            stringifyForEmit(plotCache, { what: `Dashboard plot cache for "${defWithFiles.name}"`, remedyFlag: '--max-points' })
+        );
+        const boot = `
 <script src="./cli-webview-boot.js"></script>
 <script src="./cli-dashboard-provider.js"></script>
 <script>
@@ -280,16 +301,17 @@ window.__VSPLOTTER_CLI_PLOT_CACHE__ = ${plotCacheJson};
 window.__VSPLOTTER_CLI_KIND__ = 'dashboard';
 </script>
 `;
-    shell = shell.replace(
-        '<script src="./lib/ag-grid-community.min.js"></script>',
-        `${boot}\n    <script src="./lib/ag-grid-community.min.js"></script>`
-    );
+        return shellHtml.replace(
+            '<script src="./lib/ag-grid-community.min.js"></script>',
+            `${boot}\n    <script src="./lib/ag-grid-community.min.js"></script>`
+        );
+    });
 
     const indexPath = path.join(outDir, 'index.html');
     fs.writeFileSync(indexPath, shell, 'utf8');
     fs.writeFileSync(
         path.join(outDir, 'dashboard-payload.json'),
-        JSON.stringify(dashPayload, null, 2),
+        stringifySidecar(dashPayload, { what: `Dashboard payload for "${defWithFiles.name}"`, remedyFlag }),
         'utf8'
     );
     return { indexPath, basenameCollisions, truncatedFiles };

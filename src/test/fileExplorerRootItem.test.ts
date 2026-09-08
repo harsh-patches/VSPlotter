@@ -132,7 +132,7 @@ suite('FileExplorerRootItem Test Suite', () => {
         assert.strictEqual(fileExplorerRoot.label, 'File Explorer');
         assert.strictEqual(fileExplorerRoot.tooltip, 'Workspace files with saved plots');
         assert.strictEqual(fileExplorerRoot.contextValue, 'root');
-        assert.strictEqual(fileExplorerRoot.collapsibleState, vscode.TreeItemCollapsibleState.Expanded);
+        assert.strictEqual(fileExplorerRoot.collapsibleState, vscode.TreeItemCollapsibleState.Collapsed);
         assert.strictEqual(fileExplorerRoot.workspaceFolders.size, 0);
     });
 

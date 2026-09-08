@@ -14,11 +14,15 @@ data/
 out/*/
 !out/cli/
 out/test/
+out/*.pdf
+out/*.png
+out/*.html
+out/.DS_Store
+out/fake-chrome-bin
 **/*.map
 **/*.ts
 **/*.vsix
-media/gifs/gui-regression-shots/
-media/gifs/format-demo-shots/
+media/gifs/*-shots/
 AGENTS.md
 .gitlab-ci.yml
 .vscode-test.mjs

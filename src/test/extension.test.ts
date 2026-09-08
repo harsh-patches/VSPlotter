@@ -4,6 +4,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as vsplotter from '../vsplotter';
+import { rewriteWebviewMediaRelativeUrls } from '../webviewHtml';
 
 suite('VSPlotter Test Suite', () => {
 	vscode.window.showInformationMessage('Start all tests.');
@@ -162,6 +163,367 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(j.enumMap!.State.default, 'UNKNOWN');
 		const back = vsplotter.PlotSettings.fromJSON(j);
 		assert.deepStrictEqual(back.enumMap, enumMap);
+	});
+
+	test('chart settings modal copies enumMap into draftOut', () => {
+		const html = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'chart.html'), 'utf8');
+		assert.ok(
+			/draftOut\.enumMap\s*=\s*plotSettingsDraft\.enumMap/.test(html),
+			'savePlotSettingsFromModal must copy cleaned enumMap onto draftOut'
+		);
+	});
+
+	test('PlotSettings decor round-trips toJSON/fromJSON', () => {
+		const decor = {
+			limits: { column: 'Temp', min: 0, max: 100, label: 'spec' },
+			sigmaBounds: { column: 'Temp', k: 2, mode: 'control' as const },
+			referenceLines: { column: 'Temp', stat: 'mean' as const, label: 'μ' },
+			annotations: 'crossings(col("Temp"), 50)'
+		};
+		const s = vsplotter.PlotSettings.fromJSON({
+			x: 'Time',
+			y: ['Temp'],
+			decor
+		});
+		assert.ok(vsplotter.PlotSettings.isValid(s));
+		const j = s.toJSON();
+		assert.ok(j.decor);
+		assert.deepStrictEqual(j.decor, decor);
+		const back = vsplotter.PlotSettings.fromJSON(j);
+		assert.deepStrictEqual(back.decor, decor);
+		assert.notStrictEqual(back.decor, s.decor);
+		const cloned = JSON.parse(JSON.stringify(j.decor));
+		assert.deepStrictEqual(cloned, decor);
+	});
+
+	test('PlotSettings.toJSON omits empty decor', () => {
+		const s = new vsplotter.PlotSettings('X', ['Y']);
+		assert.strictEqual(s.toJSON().decor, undefined);
+		const empty = vsplotter.PlotSettings.fromJSON({ x: 'X', y: ['Y'], decor: {} });
+		assert.strictEqual(empty.toJSON().decor, undefined);
+	});
+
+	test('editPlotSettings writes decor through writePlotSettingsDraft', () => {
+		const src = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'extension.ts'), 'utf8');
+		assert.ok(
+			/writePlotSettingsDraft\(currentSettings/.test(src),
+			'X/Y Quick Pick must copy pruned decor onto the draft'
+		);
+	});
+
+	test('sampledata comprehensive auto-plot includes file-pattern decor', () => {
+		const raw = JSON.parse(
+			fs.readFileSync(
+				path.join(__dirname, '..', '..', 'media', 'data', 'vsplotter.sampledata.comprehensive.json'),
+				'utf8'
+			)
+		) as Record<string, unknown[]>;
+		const entries = raw['.*sampledata\\.csv$'] || [];
+		const withDecor = entries.filter(
+			(e): e is { x: string; y: string[]; decor: unknown } =>
+				!!e && typeof e === 'object' && 'decor' in e && 'x' in e
+		);
+		assert.ok(withDecor.length >= 1, 'file-pattern sampledata entry should include decor');
+		assert.ok(vsplotter.PlotSettings.isValid(withDecor[0]));
+		const s = vsplotter.PlotSettings.fromJSON(
+			withDecor[0] as Parameters<typeof vsplotter.PlotSettings.fromJSON>[0]
+		);
+		assert.ok(s.decor?.limits);
+	});
+
+	test('chart settings modal copies decor into draftOut', () => {
+		const html = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'chart.html'), 'utf8');
+		assert.ok(
+			/draftOut\.decor\s*=\s*plotSettingsDraft\.decor/.test(html),
+			'savePlotSettingsFromModal must copy decor onto draftOut'
+		);
+		assert.ok(
+			/plot-decor\.js/.test(html),
+			'chart.html must load plot-decor.js'
+		);
+		assert.ok(
+			/csv-export\.js/.test(html),
+			'chart.html must load csv-export.js'
+		);
+		assert.ok(
+			/incomingDecor !== renderedChartDecorJson/.test(html),
+			'incremental chart update must rebuild when decor JSON differs'
+		);
+		assert.ok(
+			/copyChartDataAsCsv/.test(html) && /saveChartDataAsCsv/.test(html),
+			'chart toolbar must expose CSV copy/save'
+		);
+		assert.ok(
+			/new Item\(\{ 'image\/png': blobPromise \}\)/.test(html),
+			'PNG copy must call clipboard.write with a Promise in the click turn'
+		);
+		assert.ok(
+			/document\.execCommand\('copy'\)/.test(html),
+			'PNG copy must fall back to execCommand when image/png ClipboardItem is unsupported'
+		);
+		assert.ok(
+			/Copy failed — use Save as PNG/.test(html),
+			'PNG copy must report failure instead of claiming host clipboard success'
+		);
+		assert.ok(
+			!/vscode\.postMessage\(\{ command: 'copyChartToClipboard'/.test(html),
+			'PNG copy must not post a fake copyChartToClipboard success to the host'
+		);
+		assert.ok(
+			/data-f="precision"/.test(html) && /Precision \(sig figs\)/.test(html),
+			'Axes tab must expose Y-axis precision (sig figs)'
+		);
+	});
+
+	test('mergeSavedGroupedSubplotAxesOntoComputed copies precision by scale', () => {
+		const computed = [
+			{ scale: 'x', side: 2 },
+			{ scale: 'numeric', side: 3, label: 'A, B' }
+		];
+		const saved = [
+			{ label: 'X' },
+			{ scale: 'numeric', label: 'ignored-combined', precision: 5 },
+			{ scale: 'other', precision: 2 }
+		];
+		const merged = vsplotter.mergeSavedGroupedSubplotAxesOntoComputed(
+			computed as any,
+			saved as any,
+			'Time'
+		);
+		assert.strictEqual((merged[1] as any).precision, 5);
+		assert.notStrictEqual((merged[1] as any).label, 'ignored-combined');
+		assert.strictEqual(vsplotter.normalizeAxisPrecision(5), 5);
+		assert.strictEqual(vsplotter.normalizeAxisPrecision(0), null);
+	});
+
+	test('toPlotOptions keeps axis precision and extra dual-Y axes', () => {
+		const settings = new vsplotter.PlotSettings('X', ['Sin(x)', 'Cos(x)'], {
+			series: [
+				{ label: 'X' },
+				{ label: 'Sin(x)', scale: 'numeric' },
+				{ label: 'Cos(x)', scale: 'cos' }
+			],
+			scales: { x: { time: false }, numeric: {}, cos: {} },
+			axes: [
+				{ label: 'X', side: 2 },
+				{ scale: 'numeric', label: 'Sin (4 sf)', side: 3, precision: 4 },
+				{ scale: 'cos', label: 'Cos (6 sf)', side: 1, precision: 6 }
+			]
+		} as any);
+		const options = vsplotter.toPlotOptions(settings);
+		assert.strictEqual(options.axes?.length, 3);
+		assert.strictEqual((options.axes?.[1] as { precision?: number }).precision, 4);
+		assert.strictEqual((options.axes?.[2] as { precision?: number }).precision, 6);
+		assert.strictEqual(options.axes?.[2].scale, 'cos');
+		assert.strictEqual(options.axes?.[2].side, 1);
+		assert.strictEqual((options.series?.[2] as { scale?: string }).scale, 'cos');
+		assert.ok((options.scales as { cos?: unknown }).cos);
+
+		vsplotter.sanitizeCombinedSingleChartScalesAndSeries(options, settings);
+		assert.strictEqual((options.series?.[1] as { scale?: string }).scale, 'numeric');
+		assert.strictEqual(
+			(options.series?.[2] as { scale?: string }).scale,
+			'cos',
+			'custom scale with a matching axis must survive sanitize'
+		);
+	});
+
+	test('sanitizeCombinedSingleChartScalesAndSeries remaps leftover y scale to numeric', () => {
+		const settings = new vsplotter.PlotSettings('X', ['Y']);
+		const options = vsplotter.toPlotOptions(settings);
+		(options.series![1] as { scale?: string }).scale = 'y';
+		vsplotter.sanitizeCombinedSingleChartScalesAndSeries(options, settings);
+		assert.strictEqual((options.series![1] as { scale?: string }).scale, 'numeric');
+	});
+
+	test('rewriteWebviewMediaRelativeUrls remaps csv-export and editor assets', () => {
+		const html = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'grid.html'), 'utf8');
+		const out = rewriteWebviewMediaRelativeUrls(html, 'https://webview.example/media');
+		assert.ok(out.includes('https://webview.example/media/csv-export.js'));
+		assert.ok(out.includes('https://webview.example/media/computed-column-editor.js'));
+		assert.ok(out.includes('https://webview.example/media/computed-column-editor.css'));
+		assert.ok(out.includes('https://webview.example/media/computed-column-presets.js'));
+		assert.ok(out.includes('https://webview.example/media/plot-standalone.js'));
+		assert.ok(!/src="\.\/csv-export\.js"/.test(out));
+		assert.ok(!/href="\.\/computed-column-editor\.css"/.test(out));
+	});
+
+	test('copied grid columns use a unique field and visible-value getter', () => {
+		const js = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'plot-standalone.js'), 'utf8');
+		assert.ok(
+			/function makeCopyVisibleValueGetterExpression/.test(js) &&
+				/getCellValue\(\{ rowNode: params\.node, colKey:/.test(js),
+			'column copies must read the source column via getCellValue'
+		);
+		assert.ok(
+			/field:\s*newId/.test(js) && /_copySourceColId:\s*sourceColKey/.test(js),
+			'copies must not keep the source field name'
+		);
+		assert.ok(
+			/sourceDataKey = colDef\.colId \|\| colDef\.field/.test(js),
+			'Add derived must target the copied column id, not only field'
+		);
+	});
+
+	test('grid Value Formula box documents and wires @ autocomplete', () => {
+		const html = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'grid.html'), 'utf8');
+		const js = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'plot-standalone.js'), 'utf8');
+		const editor = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'computed-column-editor.js'), 'utf8');
+		assert.ok(
+			/Ctrl\+Space or @ for suggestions/.test(html) && /col-value-getter-ac/.test(html),
+			'column settings formula field must advertise @ / Ctrl+Space'
+		);
+		assert.ok(
+			/bindGridFormulaAutocomplete/.test(js) && /attachFormulaAutocomplete/.test(js),
+			'openColumnSettingsEditor must attach formula autocomplete'
+		);
+		assert.ok(
+			/attachFormulaAutocomplete:\s*attachFormulaAutocomplete/.test(editor),
+			'computed-column-editor must export attachFormulaAutocomplete'
+		);
+	});
+
+	test('grid.html loads csv-export.js and export entry points', () => {
+		const html = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'grid.html'), 'utf8');
+		assert.ok(/csv-export\.js/.test(html), 'grid.html must load csv-export.js');
+		assert.ok(/codicon-desktop-download/.test(html), 'grid toolbar must include CSV download icon');
+		assert.ok(/copyGridDataAsCsv/.test(html) && /saveGridDataAsCsv/.test(html));
+	});
+
+	test('grid second-delta / computed-source getters use getCellValue', () => {
+		const js = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'plot-standalone.js'), 'utf8');
+		assert.ok(
+			/getCellValue\(\{ rowNode:/.test(js),
+			'delta/aggregate of a computed column must use AG Grid 33 getCellValue'
+		);
+		assert.ok(
+			!/api\.getValue\(\s*f\s*,\s*prevRow\)/.test(js),
+			'removed GridApi.getValue(col, node) must not remain in generated delta getters'
+		);
+		assert.ok(
+			!/api\.getValue\(\s*field\s*,\s*node\)/.test(js),
+			'removed GridApi.getValue(col, node) must not remain in generated aggregate getters'
+		);
+		assert.ok(
+			/rewriteRemovedGridApiGetValue/.test(js),
+			'saved api.getValue(col, node) formulas must be rewritten on load'
+		);
+	});
+
+	test('lazy grids hand plot-from-grid to the host instead of the empty shell', () => {
+		const js = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'plot-standalone.js'), 'utf8');
+		assert.ok(
+			/if \(lazyGridConfig\)/.test(js) && /lazy:\s*true/.test(js) && /getLazyGridViewState/.test(js),
+			'plotColumns must post plotFromGrid with lazy view state'
+		);
+		assert.ok(
+			/lazyExtract:\s*true/.test(js),
+			'vsplotterGridExtractPlotData must not snapshot the infinite-model cache'
+		);
+	});
+
+	test('lazy grid Filter rows fails in-flight gets before purge', () => {
+		const js = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'plot-standalone.js'), 'utf8');
+		assert.ok(
+			/function failPendingLazyGridGets/.test(js),
+			'in-flight infinite-model gets must be failed while the block is still alive'
+		);
+		assert.ok(
+			/failPendingLazyGridGets\(\);\s*\n\s*gridInstance\.purgeInfiniteCache\(\)/.test(js),
+			'Filter rows must fail pending gets before purgeInfiniteCache'
+		);
+		assert.ok(
+			/maxConcurrentDatasourceRequests:\s*-1/.test(js),
+			'lazy grids must not cap concurrent block loads (leaked slots would blank the grid)'
+		);
+		assert.ok(
+			/function configureLazyRowSearchInput/.test(js) && /isCliChunkLazyGrid/.test(js),
+			'chunked CLI sidecar grids must disable Filter rows'
+		);
+		assert.ok(
+			/function openPlotPopupWindow/.test(js) &&
+				/openPlotPopupWindow\('Reading plot columns…'\)/.test(js) &&
+				/PLOT_POPUP_BLOCKED_MSG/.test(js) &&
+				/Always allow popups from this site/.test(js),
+			'CLI Plot Selected must open the plot window in the click turn and explain how to allow popups'
+		);
+	});
+
+	test('enableAutofitOnLoad defaults to true', () => {
+		const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8'));
+		assert.strictEqual(
+			pkg.contributes.configuration.properties['vsplotter.gridUserOptions.enableAutofitOnLoad'].default,
+			true,
+			'extension setting default'
+		);
+		const src = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'vsplotter.ts'), 'utf8');
+		assert.ok(
+			/gridUserOptions\.enableAutofitOnLoad',\s*true/.test(src),
+			'UserSettings fallback must match the package.json default'
+		);
+		const js = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'plot-standalone.js'), 'utf8');
+		assert.ok(
+			/const DEFAULT_GRID_USER_OPTIONS = \{[\s\S]*?enableAutofitOnLoad:\s*true/.test(js),
+			'webview DEFAULT_GRID_USER_OPTIONS must default autofit on'
+		);
+	});
+
+	test('PlotSettings.isValid rejects malformed decor', () => {
+		assert.ok(
+			!vsplotter.PlotSettings.isValid({
+				x: 'Time',
+				y: ['Temp'],
+				decor: { limits: {} }
+			}),
+			'limit with neither min nor max'
+		);
+		assert.ok(
+			!vsplotter.PlotSettings.isValid({
+				x: 'Time',
+				y: ['Temp'],
+				decor: { sigmaBounds: { k: 0 } }
+			}),
+			'k must be > 0'
+		);
+		assert.ok(
+			!vsplotter.PlotSettings.isValid({
+				x: 'Time',
+				y: ['Temp'],
+				decor: { referenceLines: {} }
+			}),
+			'refline needs value or column'
+		);
+		assert.ok(
+			!vsplotter.PlotSettings.isValid({
+				x: 'Time',
+				y: ['Temp'],
+				decor: { annotations: [{ xEnd: 2 }] }
+			}),
+			'annotation needs finite x'
+		);
+		assert.ok(
+			!vsplotter.PlotSettings.isValid({
+				x: 'Time',
+				y: ['Temp'],
+				decor: { annotations: 12 }
+			}),
+			'annotations must be string or array'
+		);
+		assert.ok(
+			!vsplotter.PlotSettings.isValid({
+				x: 'Time',
+				y: ['Temp'],
+				decor: { sigmaBounds: { k: 2, window: 1 } }
+			}),
+			'window must be ≥ 2 when set'
+		);
+		assert.ok(
+			vsplotter.PlotSettings.isValid({
+				x: 'Time',
+				y: ['Temp'],
+				decor: { sigmaBounds: { k: 2, window: 20, mode: 'series' } }
+			})
+		);
 	});
 
 	test('PlotSettings.isValid rejects empty enumMap values', () => {
@@ -888,6 +1250,55 @@ suite('VSPlotter Test Suite', () => {
 		assert.strictEqual(vsplotter.compileGridValueGetterExpr('params.data["x"]').ok, true);
 		const bad = vsplotter.compileGridValueGetterExpr('return 1');
 		assert.strictEqual(bad.ok, false);
+	});
+
+	test('grid valueGetters return null when params.data is missing (lazy placeholders)', () => {
+		/** Mirror media/plot-standalone.js compileGridValueGetterFn. */
+		function compileGridValueGetterFn(expr: string) {
+			const inner = new Function('params', 'return ' + expr) as (params: unknown) => unknown;
+			return function safeGridValueGetter(params: { data?: Record<string, unknown> } | null) {
+				if (!params || params.data == null) {
+					return null;
+				}
+				return inner(params);
+			};
+		}
+
+		const exprs = [
+			'params.data["Sin(x)"] + params.data["Cos(x)"]',
+			'Math.abs(params.data["Sin(x)"])',
+			'params.data["Pressure"] ? params.data["Temp"] / params.data["Pressure"] : null'
+		];
+		const getters = exprs.map(compileGridValueGetterFn);
+		for (const g of getters) {
+			assert.strictEqual(g(null), null);
+			assert.strictEqual(g({}), null);
+			assert.strictEqual(g({ data: undefined as unknown as Record<string, unknown> }), null);
+		}
+
+		const row = { 'Sin(x)': 0.5, 'Cos(x)': 0.8, Temp: 10, Pressure: 2 };
+		assert.strictEqual(getters[0]({ data: row }), 1.3);
+		assert.strictEqual(getters[1]({ data: row }), 0.5);
+		assert.strictEqual(getters[2]({ data: row }), 5);
+
+		const js = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'plot-standalone.js'), 'utf8');
+		assert.ok(
+			/function compileGridValueGetterFn\s*\(/.test(js),
+			'plot-standalone must define compileGridValueGetterFn'
+		);
+		assert.ok(
+			/colDef\.valueGetter\s*=\s*compileGridValueGetterFn\(/.test(js),
+			'compileGridValueGetter must assign via compileGridValueGetterFn'
+		);
+		assert.ok(
+			/maybeAutofitLazyGridAfterFirstBlock/.test(js) && /_lazyAutofitPending/.test(js),
+			'lazy grids must defer autofit until the first getRows block'
+		);
+		const dash = fs.readFileSync(path.join(__dirname, '..', '..', 'media', 'dashboard.js'), 'utf8');
+		assert.ok(
+			/params\.data\s*==\s*null/.test(dash),
+			'dashboard compileColumnDefs must guard missing params.data'
+		);
 	});
 
 	test('extractPlotComputedExprReferences finds bracket and getValue forms', () => {
@@ -3405,6 +3816,73 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(provider.fileExplorerRoot.findFileItem(filePath), fileItem);
         });
 
+        test('pruneAutoConfigTreeNodes drops tagged nodes so reload does not duplicate', () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const filePath = '/workspace/runs/run_004.csv';
+            const fileItem = new vsplotter.PlotTreeItem('run_004.csv', filePath, undefined, vsplotter.TreeIdScope.Explorer);
+            fileItem.contextValue = 'file';
+            provider.fileExplorerRoot.addChild(fileItem);
+            provider.fileExplorerRoot.getFileItemMap().set(filePath, fileItem);
+
+            const oldSettings = new vsplotter.PlotSettings('Time', ['Temp'], { title: 'Old Title' } as any);
+            const newSettings = new vsplotter.PlotSettings('Time', ['Temp'], { title: 'New Title' } as any);
+            provider.addItem(filePath, oldSettings, { updateAutoConfig: false, fromAutoConfig: true });
+            assert.strictEqual(fileItem.children.filter(c => c.fromAutoConfig).length, 1);
+            assert.strictEqual(fileItem.children[0].label, oldSettings.title);
+
+            (provider as any).pruneAutoConfigTreeNodes();
+            assert.strictEqual(fileItem.children.filter(c => c.fromAutoConfig).length, 0);
+
+            (provider as any)._autoPlotConfigs = [{
+                '.*run_004.*\\.csv$': [newSettings.toJSON()]
+            }];
+            (provider as any).applyAutoPlotConfigs(filePath, {});
+            assert.strictEqual(fileItem.children.length, 1);
+            assert.strictEqual(fileItem.children[0].label, newSettings.title);
+            assert.strictEqual(fileItem.children[0].fromAutoConfig, true);
+
+            (provider as any).pruneAutoConfigTreeNodes();
+            (provider as any)._autoPlotConfigs = [{}];
+            (provider as any).applyAutoPlotConfigs(filePath, {});
+            assert.strictEqual(fileItem.children.length, 0);
+        });
+
+        test('collapsePlotsTreeOnRefresh honors vsplotter.collapseExplorerOnRefresh', async () => {
+            let called = '';
+            let collapseCount = 0;
+            const vscodeDefault = {
+                workspace: { getConfiguration: () => ({ get: (_k: string, d: any) => d }) },
+                commands: { executeCommand: async (cmd: string) => { called = cmd; collapseCount++; } }
+            };
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const folder = new vsplotter.PlotTreeItem('runs', '/ws/runs', undefined, vsplotter.TreeIdScope.Explorer);
+            folder.contextValue = 'folder';
+            folder.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
+            provider.fileExplorerRoot.addChild(folder);
+            await vsplotter.collapsePlotsTreeOnRefresh(vscodeDefault, { provider, settleMs: 0 });
+            assert.strictEqual(called, 'workbench.actions.treeView.vsplotterPlots.collapseAll');
+            assert.strictEqual(collapseCount, 1);
+            assert.strictEqual(
+                provider.fileExplorerRoot.collapsibleState,
+                vscode.TreeItemCollapsibleState.Collapsed
+            );
+            assert.strictEqual(folder.collapsibleState, vscode.TreeItemCollapsibleState.Collapsed);
+
+            called = '';
+            collapseCount = 0;
+            const vscodeOff = {
+                workspace: {
+                    getConfiguration: () => ({
+                        get: (k: string, d: any) => (k === 'collapseExplorerOnRefresh' ? false : d)
+                    })
+                },
+                commands: { executeCommand: async (cmd: string) => { called = cmd; collapseCount++; } }
+            };
+            await vsplotter.collapsePlotsTreeOnRefresh(vscodeOff, { provider, settleMs: 0 });
+            assert.strictEqual(called, '');
+            assert.strictEqual(collapseCount, 0);
+        });
+
         test('addItem should group multiple settings under same file pattern', async () => {
             const provider = new vsplotter.PlotTreeDataProvider();
             const settings1 = new vsplotter.PlotSettings('Time', ['Temperature']);
@@ -4099,6 +4577,7 @@ suite('VSPlotter Test Suite', () => {
             assert.ok('fileExplorerExcludePattern' in userSettings);
             assert.strictEqual(userSettings.fileExplorerIncludePattern, '');
             assert.strictEqual(userSettings.fileExplorerExcludePattern, '');
+            assert.strictEqual(userSettings.collapseExplorerOnRefresh, true);
         });
 
         test('UserSettings should load custom regex patterns', () => {
@@ -5217,7 +5696,7 @@ suite('VSPlotter Test Suite', () => {
             assert.strictEqual(resolved.gridOptions.pagination, false);
             assert.strictEqual(resolved.gridOptions.paginationPageSize, 100000);
             assert.strictEqual(resolved.userOptions.visibleColumns, undefined);
-            assert.strictEqual(resolved.userOptions.enableAutofitOnLoad, false);
+            assert.strictEqual(resolved.userOptions.enableAutofitOnLoad, true);
             assert.strictEqual(resolved.title, undefined);
 
             // Explicit click still applies the preset
@@ -5525,6 +6004,59 @@ suite('VSPlotter Test Suite', () => {
             );
             assert.strictEqual(
                 provider.fileExplorerRoot.findFileItem(fileA)!.children.filter(c => c.dashboardDef?.name === 'Runs').length,
+                1
+            );
+        });
+
+        test('attachFileExplorerDashboards skips composite unless fileExplorer true', async () => {
+            const provider = new vsplotter.PlotTreeDataProvider();
+            const fileA = '/ws/data/process.csv';
+            const fileB = '/ws/data/telemetry.csv';
+            for (const filePath of [fileA, fileB]) {
+                const fileItem = new vsplotter.PlotTreeItem(path.basename(filePath), filePath, undefined, vsplotter.TreeIdScope.Explorer);
+                fileItem.contextValue = 'file';
+                provider.fileExplorerRoot.addChild(fileItem);
+                provider.fileExplorerRoot.getFileItemMap().set(filePath, fileItem);
+            }
+
+            (provider as any)._dashboards = [
+                {
+                    name: 'Split',
+                    mode: 'composite',
+                    match: '.*/(process|telemetry)\\.csv$',
+                    widgets: [
+                        { type: 'stat', source: 'telemetry.csv', label: 'Peak', value: '1' }
+                    ]
+                },
+                {
+                    name: 'Forced',
+                    mode: 'composite',
+                    fileExplorer: true,
+                    match: '.*/(process|telemetry)\\.csv$',
+                    widgets: [
+                        { type: 'stat', source: 'telemetry.csv', label: 'Peak', value: '1' }
+                    ]
+                }
+            ];
+            (provider as any).buildDashboardsRoot();
+
+            await provider.attachFileExplorerDashboards(
+                {
+                    workspace: { findFiles: async () => [], workspaceFolders: [{ uri: { fsPath: '/ws' } }] },
+                    TreeItemCollapsibleState: vscode.TreeItemCollapsibleState
+                },
+                '/ws',
+                '/ws'
+            );
+
+            const aKids = provider.fileExplorerRoot.findFileItem(fileA)!.children;
+            const bKids = provider.fileExplorerRoot.findFileItem(fileB)!.children;
+            assert.strictEqual(aKids.filter(c => c.dashboardDef?.name === 'Split').length, 0);
+            assert.strictEqual(bKids.filter(c => c.dashboardDef?.name === 'Split').length, 0);
+            assert.strictEqual(aKids.filter(c => c.dashboardDef?.name === 'Forced').length, 1);
+            assert.strictEqual(bKids.filter(c => c.dashboardDef?.name === 'Forced').length, 1);
+            assert.strictEqual(
+                provider.dashboardsRoot.children.filter(c => c.dashboardDef?.name === 'Split').length,
                 1
             );
         });
@@ -7451,5 +7983,16 @@ suite('VSPlotter Test Suite', () => {
         assert.strictEqual(info.xIsDatetime, true);
         assert.strictEqual(info.opts.scales?.x?.time, true);
         assert.ok((info.data[0][0] as number) > 1e9);
+    });
+
+    test('CLI sidecar plotColumns posts /vsp/plot', () => {
+        const src = fs.readFileSync(
+            path.join(__dirname, '..', '..', 'media', 'plot-standalone.js'),
+            'utf8'
+        );
+        assert.match(src, /\/vsp\/plot/);
+        assert.match(src, /\/vsp\/meta/);
+        assert.match(src, /isCliChunkLazyGrid/);
+        assert.match(src, /plotColumnsViaCliServe/);
     });
 });

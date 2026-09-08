@@ -229,7 +229,9 @@ export interface WhenGateResult {
 /**
  * ±σ band spec for dashboard plots.
  * - `mode: "control"` (default): horizontal mean ± k·σ process-control band.
+ *   With {@link SigmaBounds.window}, a Bollinger-style rolling μ±kσ tube.
  * - `mode: "series"`: tube following the column values at y ± k·σ (global population σ).
+ *   With {@link SigmaBounds.window}, half-width is k × rolling σ.
  */
 export interface SigmaBounds {
     column?: string;
@@ -238,6 +240,11 @@ export interface SigmaBounds {
     scale?: string;
     /** `"control"` = horizontal μ±kσ (default); `"series"` = curve-following y±kσ tube. */
     mode?: 'control' | 'series';
+    /**
+     * Trailing sample count for rolling μ/σ (≥ 2). Omit for global μ/σ over the
+     * whole column (same as `rolling()` window semantics).
+     */
+    window?: number;
 }
 
 /**
@@ -421,6 +428,11 @@ export interface DashboardDef {
      * When true or omitted, show under each explorer file matched by `files` / `match` / `glob`.
      */
     fileExplorer?: boolean;
+    /**
+     * When true (default for `sections` with more than one file), show a table of
+     * contents linking to each file section. Set false to opt out.
+     */
+    toc?: boolean;
     mode?: DashboardMode;
     layout?: DashboardLayout;
     columns?: number;
@@ -494,7 +506,7 @@ export interface DashboardParamDef {
 export type EmbeddedDashboardConfig = Pick<
     DashboardDef,
     'title' | 'mode' | 'x' | 'match' | 'glob' | 'layout' | 'columns' | 'files' |
-    'fileExplorer' | 'report' | 'baseline' | 'params'
+    'fileExplorer' | 'toc' | 'report' | 'baseline' | 'params'
 >;
 
 /** Entry under `__templates__` in `.vscode/vsplotter.json`. */
@@ -1183,6 +1195,9 @@ export function isValidSigmaBounds(v: unknown): v is SigmaBounds {
     if (v.mode !== undefined && v.mode !== 'control' && v.mode !== 'series') {
         return false;
     }
+    if (v.window !== undefined && (!isFiniteBound(v.window) || v.window < 2)) {
+        return false;
+    }
     return true;
 }
 
@@ -1494,6 +1509,9 @@ export function dashboardValidationError(obj: unknown): string | null {
     }
     if (obj.fileExplorer !== undefined && typeof obj.fileExplorer !== 'boolean') {
         return '"fileExplorer" must be a boolean';
+    }
+    if (obj.toc !== undefined && typeof obj.toc !== 'boolean') {
+        return '"toc" must be a boolean';
     }
     if (obj.mode !== undefined && !VALID_MODES.has(obj.mode as string)) {
         return `"mode" must be one of: ${[...VALID_MODES].join(', ')}`;
@@ -1941,6 +1959,9 @@ export function dashboardDefToConfigValue(def: DashboardDef): Record<string, unk
     if (def.fileExplorer !== undefined) {
         out.fileExplorer = def.fileExplorer;
     }
+    if (def.toc !== undefined) {
+        out.toc = def.toc;
+    }
     if (def.mode !== undefined) {
         out.mode = def.mode;
     }
@@ -2072,6 +2093,9 @@ export function isValidEmbeddedDashboardConfig(obj: unknown): obj is EmbeddedDas
     if (obj.fileExplorer !== undefined && typeof obj.fileExplorer !== 'boolean') {
         return false;
     }
+    if (obj.toc !== undefined && typeof obj.toc !== 'boolean') {
+        return false;
+    }
     if (obj.report !== undefined && !isValidReportMeta(obj.report)) {
         return false;
     }
@@ -2138,6 +2162,9 @@ export function parseEmbeddedDashboardManifest(html: string): {
     }
     if (parsed.fileExplorer !== undefined) {
         config.fileExplorer = parsed.fileExplorer;
+    }
+    if (parsed.toc !== undefined) {
+        config.toc = parsed.toc;
     }
     if (parsed.report !== undefined) {
         config.report = parsed.report;
@@ -2304,6 +2331,8 @@ export type InteractiveExportAssembleOptions = {
     runtimeJs: string;
     /** Shared decoration plugin module (plot-decor.js) so exported plots keep overlays. */
     decorJs?: string;
+    /** Numeric axis tick formatter (plot-axis-format.js). */
+    axisFormatJs?: string;
     /** Contents of media/dashboard-print.css (appended last so print beats dark chrome). */
     printCss?: string;
     /** Optional stamp / sources line for the header meta. */
@@ -2391,6 +2420,7 @@ export function assembleInteractiveExportHtml(opts: InteractiveExportAssembleOpt
         opts.uPlotJs +
         '\n</script>\n' +
         (opts.decorJs ? '<script>\n' + opts.decorJs + '\n</script>\n' : '') +
+        (opts.axisFormatJs ? '<script>\n' + opts.axisFormatJs + '\n</script>\n' : '') +
         '<script>\n' +
         opts.runtimeJs +
         '\n</script>\n</body>\n</html>\n'
@@ -2558,6 +2588,10 @@ export function mergeDashboardDef(
     if (fileExplorer !== undefined) {
         out.fileExplorer = fileExplorer;
     }
+    const toc = pick('toc');
+    if (toc !== undefined) {
+        out.toc = toc;
+    }
     const report = pick('report');
     if (report !== undefined) {
         out.report = report;
@@ -2681,6 +2715,52 @@ export function resolveDashboardAssetPath(
 /** True unless the author opted out with `fileExplorer: false`. */
 export function shouldShowDashboardInFileExplorer(def: DashboardDef): boolean {
     return def.fileExplorer !== false;
+}
+
+function widgetDeclaresSource(w: DashboardWidget | undefined): boolean {
+    if (!w) {
+        return false;
+    }
+    const anyW = w as DashboardWidget & {
+        source?: string;
+        when?: { window?: { source?: string }; measure?: { source?: string } };
+    };
+    if (typeof anyW.source === 'string' && anyW.source.length) {
+        return true;
+    }
+    if (anyW.when?.window?.source || anyW.when?.measure?.source) {
+        return true;
+    }
+    return false;
+}
+
+function htmlLooksMultiFile(html: string | undefined): boolean {
+    if (!html) {
+        return false;
+    }
+    return /\bsource\s*=/.test(html) || /\bsrc\s*\(/.test(html);
+}
+
+/**
+ * True when the dashboard can degrade to a single bound file in File Explorer.
+ * Composite dashboards, widgets/`when` with `source`, a `baseline`, or HTML that
+ * binds extra files are not single-file.
+ */
+export function isSingleFileDashboard(def: DashboardDef, htmlBody?: string): boolean {
+    if (def.mode === 'composite') {
+        return false;
+    }
+    if (def.baseline) {
+        return false;
+    }
+    const widgets = def.widgets || [];
+    if (widgets.some(widgetDeclaresSource)) {
+        return false;
+    }
+    if (htmlLooksMultiFile(htmlBody) || htmlLooksMultiFile(def.html)) {
+        return false;
+    }
+    return true;
 }
 
 /**
@@ -2960,62 +3040,88 @@ function stripFileExtension(name: string): string {
 }
 
 /**
+ * Precedence tier for matching `source` against one file path.
+ * Lower is better: 0 exact → 1 path suffix → 2 basename → 3 loose endsWith →
+ * 4 exact stem → 5 stem suffix. `-1` = no match.
+ */
+export function sourceMatchTier(file: string, source: string): number {
+    if (!file || !source) {
+        return -1;
+    }
+    if (file === source) {
+        return 0;
+    }
+    const normSource = source.replace(/\\/g, '/');
+    const norm = file.replace(/\\/g, '/');
+    if (norm.endsWith('/' + normSource) || file.endsWith('\\' + source)) {
+        return 1;
+    }
+    const srcBase = pathBasename(source);
+    if (pathBasename(file) === srcBase) {
+        return 2;
+    }
+    if (file.endsWith(source) || norm.endsWith(normSource)) {
+        return 3;
+    }
+    const srcStem = stripFileExtension(srcBase);
+    if (srcStem) {
+        const fStem = stripFileExtension(pathBasename(file));
+        if (fStem === srcStem) {
+            return 4;
+        }
+        if (fStem.length > srcStem.length && fStem.endsWith(srcStem)) {
+            const before = fStem.charAt(fStem.length - srcStem.length - 1);
+            if (!/[A-Za-z0-9]/.test(before)) {
+                return 5;
+            }
+        }
+    }
+    return -1;
+}
+
+/** Files that share the best (lowest) matching tier for `source`. Empty if none match. */
+export function matchedSourcesAtBestTier(source: string, files: string[]): string[] {
+    let best = Infinity;
+    const hits: { file: string; tier: number }[] = [];
+    for (const f of files) {
+        const tier = sourceMatchTier(f, source);
+        if (tier < 0) {
+            continue;
+        }
+        hits.push({ file: f, tier });
+        if (tier < best) {
+            best = tier;
+        }
+    }
+    if (!Number.isFinite(best)) {
+        return [];
+    }
+    return hits.filter(h => h.tier === best).map(h => h.file);
+}
+
+/**
  * Resolve a widget/check/`baseline`/`src()` designation against a matched file list.
  * Precedence matches the webview `resolveFile`: exact path → path suffix → exact basename →
  * loose `endsWith` → basename-stem suffix (so `data_002` binds `run_20260729_data_002.csv`).
+ *
+ * When `preferred` is in `files` and matches `source` at any tier, it wins — so a sections
+ * dashboard with `source: "data.csv"` binds the section's own `data.csv`, not the first
+ * peer. Otherwise the first file at the best global tier is returned.
  * Returns undefined when unresolved.
  */
 export function resolveMatchedSource(
     source: string | undefined,
-    files: string[]
+    files: string[],
+    preferred?: string
 ): string | undefined {
     if (!source || !files.length) {
         return undefined;
     }
-    for (const f of files) {
-        if (f === source) {
-            return f;
-        }
+    if (preferred && files.some(f => f === preferred) && sourceMatchTier(preferred, source) >= 0) {
+        return preferred;
     }
-    const normSource = source.replace(/\\/g, '/');
-    for (const f of files) {
-        const norm = f.replace(/\\/g, '/');
-        if (norm.endsWith('/' + normSource) || f.endsWith('\\' + source)) {
-            return f;
-        }
-    }
-    const srcBase = pathBasename(source);
-    for (const f of files) {
-        if (pathBasename(f) === srcBase) {
-            return f;
-        }
-    }
-    for (const f of files) {
-        if (f.endsWith(source) || f.replace(/\\/g, '/').endsWith(normSource)) {
-            return f;
-        }
-    }
-    // Stem matching: exact stem first (so "run_001" → "run_001.csv" beats
-    // "not_run_001.csv"), then suffix (so "data_002" → "run_…_data_002.csv").
-    const srcStem = stripFileExtension(srcBase);
-    if (srcStem) {
-        for (const f of files) {
-            if (stripFileExtension(pathBasename(f)) === srcStem) {
-                return f;
-            }
-        }
-        for (const f of files) {
-            const fStem = stripFileExtension(pathBasename(f));
-            if (fStem.length > srcStem.length && fStem.endsWith(srcStem)) {
-                // Require a non-alnum separator before the suffix (e.g. `_data_002`).
-                const before = fStem.charAt(fStem.length - srcStem.length - 1);
-                if (!/[A-Za-z0-9]/.test(before)) {
-                    return f;
-                }
-            }
-        }
-    }
-    return undefined;
+    const hits = matchedSourcesAtBestTier(source, files);
+    return hits[0];
 }
 
 /**

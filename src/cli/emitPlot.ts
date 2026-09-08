@@ -1,13 +1,32 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import {
+    collectPhysicalCsvColumnKeysForPlot,
     createOverlayPlotInfo,
     createPlotInfo,
+    parseCSVHeadersOnly,
+    parseFile,
     PlotSettings,
-    UserSettings
+    plotFileRowCount,
+    ROW_NUM_NAME,
+    UserSettings,
+    type PlotFileData
 } from '../vsplotter';
+import { applyPlotPointBudget, parseDecimationMode } from '../plotDecimate';
+import {
+    cliInfoLog,
+    cliParseProgressForFile,
+    cliParseUsesProgress,
+    formatCliSizeSuffix
+} from './cliLog';
 import { copyDirContents, copyFile, ensureDir, mediaDir } from './paths';
-import { escapeJsonForScript, serializePlotInfoForCli } from './serialize';
+import {
+    escapeJsonForScript,
+    serializePlotInfoForCli,
+    stringifyForEmit,
+    stringifySidecar,
+    withStringCapContext
+} from './serialize';
 
 export type EmitPlotOptions = {
     extensionRoot: string;
@@ -17,6 +36,10 @@ export type EmitPlotOptions = {
     outDir: string;
     settingsJson?: string;
     title?: string;
+    /** Cap embedded points per series (0 = all; undefined uses plot.maxRenderPoints). */
+    maxPoints?: number;
+    /** Suppress the downsample notice when stdout belongs to another consumer. */
+    quiet?: boolean;
 };
 
 const PLOT_MEDIA_ROOT = [
@@ -24,7 +47,11 @@ const PLOT_MEDIA_ROOT = [
     'computed-column-editor.css',
     'computed-column-editor.js',
     'computed-column-presets.js',
-    'cli-webview-boot.js'
+    'cli-webview-boot.js',
+    'plot-decor.js',
+    'plot-axis-format.js',
+    'plot-decimate.js',
+    'csv-export.js'
 ];
 
 const PLOT_MEDIA_LIB = [
@@ -33,6 +60,40 @@ const PLOT_MEDIA_LIB = [
     'codicon.css',
     'codicon.ttf'
 ];
+
+async function loadPlotFileData(
+    filename: string,
+    settings: PlotSettings,
+    quiet?: boolean
+): Promise<PlotFileData> {
+    const label = path.basename(filename);
+    if (!quiet) {
+        cliInfoLog('plot', `loading ${label}${formatCliSizeSuffix(filename)}…`);
+    }
+    let columnsToInclude: string[] | undefined;
+    if (path.extname(filename).toLowerCase() !== '.json') {
+        try {
+            const headers = await parseCSVHeadersOnly(filename);
+            columnsToInclude = collectPhysicalCsvColumnKeysForPlot(settings, headers).filter(
+                c => c !== ROW_NUM_NAME
+            );
+        } catch {
+            columnsToInclude = undefined;
+        }
+    }
+    const useProgress = cliParseUsesProgress(filename);
+    const data = await parseFile(filename, {
+        allowPrompt: false,
+        convertNumericColumns: true,
+        storeColumnar: true,
+        columnsToInclude,
+        onProgress: cliParseProgressForFile('plot', filename, quiet)
+    });
+    if (!quiet && !useProgress) {
+        cliInfoLog('plot', `${label}: ${plotFileRowCount(data).toLocaleString()} rows`);
+    }
+    return data;
+}
 
 export async function emitPlot(opts: EmitPlotOptions): Promise<string> {
     const files = opts.files.map(f => path.resolve(f));
@@ -56,18 +117,33 @@ export async function emitPlot(opts: EmitPlotOptions): Promise<string> {
         );
     }
 
+    const quiet = opts.quiet === true;
     const userSettings = new UserSettings();
-    const info =
-        PlotSettings.isOverlay(settings)
-            ? await createOverlayPlotInfo(settings, { allowPrompt: false })
-            : await createPlotInfo(
-                  files[0],
-                  settings,
-                  userSettings.enumerateStrings,
-                  undefined,
-                  { allowPrompt: false },
-                  true
-              );
+    const info = PlotSettings.isOverlay(settings)
+        ? await createOverlayPlotInfo(settings, filePath => {
+            const abs = path.resolve(filePath);
+            if (!quiet) {
+                cliInfoLog('plot', `loading ${path.basename(abs)}${formatCliSizeSuffix(abs)}…`);
+            }
+            return {
+                allowPrompt: false,
+                onProgress: cliParseProgressForFile('plot', abs, quiet)
+            };
+        })
+        : await (async () => {
+            const fileData = await loadPlotFileData(files[0], settings, quiet);
+            if (!quiet) {
+                cliInfoLog('plot', 'building chart…');
+            }
+            return createPlotInfo(
+                files[0],
+                settings,
+                userSettings.enumerateStrings,
+                fileData,
+                { allowPrompt: false },
+                true
+            );
+        })();
 
     const outDir = path.resolve(opts.outDir);
     ensureDir(outDir);
@@ -84,36 +160,84 @@ export async function emitPlot(opts: EmitPlotOptions): Promise<string> {
     }
 
     const payload = serializePlotInfoForCli(info);
-    const payloadJson = escapeJsonForScript(JSON.stringify(payload));
-    const boot = `
+    if (userSettings.csvDelimiter && userSettings.csvDelimiter !== 'auto') {
+        payload.csvDelimiter = userSettings.csvDelimiter;
+    }
+    const settingsCap = userSettings.plotMaxRenderPoints;
+    const maxPoints =
+        opts.maxPoints !== undefined
+            ? opts.maxPoints
+            : (settingsCap ?? 100000);
+    const mode = parseDecimationMode(userSettings.decimationMode);
+    if (maxPoints > 0) {
+        if (!quiet) {
+            cliInfoLog('plot', 'applying point budget…');
+        }
+        const ds = applyPlotPointBudget(
+            {
+                data: payload.data,
+                subplots: info.subplots
+            },
+            maxPoints,
+            mode
+        );
+        payload.data = ds.data;
+        payload.subplots = ds.subplots;
+        payload.downsampled = ds.downsampled;
+        payload.totalPoints = ds.totalPoints;
+        payload.drawnPoints = ds.drawnPoints;
+        if (ds.downsampled && !quiet) {
+            cliInfoLog(
+                'plot',
+                `embedding ${ds.drawnPoints.toLocaleString()} of ` +
+                `${ds.totalPoints.toLocaleString()} points per series` +
+                (opts.maxPoints !== undefined ? ' (--max-points)' : ' (plot.maxRenderPoints)')
+            );
+        }
+    }
+
+    const stringifyCtx = {
+        what: `Plot payload for ${files.map(f => path.basename(f)).join(', ')}`,
+        rowCount: info.rowCount,
+        remedyFlag: '--max-points'
+    };
+    if (!quiet) {
+        cliInfoLog('plot', 'writing output…');
+    }
+    const shellHtml = html;
+    html = withStringCapContext(stringifyCtx, () => {
+        const payloadJson = escapeJsonForScript(stringifyForEmit(payload, stringifyCtx));
+        const boot = `
 <script src="./cli-webview-boot.js"></script>
 <script>
 window.__VSPLOTTER_CLI_PAYLOAD__ = ${payloadJson};
 window.__VSPLOTTER_CLI_KIND__ = 'plot';
 </script>
 `;
-    // Inject boot before first chart script so acquireVsCodeApi exists.
-    html = html.replace(
-        '<script src="./computed-column-presets.js"></script>',
-        `${boot}\n    <script src="./computed-column-presets.js"></script>`
-    );
-    // chart.html uses {{MEDIA_URI}} which we already replaced with .
-    if (!html.includes('cli-webview-boot.js')) {
-        html = html.replace(
+        // Inject boot before first chart script so acquireVsCodeApi exists.
+        let out = shellHtml.replace(
             '<script src="./computed-column-presets.js"></script>',
             `${boot}\n    <script src="./computed-column-presets.js"></script>`
         );
-    }
-    // After MEDIA_URI → ., scripts look like src="./computed-column-presets.js" — good.
-    // Original was {{MEDIA_URI}}/computed… → ./computed…
-    if (!html.includes('__VSPLOTTER_CLI_PAYLOAD__')) {
-        // Fallback: prepend into <head>
-        html = html.replace('<head>', `<head>\n${boot}`);
-    }
+        // chart.html uses {{MEDIA_URI}} which we already replaced with .
+        if (!out.includes('cli-webview-boot.js')) {
+            out = out.replace(
+                '<script src="./computed-column-presets.js"></script>',
+                `${boot}\n    <script src="./computed-column-presets.js"></script>`
+            );
+        }
+        // After MEDIA_URI → ., scripts look like src="./computed-column-presets.js" — good.
+        // Original was {{MEDIA_URI}}/computed… → ./computed…
+        if (!out.includes('__VSPLOTTER_CLI_PAYLOAD__')) {
+            // Fallback: prepend into <head>
+            out = out.replace('<head>', `<head>\n${boot}`);
+        }
+        return out;
+    });
 
     const indexPath = path.join(outDir, 'index.html');
     fs.writeFileSync(indexPath, html, 'utf8');
-    fs.writeFileSync(path.join(outDir, 'plot-info.json'), JSON.stringify(payload, null, 2), 'utf8');
+    fs.writeFileSync(path.join(outDir, 'plot-info.json'), stringifySidecar(payload, stringifyCtx), 'utf8');
     copyFile(path.join(media, 'cli-webview-boot.js'), path.join(outDir, 'cli-webview-boot.js'));
     return indexPath;
 }

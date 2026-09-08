@@ -4,7 +4,7 @@
  * of dual payloads can throw RangeError: Invalid string length on large tables).
  */
 import * as path from 'path';
-import type { PlotFileData } from '../vsplotter';
+import { plotFileColumn, plotFileRowCount, type PlotFileData } from '../vsplotter';
 
 export type CliTablePayload = {
     headers: string[];
@@ -59,8 +59,25 @@ export function plotFileDataToCliPayload(
     data: PlotFileData,
     maxTableRows: number
 ): CliTablePayload {
-    const totalRows = data.rowData.length;
+    const totalRows = plotFileRowCount(data);
     const truncated = maxTableRows > 0 && totalRows > maxTableRows;
+    const n = truncated ? maxTableRows : totalRows;
+    if (data.cols) {
+        const cols: Record<string, (string | number | null)[]> = {};
+        for (const h of data.headers) {
+            const src = plotFileColumn(data, h);
+            cols[h] = maxTableRows > 0 && src.length > n
+                ? src.slice(0, n) as (string | number | null)[]
+                : src.slice() as (string | number | null)[];
+        }
+        return {
+            headers: data.headers.slice(),
+            cols,
+            rowCount: n,
+            totalRows,
+            truncated
+        };
+    }
     const sliced = truncated
         ? (data.rowData.slice(0, maxTableRows) as Record<string, unknown>[])
         : (data.rowData as Record<string, unknown>[]);

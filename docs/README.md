@@ -11,13 +11,14 @@ Navigation index for authoring guides and contributor docs. Product overview and
 ## Data ingestion
 
 - [Custom file formats](custom-formats.md) — Parquet, HDF5, subprocess / JS converters, freshness, trust
+- [Large files](large-files.md) — shipped 1.10.8: lazy IDE grids, CLI `grid-chunks/`, plot decimation, dashboard size-gate (plus the measured baseline behind those defaults)
 
 ## Dashboards
 
 | Doc | Role |
 |---|---|
 | [html-dashboards.md](html-dashboards.md) | **Stable hub** (Marketplace / bookmark URL) — orientation, quick start, troubleshooting |
-| [dashboard-cookbook.md](dashboard-cookbook.md) | Decision tree, sample schemas, Recipes A–I (incl. Market Comparison) |
+| [dashboard-cookbook.md](dashboard-cookbook.md) | Decision tree, sample schemas, Recipes A–K (incl. Market Comparison) |
 | [dashboard-configuration.md](dashboard-configuration.md) | Registration, modes, params, baseline, export, samples, custom-format data sources |
 | [dashboard-html-templates.md](dashboard-html-templates.md) | `<vsp-*>` tags and CSS layout patterns |
 | [dashboard-json-widgets.md](dashboard-json-widgets.md) | Widget reference, aggregate/composite, `compare` |
@@ -34,13 +35,17 @@ Navigation index for authoring guides and contributor docs. Product overview and
 
 ## CLI
 
-- [cli.md](cli.md) — `vsplotter` plot / grid / dash / `--check` user guide
-- [cli-plan.md](cli-plan.md) — direction and deferred items
+- [cli.md](cli.md) — `vsplotter` plot / grid / dash / serve / `--check` user guide
+- [cli-plan.md](cli-plan.md) — shipped baseline and deferred items
+- Harnesses: [`scripts/large-file-bench.js`](../scripts/large-file-bench.js), [`scripts/large-file-spike/`](../scripts/large-file-spike/)
 - Examples: [`examples/cli/`](../examples/cli/)
 
 ## Contributor / release
 
 - [AGENTS.md](../AGENTS.md) — Cursor Cloud commands and conventions
+- [Implementation plans](plans/README.md) — 1.10.8 handoff specs (decorations, CSV export, decimation); shipped
 - [Releasing](releasing.md) — Marketplace VSIX + optional npm CLI publish
 - [Agent GUI regression](agent-gui-regression.md)
 - [GUI regression prompt](prompts/gui-regression-run.md)
+- [fix-plan-2026-09.md](fix-plan-2026-09.md) — shipped 1.10.8: dashboard file binding, grid formula chaining, tree-view refresh
+- Offline webview probe: [`scripts/offline-dash-probe.js`](../scripts/offline-dash-probe.js) — inspect a CLI-emitted dashboard/grid page in headless Chrome (no Playwright)

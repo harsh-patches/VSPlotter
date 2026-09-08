@@ -147,6 +147,22 @@
       "minProperties": 1,
       "additionalProperties": { "$ref": "#/definitions/PlotEnumColumnMap" }
     },
+    "PlotDecorConfig": {
+      "type": "object",
+      "description": "Chart decorations. Same fields as the dashboard plot widget, including expression annotations. Unresolved {{params}} limit bounds produce no overlay (charts have no params toolbar).",
+      "properties": {
+        "limits": { "oneOf": [{ "$ref": "#/definitions/LimitSpec" }, { "type": "array", "items": { "$ref": "#/definitions/LimitSpec" } }] },
+        "sigmaBounds": { "oneOf": [{ "$ref": "#/definitions/SigmaBounds" }, { "type": "array", "items": { "$ref": "#/definitions/SigmaBounds" } }] },
+        "referenceLines": { "oneOf": [{ "$ref": "#/definitions/ReferenceLine" }, { "type": "array", "items": { "$ref": "#/definitions/ReferenceLine" } }] },
+        "annotations": {
+          "oneOf": [
+            { "type": "string", "description": "Dashboard-style detector expression, evaluated host-side." },
+            { "type": "array", "items": { "$ref": "#/definitions/EventPoint" } }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "PlotSettings": {
       "type": "object",
       "description": "Plot configuration with x-axis, y-axis columns, and optional uPlot options",
@@ -183,6 +199,9 @@
         },
         "enumMap": {
           "$ref": "#/definitions/PlotEnumMap"
+        },
+        "decor": {
+          "$ref": "#/definitions/PlotDecorConfig"
         },
         "plotComputedColumnPrefix": {
           "type": "string",
@@ -383,6 +402,12 @@
                         "examples": ["12px Arial", "14px sans-serif"]
                       }
                     }
+                  },
+                  "precision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 12,
+                    "description": "Significant figures for numeric Y-axis tick labels and the live legend on this scale. Omit for auto (increment-aware) formatting. Ignored on X, datetime, and enum axes. Combined numeric Y series share one axis — use separate scale keys for different precisions."
                   }
                 }
               }
@@ -915,7 +940,7 @@
     },
     "SigmaBounds": {
       "type": "object",
-      "description": "Shade a ±k·σ band around a column (defaults k=2, column=first Y). mode control = horizontal μ±kσ; series = tube y±kσ following the column.",
+      "description": "Shade a ±k·σ band around a column (defaults k=2, column=first Y). mode control = horizontal μ±kσ; series = tube y±kσ following the column. Optional window (≥ 2 samples) uses trailing rolling μ/σ instead of global stats.",
       "additionalProperties": false,
       "properties": {
         "column": {
@@ -936,7 +961,12 @@
           "type": "string",
           "enum": ["control", "series"],
           "default": "control",
-          "description": "control = horizontal process-control band (default); series = curve-following y±kσ tube"
+          "description": "control = horizontal process-control band (default); series = curve-following y±kσ tube. With window, control is rolling μ±kσ (Bollinger); series is y±k×rolling σ."
+        },
+        "window": {
+          "type": "integer",
+          "minimum": 2,
+          "description": "Trailing sample count for rolling mean/std (same semantics as rolling()). Omit for global μ/σ over the whole column."
         }
       }
     },
@@ -1314,7 +1344,7 @@
           ]
         },
         "sigmaBounds": {
-          "description": "Shade ±k·σ around a column (HTML: sigma / sigma-column / sigma-mode attributes)",
+          "description": "Shade ±k·σ around a column (HTML: sigma / sigma-column / sigma-mode / sigma-window attributes)",
           "oneOf": [
             { "$ref": "#/definitions/SigmaBounds" },
             {
@@ -1518,7 +1548,11 @@
         },
         "fileExplorer": {
           "type": "boolean",
-          "description": "When false, do not show this dashboard under matching File Explorer files. When true or omitted, nest under each explorer file matched by files/match/glob."
+          "description": "When false, do not show this dashboard under matching File Explorer files. When true, nest even if the dashboard is multi-file (composite / source / baseline). When omitted, nest only single-file dashboards."
+        },
+        "toc": {
+          "type": "boolean",
+          "description": "When true (default for sections mode with more than one file), show a table of contents linking to each file section. Set false to hide it."
         },
         "mode": {
           "type": "string",
