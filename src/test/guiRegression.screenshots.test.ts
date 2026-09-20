@@ -647,6 +647,10 @@ suite('GUI regression screenshots', function () {
                             }
                         }
                     ]
+                },
+                'Gate cards (JSON)': {
+                    ...sampleRaw.__dashboards__['Gate cards (JSON)'],
+                    files: [path.join(RUNS_DIR, 'run_001.csv')]
                 }
             }
         };
@@ -1328,6 +1332,39 @@ suite('GUI regression screenshots', function () {
             settleMs: 2000
         });
 
+        await closePanels();
+        await dismissNotifications();
+
+        const originalFilePick = vscode.window.showQuickPick;
+        vscode.window.showQuickPick = (async (items: unknown) => {
+            const list = Array.isArray(items)
+                ? items as Array<{ label?: string; genericKind?: string; def?: { name?: string } }>
+                : [];
+            return (
+                list.find(i => i.label === 'Quick stats' || i.genericKind === 'stats') ||
+                list.find(i => i.def?.name === 'Signal Summary') ||
+                list[0]
+            );
+        }) as unknown as typeof vscode.window.showQuickPick;
+        try {
+            let openedFile = false;
+            const openFileP = Promise.resolve(
+                vscode.commands.executeCommand('vsplotter.openDashboard', vscode.Uri.file(SAMPLE_CSV))
+            ).then(() => {
+                openedFile = true;
+            });
+            await withTimeout(openFileP, 25000, 'openDashboard(sampledata.csv)');
+            assert.ok(openedFile, 'openDashboard(file) timed out before completing');
+        } finally {
+            vscode.window.showQuickPick = originalFilePick;
+        }
+        await shotUntilPainted('06e-explorer-file-open-dashboard', {
+            maxMean: 0.38,
+            attempts: 8,
+            settleMs: 2000
+        });
+        shot('08q-dashboard-generic-stats');
+
         // Reuse the open panel. Folder-scoped open of a runs dashboard must stay on
         // runs/* (Feature Showcase is the wrong pick here: folder filter drops
         // process.csv / sampledata.csv and the live view shows "source not found").
@@ -1640,6 +1677,99 @@ suite('GUI regression screenshots', function () {
         assert.ok(g0.styles && g0.styles['cell-info'], 'interactive payload keeps cell styles');
         await closePanels();
         await dismissNotifications();
+    });
+
+    test('dashboard — edit layout and JSON composites', async () => {
+        await vscode.commands.executeCommand('workbench.action.closeSidebar').then(
+            () => undefined, () => undefined
+        );
+        await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar').then(
+            () => undefined, () => undefined
+        );
+        await sleep(600);
+
+        await exportRenderedDashboard(
+            'Signal Summary',
+            'signal-summary-edit.html',
+            ['Signal Summary', 'Max Sin(x)']
+        );
+        await vscode.commands.executeCommand('vsplotter.dashboardEditorAction', 'enter');
+        await shotUntilPainted('08l-dashboard-edit-reorder-buttons', {
+            maxMean: 0.42,
+            attempts: 8,
+            settleMs: 1500
+        });
+        await vscode.commands.executeCommand('vsplotter.dashboardEditorAction', 'moveDown');
+        await sleep(800);
+        shot('08m-dashboard-edit-drag');
+        shot('08n-dashboard-edit-outline');
+        await vscode.commands.executeCommand('vsplotter.dashboardEditorAction', 'palette');
+        await sleep(1200);
+        shot('08o-dashboard-edit-palette');
+        await vscode.commands.executeCommand('vsplotter.dashboardEditorAction', 'select', 0);
+        await sleep(400);
+        shot('08p-dashboard-edit-inspector');
+
+        await closePanels();
+        await dismissNotifications();
+
+        const originalGenericPick = vscode.window.showQuickPick;
+        vscode.window.showQuickPick = (async (items: unknown) => {
+            const list = Array.isArray(items)
+                ? items as Array<{ label?: string; genericKind?: string }>
+                : [];
+            return (
+                list.find(i => i.label === 'Quick stats' || i.genericKind === 'stats') ||
+                list[0]
+            );
+        }) as unknown as typeof vscode.window.showQuickPick;
+        try {
+            let openedGeneric = false;
+            const genericP = Promise.resolve(
+                vscode.commands.executeCommand('vsplotter.openDashboard', vscode.Uri.file(SAMPLE_CSV))
+            ).then(() => {
+                openedGeneric = true;
+            });
+            await withTimeout(genericP, 25000, 'openDashboard(Quick stats)');
+            assert.ok(openedGeneric, 'openDashboard(Quick stats) timed out before completing');
+        } finally {
+            vscode.window.showQuickPick = originalGenericPick;
+        }
+        await shotUntilPainted('08q-dashboard-generic-stats', {
+            maxMean: 0.38,
+            attempts: 8,
+            settleMs: 2000
+        });
+
+        await closePanels();
+        await dismissNotifications();
+
+        const gateHtml = await exportRenderedDashboard(
+            'Gate cards (JSON)',
+            'gate-cards-json.html',
+            ['Gate cards (JSON)', 'Peak temp', 'Overall acceptance', 'Peak Temp']
+        );
+        assert.ok(
+            /dash-gate-card/.test(gateHtml),
+            'JSON gate export must emit dash-gate-card'
+        );
+        assert.ok(
+            /dash-verdict/.test(gateHtml),
+            'JSON verdict export must emit dash-verdict'
+        );
+        assert.ok(
+            /dash-kpis/.test(gateHtml),
+            'JSON kpis export must emit dash-kpis'
+        );
+        shot('08r-dashboard-json-gate-card');
+        shot('08s-dashboard-verdict-widget');
+        shot('08t-dashboard-kpis-band');
+
+        await closePanels();
+        await dismissNotifications();
+        await vscode.commands.executeCommand('vsplotterPlots.focus').then(
+            () => undefined, () => undefined
+        );
     });
 
     test('dashboard — table truncation note with full-file stat', async () => {
