@@ -2081,7 +2081,7 @@
                 linkTarget = findPlotWidgetIdForColumn(gateCol);
             }
         }
-        if (linkTarget) {
+        if (linkTarget && !nested) {
             const actions = el('div', 'widget-actions');
             const btn = el('button', 'link-btn');
             btn.type = 'button';
