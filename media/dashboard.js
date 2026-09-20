@@ -544,6 +544,9 @@
             if (m.name && payload) {
                 payload.name = m.name;
             }
+            if (layoutDraft) {
+                layoutSnapshot = cloneWidgets(layoutDraft.widgets);
+            }
             syncEditorChrome();
             return;
         }
@@ -1515,10 +1518,10 @@
         }
         if (checks.length) {
             meta.appendChild(checksWrap);
+            outer.classList.add('check-' + worst);
         } else {
             meta.appendChild(el('div', 'check-detail', 'No gate expression'));
         }
-        outer.classList.add('check-' + worst);
         const plotSlot = el('div', 'dash-gate-plot');
         const plotNode = await renderPlot(gateToPlotWidget(widget), ctx, [table.file], false, { nested: true });
         plotSlot.appendChild(plotNode);
@@ -5035,7 +5038,7 @@
         }
         if (cancelLayoutBtn) {
             cancelLayoutBtn.style.display = editing ? '' : 'none';
-            cancelLayoutBtn.disabled = !layoutDirty;
+            cancelLayoutBtn.disabled = false;
         }
         if (editStatusEl) {
             if (editing) {
@@ -5084,10 +5087,24 @@
         rerenderKeepingCache();
     }
 
+    function restoreLayoutSnapshot() {
+        if (!layoutSnapshot || !payload) {
+            return;
+        }
+        const widgets = cloneWidgets(layoutSnapshot);
+        payload.widgets = widgets;
+        if (layoutDraft) {
+            layoutDraft.widgets = widgets;
+        }
+    }
+
     function exitEdit(opts) {
         const discard = opts && opts.discard;
         if (layoutDirty && !discard) {
             return;
+        }
+        if (discard) {
+            restoreLayoutSnapshot();
         }
         layoutDraft = null;
         layoutSnapshot = null;
@@ -5106,9 +5123,9 @@
             exitEdit({ discard: true });
             return;
         }
-        const choice = window.confirm('Save layout changes? OK = Save, Cancel = keep editing. Use Discard on the Cancel button to revert.');
-        if (choice) {
-            saveLayoutDraft();
+        const leave = window.confirm('Discard unsaved layout changes and leave Edit?');
+        if (leave) {
+            exitEdit({ discard: true });
         }
     }
 
@@ -5130,19 +5147,6 @@
     }
 
     function cancelLayoutDraft() {
-        if (!layoutDraft || !layoutSnapshot) {
-            exitEdit({ discard: true });
-            return;
-        }
-        layoutDraft.widgets = cloneWidgets(layoutSnapshot);
-        payload.widgets = layoutDraft.widgets;
-        layoutDirty = false;
-        selectedWidgetIndex = layoutDraft.widgets.length ? 0 : -1;
-        if (vscode) {
-            vscode.postMessage({ command: 'dashboardEditDirty', dirty: false });
-        }
-        syncEditorChrome();
-        rerenderKeepingCache();
         exitEdit({ discard: true });
     }
 
@@ -5811,19 +5815,39 @@
         inspectorEl.appendChild(el('div', 'check-detail', w.type + (w.id ? ' · ' + w.id : '')));
         inspectorEl.appendChild(renderWidthRadios(w));
 
-        if (w.type === 'plot' || w.type === 'gate' || w.type === 'stat' || w.type === 'check' ||
-            w.type === 'events' || w.type === 'verdict' || w.type === 'grid' || w.type === 'markdown') {
+        if (w.type === 'plot' || w.type === 'gate' || w.type === 'events' || w.type === 'verdict' ||
+            w.type === 'grid' || w.type === 'markdown' || w.type === 'kpis') {
             const titleInp = document.createElement('input');
-            titleInp.value = w.title || w.label || '';
+            titleInp.value = w.title || '';
             titleInp.addEventListener('input', function () {
-                if (w.type === 'stat' || w.type === 'check') {
+                const prevTitle = w.title || '';
+                w.title = titleInp.value;
+                if (w.type === 'gate' && (!w.label || w.label === prevTitle)) {
                     w.label = titleInp.value;
-                } else {
-                    w.title = titleInp.value;
                 }
                 scheduleInspectorApply();
             });
-            inspectorEl.appendChild(field(w.type === 'stat' || w.type === 'check' ? 'Label' : 'Title', titleInp));
+            inspectorEl.appendChild(field('Title', titleInp));
+        }
+
+        if (w.type === 'stat' || w.type === 'check' || w.type === 'gate') {
+            const labelInp = document.createElement('input');
+            labelInp.value = w.label || (w.type === 'gate' ? (w.title || '') : '');
+            labelInp.addEventListener('input', function () {
+                w.label = labelInp.value;
+                scheduleInspectorApply();
+            });
+            inspectorEl.appendChild(field(w.type === 'gate' ? 'Check label' : 'Label', labelInp));
+        }
+
+        if (w.type === 'gate') {
+            const noteInp = document.createElement('textarea');
+            noteInp.value = w.note || '';
+            noteInp.addEventListener('input', function () {
+                w.note = noteInp.value;
+                scheduleInspectorApply();
+            });
+            inspectorEl.appendChild(field('Note', noteInp));
         }
 
         if (w.type === 'markdown') {
@@ -5856,35 +5880,45 @@
 
         if (w.type === 'check' || w.type === 'gate') {
             const lim = w.limits || {};
+            const minInp = document.createElement('input');
+            minInp.type = 'number';
+            minInp.value = lim.min != null ? String(lim.min) : '';
             const maxInp = document.createElement('input');
             maxInp.type = 'number';
             maxInp.value = lim.max != null ? String(lim.max) : '';
+            const warnMinInp = document.createElement('input');
+            warnMinInp.type = 'number';
+            warnMinInp.value = lim.warnMin != null ? String(lim.warnMin) : '';
             const warnInp = document.createElement('input');
             warnInp.type = 'number';
             warnInp.value = lim.warnMax != null ? String(lim.warnMax) : '';
+            function applyNum(next, key, inp) {
+                const n = Number(inp.value);
+                if (Number.isFinite(n)) {
+                    next[key] = n;
+                } else {
+                    delete next[key];
+                }
+            }
             function applyLimits() {
                 const next = Object.assign({}, w.limits || {});
                 if (!next.column) {
                     next.column = (Array.isArray(w.y) ? w.y[0] : '') || inspectorColumn || '';
                 }
-                const maxN = Number(maxInp.value);
-                if (Number.isFinite(maxN)) {
-                    next.max = maxN;
-                } else {
-                    delete next.max;
-                }
-                const warnN = Number(warnInp.value);
-                if (Number.isFinite(warnN)) {
-                    next.warnMax = warnN;
-                } else {
-                    delete next.warnMax;
-                }
+                applyNum(next, 'min', minInp);
+                applyNum(next, 'max', maxInp);
+                applyNum(next, 'warnMin', warnMinInp);
+                applyNum(next, 'warnMax', warnInp);
                 w.limits = next;
                 scheduleInspectorApply();
             }
+            minInp.addEventListener('input', applyLimits);
             maxInp.addEventListener('input', applyLimits);
+            warnMinInp.addEventListener('input', applyLimits);
             warnInp.addEventListener('input', applyLimits);
+            inspectorEl.appendChild(field('Min', minInp));
             inspectorEl.appendChild(field('Max', maxInp));
+            inspectorEl.appendChild(field('Warn min', warnMinInp));
             inspectorEl.appendChild(field('Warn max', warnInp));
         }
 

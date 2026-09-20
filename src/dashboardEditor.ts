@@ -178,6 +178,33 @@ export function dashboardEditorFlags(def: DashboardDef): DashboardEditorFlags {
     };
 }
 
+/** True when `__dashboards__[name]` exists in workspace config. */
+export function workspaceHasDashboardEntry(
+    config: Record<string, unknown>,
+    name: string
+): boolean {
+    if (!name) {
+        return false;
+    }
+    const dashboardsRaw = config[VS_DASHBOARDS_CONFIG_KEY];
+    if (!dashboardsRaw || typeof dashboardsRaw !== 'object' || Array.isArray(dashboardsRaw)) {
+        return false;
+    }
+    const entry = (dashboardsRaw as Record<string, unknown>)[name];
+    return !!entry && typeof entry === 'object' && !Array.isArray(entry);
+}
+
+/**
+ * Show Sample Dashboard opens bundled defs that are not workspace entries.
+ * Mark JSON canvases (no html / hook / include) ephemeral so Edit layout uses **Save as**.
+ */
+export function markSampleJsonDashboardEphemeral(def: DashboardDef): DashboardDef {
+    if (def.html || def.hook || (Array.isArray(def.include) && def.include.length > 0)) {
+        return def;
+    }
+    return { ...def, ephemeral: true };
+}
+
 /**
  * Write a layout draft onto `__dashboards__[name]`.
  * Include / html / hook dashboards are rejected (v1 does not inline packs).

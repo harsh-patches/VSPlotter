@@ -15,9 +15,11 @@ import {
     inferColumnKinds,
     inferDashboardXColumn,
     insertDashboardConfigEntry,
+    markSampleJsonDashboardEphemeral,
     reorderWidgets,
     setWidgetSpan,
-    slugifyWidgetId
+    slugifyWidgetId,
+    workspaceHasDashboardEntry
 } from '../dashboardEditor';
 import { isValidWidget, VS_DASHBOARDS_CONFIG_KEY, type DashboardDef } from '../dashboard';
 
@@ -118,6 +120,23 @@ suite('dashboardEditor helpers', () => {
             ephemeral: true,
             widgets: [{ type: 'markdown', text: 'x' }]
         }).ephemeral);
+        assert.ok(!workspaceHasDashboardEntry({}, 'Signal Summary'));
+        assert.ok(workspaceHasDashboardEntry({
+            [VS_DASHBOARDS_CONFIG_KEY]: { 'Signal Summary': { widgets: [] } }
+        }, 'Signal Summary'));
+        assert.strictEqual(markSampleJsonDashboardEphemeral({
+            name: 'Signal Summary',
+            widgets: [{ type: 'markdown', text: 'x' }]
+        }).ephemeral, true);
+        assert.strictEqual(markSampleJsonDashboardEphemeral({
+            name: 'HTML',
+            html: 'a.html'
+        }).ephemeral, undefined);
+        assert.strictEqual(markSampleJsonDashboardEphemeral({
+            name: 'Packed',
+            include: ['pack'],
+            widgets: [{ type: 'markdown', text: 'x' }]
+        }).ephemeral, undefined);
     });
 
     test('inferDashboardXColumn and generic defs', () => {

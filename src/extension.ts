@@ -117,6 +117,8 @@ import {
     dashboardDefForSaveAs,
     dashboardEditorFlags,
     genericDashboardPickLabel,
+    markSampleJsonDashboardEphemeral,
+    workspaceHasDashboardEntry,
     inferColumnKinds,
     insertDashboardConfigEntry,
     uniqueDashboardConfigName,
@@ -2810,6 +2812,10 @@ export async function activate(context: vscode.ExtensionContext) {
         }
         const name = typeof message.name === 'string' && message.name ? message.name : def.name;
         const config = await readWorkspaceVsplotterConfig(configPath);
+        if (!workspaceHasDashboardEntry(config, name)) {
+            await saveDashboardLayoutAs(def, message, files, onSaved);
+            return;
+        }
         const result = applyLayoutDraftToConfig(config, name, draft);
         if (!result.ok) {
             vscode.window.showWarningMessage(`Save layout: ${result.reason}`);
@@ -4432,6 +4438,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
             const resolved = resolveHtmlDashboardDef(def, baseDir);
+            resolved.def = markSampleJsonDashboardEphemeral(resolved.def);
             let files: string[];
             if (def.name === LIVE_REFRESH_SAMPLE_NAME) {
                 const folders = vscode.workspace.workspaceFolders;
