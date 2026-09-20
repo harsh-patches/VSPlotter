@@ -547,7 +547,6 @@
             applyEditorAction(m.action, m.extra);
             return;
         }
-        }
         if (m.command === 'provideExportEstimate') {
             vscode.postMessage({
                 command: 'exportEstimate',
