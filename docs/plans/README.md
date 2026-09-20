@@ -2,11 +2,11 @@
 
 Handoff specs that shipped in **1.10.8** (kept for diagnosis notes; do not re-implement), plus proposed work that has not started.
 
-## Proposed (review before coding)
+## Proposed / accepted (not started)
 
 | Plan | Status | Outcome |
 |---|---|---|
-| [plan-dashboard-editor.md](plan-dashboard-editor.md) | **proposed** | JSON dashboard **Edit layout** (ephemeral draft, Save / Cancel, row reorder) plus **Open Dashboard** on a CSV with schema-agnostic bundled starters |
+| [plan-dashboard-editor.md](plan-dashboard-editor.md) | **accepted** | JSON **Edit layout** (ephemeral draft, Save / Cancel) + **Open Dashboard** on a CSV with generic starters; follow-on **`gate` / `verdict` / `kpis`** widgets |
 
 ## Shipped in 1.10.8
 
