@@ -45,6 +45,8 @@ export interface MarkdownWidget {
     id?: string;
     text: string;
     span?: number;
+    /** Floor for editor width chips; omitted gate/verdict/kpis default to 3. */
+    minSpan?: number;
     /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
     source?: WidgetSource;
 }
@@ -58,6 +60,8 @@ export interface StatWidget {
     /** Optional number format: integer count of decimals, or a d3-ish token left to the webview. */
     format?: string;
     span?: number;
+    /** Floor for editor width chips; omitted gate/verdict/kpis default to 3. */
+    minSpan?: number;
     /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
     source?: WidgetSource;
 }
@@ -80,6 +84,8 @@ export interface EventsWidget {
      */
     columns?: string[];
     span?: number;
+    /** Floor for editor width chips; omitted gate/verdict/kpis default to 3. */
+    minSpan?: number;
     /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
     source?: WidgetSource;
 }
@@ -89,6 +95,8 @@ export interface PlotWidget {
     type: 'plot';
     id?: string;
     span?: number;
+    /** Floor for editor width chips; omitted gate/verdict/kpis default to 3. */
+    minSpan?: number;
     title?: string;
     x?: string;
     y?: string[];
@@ -277,6 +285,8 @@ export interface GridWidget {
     type: 'grid';
     id?: string;
     span?: number;
+    /** Floor for editor width chips; omitted gate/verdict/kpis default to 3. */
+    minSpan?: number;
     title?: string;
     gridOptions?: Record<string, unknown>;
     userOptions?: Record<string, unknown>;
@@ -324,6 +334,8 @@ export interface CheckWidget {
      */
     link?: string;
     span?: number;
+    /** Floor for editor width chips; omitted gate/verdict/kpis default to 3. */
+    minSpan?: number;
     /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
     source?: WidgetSource;
 }
@@ -393,6 +405,8 @@ export interface CompareWidget {
     /** Optional limit(s) applied to each cell value for pass/warn/fail coloring. */
     limits?: LimitSpec | LimitSpec[];
     span?: number;
+    /** Floor for editor width chips; omitted gate/verdict/kpis default to 3. */
+    minSpan?: number;
     /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
     source?: WidgetSource;
 }
@@ -405,6 +419,8 @@ export interface GateWidget {
     type: 'gate';
     id?: string;
     span?: number;
+    /** Floor for editor width chips; omitted gate/verdict/kpis default to 3. */
+    minSpan?: number;
     source?: WidgetSource;
     title?: string;
     /** Supporting note under the title. */
@@ -437,6 +453,8 @@ export interface VerdictWidget {
     type: 'verdict';
     id?: string;
     span?: number;
+    /** Floor for editor width chips; omitted gate/verdict/kpis default to 3. */
+    minSpan?: number;
     source?: WidgetSource;
     title?: string;
 }
@@ -446,6 +464,8 @@ export interface KpisWidget {
     type: 'kpis';
     id?: string;
     span?: number;
+    /** Floor for editor width chips; omitted gate/verdict/kpis default to 3. */
+    minSpan?: number;
     source?: WidgetSource;
     title?: string;
     items: Array<StatWidget | CheckWidget>;
@@ -1416,6 +1436,10 @@ function isValidOptionalWidgetId(id: unknown): boolean {
     return id === undefined || (typeof id === 'string' && id.length > 0 && WIDGET_ID_RE.test(id));
 }
 
+function isValidOptionalWidgetSpan(v: unknown): boolean {
+    return v === undefined || (typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 4);
+}
+
 /** Validate a single widget object. */
 export function isValidWidget(w: unknown): w is DashboardWidget {
     if (!isPlainObject(w) || typeof w.type !== 'string' || !WIDGET_TYPES.has(w.type)) {
@@ -1425,6 +1449,9 @@ export function isValidWidget(w: unknown): w is DashboardWidget {
         return false;
     }
     if (!isValidOptionalWidgetId(w.id)) {
+        return false;
+    }
+    if (!isValidOptionalWidgetSpan(w.span) || !isValidOptionalWidgetSpan(w.minSpan)) {
         return false;
     }
     switch (w.type) {

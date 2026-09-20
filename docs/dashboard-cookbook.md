@@ -130,7 +130,7 @@ For a full hero + sticky TOC + numbered sections, copy [`media/data/dashboards/r
 
 Scaffold **Gate Card** for the full copy-paste shell (status chip via CSS `:has(.check-pass|warn|fail)`).
 
-JSON sibling (shared `limits` on one `gate` card, plus optional `verdict` / `kpis`). Sample **Show Sample Dashboard → Gate cards (JSON)**:
+JSON sibling (shared `limits` on one `gate` card, plus optional `verdict` / `kpis`). The JSON card uses the same recipe layout as the HTML Gate Card (checks left, plot majority right; accent follows check status). Sample **Show Sample Dashboard → Gate cards (JSON)**. Optional `minSpan` (default 3) keeps the card from collapsing to one column in Edit layout.
 
 ```json
 {

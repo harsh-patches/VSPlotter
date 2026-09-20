@@ -12,6 +12,7 @@
       "type": "gate",
       "id": "gate-temp-peak",
       "span": 4,
+      "minSpan": 3,
       "title": "Peak temp",
       "x": "Time",
       "y": ["Temp"],

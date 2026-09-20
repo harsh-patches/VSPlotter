@@ -7,9 +7,12 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ## [1.10.9] - 2026-09-20
 
 ### Added
-- **JSON Edit layout**: JSON dashboards (no `html` / `hook` / `include`) can enter **Edit layout** in the IDE. Outline, drag handle, span chips, palette, and a shallow inspector (title / Y / limits + Advanced JSON) reshape widgets against live data. **Save** writes `__dashboards__`; **Cancel** restores the snapshot; closing a dirty tab discards the draft with a toast. Plot pan/zoom is off while Edit is on. CLI / exported HTML stay view-only.
+- **JSON Edit layout**: JSON dashboards (no `html` / `hook` / `include`) can enter **Edit layout** in the IDE. Left **Widget toolbox** (outline + page widgets), live canvas, and right **Widget inspector** (column-first Stat / Check / Plot / Gate / Events recipes; width radios; collapsed Advanced JSON). **Save** writes `__dashboards__`; **Cancel** restores the snapshot; closing a dirty tab discards the draft with a toast. Plot pan/zoom is off while Edit is on. CLI / exported HTML stay view-only.
 - **Open Dashboard from a data file**: Right-click a CSV/JSON/TSV (Explorer, editor title, Plots tree file) → **Open Dashboard**. Matching registered defs first, then ephemeral starters **Quick stats**, **Numeric overview**, and **Categories**. **Save as** registers a basename-anchored `match` (does not pin an absolute `files` path). Generics do not nest under File Explorer files until saved.
-- **Composite JSON widgets**: `gate` (check ↔ plot with shared `limits`), `verdict` (PASS/WARN/FAIL rollup card), and `kpis` (up to 8 stat/check items). Optional widget `id` on every type. Sample **Gate cards (JSON)**; CLI fixture [`examples/cli/json-gate.json`](examples/cli/json-gate.json). `dash --check` and plot collect flatten nested gate/kpis checks. HTML may use `<vsp-gate>` / `<vsp-verdict>`.
+- **Composite JSON widgets**: `gate` (check ↔ plot with shared `limits`), `verdict` (PASS/WARN/FAIL rollup card), and `kpis` (up to 8 stat/check items). Optional widget `id` on every type. Sample **Gate cards (JSON)**; CLI fixture [`examples/cli/json-gate.json`](examples/cli/json-gate.json). `dash --check` and plot collect flatten nested gate/kpis checks. HTML may use `<vsp-gate>` / `<vsp-verdict>`. JSON `gate` cards use the HTML Gate Card recipe layout (kicker, status chip, plot majority). Optional `minSpan` (gate / verdict / kpis default to 3).
+
+### Changed
+- **Edit layout chrome**: Split toolbox / canvas / inspector replaces the tall top dock. Span −/+ is width radios `1|2|3|4`. The cartesian per-column palette is gone; add widgets from a column, or Markdown / Grid / Verdict / KPIs from the toolbox.
 
 ## [1.10.8] - 2026-09-07
 

@@ -134,14 +134,36 @@ export function reorderWidgets<T>(widgets: T[], from: number, to: number): T[] {
     return list;
 }
 
-/** Clamp `span` to 1…min(4, columns). */
-export function setWidgetSpan<T extends { span?: number }>(
+/** Default editor floor when JSON omits `minSpan`. */
+export function defaultMinSpan(type: string | undefined): number {
+    if (type === 'gate' || type === 'verdict' || type === 'kpis') {
+        return 3;
+    }
+    return 1;
+}
+
+/** Clamp `minSpan` to 1…min(4, columns), applying type floors when omitted. */
+export function effectiveMinSpan(
+    widget: { type?: string; minSpan?: number },
+    columns = 4
+): number {
+    const cols = Math.max(1, Math.min(4, Number(columns) || 4));
+    const declared = Number(widget.minSpan);
+    if (Number.isFinite(declared) && declared >= 1) {
+        return Math.min(cols, Math.max(1, Math.round(declared)));
+    }
+    return Math.min(cols, defaultMinSpan(widget.type));
+}
+
+/** Clamp `span` to minSpan…min(4, columns). */
+export function setWidgetSpan<T extends { type?: string; span?: number; minSpan?: number }>(
     widget: T,
     span: number,
     columns = 4
 ): T {
     const cols = Math.max(1, Math.min(4, Number(columns) || 4));
-    const n = Math.min(cols, Math.max(1, Math.round(Number(span) || 1)));
+    const minS = effectiveMinSpan(widget, cols);
+    const n = Math.min(cols, Math.max(minS, Math.round(Number(span) || minS)));
     return { ...widget, span: n };
 }
 
@@ -395,6 +417,7 @@ function kpisFromNumeric(
         type: 'kpis',
         id: 'kpis-band',
         span: 4,
+        minSpan: 3,
         items
     };
 }
@@ -440,6 +463,7 @@ export function buildGenericDashboardDef(args: {
             widgets.push({
                 type: 'verdict',
                 span: 4,
+                minSpan: 3,
                 title: 'Overall'
             });
             if (yPlot.length) {

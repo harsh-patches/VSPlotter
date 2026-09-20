@@ -46,6 +46,9 @@ suite('dashboardEditor helpers', () => {
         );
         assert.strictEqual(setWidgetSpan({ span: 1 }, 9, 4).span, 4);
         assert.strictEqual(setWidgetSpan({ span: 4 }, 0, 2).span, 1);
+        assert.strictEqual(setWidgetSpan({ type: 'gate', span: 4 }, 1, 4).span, 3);
+        assert.strictEqual(setWidgetSpan({ type: 'gate', minSpan: 1, span: 4 }, 1, 4).span, 1);
+        assert.strictEqual(setWidgetSpan({ type: 'plot', minSpan: 2, span: 4 }, 1, 4).span, 2);
     });
 
     test('applyLayoutDraftToConfig writes widgets; include is locked', () => {
@@ -184,7 +187,8 @@ suite('dashboardEditor helpers', () => {
             limits: { column: 'Temp', max: 125, warnMax: 120 }
         }));
         assert.ok(!isValidWidget({ type: 'gate', title: 'x' }));
-        assert.ok(isValidWidget({ type: 'verdict', span: 4, title: 'Overall' }));
+        assert.ok(isValidWidget({ type: 'verdict', span: 4, minSpan: 3, title: 'Overall' }));
+        assert.ok(!isValidWidget({ type: 'markdown', text: 'x', minSpan: 0 }));
         assert.ok(isValidWidget({
             type: 'kpis',
             items: [

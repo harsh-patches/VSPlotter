@@ -75,7 +75,34 @@
             text-overflow: ellipsis;
         }
         #dashboard-fileinfo .file-path-label { color: #4FC1FF; }
-        #dashboard-root { padding: 12px; flex: 1 1 auto; overflow: auto; min-height: 0; width: 100%; box-sizing: border-box; }
+        #dashboard-root { padding: 12px; flex: 1 1 auto; overflow: auto; min-height: 0; min-width: 0; width: 100%; box-sizing: border-box; }
+        #dash-edit-stage {
+            display: flex;
+            flex: 1 1 auto;
+            min-height: 0;
+            min-width: 0;
+            width: 100%;
+        }
+        #dash-editor-left, #dash-editor-right {
+            display: none;
+            flex-direction: column;
+            min-height: 0;
+            overflow: auto;
+            background: var(--vscode-editorWidget-background, rgba(255,255,255,0.03));
+            border-color: var(--vscode-panel-border, #454545);
+            border-style: solid;
+            box-sizing: border-box;
+        }
+        #dash-editor-left { border-width: 0 1px 0 0; width: 220px; flex: 0 0 220px; }
+        #dash-editor-right { border-width: 0 0 0 1px; width: 280px; flex: 0 0 280px; }
+        body.dash-editing #dash-edit-stage {
+            display: grid;
+            grid-template-columns: 220px minmax(0, 1fr) minmax(240px, 280px);
+        }
+        body.dash-editing #dash-editor-left,
+        body.dash-editing #dash-editor-right { display: flex; }
+        body.dash-editing #dash-editor-left,
+        body.dash-editing #dash-editor-right { width: auto; flex: unset; }
         .dash-load-banner {
             flex: 0 0 auto;
             padding: 8px 12px;
@@ -257,30 +284,27 @@
         .toolbar-btn:disabled { opacity: 0.45; cursor: default; }
         .toolbar-btn.edit-on { color: #4FC1FF; border-color: rgba(79,193,255,0.55); }
         #dash-edit-status { font-size: 11px; color: #d7ba7d; }
-        #dash-editor-dock {
-            display: none;
-            flex: 0 0 auto;
-            border-bottom: 1px solid var(--vscode-panel-border, #454545);
-            background: var(--vscode-editorWidget-background, rgba(255,255,255,0.03));
-            max-height: 280px;
-            overflow: auto;
-        }
-        body.dash-editing #dash-editor-dock { display: flex; flex-wrap: wrap; gap: 0; }
+        #dash-editor-dock { display: none; }
         .dash-editor-pane {
-            flex: 1 1 220px;
-            min-width: 200px;
-            max-width: 420px;
-            padding: 8px 10px;
-            border-right: 1px solid var(--vscode-panel-border, #454545);
+            padding: 8px 10px 12px;
             box-sizing: border-box;
+            min-width: 0;
         }
         .dash-editor-pane h3 {
-            margin: 0 0 6px;
+            margin: 0 0 8px;
             font-size: 11px;
             letter-spacing: 0.04em;
             text-transform: uppercase;
             color: #999;
         }
+        .dash-editor-pane h4 {
+            margin: 12px 0 6px;
+            font-size: 11px;
+            letter-spacing: 0.04em;
+            text-transform: uppercase;
+            color: #888;
+        }
+        .dash-editor-actions { margin-bottom: 6px; }
         #dash-outline { list-style: none; margin: 0; padding: 0; }
         #dash-outline li {
             display: flex;
@@ -293,9 +317,7 @@
         }
         #dash-outline li.selected { background: rgba(79,193,255,0.16); }
         #dash-outline li .ol-type { color: #888; font-size: 10px; text-transform: uppercase; }
-        #dash-palette-list, #dash-inspector {
-            font-size: 12px;
-        }
+        #dash-palette-list, #dash-inspector { font-size: 12px; }
         .dash-palette-item, .dash-edit-mini {
             display: inline-flex;
             align-items: center;
@@ -324,6 +346,43 @@
             font-family: inherit;
         }
         .dash-inspector-field textarea { min-height: 52px; font-family: Consolas, Monaco, monospace; }
+        .dash-col-list { display: flex; flex-direction: column; gap: 1px; margin: 4px 0 8px; }
+        .dash-col-row {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 3px 6px;
+            border-radius: 3px;
+            cursor: pointer;
+            font-size: 12px;
+        }
+        .dash-col-row:hover { background: var(--vscode-toolbar-hoverBackground, rgba(255,255,255,0.06)); }
+        .dash-col-row.selected { background: rgba(79,193,255,0.16); }
+        .dash-col-kind { font-size: 9px; letter-spacing: 0.04em; text-transform: uppercase; color: #888; }
+        .dash-recipe-block { margin: 8px 0; }
+        .dash-recipe-block h4 { margin: 6px 0 4px; }
+        .dash-width-radios { display: flex; gap: 4px; align-items: center; }
+        .dash-width-chip {
+            min-width: 28px;
+            padding: 3px 8px;
+            border: 1px solid var(--vscode-panel-border, #454545);
+            border-radius: 3px;
+            background: transparent;
+            color: inherit;
+            cursor: pointer;
+            font-size: 12px;
+        }
+        .dash-width-chip.selected {
+            background: rgba(79,193,255,0.22);
+            border-color: rgba(79,193,255,0.7);
+            color: #4FC1FF;
+        }
+        .dash-width-chip:disabled { opacity: 0.35; cursor: default; }
+        .dash-width-hint { font-size: 10px; color: #888; margin-left: 4px; }
+        .dash-inspector-hint { font-size: 11px; color: #888; margin: 8px 0; line-height: 1.4; }
+        .dash-inspector-footer { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--vscode-panel-border, #454545); }
+        details.dash-advanced-json { margin-top: 8px; }
+        details.dash-advanced-json summary { cursor: pointer; font-size: 11px; color: #999; }
         .dash-widget.is-editing {
             outline: 1px dashed rgba(79,193,255,0.55);
             outline-offset: 1px;
@@ -344,14 +403,74 @@
         .dash-widget.dash-drop-after { box-shadow: inset -3px 0 0 #4FC1FF; }
         .dash-gate-card {
             display: grid;
-            grid-template-columns: minmax(180px, 0.9fr) minmax(0, 1.6fr);
-            gap: 12px;
+            grid-template-columns: minmax(200px, 0.9fr) minmax(0, 1.6fr);
+            gap: 14px;
             align-items: stretch;
+            padding: 14px;
+            border-radius: 12px;
+            border-left-width: 3px;
+            border-left-color: #5ec8c0;
             break-inside: avoid;
         }
-        .dash-gate-card .dash-gate-meta { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-        .dash-gate-card .dash-gate-plot { min-width: 0; }
+        .dash-gate-meta { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+        .dash-gate-kicker-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .dash-gate-kicker {
+            font-size: 10px;
+            font-weight: 700;
+            letter-spacing: 0.1em;
+            text-transform: uppercase;
+            color: #5ec8c0;
+        }
+        .dash-gate-status {
+            display: none;
+            font-size: 10px;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            padding: 2px 8px;
+            border-radius: 6px;
+            width: fit-content;
+        }
+        .dash-gate-note { font-size: 11px; color: #999; line-height: 1.4; margin: 0; }
+        .dash-gate-plot { min-width: 0; min-height: 220px; }
+        .dash-gate-plot .dash-widget { height: 100%; border-radius: 8px; }
         .dash-gate-card .dash-widget { border: none; background: transparent; padding: 0; }
+        .dash-gate-card.check-pass { border-left-color: #4EC9B0; }
+        .dash-gate-card.check-pass .dash-gate-kicker { color: #4EC9B0; }
+        .dash-gate-card.check-pass .dash-gate-status {
+            display: inline-flex;
+            color: #4EC9B0;
+            background: rgba(78, 201, 176, 0.14);
+            border: 1px solid rgba(78, 201, 176, 0.45);
+        }
+        .dash-gate-card.check-pass .dash-gate-status::before { content: "PASS"; }
+        .dash-gate-card.check-warn { border-left-color: #d7ba7d; }
+        .dash-gate-card.check-warn .dash-gate-kicker { color: #d7ba7d; }
+        .dash-gate-card.check-warn .dash-gate-status {
+            display: inline-flex;
+            color: #d7ba7d;
+            background: rgba(215, 186, 125, 0.12);
+            border: 1px solid rgba(215, 186, 125, 0.4);
+        }
+        .dash-gate-card.check-warn .dash-gate-status::before { content: "WARN"; }
+        .dash-gate-card.check-fail,
+        .dash-gate-card.check-err { border-left-color: #f14c4c; }
+        .dash-gate-card.check-fail .dash-gate-kicker,
+        .dash-gate-card.check-err .dash-gate-kicker { color: #f14c4c; }
+        .dash-gate-card.check-fail .dash-gate-status,
+        .dash-gate-card.check-err .dash-gate-status {
+            display: inline-flex;
+            color: #f14c4c;
+            background: rgba(241, 76, 76, 0.12);
+            border: 1px solid rgba(241, 76, 76, 0.4);
+        }
+        .dash-gate-card.check-fail .dash-gate-status::before { content: "FAIL"; }
+        .dash-gate-card.check-err .dash-gate-status::before { content: "ERROR"; }
         .dash-kpis {
             display: flex;
             flex-wrap: wrap;
@@ -369,7 +488,9 @@
         body.vsplotter-cli #save-layout-btn,
         body.vsplotter-cli #cancel-layout-btn,
         body.vsplotter-cli #dash-edit-status,
-        body.vsplotter-cli #dash-editor-dock { display: none !important; }
+        body.vsplotter-cli #dash-editor-dock,
+        body.vsplotter-cli #dash-editor-left,
+        body.vsplotter-cli #dash-editor-right { display: none !important; }
         vsp-include { margin: 8px 0; }
         vsp-include .vsp-include-island { width: 100%; }
         .toolbar-btn.live-on { color: #4EC9B0; border-color: rgba(78,201,176,0.5); }
@@ -471,33 +592,34 @@
         <span class="spacer"></span>
         <span class="info" id="dash-info"></span>
     </div>
-    <div id="dash-editor-dock" data-ide-only="true">
-        <div class="dash-editor-pane">
-            <h3>Outline</h3>
-            <div style="margin-bottom:6px;">
-                <button type="button" class="dash-edit-mini" id="ol-up" title="Move up">↑</button>
-                <button type="button" class="dash-edit-mini" id="ol-down" title="Move down">↓</button>
-                <button type="button" class="dash-edit-mini" id="ol-span-minus" title="Narrower">span −</button>
-                <button type="button" class="dash-edit-mini" id="ol-span-plus" title="Wider">span +</button>
-                <button type="button" class="dash-edit-mini" id="ol-dup" title="Duplicate">Duplicate</button>
-                <button type="button" class="dash-edit-mini" id="ol-del" title="Delete">Delete</button>
-            </div>
-            <ol id="dash-outline"></ol>
-        </div>
-        <div class="dash-editor-pane">
-            <h3>Palette</h3>
-            <div id="dash-palette-list"></div>
-        </div>
-        <div class="dash-editor-pane" style="border-right:none; flex:1 1 260px; max-width:none;">
-            <h3>Inspector</h3>
-            <div id="dash-inspector"><span class="check-detail">Select a widget</span></div>
-        </div>
-    </div>
     <div id="dashboard-fileinfo">
         <span class="file-path-label">File:</span> <span id="file-path-text">—</span>
     </div>
     <div id="dash-load-banner" class="dash-load-banner" hidden>Loading…</div>
-    <div id="dashboard-root"></div>
+    <div id="dash-edit-stage">
+        <div id="dash-editor-left" data-ide-only="true">
+            <div class="dash-editor-pane">
+                <h3>Widget toolbox</h3>
+                <h4>Outline</h4>
+                <div class="dash-editor-actions">
+                    <button type="button" class="dash-edit-mini" id="ol-up" title="Move up">↑</button>
+                    <button type="button" class="dash-edit-mini" id="ol-down" title="Move down">↓</button>
+                    <button type="button" class="dash-edit-mini" id="ol-dup" title="Duplicate">Duplicate</button>
+                    <button type="button" class="dash-edit-mini" id="ol-del" title="Delete">Delete</button>
+                </div>
+                <ol id="dash-outline"></ol>
+                <h4>Page widgets</h4>
+                <div id="dash-palette-list"></div>
+            </div>
+        </div>
+        <div id="dashboard-root"></div>
+        <div id="dash-editor-right" data-ide-only="true">
+            <div class="dash-editor-pane">
+                <h3>Widget inspector</h3>
+                <div id="dash-inspector"><span class="check-detail">Select a column to add a widget, or click a card.</span></div>
+            </div>
+        </div>
+    </div>
 
     <script src="{{MEDIA_URI}}/lib/ag-grid-community.min.js"></script>
     <script src="{{MEDIA_URI}}/lib/uPlot.iife.min.js"></script>

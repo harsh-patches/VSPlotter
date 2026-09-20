@@ -1703,8 +1703,9 @@ suite('GUI regression screenshots', function () {
         await sleep(800);
         shot('08m-dashboard-edit-drag');
         shot('08n-dashboard-edit-outline');
-        await vscode.commands.executeCommand('vsplotter.dashboardEditorAction', 'palette');
-        await sleep(1200);
+        await vscode.commands.executeCommand('vsplotter.dashboardEditorAction', 'deselect');
+        await vscode.commands.executeCommand('vsplotter.dashboardEditorAction', 'inspectColumn', 'Sin(x)');
+        await sleep(800);
         shot('08o-dashboard-edit-palette');
         await vscode.commands.executeCommand('vsplotter.dashboardEditorAction', 'select', 0);
         await sleep(400);
@@ -1752,6 +1753,10 @@ suite('GUI regression screenshots', function () {
         assert.ok(
             /dash-gate-card/.test(gateHtml),
             'JSON gate export must emit dash-gate-card'
+        );
+        assert.ok(
+            /dash-gate-kicker/.test(gateHtml) && /dash-gate-status/.test(gateHtml),
+            'JSON gate export must emit recipe kicker + status chip'
         );
         assert.ok(
             /dash-verdict/.test(gateHtml),

@@ -933,6 +933,12 @@
       "maximum": 4,
       "description": "Grid column span for layout: \"grid\" (clamped to 1–4 at render time)"
     },
+    "WidgetMinSpan": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4,
+      "description": "Minimum grid column span. Width chips below this are disabled. Omitted gate/verdict/kpis default to 3 at edit/render time."
+    },
     "WidgetSource": {
       "type": "string",
       "minLength": 1,
@@ -1162,6 +1168,7 @@
           "description": "Markdown source (headings, paragraphs, `code`)"
         },
         "span": { "$ref": "#/definitions/WidgetSpan" },
+        "minSpan": { "$ref": "#/definitions/WidgetMinSpan" },
         "source": { "$ref": "#/definitions/WidgetSource" }
       }
     },
@@ -1184,6 +1191,7 @@
           "description": "Decimal places when the result is a number (\"0\", \"1\", \"2\", …)"
         },
         "span": { "$ref": "#/definitions/WidgetSpan" },
+        "minSpan": { "$ref": "#/definitions/WidgetMinSpan" },
         "source": { "$ref": "#/definitions/WidgetSource" }
       }
     },
@@ -1239,6 +1247,7 @@
           "description": "Decimal places when detail resolves to a number"
         },
         "span": { "$ref": "#/definitions/WidgetSpan" },
+        "minSpan": { "$ref": "#/definitions/WidgetMinSpan" },
         "source": { "$ref": "#/definitions/WidgetSource" },
         "link": {
           "type": "string",
@@ -1282,6 +1291,7 @@
           "description": "Event table columns to show. Default omits kind when every row shares the same kind; transitions default to #/x/from/to."
         },
         "span": { "$ref": "#/definitions/WidgetSpan" },
+        "minSpan": { "$ref": "#/definitions/WidgetMinSpan" },
         "source": { "$ref": "#/definitions/WidgetSource" }
       }
     },
@@ -1294,6 +1304,7 @@
         "type": { "const": "plot" },
         "id": { "$ref": "#/definitions/WidgetId" },
         "span": { "$ref": "#/definitions/WidgetSpan" },
+        "minSpan": { "$ref": "#/definitions/WidgetMinSpan" },
         "title": { "type": "string", "description": "Chart title" },
         "x": {
           "type": "string",
@@ -1399,6 +1410,7 @@
         "type": { "const": "grid" },
         "id": { "$ref": "#/definitions/WidgetId" },
         "span": { "$ref": "#/definitions/WidgetSpan" },
+        "minSpan": { "$ref": "#/definitions/WidgetMinSpan" },
         "title": { "type": "string", "description": "Optional grid title" },
         "gridOptions": {
           "$ref": "#/definitions/GridSettings/properties/gridOptions"
@@ -1450,7 +1462,8 @@
             }
           ]
         },
-        "span": { "$ref": "#/definitions/WidgetSpan" }
+        "span": { "$ref": "#/definitions/WidgetSpan" },
+        "minSpan": { "$ref": "#/definitions/WidgetMinSpan" }
       }
     },
     "DashboardParamDef": {
@@ -1511,6 +1524,7 @@
         "type": { "const": "gate" },
         "id": { "$ref": "#/definitions/WidgetId" },
         "span": { "$ref": "#/definitions/WidgetSpan" },
+        "minSpan": { "$ref": "#/definitions/WidgetMinSpan" },
         "source": { "$ref": "#/definitions/WidgetSource" },
         "title": { "type": "string" },
         "note": { "type": "string", "description": "Supporting caption under the title" },
@@ -1570,6 +1584,7 @@
         "type": { "const": "verdict" },
         "id": { "$ref": "#/definitions/WidgetId" },
         "span": { "$ref": "#/definitions/WidgetSpan" },
+        "minSpan": { "$ref": "#/definitions/WidgetMinSpan" },
         "source": { "$ref": "#/definitions/WidgetSource" },
         "title": { "type": "string" }
       }
@@ -1583,6 +1598,7 @@
         "type": { "const": "kpis" },
         "id": { "$ref": "#/definitions/WidgetId" },
         "span": { "$ref": "#/definitions/WidgetSpan" },
+        "minSpan": { "$ref": "#/definitions/WidgetMinSpan" },
         "source": { "$ref": "#/definitions/WidgetSource" },
         "title": { "type": "string" },
         "items": {

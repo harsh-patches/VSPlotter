@@ -507,6 +507,7 @@
         {
           "type": "kpis",
           "span": 4,
+          "minSpan": 3,
           "id": "kpis-run",
           "items": [
             { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
@@ -517,6 +518,7 @@
         {
           "type": "verdict",
           "span": 4,
+          "minSpan": 3,
           "id": "verdict-run",
           "title": "Overall acceptance"
         },
@@ -524,6 +526,7 @@
           "type": "gate",
           "id": "gate-temp-peak",
           "span": 4,
+          "minSpan": 3,
           "title": "Peak temp",
           "note": "Hard max 125°, warn 120°",
           "x": "Time",
@@ -535,6 +538,7 @@
           "type": "gate",
           "id": "gate-pressure",
           "span": 4,
+          "minSpan": 3,
           "title": "Pressure",
           "note": "Hard max 3.0",
           "x": "Time",
