@@ -310,6 +310,8 @@ Joining / merging rows across CSVs is **not required** and is not provided by th
 
 The picker groups by authoring layer — **JSON samples**, **JS hooks**, then **HTML samples** (example-json HTML first, then remaining bundled templates from [`templates/index.json`](../media/data/dashboards/templates/index.json) except Blank). **Live Refresh Dashboard** and **Feature Showcase** stay last under HTML. Catalog entries already referenced by `html` path or shadowed by name (e.g. Feature Showcase, Split Run) are not duplicated.
 
+Opening a sample does **not** write the extension catalog or your workspace file. JSON samples without `include` can **Edit layout**; persist with **Save as** (new `__dashboards__` entry). **Save** only updates a name that already exists in workspace `.vscode/vsplotter.json`. HTML / hook / include samples stay view-only — scaffold a workspace copy with **New Dashboard from Template** or copy the JSON into `__dashboards__`.
+
 ---
 
 ### Data sources and custom formats

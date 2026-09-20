@@ -132,6 +132,8 @@ Scaffold **Gate Card** for the full copy-paste shell (status chip via CSS `:has(
 
 JSON sibling (shared `limits` on one `gate` card, plus optional `verdict` / `kpis`). The JSON card uses the same recipe layout as the HTML Gate Card (category kicker + 12px check on the left, plot majority right; accent follows check status). Sample **Show Sample Dashboard → Gate cards (JSON)**. Optional `minSpan` (default 3) keeps the card from collapsing to one column in Edit layout.
 
+![JSON gate card (Warn band kicker + padded 12px check)](images/dashboard-editor/json-gate-card.png)
+
 ```json
 {
   "type": "gate",

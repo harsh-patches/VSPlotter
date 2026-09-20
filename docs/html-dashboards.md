@@ -42,7 +42,7 @@ This hub covers orientation and a minimal first dashboard. Detailed chapters:
 
 **Precedence** when more than one is set: **`hook` > `html` > `widgets`**.
 
-**Edit layout** is JSON-only (widgets, no `html` / `hook` / `include`): toolbox | canvas | column-first inspector. HTML and hook dashboards keep params / Live / Export; included packs are read-only in this version. Right-click a CSV for **Open Dashboard** (matching defs, then **Quick stats** / **Numeric overview** / **Categories**).
+**Edit layout** is JSON-only (widgets, no `html` / `hook` / `include`): toolbox | canvas | column-first inspector. Step-by-step: [JSON widgets — Edit layout](dashboard-json-widgets.md#edit-layout-json). HTML and hook dashboards keep params / Live / Export; included packs are read-only in this version. Right-click a CSV for **Open Dashboard** (matching defs, then **Quick stats** / **Numeric overview** / **Categories**).
 
 Use **HTML** when you want the dashboard to **read like a deliverable** — numbered sections, lead paragraphs, CSS-driven card rows. Expressions, analysis helpers, and live refresh work the same as in JSON dashboards.
 
@@ -150,6 +150,9 @@ Next: [Open as Dashboard / embedded manifests / templates / export](dashboard-co
 | Want every file’s full report on one pane | Prefer `mode: "sections"` (same widgets stacked per file) |
 | Want one run split across CSVs (different columns) | Prefer `mode: "composite"` + widget/tag `source` — no join required |
 | Want custom multi-file cards | Prefer a JS `hook` with a `for` loop over `files` |
+| Edit layout missing | Dashboard has `html`, `hook`, or `include` — JSON widgets only. **Show Sample Dashboard** JSON without include (Signal Summary, Gate cards) can edit; Runs include packs cannot. |
+| Save layout: not registered | Sample / unsaved canvas — use **Save as** (prompts for a workspace `__dashboards__` name). Registered tree dashboards use **Save**. |
+| Width radios stop at 3 | Dashboard `columns` is 3 (e.g. Signal Summary). Chips are `1`…`columns` (max 4). |
 
 **Escaping in HTML:** write `&amp;` for `&` in titles/text (`Temperature &amp; Pressure`). Inside attribute expressions, normal JS is fine (`&&`, `===`).
 

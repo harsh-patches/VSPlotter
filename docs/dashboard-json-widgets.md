@@ -49,7 +49,34 @@ In **`mode: "both"`**, `grid` widgets render only under the per-file switcher (n
 
 ### Edit layout (JSON)
 
-Toolbar **Edit layout** (IDE only) is enabled when the dashboard is JSON widgets with no `html`, `hook`, or `include`. Entering Edit snapshots the widget list. The canvas sits between a left **Widget toolbox** (outline + page widgets: Markdown / Grid / Verdict / KPIs) and a right **Widget inspector**. Reorder with outline ↑↓, Alt+↑/↓, or the gripper handle. The inspector lists file columns (filterable, like the grid sidebar). With no card selected, pick a column to add **Stat / Check / Plot / Gate / Events**. Click a card to edit it: width radios `1|2|3|4` (chips below `minSpan` disabled), title, Y/X, limits; Duplicate / Delete on the outline and the inspector footer. Advanced JSON stays collapsed. **Save** writes `__dashboards__`. **Cancel** restores the snapshot. Closing the tab while dirty discards the draft and toasts “Dashboard layout changes were discarded.” Plot pan/zoom is disabled until you exit Edit. Included packs, HTML templates, and JS hooks stay view-only (Edit Dashboard Settings still opens the source file). Ephemeral Open Dashboard starters use **Save as** (basename-anchored `match`).
+Toolbar **Edit layout** (IDE only) is on when the dashboard is JSON widgets with no `html`, `hook`, or `include`. HTML templates, JS hooks, and `include` packs stay view-only (**Edit Dashboard Settings** still opens the source file). Plot pan/zoom is off while Edit is on.
+
+![Edit layout: Widget toolbox, canvas, and Widget inspector](images/dashboard-editor/edit-layout.png)
+
+#### Workflow
+
+1. Open a JSON dashboard (Plots tree, **Open Dashboard**, or **Show Sample Dashboard** → Signal Summary / Gate cards (JSON)).
+2. Click **Edit layout**. The canvas sits between a left **Widget toolbox** and a right **Widget inspector**.
+3. **Add a widget:** deselect the canvas (Esc or empty space), pick a file column in the inspector, then a recipe — Stat (Peak / Min / Mean), Check (≤ max / ≥ min / band), Plot, Gate, or Events. Check and Gate ask for Max (and optional Warn max) before **Add widget**. Page-level Markdown / Grid / Verdict / KPIs live under **Page widgets** in the toolbox.
+4. **Edit a card:** click it (or the outline). Set **Width** (radios `1`…`columns`, max 4; chips below `minSpan` are disabled — omitted gate / verdict / kpis floor at 3), title / label, X/Y, and limits (Min / Max / Warn min / Warn max). Gate also has **Check label** and **Note**. **Advanced JSON** stays collapsed.
+5. Reorder with outline ↑↓, Alt+↑/↓, or the gripper. Duplicate / Delete are on the outline and the inspector footer.
+6. Persist:
+   - **Save** — dashboard already in workspace `.vscode/vsplotter.json` `__dashboards__`. Stays in Edit; the snapshot updates so **Discard** will not rewind past this save.
+   - **Save as** — ephemeral starters (**Quick stats** / **Numeric overview** / **Categories**) and **Show Sample Dashboard** JSON canvases that are not in the workspace file. Prompts for a `__dashboards__` name and a basename-anchored `match` (not an absolute `files` path). Does **not** rewrite the bundled sample inside the extension.
+   - **Discard** — restore the last snapshot and leave Edit.
+7. Click **Edit layout** again to leave. If the draft is dirty, confirm discard — the canvas snaps back to the last snapshot. Closing a dirty tab drops the draft and toasts “Dashboard layout changes were discarded.” CLI / exported HTML stay view-only.
+
+| Toolbar | Action |
+|---|---|
+| **Edit layout** | Enter / leave. Dirty leave asks to discard (does not Save). |
+| **Save** / **Save as** | Persist to workspace `__dashboards__` (label follows whether the name is already registered). |
+| **Discard** | Restore the last snapshot and leave Edit. Always enabled while editing. |
+
+Keyboard while Edit is on: **Alt+↑** / **Alt+↓** reorder the selected card; **Esc** deselects (unless focus is in an inspector field).
+
+![Inspector column recipes for adding a Stat, Check, Plot, Gate, or Events widget](images/dashboard-editor/add-widget.png)
+
+Width chips follow the dashboard `columns` count (Signal Summary is `columns: 3`, so you see `1|2|3`, not `4`). Included packs cannot be inlined from this editor.
 
 ### Includes
 

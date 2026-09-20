@@ -6,7 +6,7 @@ Handoff specs that shipped in **1.10.8** / **1.10.9** (kept for diagnosis notes;
 
 | Plan | Status | Outcome |
 |---|---|---|
-| [plan-dashboard-editor.md](plan-dashboard-editor.md) | **done** (1.10.9) | JSON **Edit layout** (ephemeral draft, Save / Cancel) + **Open Dashboard** on a CSV with generic starters; **`gate` / `verdict` / `kpis`** widgets |
+| [plan-dashboard-editor.md](plan-dashboard-editor.md) | **done** (1.10.9) | JSON **Edit layout** (ephemeral draft, Save / Save as / Discard) + **Open Dashboard** on a CSV with generic starters; **`gate` / `verdict` / `kpis`** widgets |
 
 ## Shipped in 1.10.8
 
