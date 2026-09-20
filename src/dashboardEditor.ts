@@ -609,9 +609,10 @@ function primaryGateCheck(g: GateWidget): CheckWidget | undefined {
 export function gateKickerLabel(g: GateWidget): string {
     const lim = g.limits;
     if (lim && typeof lim === 'object') {
-        const hasMin = lim.min != null;
-        const hasMax = lim.max != null;
-        const hasWarn = lim.warnMin != null || lim.warnMax != null;
+        const hasMin = lim.min !== undefined && lim.min !== null;
+        const hasMax = lim.max !== undefined && lim.max !== null;
+        const hasWarn = (lim.warnMin !== undefined && lim.warnMin !== null) ||
+            (lim.warnMax !== undefined && lim.warnMax !== null);
         if (g.sigmaBounds) {
             return 'Limits + sigma';
         }
