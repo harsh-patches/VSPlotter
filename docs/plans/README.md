@@ -1,6 +1,12 @@
 # Implementation plans
 
-Handoff specs that shipped in **1.10.8**. Kept for diagnosis notes; do not re-implement.
+Handoff specs that shipped in **1.10.8** (kept for diagnosis notes; do not re-implement), plus proposed work that has not started.
+
+## Proposed (review before coding)
+
+| Plan | Status | Outcome |
+|---|---|---|
+| [plan-dashboard-editor.md](plan-dashboard-editor.md) | **proposed** | JSON dashboard **Edit layout** (ephemeral draft, Save / Cancel, row reorder) plus **Open Dashboard** on a CSV with schema-agnostic bundled starters |
 
 ## Shipped in 1.10.8
 
