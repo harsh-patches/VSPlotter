@@ -488,6 +488,62 @@
       ]
     },
 
+    "Gate cards (JSON)": {
+      "title": "Gate cards (JSON)",
+      "mode": "per-file",
+      "layout": "grid",
+      "columns": 4,
+      "x": "Time",
+      "match": ".*runs/run_.*\\.csv$",
+      "files": [
+        "{{EXTENSION}}/media/data/dashboards/runs/run_001.csv"
+      ],
+      "widgets": [
+        {
+          "type": "markdown",
+          "span": 4,
+          "text": "# Gate cards (JSON)\nShared limits on a `gate` card, plus a `verdict` and `kpis` band. Sibling of the HTML Gate Card template."
+        },
+        {
+          "type": "kpis",
+          "span": 4,
+          "id": "kpis-run",
+          "items": [
+            { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
+            { "type": "stat", "label": "100° crossings", "value": "crossings(col('Temp'), 100).length" },
+            { "type": "check", "label": "Peak ≤ 125°", "limits": { "column": "Temp", "max": 125 }, "format": "1" }
+          ]
+        },
+        {
+          "type": "verdict",
+          "span": 4,
+          "id": "verdict-run",
+          "title": "Overall acceptance"
+        },
+        {
+          "type": "gate",
+          "id": "gate-temp-peak",
+          "span": 4,
+          "title": "Peak temp",
+          "note": "Hard max 125°, warn 120°",
+          "x": "Time",
+          "y": ["Temp"],
+          "limits": { "column": "Temp", "max": 125, "warnMax": 120, "label": "max" },
+          "annotations": "crossings(col('Temp'), 100)"
+        },
+        {
+          "type": "gate",
+          "id": "gate-pressure",
+          "span": 4,
+          "title": "Pressure",
+          "note": "Hard max 3.0",
+          "x": "Time",
+          "y": ["Pressure"],
+          "limits": { "column": "Pressure", "max": 3, "label": "max" }
+        }
+      ]
+    },
+
     "Live Refresh Dashboard": {
       "title": "Live Refresh Dashboard",
       "html": "live-refresh.html"

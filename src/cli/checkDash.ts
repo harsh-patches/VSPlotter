@@ -19,6 +19,7 @@ import {
     type TimingSpec,
     type WindowMeasureSpec
 } from '../dashboard';
+import { collectCheckWidgets } from '../dashboardEditor';
 import { parseFile, plotFileColumn, plotFileRowCount, type PlotFileData } from '../vsplotter';
 import {
     cliInfoLog,
@@ -306,17 +307,13 @@ function parseVspChecks(htmlBody: string): ParsedCheck[] {
     return checks;
 }
 
-/** Collect checks from JSON `widgets` (includes already expanded). */
+/** Collect checks from JSON `widgets` (includes already expanded; flattens gate / kpis). */
 export function parseJsonChecks(widgets: DashboardWidget[] | undefined): ParsedCheck[] {
     if (!widgets || !widgets.length) {
         return [];
     }
     const checks: ParsedCheck[] = [];
-    for (const w of widgets) {
-        if (!w || w.type !== 'check') {
-            continue;
-        }
-        const cw = w as CheckWidget;
+    for (const cw of collectCheckWidgets(widgets)) {
         const label = cw.label || 'check';
         const source = typeof cw.source === 'string' ? cw.source : undefined;
         const base: ParsedCheck = {

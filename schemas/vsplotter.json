@@ -1143,6 +1143,12 @@
         "area": { "type": "number" }
       }
     },
+    "WidgetId": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-zA-Z0-9._-]+$",
+      "description": "Stable widget id for check→plot links and Edit layout. Assigned on first Edit/Save when omitted."
+    },
     "MarkdownWidget": {
       "type": "object",
       "description": "Markdown block; supports {{file.*}} / {{data.*}} tokens.",
@@ -1150,6 +1156,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "markdown" },
+        "id": { "$ref": "#/definitions/WidgetId" },
         "text": {
           "type": "string",
           "description": "Markdown source (headings, paragraphs, `code`)"
@@ -1165,6 +1172,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "stat" },
+        "id": { "$ref": "#/definitions/WidgetId" },
         "label": { "type": "string", "description": "Card title" },
         "value": {
           "type": "string",
@@ -1186,6 +1194,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "check" },
+        "id": { "$ref": "#/definitions/WidgetId" },
         "label": { "type": "string", "description": "Gate name" },
         "value": {
           "type": "string",
@@ -1251,6 +1260,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "events" },
+        "id": { "$ref": "#/definitions/WidgetId" },
         "title": { "type": "string", "description": "Table heading" },
         "value": {
           "type": "string",
@@ -1282,6 +1292,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "plot" },
+        "id": { "$ref": "#/definitions/WidgetId" },
         "span": { "$ref": "#/definitions/WidgetSpan" },
         "title": { "type": "string", "description": "Chart title" },
         "x": {
@@ -1386,6 +1397,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "grid" },
+        "id": { "$ref": "#/definitions/WidgetId" },
         "span": { "$ref": "#/definitions/WidgetSpan" },
         "title": { "type": "string", "description": "Optional grid title" },
         "gridOptions": {
@@ -1404,6 +1416,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "compare" },
+        "id": { "$ref": "#/definitions/WidgetId" },
         "title": { "type": "string", "description": "Optional table title" },
         "columns": {
           "type": "array",
@@ -1489,6 +1502,102 @@
         "logo": { "type": "string", "description": "Relative/absolute path or URL for a logo image" }
       }
     },
+    "GateWidget": {
+      "type": "object",
+      "description": "JSON gate card: check ↔ plot with shared limits. Optional extra checks; worst status wins. Not a nested group.",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "gate" },
+        "id": { "$ref": "#/definitions/WidgetId" },
+        "span": { "$ref": "#/definitions/WidgetSpan" },
+        "source": { "$ref": "#/definitions/WidgetSource" },
+        "title": { "type": "string" },
+        "note": { "type": "string", "description": "Supporting caption under the title" },
+        "label": { "type": "string", "description": "Primary check label (defaults to title)" },
+        "x": { "type": "string", "minLength": 1 },
+        "y": { "type": "array", "items": { "type": "string" } },
+        "opts": { "$ref": "#/definitions/PlotSettings/properties/opts" },
+        "annotations": {
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            { "type": "array", "items": { "$ref": "#/definitions/EventPoint" } }
+          ]
+        },
+        "sigmaBounds": {
+          "oneOf": [
+            { "$ref": "#/definitions/SigmaBounds" },
+            { "type": "array", "items": { "$ref": "#/definitions/SigmaBounds" }, "minItems": 1 }
+          ]
+        },
+        "referenceLines": {
+          "oneOf": [
+            { "$ref": "#/definitions/ReferenceLine" },
+            { "type": "array", "items": { "$ref": "#/definitions/ReferenceLine" }, "minItems": 1 }
+          ]
+        },
+        "limits": { "$ref": "#/definitions/LimitSpec" },
+        "timing": { "$ref": "#/definitions/TimingSpec" },
+        "when": { "$ref": "#/definitions/WindowMeasureSpec" },
+        "value": { "type": "string", "minLength": 1 },
+        "format": { "type": "string" },
+        "severity": { "type": "string", "enum": ["error", "warn"] },
+        "detail": { "type": "string" },
+        "detailPass": { "type": "string" },
+        "detailFail": { "type": "string" },
+        "detailWarn": { "type": "string" },
+        "checks": {
+          "type": "array",
+          "maxItems": 8,
+          "items": { "$ref": "#/definitions/CheckWidget" },
+          "description": "Extra checks on the same card (worst status wins)"
+        }
+      },
+      "anyOf": [
+        { "required": ["limits"] },
+        { "required": ["timing"] },
+        { "required": ["when"] },
+        { "required": ["value"] },
+        { "required": ["checks"] }
+      ]
+    },
+    "VerdictWidget": {
+      "type": "object",
+      "description": "In-body PASS/WARN/FAIL rollup from checks on this dashboard (including nested gate checks).",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "verdict" },
+        "id": { "$ref": "#/definitions/WidgetId" },
+        "span": { "$ref": "#/definitions/WidgetSpan" },
+        "source": { "$ref": "#/definitions/WidgetSource" },
+        "title": { "type": "string" }
+      }
+    },
+    "KpisWidget": {
+      "type": "object",
+      "description": "One band of stat/check cards (max 8). Editor treats the band as a single tile.",
+      "required": ["type", "items"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "kpis" },
+        "id": { "$ref": "#/definitions/WidgetId" },
+        "span": { "$ref": "#/definitions/WidgetSpan" },
+        "source": { "$ref": "#/definitions/WidgetSource" },
+        "title": { "type": "string" },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "oneOf": [
+              { "$ref": "#/definitions/StatWidget" },
+              { "$ref": "#/definitions/CheckWidget" }
+            ]
+          }
+        }
+      }
+    },
     "DashboardWidget": {
       "description": "One dashboard panel widget",
       "oneOf": [
@@ -1498,7 +1607,10 @@
         { "$ref": "#/definitions/EventsWidget" },
         { "$ref": "#/definitions/PlotWidget" },
         { "$ref": "#/definitions/GridWidget" },
-        { "$ref": "#/definitions/CompareWidget" }
+        { "$ref": "#/definitions/CompareWidget" },
+        { "$ref": "#/definitions/GateWidget" },
+        { "$ref": "#/definitions/VerdictWidget" },
+        { "$ref": "#/definitions/KpisWidget" }
       ]
     },
     "DashboardFragment": {

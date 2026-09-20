@@ -41,6 +41,8 @@ export type WidgetSource = string;
 
 export interface MarkdownWidget {
     type: 'markdown';
+    /** Stable id for check links and Edit layout (assigned on first Edit / Save). */
+    id?: string;
     text: string;
     span?: number;
     /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
@@ -49,6 +51,7 @@ export interface MarkdownWidget {
 
 export interface StatWidget {
     type: 'stat';
+    id?: string;
     label: string;
     /** Sandboxed expression returning a scalar (evaluated in the webview). */
     value: string;
@@ -61,6 +64,7 @@ export interface StatWidget {
 
 export interface EventsWidget {
     type: 'events';
+    id?: string;
     title: string;
     /** Sandboxed expression returning an EventPoint[] (evaluated in the webview). */
     value: string;
@@ -83,6 +87,7 @@ export interface EventsWidget {
 /** Plot widget body mirrors PlotSettings; extra `annotations` overlays detected events. */
 export interface PlotWidget {
     type: 'plot';
+    id?: string;
     span?: number;
     title?: string;
     x?: string;
@@ -270,6 +275,7 @@ export interface ReferenceLine {
 /** Grid widget body mirrors GridSettings. */
 export interface GridWidget {
     type: 'grid';
+    id?: string;
     span?: number;
     title?: string;
     gridOptions?: Record<string, unknown>;
@@ -284,6 +290,7 @@ export interface GridWidget {
  */
 export interface CheckWidget {
     type: 'check';
+    id?: string;
     label: string;
     /** Sandboxed expression: truthy = PASS, or `'pass'|'warn'|'fail'` string. */
     value?: string;
@@ -379,6 +386,7 @@ export interface CompareColumn {
  */
 export interface CompareWidget {
     type: 'compare';
+    id?: string;
     title?: string;
     /** One column per declared expression. */
     columns: CompareColumn[];
@@ -389,6 +397,60 @@ export interface CompareWidget {
     source?: WidgetSource;
 }
 
+/**
+ * JSON gate card: one check ↔ plot shell with shared `limits` (worst extra check wins).
+ * Not a nested `group`. HTML Gate Card CSS lives on `.dash-gate-card`.
+ */
+export interface GateWidget {
+    type: 'gate';
+    id?: string;
+    span?: number;
+    source?: WidgetSource;
+    title?: string;
+    /** Supporting note under the title. */
+    note?: string;
+    /** Primary check label (defaults to `title`). */
+    label?: string;
+    x?: string;
+    y?: string[];
+    opts?: Record<string, unknown>;
+    annotations?: string | EventPoint[];
+    sigmaBounds?: SigmaBounds | SigmaBounds[];
+    referenceLines?: ReferenceLine | ReferenceLine[];
+    /** Shared spec corridor (plot overlay + primary check). Column defaults to first Y. */
+    limits?: LimitSpec;
+    timing?: TimingSpec;
+    when?: WindowMeasureSpec;
+    value?: string;
+    format?: string;
+    severity?: 'error' | 'warn';
+    detail?: string;
+    detailPass?: string;
+    detailFail?: string;
+    detailWarn?: string;
+    /** Extra checks on the same card (worst status wins). */
+    checks?: CheckWidget[];
+}
+
+/** In-body PASS/WARN/FAIL rollup card (export header verdict is separate). */
+export interface VerdictWidget {
+    type: 'verdict';
+    id?: string;
+    span?: number;
+    source?: WidgetSource;
+    title?: string;
+}
+
+/** One draggable band of stat/check cards (cap 8 items). */
+export interface KpisWidget {
+    type: 'kpis';
+    id?: string;
+    span?: number;
+    source?: WidgetSource;
+    title?: string;
+    items: Array<StatWidget | CheckWidget>;
+}
+
 export type DashboardWidget =
     | MarkdownWidget
     | StatWidget
@@ -396,7 +458,10 @@ export type DashboardWidget =
     | PlotWidget
     | GridWidget
     | CheckWidget
-    | CompareWidget;
+    | CompareWidget
+    | GateWidget
+    | VerdictWidget
+    | KpisWidget;
 
 /** Optional report metadata shown in the live header and HTML export. */
 export interface DashboardReportMeta {
@@ -470,6 +535,10 @@ export interface DashboardDef {
     html?: string;
     /** Relative JS hook module path (Layer 3). Overrides `widgets`. */
     hook?: string;
+    /**
+     * Runtime-only: generic / unsaved dashboard. Never written to `__dashboards__`.
+     */
+    ephemeral?: boolean;
 }
 
 /**
@@ -649,7 +718,20 @@ export function buildShowSampleDashboardPicks(
     return items;
 }
 
-const WIDGET_TYPES = new Set(['markdown', 'stat', 'events', 'plot', 'grid', 'check', 'compare']);
+const WIDGET_TYPES = new Set([
+    'markdown',
+    'stat',
+    'events',
+    'plot',
+    'grid',
+    'check',
+    'compare',
+    'gate',
+    'verdict',
+    'kpis'
+]);
+
+const WIDGET_ID_RE = /^[a-zA-Z0-9._-]+$/;
 
 const VALID_PARAM_TYPES = new Set(['number', 'select', 'column', 'range']);
 
@@ -1286,12 +1368,63 @@ function validatePlotOverlays(w: Record<string, unknown>): boolean {
     return true;
 }
 
+function isValidCheckFields(w: Record<string, unknown>, requireGate: boolean): boolean {
+    if (typeof w.label !== 'string') {
+        return false;
+    }
+    const hasValue = typeof w.value === 'string' && w.value.length > 0;
+    const hasLimits = w.limits !== undefined && isValidLimitSpec(w.limits, true);
+    if (w.limits !== undefined && !hasLimits) {
+        return false;
+    }
+    const hasTiming = w.timing !== undefined && isValidTimingSpec(w.timing);
+    if (w.timing !== undefined && !hasTiming) {
+        return false;
+    }
+    const hasWhen = w.when !== undefined && isValidWindowMeasureSpec(w.when);
+    if (w.when !== undefined && !hasWhen) {
+        return false;
+    }
+    if (w.severity !== undefined && w.severity !== 'error' && w.severity !== 'warn') {
+        return false;
+    }
+    if (w.link !== undefined && typeof w.link !== 'string') {
+        return false;
+    }
+    if (w.detail !== undefined && typeof w.detail !== 'string') {
+        return false;
+    }
+    if (w.detailPass !== undefined && typeof w.detailPass !== 'string') {
+        return false;
+    }
+    if (w.detailFail !== undefined && typeof w.detailFail !== 'string') {
+        return false;
+    }
+    if (w.detailWarn !== undefined && typeof w.detailWarn !== 'string') {
+        return false;
+    }
+    if (w.format !== undefined && typeof w.format !== 'string') {
+        return false;
+    }
+    if (requireGate) {
+        return hasValue || hasLimits || hasTiming || hasWhen;
+    }
+    return true;
+}
+
+function isValidOptionalWidgetId(id: unknown): boolean {
+    return id === undefined || (typeof id === 'string' && id.length > 0 && WIDGET_ID_RE.test(id));
+}
+
 /** Validate a single widget object. */
 export function isValidWidget(w: unknown): w is DashboardWidget {
     if (!isPlainObject(w) || typeof w.type !== 'string' || !WIDGET_TYPES.has(w.type)) {
         return false;
     }
     if (w.source !== undefined && typeof w.source !== 'string') {
+        return false;
+    }
+    if (!isValidOptionalWidgetId(w.id)) {
         return false;
     }
     switch (w.type) {
@@ -1326,42 +1459,85 @@ export function isValidWidget(w: unknown): w is DashboardWidget {
         }
         case 'grid':
             return true;
-        case 'check': {
-            if (typeof w.label !== 'string') {
+        case 'check':
+            return isValidCheckFields(w, true);
+        case 'verdict':
+            return w.title === undefined || typeof w.title === 'string';
+        case 'kpis': {
+            if (w.title !== undefined && typeof w.title !== 'string') {
                 return false;
             }
-            const hasValue = typeof w.value === 'string' && w.value.length > 0;
-            const hasLimits = w.limits !== undefined && isValidLimitSpec(w.limits, true);
-            if (w.limits !== undefined && !hasLimits) {
+            if (!Array.isArray(w.items) || w.items.length < 1 || w.items.length > 8) {
                 return false;
             }
-            const hasTiming = w.timing !== undefined && isValidTimingSpec(w.timing);
-            if (w.timing !== undefined && !hasTiming) {
+            return w.items.every((item: unknown) => {
+                if (!isPlainObject(item) || (item.type !== 'stat' && item.type !== 'check')) {
+                    return false;
+                }
+                return isValidWidget(item);
+            });
+        }
+        case 'gate': {
+            if (w.title !== undefined && typeof w.title !== 'string') {
                 return false;
             }
-            const hasWhen = w.when !== undefined && isValidWindowMeasureSpec(w.when);
-            if (w.when !== undefined && !hasWhen) {
+            if (w.note !== undefined && typeof w.note !== 'string') {
+                return false;
+            }
+            if (w.label !== undefined && typeof w.label !== 'string') {
+                return false;
+            }
+            if (w.x !== undefined && (typeof w.x !== 'string' || !w.x.length)) {
+                return false;
+            }
+            if (w.y !== undefined && !Array.isArray(w.y)) {
+                return false;
+            }
+            if (w.limits !== undefined && !isValidLimitSpec(w.limits, false)) {
+                return false;
+            }
+            if (w.timing !== undefined && !isValidTimingSpec(w.timing)) {
+                return false;
+            }
+            if (w.when !== undefined && !isValidWindowMeasureSpec(w.when)) {
+                return false;
+            }
+            if (w.value !== undefined && (typeof w.value !== 'string' || !w.value.length)) {
                 return false;
             }
             if (w.severity !== undefined && w.severity !== 'error' && w.severity !== 'warn') {
                 return false;
             }
-            if (w.link !== undefined && typeof w.link !== 'string') {
+            for (const key of ['detail', 'detailPass', 'detailFail', 'detailWarn', 'format'] as const) {
+                if (w[key] !== undefined && typeof w[key] !== 'string') {
+                    return false;
+                }
+            }
+            if (!validatePlotOverlays(w)) {
                 return false;
             }
-            if (w.detail !== undefined && typeof w.detail !== 'string') {
-                return false;
+            if (w.checks !== undefined) {
+                if (!Array.isArray(w.checks) || w.checks.length > 8) {
+                    return false;
+                }
+                const extraOk = w.checks.every((c: unknown) => {
+                    if (!isPlainObject(c)) {
+                        return false;
+                    }
+                    const asCheck = c.type === 'check' ? c : { ...c, type: 'check' };
+                    return isValidWidget(asCheck);
+                });
+                if (!extraOk) {
+                    return false;
+                }
             }
-            if (w.detailPass !== undefined && typeof w.detailPass !== 'string') {
-                return false;
-            }
-            if (w.detailFail !== undefined && typeof w.detailFail !== 'string') {
-                return false;
-            }
-            if (w.detailWarn !== undefined && typeof w.detailWarn !== 'string') {
-                return false;
-            }
-            return hasValue || hasLimits || hasTiming || hasWhen;
+            const hasPrimary =
+                (typeof w.value === 'string' && w.value.length > 0) ||
+                w.limits !== undefined ||
+                w.timing !== undefined ||
+                w.when !== undefined;
+            const hasExtras = Array.isArray(w.checks) && w.checks.length > 0;
+            return hasPrimary || hasExtras;
         }
         case 'compare': {
             if (w.title !== undefined && typeof w.title !== 'string') {
@@ -2724,11 +2900,19 @@ function widgetDeclaresSource(w: DashboardWidget | undefined): boolean {
     const anyW = w as DashboardWidget & {
         source?: string;
         when?: { window?: { source?: string }; measure?: { source?: string } };
+        checks?: DashboardWidget[];
+        items?: DashboardWidget[];
     };
     if (typeof anyW.source === 'string' && anyW.source.length) {
         return true;
     }
     if (anyW.when?.window?.source || anyW.when?.measure?.source) {
+        return true;
+    }
+    if (Array.isArray(anyW.checks) && anyW.checks.some(widgetDeclaresSource)) {
+        return true;
+    }
+    if (Array.isArray(anyW.items) && anyW.items.some(widgetDeclaresSource)) {
         return true;
     }
     return false;

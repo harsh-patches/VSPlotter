@@ -81,4 +81,24 @@ suite('dashboardParseColumns', () => {
             undefined
         );
     });
+
+    test('gate widget projects y and limits columns', () => {
+        const def: DashboardDef = {
+            name: 'Gate',
+            mode: 'per-file',
+            x: 'Time',
+            widgets: [
+                {
+                    type: 'gate',
+                    title: 'Peak temp',
+                    y: ['Temp'],
+                    limits: { column: 'Temp', max: 125 }
+                }
+            ]
+        };
+        const cols = collectDashboardColumnsToInclude(def, '/data/run.csv', ['/data/run.csv']);
+        assert.ok(cols);
+        assert.ok(cols!.includes('Time'));
+        assert.ok(cols!.includes('Temp'));
+    });
 });

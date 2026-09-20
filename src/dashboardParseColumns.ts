@@ -10,10 +10,13 @@ import {
     type CompareWidget,
     type DashboardDef,
     type EventsWidget,
+    type GateWidget,
     type GridWidget,
+    type KpisWidget,
     type PlotWidget,
     type StatWidget
 } from './dashboard';
+import { collectCheckWidgets, gateToPlotWidget } from './dashboardEditor';
 import {
     collectPhysicalCsvColumnKeysForPlot,
     ROW_NUM_NAME,
@@ -175,6 +178,77 @@ export function collectDashboardColumnsToInclude(
                     needsFull = true;
                 }
                 break;
+            case 'gate': {
+                const g = widget as GateWidget;
+                if (addPlotColumns(cols, gateToPlotWidget(g), def.x, headers)) {
+                    needsFull = true;
+                }
+                for (const c of collectCheckWidgets([g])) {
+                    if (c.limits?.column) {
+                        cols.add(c.limits.column);
+                    }
+                    if (c.timing?.column) {
+                        cols.add(c.timing.column);
+                    }
+                    if (c.when) {
+                        needsFull = true;
+                    }
+                    if (
+                        addExprStrings(
+                            cols,
+                            c.value,
+                            c.detail,
+                            c.detailPass,
+                            c.detailFail,
+                            c.detailWarn
+                        )
+                    ) {
+                        needsFull = true;
+                    }
+                }
+                if (def.x) {
+                    cols.add(def.x);
+                }
+                break;
+            }
+            case 'verdict':
+                break;
+            case 'kpis': {
+                const k = widget as KpisWidget;
+                for (const item of k.items || []) {
+                    if (item.type === 'stat') {
+                        if (addExprStrings(cols, item.value)) {
+                            needsFull = true;
+                        }
+                    } else if (item.type === 'check') {
+                        if (item.limits?.column) {
+                            cols.add(item.limits.column);
+                        }
+                        if (item.timing?.column) {
+                            cols.add(item.timing.column);
+                        }
+                        if (item.when) {
+                            needsFull = true;
+                        }
+                        if (
+                            addExprStrings(
+                                cols,
+                                item.value,
+                                item.detail,
+                                item.detailPass,
+                                item.detailFail,
+                                item.detailWarn
+                            )
+                        ) {
+                            needsFull = true;
+                        }
+                    }
+                }
+                if (def.x) {
+                    cols.add(def.x);
+                }
+                break;
+            }
             case 'grid': {
                 const g = widget as GridWidget;
                 const uo = (g.userOptions || {}) as {
