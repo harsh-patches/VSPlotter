@@ -7,9 +7,11 @@
     #dashboard-toolbar,
     #dashboard-fileinfo,
     #params-bar,
+    #dash-editor-dock,
     .export-toolbar,
     .export-tip,
     .widget-actions,
+    .dash-edit-handle,
     .report-toc,
     .back-top {
         display: none !important;

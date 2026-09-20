@@ -2,7 +2,7 @@
   "name": "vsplotter",
   "displayName": "VS Plotter",
   "description": "Lightweight, high-performance plots, grids, and multi-file dashboards for CSV/JSON and convertible formats in Visual Studio Code",
-  "version": "1.10.8",
+  "version": "1.10.9",
   "publisher": "RafaelArvelo",
   "engines": {
     "vscode": "^1.60.0",
@@ -285,6 +285,11 @@
           "group": "navigation"
         },
         {
+          "command": "vsplotter.openDashboard",
+          "when": "resourceExtname == .csv || resourceExtname == .json || resourceExtname == .tsv || resourceExtname in vsplotter.supportedExtensions",
+          "group": "navigation"
+        },
+        {
           "command": "vsplotter.openHtmlAsDashboard",
           "when": "resourceExtname == .html",
           "group": "navigation"
@@ -328,6 +333,11 @@
           "group": "navigation"
         },
         {
+          "command": "vsplotter.openDashboard",
+          "when": "resourceExtname == .csv || resourceExtname == .json || resourceExtname == .tsv || resourceExtname in vsplotter.supportedExtensions",
+          "group": "navigation"
+        },
+        {
           "command": "vsplotter.openHtmlAsDashboard",
           "when": "resourceExtname == .html",
           "group": "navigation"
@@ -348,6 +358,11 @@
           "command": "vsplotter.createAGGrid",
           "when": "view == vsplotterPlots && (viewItem == file || viewItem == savedPlotFile)",
           "group": "inline"
+        },
+        {
+          "command": "vsplotter.openDashboard",
+          "when": "view == vsplotterPlots && (viewItem == file || viewItem == savedPlotFile)",
+          "group": "context"
         },
         {
           "command": "vsplotter.openDashboard",

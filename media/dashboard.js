@@ -76,6 +76,22 @@
     const exportBtn = document.getElementById('export-btn');
     const refreshBtn = document.getElementById('refresh-btn');
     const liveBtn = document.getElementById('live-btn');
+    const editLayoutBtn = document.getElementById('edit-layout-btn');
+    const saveLayoutBtn = document.getElementById('save-layout-btn');
+    const cancelLayoutBtn = document.getElementById('cancel-layout-btn');
+    const editStatusEl = document.getElementById('dash-edit-status');
+    const editorDockEl = document.getElementById('dash-editor-dock');
+    const outlineEl = document.getElementById('dash-outline');
+    const paletteListEl = document.getElementById('dash-palette-list');
+    const inspectorEl = document.getElementById('dash-inspector');
+
+    let layoutDraft = null;
+    let layoutSnapshot = null;
+    let layoutDirty = false;
+    let selectedWidgetIndex = -1;
+    let dragFromIndex = -1;
+    let dragInProgress = false;
+    let inspectorDebounce = null;
 
     let lastDashStatusText = '';
     /**
@@ -464,8 +480,27 @@
             return;
         }
         if (m.command === 'createDashboard') {
+            if (dragInProgress) {
+                return;
+            }
             const prevParams = paramValues;
+            const keepDraft = !!(layoutDraft && Array.isArray(layoutDraft.widgets));
             payload = m.data;
+            if (keepDraft && layoutDraft && layoutDraft.widgets) {
+                payload.widgets = layoutDraft.widgets;
+                if (layoutDraft.columns != null) {
+                    payload.columns = layoutDraft.columns;
+                }
+                if (layoutDraft.layout) {
+                    payload.layout = layoutDraft.layout;
+                }
+                if (layoutDraft.x !== undefined) {
+                    payload.x = layoutDraft.x;
+                }
+                if (layoutDraft.title) {
+                    payload.title = layoutDraft.title;
+                }
+            }
             paramValues = Object.assign({}, (payload && payload.paramValues) || {});
             // Keep in-session edits across Refresh / live reload unless the host
             // already supplied explicit paramValues (e.g. re-open live, Save params).
@@ -478,6 +513,7 @@
             }
             liveEnabled = !(payload && payload.liveRefreshEnabled === false);
             syncLiveButton();
+            syncEditorChrome();
             checkRollup = [];
             // Immediate chrome feedback — do not wait for the first parse RPC.
             if (titleEl) {
@@ -493,8 +529,24 @@
                         : 'Preparing dashboard…'
                 );
             }
-            scheduleRenderDashboard(false);
+            scheduleRenderDashboard(keepDraft);
             return;
+        }
+        if (m.command === 'dashboardLayoutSaved') {
+            layoutDirty = false;
+            if (m.ephemeral === false && payload && payload.editor) {
+                payload.editor.ephemeral = false;
+            }
+            if (m.name && payload) {
+                payload.name = m.name;
+            }
+            syncEditorChrome();
+            return;
+        }
+        if (m.command === 'dashboardEditorAction') {
+            applyEditorAction(m.action, m.extra);
+            return;
+        }
         }
         if (m.command === 'provideExportEstimate') {
             vscode.postMessage({
@@ -1173,6 +1225,25 @@
         return Math.max(1, (payload && payload.columns) || 2);
     }
 
+    function activeWidgets() {
+        if (layoutDraft && Array.isArray(layoutDraft.widgets)) {
+            return layoutDraft.widgets;
+        }
+        return (payload && payload.widgets) || [];
+    }
+
+    function isEditorEnabled() {
+        return !!(payload && payload.editor && payload.editor.enabled && vscode);
+    }
+
+    function isEditing() {
+        return !!(layoutDraft && isEditorEnabled());
+    }
+
+    function cloneWidgets(list) {
+        return JSON.parse(JSON.stringify(list || []));
+    }
+
     function widgetShell(widget, titleText) {
         const w = el('div', 'dash-widget');
         // Clamp span to the active layout column count. span:4 with columns:2 creates
@@ -1191,7 +1262,20 @@
             w.setAttribute('data-widget-id', slug);
         }
         if (titleText) {
-            w.appendChild(el('div', 'widget-title', titleText));
+            const titleRow = el('div', 'widget-title');
+            if (isEditing()) {
+                const handle = el('span', 'dash-edit-handle codicon codicon-gripper');
+                handle.title = 'Drag to reorder';
+                handle.setAttribute('draggable', 'true');
+                titleRow.appendChild(handle);
+            }
+            titleRow.appendChild(document.createTextNode(titleText));
+            w.appendChild(titleRow);
+        } else if (isEditing()) {
+            const handle = el('span', 'dash-edit-handle codicon codicon-gripper');
+            handle.title = 'Drag to reorder';
+            handle.setAttribute('draggable', 'true');
+            w.insertBefore(handle, w.firstChild);
         }
         return w;
     }
@@ -1228,14 +1312,24 @@
 
     /** Find the slug/id of a JSON plot widget whose Y series include `col`. */
     function findPlotWidgetIdForColumn(col) {
-        if (!col || !payload || !Array.isArray(payload.widgets)) {
+        if (!col || !payload) {
             return null;
         }
-        for (const w of payload.widgets) {
-            if (!w || w.type !== 'plot') {
+        for (const w of activeWidgets()) {
+            if (!w) {
                 continue;
             }
-            const ys = Array.isArray(w.y) ? w.y : (w.y ? [w.y] : []);
+            let ys = [];
+            if (w.type === 'plot') {
+                ys = Array.isArray(w.y) ? w.y : (w.y ? [w.y] : []);
+            } else if (w.type === 'gate') {
+                ys = Array.isArray(w.y) ? w.y : (w.y ? [w.y] : []);
+                if (!ys.length && w.limits && w.limits.column) {
+                    ys = [w.limits.column];
+                }
+            } else {
+                continue;
+            }
             if (ys.indexOf(col) >= 0) {
                 const slug = slugify(w.id || w.title || w.label || '');
                 if (slug) {
@@ -1259,6 +1353,148 @@
         }
         card.appendChild(valEl);
         w.appendChild(card);
+        return w;
+    }
+
+    function gateToPlotWidget(g) {
+        const y = Array.isArray(g.y) && g.y.length
+            ? g.y
+            : (g.limits && g.limits.column ? [g.limits.column] : []);
+        const plot = {
+            type: 'plot',
+            id: g.id,
+            span: g.span,
+            source: g.source,
+            title: g.title,
+            x: g.x,
+            y: y,
+            opts: g.opts,
+            annotations: g.annotations,
+            sigmaBounds: g.sigmaBounds,
+            referenceLines: g.referenceLines
+        };
+        if (g.limits) {
+            plot.limits = g.limits;
+        }
+        return plot;
+    }
+
+    function gateToCheckWidgets(g) {
+        const out = [];
+        const hasPrimary = (g.value && String(g.value).length) || g.limits || g.timing || g.when;
+        if (hasPrimary) {
+            out.push({
+                type: 'check',
+                id: g.id ? g.id + '-check' : undefined,
+                label: g.label || g.title || 'Gate',
+                source: g.source,
+                limits: g.limits,
+                timing: g.timing,
+                when: g.when,
+                value: g.value,
+                format: g.format,
+                severity: g.severity,
+                detail: g.detail,
+                detailPass: g.detailPass,
+                detailFail: g.detailFail,
+                detailWarn: g.detailWarn,
+                link: g.id
+            });
+        }
+        if (Array.isArray(g.checks)) {
+            for (let i = 0; i < g.checks.length; i++) {
+                const c = g.checks[i];
+                if (c) {
+                    out.push(Object.assign({}, c, {
+                        type: 'check',
+                        source: c.source || g.source,
+                        link: c.link || g.id
+                    }));
+                }
+            }
+        }
+        return out;
+    }
+
+    function worseCheckState(a, b) {
+        const rank = { pass: 0, warn: 1, fail: 2, err: 3 };
+        return (rank[b] || 0) > (rank[a] || 0) ? b : a;
+    }
+
+    async function renderGate(widget, ctx, table) {
+        const outer = widgetShell(widget, widget.title || widget.label || 'Gate');
+        outer.classList.add('dash-gate-card');
+        const meta = el('div', 'dash-gate-meta');
+        if (widget.note) {
+            meta.appendChild(el('div', 'check-detail', widget.note));
+        }
+        const checks = gateToCheckWidgets(widget);
+        let worst = 'pass';
+        for (let i = 0; i < checks.length; i++) {
+            const node = await renderCheck(checks[i], ctx, table);
+            meta.appendChild(node);
+            const cls = ['check-pass', 'check-warn', 'check-fail', 'check-err']
+                .find(c => node.classList.contains(c));
+            if (cls) {
+                worst = worseCheckState(worst, cls.replace('check-', ''));
+            }
+        }
+        if (!checks.length) {
+            meta.appendChild(el('div', 'check-detail', 'No gate expression'));
+        }
+        outer.classList.add('check-' + worst);
+        const plotSlot = el('div', 'dash-gate-plot');
+        const plotNode = await renderPlot(gateToPlotWidget(widget), ctx, [table.file], false);
+        plotSlot.appendChild(plotNode);
+        outer.appendChild(meta);
+        outer.appendChild(plotSlot);
+        return outer;
+    }
+
+    async function renderVerdict(widget) {
+        const w = widgetShell(widget, widget.title || 'Overall acceptance');
+        w.classList.add('dash-verdict-card');
+        let worst = 'pass';
+        let pass = 0;
+        let warn = 0;
+        let fail = 0;
+        for (let i = 0; i < checkRollup.length; i++) {
+            const st = checkRollup[i].state === 'err' ? 'fail' : checkRollup[i].state;
+            worst = worseCheckState(worst, st);
+            if (checkRollup[i].state === 'pass') {
+                pass++;
+            } else if (checkRollup[i].state === 'warn') {
+                warn++;
+            } else {
+                fail++;
+            }
+        }
+        const label = checkRollup.length
+            ? (worst === 'pass' ? 'PASS' : (worst === 'warn' ? 'WARN' : 'FAIL'))
+            : 'SKIP';
+        const banner = el('div', 'dash-verdict dash-verdict-' + (checkRollup.length ? worst : 'pass'));
+        banner.appendChild(el('span', null, (widget.title || 'Verdict') + ': ' + label));
+        banner.appendChild(el('span', 'verdict-counts',
+            pass + ' pass · ' + warn + ' warn · ' + fail + ' fail'));
+        w.appendChild(banner);
+        return w;
+    }
+
+    async function renderKpis(widget, ctx, table) {
+        const w = widgetShell(widget, widget.title || null);
+        w.classList.add('dash-kpis');
+        const items = widget.items || [];
+        for (let i = 0; i < items.length; i++) {
+            const item = items[i];
+            if (!item) {
+                continue;
+            }
+            if (item.type === 'check') {
+                w.appendChild(await renderCheck(item, ctx, table));
+            } else {
+                w.appendChild(await renderStat(item, ctx, table));
+            }
+        }
         return w;
     }
 
@@ -1998,6 +2234,12 @@
         // The widget shell renders its own title, so drop uPlot's built-in title
         // to avoid a duplicated (and sometimes clipped) header above the chart.
         delete opts.title;
+        if (isEditing()) {
+            opts.cursor = Object.assign({}, opts.cursor || {}, {
+                drag: { setScale: false, x: false, y: false }
+            });
+            opts.select = Object.assign({}, opts.select || {}, { show: false });
+        }
         // CLI PDF capture: pin axis ink at mount time. Post-hoc stroke mutation +
         // uPlot.redraw() clears series paths in headless Chromium; set colors here.
         try {
@@ -2950,7 +3192,7 @@
 
     async function renderWidgetsForFile(table, generation, progress) {
         const container = makeLayoutContainer();
-        await appendWidgetsToContainer(container, payload.widgets || [], table, {
+        await appendWidgetsToContainer(container, activeWidgets(), table, {
             generation: generation,
             progress: progress
         });
@@ -3009,6 +3251,12 @@
                 node = await renderEvents(widget, ctx, tbl);
             } else if (widget.type === 'plot') {
                 node = await renderPlot(widget, ctx, [tbl.file], false);
+            } else if (widget.type === 'gate') {
+                node = await renderGate(widget, ctx, tbl);
+            } else if (widget.type === 'verdict') {
+                node = await renderVerdict(widget);
+            } else if (widget.type === 'kpis') {
+                node = await renderKpis(widget, ctx, tbl);
             } else if (widget.type === 'grid') {
                 try {
                     const gridInfo = await request('grid', {
@@ -3034,7 +3282,7 @@
         }
 
         function isHeavy(w) {
-            return !!(w && (w.type === 'plot' || w.type === 'grid'));
+            return !!(w && (w.type === 'plot' || w.type === 'grid' || w.type === 'gate'));
         }
 
         let heavyTotal = 0;
@@ -3070,7 +3318,7 @@
                 }
                 const placeholder = widgetShell(
                     widget,
-                    widget.title || (widget.type === 'plot' ? 'Plot' : 'Grid')
+                    widget.title || (widget.type === 'plot' || widget.type === 'gate' ? 'Plot' : 'Grid')
                 );
                 placeholder.appendChild(el('div', 'dash-widget-pending', 'Loading…'));
                 container.appendChild(placeholder);
@@ -3089,7 +3337,7 @@
                             if (built && built !== ph) {
                                 // mountOne appends a new widget shell inside ph — promote it.
                                 ph.replaceWith(built);
-                            } else if (!ph.querySelector('.dash-plot, .dash-grid-host, .dash-error, .stat-card, .check-card, .markdown-body, .events-scroll, table')) {
+                            } else if (!ph.querySelector('.dash-plot, .dash-grid-host, .dash-error, .stat-card, .check-card, .markdown-body, .events-scroll, table, .dash-gate-card, .dash-kpis, .dash-verdict')) {
                                 ph.appendChild(el('div', 'dash-error', 'widget failed to render'));
                             }
                             if (progress) {
@@ -3208,9 +3456,10 @@
         const statWidgets = [];
         const eventWidgets = [];
         const checkWidgets = [];
+        const aggWidgets = activeWidgets();
         let heavyTotal = 0;
-        for (const w of payload.widgets || []) {
-            if (w && (w.type === 'plot' || w.type === 'grid')) {
+        for (const w of aggWidgets) {
+            if (w && (w.type === 'plot' || w.type === 'grid' || w.type === 'gate')) {
                 if (w.type === 'grid' && payload.mode === 'both') {
                     continue;
                 }
@@ -3219,7 +3468,7 @@
         }
         let yieldedForHeavy = false;
 
-        for (const widget of payload.widgets || []) {
+        for (const widget of aggWidgets) {
             if (widget.type === 'markdown') {
                 const bound = await tableForWidget(widget, tables[payload.files[0]]);
                 const node = widgetShell(widget);
@@ -3244,11 +3493,17 @@
                 container.appendChild(node);
             } else if (widget.type === 'compare') {
                 container.appendChild(renderCompareWidget(widget, tables));
-            } else if (widget.type === 'plot' || widget.type === 'grid') {
+            } else if (widget.type === 'plot' || widget.type === 'grid' || widget.type === 'gate') {
                 // In `both` mode, grids belong only in the per-file half (selected file).
                 // Aggregate still shows first-file grids in pure `aggregate` mode.
                 if (widget.type === 'grid' && payload.mode === 'both') {
                     continue;
+                }
+                if (widget.type === 'gate') {
+                    const gChecks = gateToCheckWidgets(widget);
+                    for (let gi = 0; gi < gChecks.length; gi++) {
+                        checkWidgets.push(gChecks[gi]);
+                    }
                 }
                 if (!yieldedForHeavy && heavyTotal > 0) {
                     setDashStatus('Rendering ' + heavyTotal + ' chart(s)/grid(s)…', generation);
@@ -3257,7 +3512,7 @@
                 }
                 const placeholder = widgetShell(
                     widget,
-                    widget.title || (widget.type === 'plot' ? 'Plot' : 'Grid')
+                    widget.title || (widget.type === 'plot' || widget.type === 'gate' ? 'Plot' : 'Grid')
                 );
                 placeholder.appendChild(el('div', 'dash-widget-pending', 'Loading…'));
                 container.appendChild(placeholder);
@@ -3268,6 +3523,8 @@
                             let node;
                             if (w.type === 'plot') {
                                 node = await renderPlot(w, null, payload.files, true);
+                            } else if (w.type === 'gate') {
+                                node = await renderPlot(gateToPlotWidget(w), null, payload.files, true);
                             } else {
                                 const bound = await tableForWidget(w, tables[payload.files[0]]);
                                 if (bound.error) {
@@ -3327,6 +3584,17 @@
                 checkWidgets.push(widget);
             } else if (widget.type === 'events') {
                 eventWidgets.push(widget);
+            } else if (widget.type === 'kpis') {
+                const items = widget.items || [];
+                for (let ki = 0; ki < items.length; ki++) {
+                    if (items[ki] && items[ki].type === 'check') {
+                        checkWidgets.push(items[ki]);
+                    } else if (items[ki]) {
+                        statWidgets.push(items[ki]);
+                    }
+                }
+            } else if (widget.type === 'verdict') {
+                container.appendChild(await renderVerdict(widget));
             }
         }
 
@@ -3669,6 +3937,9 @@
 
         const checkNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-check'));
         for (const node of checkNodes) {
+            if (node.closest && node.closest('vsp-gate')) {
+                continue;
+            }
             const resolved = await tableForSourceAttr(node, table);
             if (resolved.error) {
                 mountSourceError(node, resolved.error);
@@ -3718,8 +3989,59 @@
             node.appendChild(await renderCheck(checkWidget, buildCtx(resolved.table), resolved.table));
         }
 
+        const gateNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-gate'));
+        for (const node of gateNodes) {
+            const resolved = await tableForSourceAttr(node, table);
+            if (resolved.error) {
+                mountSourceError(node, resolved.error);
+                continue;
+            }
+            const yAttr = node.getAttribute('y') || '';
+            const gateWidget = {
+                type: 'gate',
+                title: node.getAttribute('title') || node.getAttribute('label') || 'Gate',
+                note: node.getAttribute('note') || undefined,
+                label: node.getAttribute('label') || undefined,
+                x: node.getAttribute('x') || undefined,
+                y: yAttr.split(',').map(s => s.trim()).filter(Boolean),
+                annotations: node.getAttribute('annotations') || undefined,
+                format: node.getAttribute('format') || undefined
+            };
+            const limits = limitsFromNode(node);
+            const timing = timingFromNode(node);
+            const when = whenFromNode(node);
+            const expr = node.getAttribute('expr') || node.getAttribute('value') || '';
+            if (limits) {
+                gateWidget.limits = limits;
+            }
+            if (timing) {
+                gateWidget.timing = timing;
+            }
+            if (when) {
+                gateWidget.when = when;
+            }
+            if (expr) {
+                gateWidget.value = expr;
+            }
+            node.textContent = '';
+            node.appendChild(await renderGate(gateWidget, buildCtx(resolved.table, gateWidget.x), resolved.table));
+        }
+
+        const verdictNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-verdict'));
+        for (const node of verdictNodes) {
+            node.textContent = '';
+            node.appendChild(await renderVerdict({
+                type: 'verdict',
+                title: node.getAttribute('title') || 'Overall acceptance',
+                span: Number(node.getAttribute('span')) || undefined
+            }));
+        }
+
         const plotNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-plot'));
         for (const node of plotNodes) {
+            if (node.closest && node.closest('vsp-gate')) {
+                continue;
+            }
             const resolved = await tableForSourceAttr(node, table);
             if (resolved.error) {
                 mountSourceError(node, resolved.error);
@@ -4240,7 +4562,7 @@
             renderTarget.appendChild(nav);
         }
         let heavyEach = 0;
-        const widgets = payload.widgets || [];
+        const widgets = activeWidgets();
         for (let wi = 0; wi < widgets.length; wi++) {
             const w = widgets[wi];
             if (w && (w.type === 'plot' || w.type === 'grid')) {
@@ -4524,6 +4846,9 @@
         hideDashStatus();
         restoreInfoText();
         updateVerdictBanner();
+        refreshVerdictCards();
+        decorateEditorWidgets();
+        syncEditorChrome();
         // Resize plots to the webview width, then notify host (pending export / tests).
         settleLayout().then(function () {
             try {
@@ -4540,6 +4865,765 @@
             } catch (_) { /* ignore */ }
         });
     }
+
+    function slugifyId(raw) {
+        const s = String(raw || '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
+        return s || 'widget';
+    }
+
+    function ensureDraftIds(widgets) {
+        const used = {};
+        for (let i = 0; i < widgets.length; i++) {
+            const w = widgets[i];
+            let id = w && w.id && /^[a-zA-Z0-9._-]+$/.test(w.id) ? w.id : '';
+            if (!id || used[id]) {
+                const stem = slugifyId((w && w.type ? w.type : 'widget') + '-' + widgetLabel(w));
+                id = stem;
+                let n = 2;
+                while (used[id]) {
+                    id = stem + '-' + n++;
+                }
+            }
+            used[id] = true;
+            w.id = id;
+        }
+        return widgets;
+    }
+
+    function widgetLabel(w) {
+        if (!w) {
+            return 'widget';
+        }
+        if (w.title) {
+            return w.title;
+        }
+        if (w.label) {
+            return w.label;
+        }
+        if (w.type === 'markdown' && w.text) {
+            return String(w.text).split('\n')[0].replace(/^#+\s*/, '').slice(0, 32) || 'markdown';
+        }
+        if (w.type === 'kpis') {
+            return 'KPIs';
+        }
+        if (w.type === 'verdict') {
+            return 'Verdict';
+        }
+        return w.type || 'widget';
+    }
+
+    function markLayoutDirty() {
+        layoutDirty = true;
+        if (vscode) {
+            vscode.postMessage({ command: 'dashboardEditDirty', dirty: true });
+        }
+        syncEditorChrome();
+    }
+
+    function layoutColumnCap() {
+        return Math.max(1, Math.min(4, (payload && payload.columns) || 4));
+    }
+
+    function syncEditorChrome() {
+        const enabled = isEditorEnabled();
+        const includeLocked = !!(payload && payload.editor && payload.editor.includeLocked);
+        const ephemeral = !!(payload && payload.editor && payload.editor.ephemeral);
+        const editing = isEditing();
+        if (editLayoutBtn) {
+            if (!vscode) {
+                editLayoutBtn.style.display = 'none';
+            } else if (enabled) {
+                editLayoutBtn.style.display = '';
+                editLayoutBtn.disabled = false;
+                editLayoutBtn.classList.toggle('edit-on', editing);
+                editLayoutBtn.title = editing ? 'Exit Edit to zoom charts.' : 'Edit JSON widget layout';
+            } else if (includeLocked) {
+                editLayoutBtn.style.display = '';
+                editLayoutBtn.disabled = true;
+                editLayoutBtn.title = 'Included packs are read-only in this version.';
+            } else {
+                editLayoutBtn.style.display = 'none';
+            }
+        }
+        if (saveLayoutBtn) {
+            saveLayoutBtn.style.display = editing ? '' : 'none';
+            saveLayoutBtn.textContent = '';
+            if (editing) {
+                const ic = el('span', 'codicon codicon-save');
+                saveLayoutBtn.appendChild(ic);
+                saveLayoutBtn.appendChild(document.createTextNode(ephemeral ? 'Save as' : 'Save'));
+            }
+        }
+        if (cancelLayoutBtn) {
+            cancelLayoutBtn.style.display = editing ? '' : 'none';
+            cancelLayoutBtn.disabled = !layoutDirty;
+        }
+        if (editStatusEl) {
+            if (editing) {
+                editStatusEl.style.display = '';
+                editStatusEl.textContent = layoutDirty ? 'Editing · unsaved' : 'Editing';
+            } else {
+                editStatusEl.style.display = 'none';
+            }
+        }
+        document.body.classList.toggle('dash-editing', editing);
+        if (editorDockEl) {
+            editorDockEl.style.display = editing ? 'flex' : 'none';
+        }
+        if (editing) {
+            renderOutline();
+            renderPalette();
+            renderInspector();
+        }
+    }
+
+    function enterEdit() {
+        if (!isEditorEnabled() || isEditing()) {
+            return;
+        }
+        layoutDraft = {
+            widgets: ensureDraftIds(cloneWidgets(payload.widgets || [])),
+            columns: payload.columns,
+            layout: payload.layout,
+            x: payload.x,
+            title: payload.title
+        };
+        layoutSnapshot = cloneWidgets(layoutDraft.widgets);
+        layoutDirty = false;
+        selectedWidgetIndex = layoutDraft.widgets.length ? 0 : -1;
+        payload.widgets = layoutDraft.widgets;
+        if (vscode) {
+            vscode.postMessage({ command: 'dashboardEditDirty', dirty: false });
+        }
+        syncEditorChrome();
+        rerenderKeepingCache();
+    }
+
+    function exitEdit(opts) {
+        const discard = opts && opts.discard;
+        if (layoutDirty && !discard) {
+            return;
+        }
+        layoutDraft = null;
+        layoutSnapshot = null;
+        layoutDirty = false;
+        selectedWidgetIndex = -1;
+        document.body.classList.remove('dash-editing');
+        if (vscode) {
+            vscode.postMessage({ command: 'dashboardEditDirty', dirty: false });
+        }
+        syncEditorChrome();
+        rerenderKeepingCache();
+    }
+
+    function promptLeaveEdit() {
+        if (!layoutDirty) {
+            exitEdit({ discard: true });
+            return;
+        }
+        const choice = window.confirm('Save layout changes? OK = Save, Cancel = keep editing. Use Discard on the Cancel button to revert.');
+        if (choice) {
+            saveLayoutDraft();
+        }
+    }
+
+    function saveLayoutDraft() {
+        if (!layoutDraft || !vscode) {
+            return;
+        }
+        const ephemeral = !!(payload.editor && payload.editor.ephemeral);
+        vscode.postMessage({
+            command: ephemeral ? 'saveDashboardLayoutAs' : 'saveDashboardLayout',
+            name: payload.name,
+            suggestedName: payload.title || payload.name,
+            widgets: layoutDraft.widgets,
+            columns: layoutDraft.columns,
+            layout: layoutDraft.layout,
+            x: layoutDraft.x,
+            title: layoutDraft.title
+        });
+    }
+
+    function cancelLayoutDraft() {
+        if (!layoutDraft || !layoutSnapshot) {
+            exitEdit({ discard: true });
+            return;
+        }
+        layoutDraft.widgets = cloneWidgets(layoutSnapshot);
+        payload.widgets = layoutDraft.widgets;
+        layoutDirty = false;
+        selectedWidgetIndex = layoutDraft.widgets.length ? 0 : -1;
+        if (vscode) {
+            vscode.postMessage({ command: 'dashboardEditDirty', dirty: false });
+        }
+        syncEditorChrome();
+        rerenderKeepingCache();
+        exitEdit({ discard: true });
+    }
+
+    function moveSelected(delta) {
+        if (!layoutDraft) {
+            return;
+        }
+        const from = selectedWidgetIndex;
+        const to = from + delta;
+        if (from < 0 || to < 0 || to >= layoutDraft.widgets.length) {
+            return;
+        }
+        const list = layoutDraft.widgets;
+        const item = list.splice(from, 1)[0];
+        list.splice(to, 0, item);
+        selectedWidgetIndex = to;
+        payload.widgets = list;
+        markLayoutDirty();
+        rerenderKeepingCache();
+    }
+
+    function bumpSpan(delta) {
+        if (!layoutDraft || selectedWidgetIndex < 0) {
+            return;
+        }
+        const w = layoutDraft.widgets[selectedWidgetIndex];
+        const cols = layoutColumnCap();
+        const cur = Math.min(cols, Math.max(1, Number(w.span) || 1));
+        const next = Math.min(cols, Math.max(1, cur + delta));
+        w.span = next;
+        markLayoutDirty();
+        rerenderKeepingCache();
+    }
+
+    function duplicateSelected() {
+        if (!layoutDraft || selectedWidgetIndex < 0) {
+            return;
+        }
+        const copy = cloneWidgets([layoutDraft.widgets[selectedWidgetIndex]])[0];
+        delete copy.id;
+        layoutDraft.widgets.splice(selectedWidgetIndex + 1, 0, copy);
+        ensureDraftIds(layoutDraft.widgets);
+        selectedWidgetIndex = selectedWidgetIndex + 1;
+        payload.widgets = layoutDraft.widgets;
+        markLayoutDirty();
+        rerenderKeepingCache();
+    }
+
+    function deleteSelected() {
+        if (!layoutDraft || selectedWidgetIndex < 0) {
+            return;
+        }
+        layoutDraft.widgets.splice(selectedWidgetIndex, 1);
+        if (selectedWidgetIndex >= layoutDraft.widgets.length) {
+            selectedWidgetIndex = layoutDraft.widgets.length - 1;
+        }
+        payload.widgets = layoutDraft.widgets;
+        markLayoutDirty();
+        rerenderKeepingCache();
+    }
+
+    function firstTable() {
+        const files = (payload && payload.files) || [];
+        for (let i = 0; i < files.length; i++) {
+            if (tableCache[files[i]]) {
+                return tableCache[files[i]];
+            }
+        }
+        const keys = Object.keys(tableCache);
+        return keys.length ? tableCache[keys[0]] : null;
+    }
+
+    function numericHeaders(table) {
+        const headers = (table && table.headers) || [];
+        const types = (table && table.columnTypes) || {};
+        const out = [];
+        for (let i = 0; i < headers.length; i++) {
+            const h = headers[i];
+            if (!h || h === '<Row>' || String(h).indexOf("'") >= 0) {
+                continue;
+            }
+            if (types[h] === 'number' || types[h] === undefined) {
+                out.push(h);
+            }
+        }
+        return out;
+    }
+
+    function renderOutline() {
+        if (!outlineEl || !layoutDraft) {
+            return;
+        }
+        outlineEl.innerHTML = '';
+        for (let i = 0; i < layoutDraft.widgets.length; i++) {
+            const w = layoutDraft.widgets[i];
+            const li = el('li');
+            li.setAttribute('draggable', 'true');
+            if (i === selectedWidgetIndex) {
+                li.classList.add('selected');
+            }
+            li.appendChild(el('span', 'ol-type', w.type || '?'));
+            li.appendChild(document.createTextNode(widgetLabel(w)));
+            li.addEventListener('click', (function (idx) {
+                return function () {
+                    selectedWidgetIndex = idx;
+                    renderOutline();
+                    renderInspector();
+                    highlightSelectedWidget();
+                };
+            })(i));
+            li.addEventListener('dragstart', (function (idx) {
+                return function (ev) {
+                    dragFromIndex = idx;
+                    dragInProgress = true;
+                    if (ev.dataTransfer) {
+                        ev.dataTransfer.setData('text/plain', String(idx));
+                        ev.dataTransfer.effectAllowed = 'move';
+                    }
+                };
+            })(i));
+            li.addEventListener('dragend', function () {
+                dragInProgress = false;
+                dragFromIndex = -1;
+            });
+            li.addEventListener('dragover', function (ev) { ev.preventDefault(); });
+            li.addEventListener('drop', (function (idx) {
+                return function (ev) {
+                    ev.preventDefault();
+                    if (dragFromIndex < 0 || dragFromIndex === idx) {
+                        return;
+                    }
+                    const item = layoutDraft.widgets.splice(dragFromIndex, 1)[0];
+                    layoutDraft.widgets.splice(idx, 0, item);
+                    selectedWidgetIndex = idx;
+                    payload.widgets = layoutDraft.widgets;
+                    markLayoutDirty();
+                    rerenderKeepingCache();
+                };
+            })(i));
+            outlineEl.appendChild(li);
+        }
+    }
+
+    function renderPalette() {
+        if (!paletteListEl) {
+            return;
+        }
+        paletteListEl.innerHTML = '';
+        const table = firstTable();
+        const nums = numericHeaders(table);
+        const addBtn = function (label, factory) {
+            const b = el('button', 'dash-palette-item');
+            b.type = 'button';
+            b.textContent = label;
+            b.addEventListener('click', function () {
+                if (!layoutDraft) {
+                    return;
+                }
+                const w = factory();
+                layoutDraft.widgets.push(w);
+                ensureDraftIds(layoutDraft.widgets);
+                selectedWidgetIndex = layoutDraft.widgets.length - 1;
+                payload.widgets = layoutDraft.widgets;
+                markLayoutDirty();
+                rerenderKeepingCache();
+            });
+            paletteListEl.appendChild(b);
+        };
+        addBtn('Markdown', function () {
+            return { type: 'markdown', span: 4, text: '### Note' };
+        });
+        addBtn('Grid', function () {
+            return { type: 'grid', span: 4, title: 'Data' };
+        });
+        addBtn('Verdict', function () {
+            return { type: 'verdict', span: 4, title: 'Overall acceptance' };
+        });
+        for (let i = 0; i < nums.length && i < 8; i++) {
+            const col = nums[i];
+            addBtn('Peak of ' + col, function () {
+                return { type: 'stat', label: 'Peak ' + col, value: "max(col('" + col + "'))", format: '2' };
+            });
+            addBtn('Mean of ' + col, function () {
+                return { type: 'stat', label: 'Mean ' + col, value: "mean(col('" + col + "'))", format: '2' };
+            });
+            addBtn('Check ' + col + ' ≤ …', function () {
+                return { type: 'check', label: col + ' ≤ max', limits: { column: col, max: 0 } };
+            });
+            addBtn('Plot ' + col, function () {
+                return {
+                    type: 'plot',
+                    span: layoutColumnCap(),
+                    title: col,
+                    x: payload && payload.x,
+                    y: [col]
+                };
+            });
+            addBtn('Gate ' + col + ' ≤ …', function () {
+                return {
+                    type: 'gate',
+                    span: layoutColumnCap(),
+                    title: 'Peak ' + col,
+                    x: payload && payload.x,
+                    y: [col],
+                    limits: { column: col, max: 0, label: 'max' }
+                };
+            });
+        }
+        addBtn('Events / transitions', function () {
+            const col = nums[0] || 'State';
+            return { type: 'events', span: 4, title: 'Events', value: "transitions(col('" + col + "'))" };
+        });
+    }
+
+    function field(label, input) {
+        const wrap = el('div', 'dash-inspector-field');
+        wrap.appendChild(el('label', null, label));
+        wrap.appendChild(input);
+        return wrap;
+    }
+
+    function renderInspector() {
+        if (!inspectorEl) {
+            return;
+        }
+        inspectorEl.innerHTML = '';
+        if (!layoutDraft || selectedWidgetIndex < 0 || !layoutDraft.widgets[selectedWidgetIndex]) {
+            inspectorEl.appendChild(el('span', 'check-detail', 'Select a widget'));
+            return;
+        }
+        const w = layoutDraft.widgets[selectedWidgetIndex];
+        inspectorEl.appendChild(el('div', 'check-detail', w.type + (w.id ? ' · ' + w.id : '')));
+
+        if (w.type === 'plot' || w.type === 'gate' || w.type === 'stat' || w.type === 'check' || w.type === 'events' || w.type === 'verdict' || w.type === 'grid' || w.type === 'markdown') {
+            const titleInp = document.createElement('input');
+            titleInp.value = w.title || w.label || '';
+            titleInp.addEventListener('input', function () {
+                if (w.type === 'stat' || w.type === 'check') {
+                    w.label = titleInp.value;
+                } else {
+                    w.title = titleInp.value;
+                }
+                scheduleInspectorApply();
+            });
+            inspectorEl.appendChild(field(w.type === 'stat' || w.type === 'check' ? 'Label' : 'Title', titleInp));
+        }
+
+        if (w.type === 'plot' || w.type === 'gate') {
+            const table = firstTable();
+            const nums = numericHeaders(table);
+            const ySel = document.createElement('select');
+            ySel.multiple = true;
+            ySel.size = Math.min(6, Math.max(3, nums.length));
+            const current = Array.isArray(w.y) ? w.y : [];
+            for (let i = 0; i < nums.length; i++) {
+                const opt = document.createElement('option');
+                opt.value = nums[i];
+                opt.textContent = nums[i];
+                opt.selected = current.indexOf(nums[i]) >= 0;
+                ySel.appendChild(opt);
+            }
+            ySel.addEventListener('change', function () {
+                const ys = [];
+                for (let i = 0; i < ySel.options.length; i++) {
+                    if (ySel.options[i].selected) {
+                        ys.push(ySel.options[i].value);
+                    }
+                }
+                w.y = ys;
+                scheduleInspectorApply();
+            });
+            inspectorEl.appendChild(field('Y series', ySel));
+        }
+
+        if (w.type === 'check' || w.type === 'gate') {
+            const lim = w.limits || {};
+            const colInp = document.createElement('input');
+            colInp.value = lim.column || (Array.isArray(w.y) ? w.y[0] : '') || '';
+            const maxInp = document.createElement('input');
+            maxInp.type = 'number';
+            maxInp.value = lim.max != null ? String(lim.max) : '';
+            const warnInp = document.createElement('input');
+            warnInp.type = 'number';
+            warnInp.value = lim.warnMax != null ? String(lim.warnMax) : '';
+            function applyLimits() {
+                const next = Object.assign({}, w.limits || {});
+                next.column = colInp.value;
+                const maxN = Number(maxInp.value);
+                if (Number.isFinite(maxN)) {
+                    next.max = maxN;
+                } else {
+                    delete next.max;
+                }
+                const warnN = Number(warnInp.value);
+                if (Number.isFinite(warnN)) {
+                    next.warnMax = warnN;
+                } else {
+                    delete next.warnMax;
+                }
+                w.limits = next;
+                scheduleInspectorApply();
+            }
+            colInp.addEventListener('input', applyLimits);
+            maxInp.addEventListener('input', applyLimits);
+            warnInp.addEventListener('input', applyLimits);
+            inspectorEl.appendChild(field('Limits column', colInp));
+            inspectorEl.appendChild(field('Max', maxInp));
+            inspectorEl.appendChild(field('Warn max', warnInp));
+        }
+
+        const adv = document.createElement('textarea');
+        adv.value = JSON.stringify(w, null, 2);
+        adv.addEventListener('change', function () {
+            try {
+                const parsed = JSON.parse(adv.value);
+                if (!parsed || typeof parsed !== 'object' || !parsed.type) {
+                    return;
+                }
+                layoutDraft.widgets[selectedWidgetIndex] = parsed;
+                payload.widgets = layoutDraft.widgets;
+                markLayoutDirty();
+                rerenderKeepingCache();
+            } catch (_) { /* keep typing */ }
+        });
+        inspectorEl.appendChild(field('Advanced JSON', adv));
+    }
+
+    function scheduleInspectorApply() {
+        markLayoutDirty();
+        if (inspectorDebounce) {
+            clearTimeout(inspectorDebounce);
+        }
+        inspectorDebounce = setTimeout(function () {
+            payload.widgets = layoutDraft.widgets;
+            rerenderKeepingCache();
+        }, 300);
+    }
+
+    function highlightSelectedWidget() {
+        const nodes = rootEl ? rootEl.querySelectorAll('.dash-widget') : [];
+        for (let i = 0; i < nodes.length; i++) {
+            nodes[i].classList.toggle('is-selected', i === selectedWidgetIndex);
+        }
+    }
+
+    function decorateEditorWidgets() {
+        if (!isEditing() || !rootEl) {
+            return;
+        }
+        const layout = rootEl.querySelector('.dash-grid-layout, .dash-rows-layout, .dash-columns-layout');
+        const nodes = layout ? layout.querySelectorAll(':scope > .dash-widget') : [];
+        for (let i = 0; i < nodes.length; i++) {
+            const node = nodes[i];
+            node.classList.add('is-editing');
+            node.classList.toggle('is-selected', i === selectedWidgetIndex);
+            node.setAttribute('data-edit-index', String(i));
+            node.addEventListener('click', (function (idx) {
+                return function (ev) {
+                    if (!isEditing()) {
+                        return;
+                    }
+                    if (ev.target && ev.target.closest && ev.target.closest('.dash-edit-handle')) {
+                        return;
+                    }
+                    selectedWidgetIndex = idx;
+                    renderOutline();
+                    renderInspector();
+                    highlightSelectedWidget();
+                };
+            })(i));
+            const handle = node.querySelector('.dash-edit-handle');
+            if (handle) {
+                handle.addEventListener('dragstart', (function (idx) {
+                    return function (ev) {
+                        dragFromIndex = idx;
+                        dragInProgress = true;
+                        if (ev.dataTransfer) {
+                            ev.dataTransfer.setData('text/plain', String(idx));
+                            ev.dataTransfer.effectAllowed = 'move';
+                        }
+                    };
+                })(i));
+                handle.addEventListener('dragend', function () {
+                    dragInProgress = false;
+                    clearDropMarks();
+                });
+            }
+            node.addEventListener('dragover', function (ev) {
+                if (!isEditing() || dragFromIndex < 0) {
+                    return;
+                }
+                ev.preventDefault();
+                const mid = node.getBoundingClientRect();
+                const before = ev.clientX < mid.left + mid.width / 2;
+                node.classList.toggle('dash-drop-before', before);
+                node.classList.toggle('dash-drop-after', !before);
+            });
+            node.addEventListener('drop', (function (idx) {
+                return function (ev) {
+                    ev.preventDefault();
+                    if (dragFromIndex < 0) {
+                        return;
+                    }
+                    const mid = node.getBoundingClientRect();
+                    let to = idx;
+                    if (ev.clientX >= mid.left + mid.width / 2) {
+                        to = idx + (dragFromIndex < idx ? 0 : 1);
+                    }
+                    if (ev.clientY > mid.bottom - 8) {
+                        const dropped = layoutDraft.widgets[dragFromIndex];
+                        if (dropped) {
+                            dropped.span = layoutColumnCap();
+                        }
+                    }
+                    if (to !== dragFromIndex) {
+                        const item = layoutDraft.widgets.splice(dragFromIndex, 1)[0];
+                        if (to > dragFromIndex) {
+                            to = to - 1;
+                        }
+                        layoutDraft.widgets.splice(Math.max(0, to), 0, item);
+                        selectedWidgetIndex = Math.max(0, to);
+                        payload.widgets = layoutDraft.widgets;
+                        markLayoutDirty();
+                        rerenderKeepingCache();
+                    }
+                    dragInProgress = false;
+                    dragFromIndex = -1;
+                    clearDropMarks();
+                };
+            })(i));
+        }
+    }
+
+    function clearDropMarks() {
+        if (!rootEl) {
+            return;
+        }
+        const marked = rootEl.querySelectorAll('.dash-drop-before, .dash-drop-after');
+        for (let i = 0; i < marked.length; i++) {
+            marked[i].classList.remove('dash-drop-before', 'dash-drop-after');
+        }
+    }
+
+    function refreshVerdictCards() {
+        if (!rootEl) {
+            return;
+        }
+        const cards = rootEl.querySelectorAll('.dash-verdict-card');
+        if (!cards.length) {
+            return;
+        }
+        let worst = 'pass';
+        let pass = 0;
+        let warn = 0;
+        let fail = 0;
+        for (let i = 0; i < checkRollup.length; i++) {
+            const st = checkRollup[i].state === 'err' ? 'fail' : checkRollup[i].state;
+            worst = worseCheckState(worst, st);
+            if (checkRollup[i].state === 'pass') {
+                pass++;
+            } else if (checkRollup[i].state === 'warn') {
+                warn++;
+            } else {
+                fail++;
+            }
+        }
+        const label = checkRollup.length
+            ? (worst === 'pass' ? 'PASS' : (worst === 'warn' ? 'WARN' : 'FAIL'))
+            : 'SKIP';
+        for (let c = 0; c < cards.length; c++) {
+            const inner = cards[c].querySelector('.dash-verdict');
+            if (!inner) {
+                continue;
+            }
+            inner.className = 'dash-verdict dash-verdict-' + (checkRollup.length ? worst : 'pass');
+            inner.innerHTML = '';
+            inner.appendChild(el('span', null, 'Verdict: ' + label));
+            inner.appendChild(el('span', 'verdict-counts',
+                pass + ' pass · ' + warn + ' warn · ' + fail + ' fail'));
+        }
+    }
+
+    function applyEditorAction(action, extra) {
+        if (action === 'toggle') {
+            if (isEditing()) {
+                promptLeaveEdit();
+            } else {
+                enterEdit();
+            }
+            return;
+        }
+        if (action === 'enter') {
+            enterEdit();
+            return;
+        }
+        if (action === 'exit') {
+            promptLeaveEdit();
+            return;
+        }
+        if (!isEditing()) {
+            enterEdit();
+        }
+        if (action === 'select' && typeof extra === 'number') {
+            selectedWidgetIndex = extra;
+            renderOutline();
+            renderInspector();
+            highlightSelectedWidget();
+        } else if (action === 'moveUp') {
+            moveSelected(-1);
+        } else if (action === 'moveDown') {
+            moveSelected(1);
+        } else if (action === 'spanPlus') {
+            bumpSpan(1);
+        } else if (action === 'spanMinus') {
+            bumpSpan(-1);
+        } else if (action === 'duplicate') {
+            duplicateSelected();
+        } else if (action === 'delete') {
+            deleteSelected();
+        } else if (action === 'palette') {
+            if (paletteListEl && paletteListEl.querySelector('button')) {
+                paletteListEl.querySelector('button').click();
+            }
+        }
+    }
+
+    if (editLayoutBtn) {
+        editLayoutBtn.addEventListener('click', function () {
+            if (isEditing()) {
+                promptLeaveEdit();
+            } else {
+                enterEdit();
+            }
+        });
+    }
+    if (saveLayoutBtn) {
+        saveLayoutBtn.addEventListener('click', saveLayoutDraft);
+    }
+    if (cancelLayoutBtn) {
+        cancelLayoutBtn.addEventListener('click', cancelLayoutDraft);
+    }
+    const olUp = document.getElementById('ol-up');
+    const olDown = document.getElementById('ol-down');
+    const olMinus = document.getElementById('ol-span-minus');
+    const olPlus = document.getElementById('ol-span-plus');
+    const olDup = document.getElementById('ol-dup');
+    const olDel = document.getElementById('ol-del');
+    if (olUp) { olUp.addEventListener('click', function () { moveSelected(-1); }); }
+    if (olDown) { olDown.addEventListener('click', function () { moveSelected(1); }); }
+    if (olMinus) { olMinus.addEventListener('click', function () { bumpSpan(-1); }); }
+    if (olPlus) { olPlus.addEventListener('click', function () { bumpSpan(1); }); }
+    if (olDup) { olDup.addEventListener('click', function () { duplicateSelected(); }); }
+    if (olDel) { olDel.addEventListener('click', function () { deleteSelected(); }); }
+
+    document.addEventListener('keydown', function (ev) {
+        if (!isEditing()) {
+            return;
+        }
+        if (ev.altKey && ev.key === 'ArrowUp') {
+            ev.preventDefault();
+            moveSelected(-1);
+        } else if (ev.altKey && ev.key === 'ArrowDown') {
+            ev.preventDefault();
+            moveSelected(1);
+        }
+    });
 
     async function renderDashboard(keepCache) {
         const generation = ++renderGeneration;
@@ -5107,7 +6191,7 @@
             title: payload.title,
             mode: payload.mode,
             x: payload.x,
-            widgets: payload.widgets,
+            widgets: activeWidgets(),
             report: payload.report,
             baseline: payload.baseline,
             params: payload.params,

@@ -249,7 +249,127 @@
         .markdown-body h3 { font-size: 14px; margin: 4px 0; }
         .markdown-body p { margin: 4px 0; font-size: 13px; }
         .markdown-body code { background: rgba(255,255,255,0.08); padding: 1px 4px; border-radius: 3px; }
-        vsp-stat, vsp-plot, vsp-grid, vsp-events, vsp-markdown, vsp-check, vsp-compare, vsp-include { display: block; }
+        vsp-stat, vsp-plot, vsp-grid, vsp-events, vsp-markdown, vsp-check, vsp-compare, vsp-include, vsp-gate, vsp-verdict, vsp-kpis { display: block; }
+        vsp-include { margin: 8px 0; }
+        vsp-include .vsp-include-island { width: 100%; }
+        .toolbar-btn.live-on { color: #4EC9B0; border-color: rgba(78,201,176,0.5); }
+        .toolbar-btn.live-off { color: #999; }
+        .toolbar-btn:disabled { opacity: 0.45; cursor: default; }
+        .toolbar-btn.edit-on { color: #4FC1FF; border-color: rgba(79,193,255,0.55); }
+        #dash-edit-status { font-size: 11px; color: #d7ba7d; }
+        #dash-editor-dock {
+            display: none;
+            flex: 0 0 auto;
+            border-bottom: 1px solid var(--vscode-panel-border, #454545);
+            background: var(--vscode-editorWidget-background, rgba(255,255,255,0.03));
+            max-height: 280px;
+            overflow: auto;
+        }
+        body.dash-editing #dash-editor-dock { display: flex; flex-wrap: wrap; gap: 0; }
+        .dash-editor-pane {
+            flex: 1 1 220px;
+            min-width: 200px;
+            max-width: 420px;
+            padding: 8px 10px;
+            border-right: 1px solid var(--vscode-panel-border, #454545);
+            box-sizing: border-box;
+        }
+        .dash-editor-pane h3 {
+            margin: 0 0 6px;
+            font-size: 11px;
+            letter-spacing: 0.04em;
+            text-transform: uppercase;
+            color: #999;
+        }
+        #dash-outline { list-style: none; margin: 0; padding: 0; }
+        #dash-outline li {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 3px 4px;
+            border-radius: 3px;
+            font-size: 12px;
+            cursor: pointer;
+        }
+        #dash-outline li.selected { background: rgba(79,193,255,0.16); }
+        #dash-outline li .ol-type { color: #888; font-size: 10px; text-transform: uppercase; }
+        #dash-palette-list, #dash-inspector {
+            font-size: 12px;
+        }
+        .dash-palette-item, .dash-edit-mini {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            margin: 0 4px 4px 0;
+            padding: 3px 8px;
+            border: 1px solid var(--vscode-panel-border, #454545);
+            border-radius: 3px;
+            background: transparent;
+            color: inherit;
+            cursor: pointer;
+            font-size: 11px;
+        }
+        .dash-palette-item:hover, .dash-edit-mini:hover {
+            background: var(--vscode-toolbar-hoverBackground, rgba(255,255,255,0.06));
+        }
+        .dash-inspector-field { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
+        .dash-inspector-field label { font-size: 11px; color: #999; }
+        .dash-inspector-field input, .dash-inspector-field select, .dash-inspector-field textarea {
+            background: var(--vscode-input-background, #3c3c3c);
+            color: var(--vscode-input-foreground, #ccc);
+            border: 1px solid var(--vscode-input-border, #454545);
+            border-radius: 3px;
+            padding: 3px 6px;
+            font-size: 12px;
+            font-family: inherit;
+        }
+        .dash-inspector-field textarea { min-height: 52px; font-family: Consolas, Monaco, monospace; }
+        .dash-widget.is-editing {
+            outline: 1px dashed rgba(79,193,255,0.55);
+            outline-offset: 1px;
+        }
+        .dash-widget.is-selected {
+            outline: 2px solid rgba(79,193,255,0.9);
+            outline-offset: 1px;
+        }
+        .dash-edit-handle {
+            display: none;
+            cursor: grab;
+            color: #888;
+            padding: 0 4px;
+            user-select: none;
+        }
+        body.dash-editing .dash-edit-handle { display: inline-flex; align-items: center; }
+        .dash-widget.dash-drop-before { box-shadow: inset 3px 0 0 #4FC1FF; }
+        .dash-widget.dash-drop-after { box-shadow: inset -3px 0 0 #4FC1FF; }
+        .dash-gate-card {
+            display: grid;
+            grid-template-columns: minmax(180px, 0.9fr) minmax(0, 1.6fr);
+            gap: 12px;
+            align-items: stretch;
+            break-inside: avoid;
+        }
+        .dash-gate-card .dash-gate-meta { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+        .dash-gate-card .dash-gate-plot { min-width: 0; }
+        .dash-gate-card .dash-widget { border: none; background: transparent; padding: 0; }
+        .dash-kpis {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+        .dash-kpis > .dash-widget {
+            flex: 1 1 140px;
+            min-width: 120px;
+        }
+        .dash-verdict-card .dash-verdict { margin: 0; }
+        @media (max-width: 720px) {
+            .dash-gate-card { grid-template-columns: 1fr; }
+        }
+        body.vsplotter-cli #edit-layout-btn,
+        body.vsplotter-cli #save-layout-btn,
+        body.vsplotter-cli #cancel-layout-btn,
+        body.vsplotter-cli #dash-edit-status,
+        body.vsplotter-cli #dash-editor-dock { display: none !important; }
         vsp-include { margin: 8px 0; }
         vsp-include .vsp-include-island { width: 100%; }
         .toolbar-btn.live-on { color: #4EC9B0; border-color: rgba(78,201,176,0.5); }
@@ -335,8 +455,43 @@
             <span class="codicon codicon-sync"></span>
             Live
         </button>
+        <button type="button" class="toolbar-btn" id="edit-layout-btn" data-ide-only="true" title="Edit JSON widget layout" style="display:none;">
+            <span class="codicon codicon-edit"></span>
+            Edit layout
+        </button>
+        <button type="button" class="toolbar-btn" id="save-layout-btn" data-ide-only="true" title="Save layout to workspace config" style="display:none;">
+            <span class="codicon codicon-save"></span>
+            Save
+        </button>
+        <button type="button" class="toolbar-btn" id="cancel-layout-btn" data-ide-only="true" title="Discard layout draft" style="display:none;">
+            <span class="codicon codicon-discard"></span>
+            Cancel
+        </button>
+        <span id="dash-edit-status" data-ide-only="true" style="display:none;"></span>
         <span class="spacer"></span>
         <span class="info" id="dash-info"></span>
+    </div>
+    <div id="dash-editor-dock" data-ide-only="true">
+        <div class="dash-editor-pane">
+            <h3>Outline</h3>
+            <div style="margin-bottom:6px;">
+                <button type="button" class="dash-edit-mini" id="ol-up" title="Move up">↑</button>
+                <button type="button" class="dash-edit-mini" id="ol-down" title="Move down">↓</button>
+                <button type="button" class="dash-edit-mini" id="ol-span-minus" title="Narrower">span −</button>
+                <button type="button" class="dash-edit-mini" id="ol-span-plus" title="Wider">span +</button>
+                <button type="button" class="dash-edit-mini" id="ol-dup" title="Duplicate">Duplicate</button>
+                <button type="button" class="dash-edit-mini" id="ol-del" title="Delete">Delete</button>
+            </div>
+            <ol id="dash-outline"></ol>
+        </div>
+        <div class="dash-editor-pane">
+            <h3>Palette</h3>
+            <div id="dash-palette-list"></div>
+        </div>
+        <div class="dash-editor-pane" style="border-right:none; flex:1 1 260px; max-width:none;">
+            <h3>Inspector</h3>
+            <div id="dash-inspector"><span class="check-detail">Select a widget</span></div>
+        </div>
     </div>
     <div id="dashboard-fileinfo">
         <span class="file-path-label">File:</span> <span id="file-path-text">—</span>
