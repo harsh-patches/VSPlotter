@@ -22,6 +22,7 @@ Or invoke the CLI directly — see [`docs/cli.md`](../../docs/cli.md).
 | `dash-check.sh` | Headless `--check`: **PASS** / **WARN** / **FAIL** / expr / when (+ `list` / install smoke) |
 | `ci-gate-expr.json` | JSON expr checks → PASS |
 | `ci-gate-when.json` | JSON when + `src()` checks → PASS |
+| `json-gate.json` | JSON `gate` + `kpis` + `verdict` against bundled `run_001.csv` |
 | `ci-gate-pass.html` | Minimal dashboard (Peak temp ≤ 125° → PASS) |
 | `ci-gate-warn.html` | Minimal dashboard (warn@120 / max 125 → WARN; use `--allow-warn` for exit 0) |
 | `ci-gate-fail.html` | Minimal dashboard (Peak temp ≤ 120° → FAIL) |

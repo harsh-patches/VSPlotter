@@ -21,7 +21,7 @@ Navigation index for authoring guides and contributor docs. Product overview and
 | [dashboard-cookbook.md](dashboard-cookbook.md) | Decision tree, sample schemas, Recipes A–K (incl. Market Comparison) |
 | [dashboard-configuration.md](dashboard-configuration.md) | Registration, modes, params, baseline, export, samples, custom-format data sources |
 | [dashboard-html-templates.md](dashboard-html-templates.md) | `<vsp-*>` tags and CSS layout patterns |
-| [dashboard-json-widgets.md](dashboard-json-widgets.md) | Widget reference, aggregate/composite, `compare` |
+| [dashboard-json-widgets.md](dashboard-json-widgets.md) | Widget reference, aggregate/composite, `compare`, `gate` / `verdict` / `kpis`, Edit layout |
 | [dashboard-js-hooks.md](dashboard-js-hooks.md) | Hook contract, curated stdlib (`Math`, …), `api` / `ui` |
 | [dashboard-expressions.md](dashboard-expressions.md) | Expression sandbox, detectors, `src()`, baseline helpers |
 | [dashboard-analysis-api.md](dashboard-analysis-api.md) | Full per-function analysis API (args, returns, examples) |
@@ -43,7 +43,7 @@ Navigation index for authoring guides and contributor docs. Product overview and
 ## Contributor / release
 
 - [AGENTS.md](../AGENTS.md) — Cursor Cloud commands and conventions
-- [Implementation plans](plans/README.md) — 1.10.8 handoff specs (shipped); accepted [dashboard editor + Open Dashboard from CSV](plans/plan-dashboard-editor.md) (`gate` / `verdict` / `kpis` in Phase 5)
+- [Implementation plans](plans/README.md) — 1.10.8 / 1.10.9 handoff specs (shipped), including [dashboard editor + Open Dashboard from CSV](plans/plan-dashboard-editor.md)
 - [Releasing](releasing.md) — Marketplace VSIX + optional npm CLI publish
 - [Agent GUI regression](agent-gui-regression.md)
 - [GUI regression prompt](prompts/gui-regression-run.md)

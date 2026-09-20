@@ -66,7 +66,7 @@ The host resolves packs before the webview runs (IDE + CLI). Direction is **HTML
 | `dashboard="Registered JSON name"` | Including html/hook-only dashboards (no widgets) |
 | Nested **JSON** `include` inside the resolved pack | `<vsp-include>` inside another HTML file / SSI-style HTML partials |
 | Modes where the HTML body renders: `per-file`, `sections`, `composite`, per-file half of `both` | Driving the **aggregate** surface via includes (`mode: aggregate` ignores HTML; aggregate half of `both` does not fold packs into the summary table) |
-| Widget types `markdown` / `stat` / `check` / `events` / `plot` / `grid` | `compare` inside an HTML-mounted pack (shows an island error stub) |
+| Widget types `markdown` / `stat` / `check` / `events` / `plot` / `grid` / `gate` / `verdict` / `kpis` | `compare` inside an HTML-mounted pack (shows an island error stub) |
 | Multiple `<vsp-include>` tags + plain HTML section delimiters | Top-level `"html"` + `"include"` on the same `__dashboards__` entry (still a validation error — use the tag instead) |
 | | JS hooks (hook replaces the HTML path; tags never run) |
 
@@ -194,6 +194,36 @@ At least one gate among `expr` / `limits-*` / `timing-*` / `when-*` is required.
   format="1"
   detail-pass="'peak ' + max(col('Temp')).toFixed(1) + '° — within limit'"
   detail-fail="'peak ' + max(col('Temp')).toFixed(1) + '° — over 125°'"></vsp-check>
+```
+
+#### `<vsp-gate>` — check ↔ plot card
+
+One custom element that hydrates a JSON `gate`: shared `limits-*` (and optional `timing-*` / `when-*` / `expr`) plus a plot of `y`. Nested `<vsp-check>` / `<vsp-plot>` inside the tag are skipped so limits stay on the outer card.
+
+| Attribute | Required | Description |
+|---|---|---|
+| `title` / `label` | no | Card title / primary check label |
+| `note` | no | Supporting text under the title |
+| `y` | with plot | Comma-separated Y columns (defaults to `limits-column`) |
+| `x` | no | Plot X column |
+| `limits-*` / `timing-*` / `when-*` / `expr` | one of | Same gates as `<vsp-check>` |
+| `annotations` | no | Plot annotation expression |
+| `format` | no | Decimal places for check detail |
+| `source` | no | Bind to a matched CSV |
+
+```html
+<vsp-gate title="Peak temp" note="Hard max 125°, warn 120°"
+  y="Temp" x="Time"
+  limits-column="Temp" limits-max="125" limits-warn-max="120" limits-label="max"
+  annotations="crossings(col('Temp'), 100)"></vsp-gate>
+```
+
+#### `<vsp-verdict>` — in-body check rollup
+
+Renders PASS/WARN/FAIL counts from checks already on the dashboard (including nested `gate` checks). Optional `title`. Export header verdict is unchanged.
+
+```html
+<vsp-verdict title="Overall acceptance"></vsp-verdict>
 ```
 
 #### `<vsp-plot>` — interactive chart
@@ -548,7 +578,7 @@ All three patterns above are combined in the bundled [`report.html`](../media/da
 
 #### Gate / recipe card (check ↔ plot)
 
-Pair one or more `<vsp-check>` gates with a matching annotated `<vsp-plot>` in a two-column card. Pure authoring CSS — no new widget type. Scaffold **Gate Card** from **New Dashboard from Template**, or copy the `.recipe` rules from [`gate-card.html`](../media/data/dashboards/templates/gate-card.html).
+Pair one or more `<vsp-check>` gates with a matching annotated `<vsp-plot>` in a two-column card. Pure authoring CSS — no new widget type. Scaffold **Gate Card** from **New Dashboard from Template**, or copy the `.recipe` rules from [`gate-card.html`](../media/data/dashboards/templates/gate-card.html). JSON authors can use a single `{ "type": "gate" }` widget instead (see [JSON widgets — `gate`](dashboard-json-widgets.md) and sample **Gate cards (JSON)**), or the HTML `<vsp-gate>` tag below.
 
 After hydration, each check’s `.dash-widget` gets `check-pass` / `check-warn` / `check-fail`. The card accent and optional `.recipe-status` chip follow that live state with CSS `:has()` (worst status wins when a card has several checks).
 

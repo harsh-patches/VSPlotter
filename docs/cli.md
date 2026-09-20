@@ -78,7 +78,7 @@ For a local dry-run before publish: `npm run compile && npm pack`, then `npm ins
 | `serve` | Host an emitted folder over HTTP; sidecar grids can **Plot Selected** |
 | `dash` | Folder with `index.html` + dashboard runtime + embedded CSV tables |
 | `plot` / `grid` / `dash --pdf` | Same emit, then Print → PDF via system Chrome/Chromium/Edge |
-| `dash --check` | Exit code + PASS/WARN/FAIL for `when` / `timing` / `limits` / `expr` gates (HTML `<vsp-check>` **and** JSON `check` widgets; no browser required) |
+| `dash --check` | Exit code + PASS/WARN/FAIL for `when` / `timing` / `limits` / `expr` gates (HTML `<vsp-check>` **and** JSON `check` / nested `gate` / `kpis` checks; no browser required) |
 | `list` | Discover dashboards, format converters, and HTML templates |
 | `doctor` | Diagnose install root, Node, Chrome (PDF), catalogs, and formats |
 
@@ -272,6 +272,7 @@ vsplotter dash examples/cli/ci-gates.json --name "CI Gate FAIL" --check --json
 vsplotter dash "CI Gate WARN" --settings examples/cli/ci-gates.json --check --allow-warn --json
 vsplotter dash examples/cli/ci-gate-expr.json --check --json
 vsplotter dash examples/cli/ci-gate-when.json --check --json
+vsplotter dash examples/cli/json-gate.json --check --json
 
 # Discover what the CLI can open (names are shell-quoted for copy-paste into `dash`)
 vsplotter list dashboards

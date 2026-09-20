@@ -117,6 +117,24 @@ echo "$json_pass" | grep -q '"verdict": "PASS"' || {
 echo "OK: JSON single-def PASS → exit 0"
 echo
 
+echo "== JSON gate/kpis/verdict WARN (examples/cli/json-gate.json, peak Temp warn@120) =="
+set +e
+json_gate="$(node out/cli.js dash "$ROOT/examples/cli/json-gate.json" --check --json)"
+json_gate_code=$?
+set -e
+echo "$json_gate"
+echo "exit=$json_gate_code (expect 1)"
+if [[ "$json_gate_code" -ne 1 ]]; then
+  echo "Expected JSON gate WARN exit 1" >&2
+  exit 1
+fi
+echo "$json_gate" | grep -q '"verdict": "WARN"' || {
+  echo "Expected JSON gate verdict WARN" >&2
+  exit 1
+}
+echo "OK: JSON gate/kpis/verdict WARN → exit 1"
+echo
+
 echo "== JSON catalog name FAIL (ci-gates.json#CI Gate FAIL) =="
 set +e
 json_fail="$(node out/cli.js dash "CI Gate FAIL" --settings "$ROOT/examples/cli/ci-gates.json" --check --json)"

@@ -4,6 +4,13 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.10.9] - 2026-09-20
+
+### Added
+- **JSON Edit layout**: JSON dashboards (no `html` / `hook` / `include`) can enter **Edit layout** in the IDE. Outline, drag handle, span chips, palette, and a shallow inspector (title / Y / limits + Advanced JSON) reshape widgets against live data. **Save** writes `__dashboards__`; **Cancel** restores the snapshot; closing a dirty tab discards the draft with a toast. Plot pan/zoom is off while Edit is on. CLI / exported HTML stay view-only.
+- **Open Dashboard from a data file**: Right-click a CSV/JSON/TSV (Explorer, editor title, Plots tree file) → **Open Dashboard**. Matching registered defs first, then ephemeral starters **Quick stats**, **Numeric overview**, and **Categories**. **Save as** registers a basename-anchored `match` (does not pin an absolute `files` path). Generics do not nest under File Explorer files until saved.
+- **Composite JSON widgets**: `gate` (check ↔ plot with shared `limits`), `verdict` (PASS/WARN/FAIL rollup card), and `kpis` (up to 8 stat/check items). Optional widget `id` on every type. Sample **Gate cards (JSON)**; CLI fixture [`examples/cli/json-gate.json`](examples/cli/json-gate.json). `dash --check` and plot collect flatten nested gate/kpis checks. HTML may use `<vsp-gate>` / `<vsp-verdict>`.
+
 ## [1.10.8] - 2026-09-07
 
 ### Added

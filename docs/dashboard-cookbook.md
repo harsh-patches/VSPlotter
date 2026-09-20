@@ -9,7 +9,7 @@ Hub: [Dashboards](html-dashboards.md) · Configuration: [dashboard-configuration
 | Goal | Layer | `mode` | Start from |
 |---|---|---|---|
 | Deliverable per-file report (hero, TOC, KPIs, checks, plots) | HTML | `per-file` | Recipe A · template **Run Report** |
-| Check ↔ plot “recipe cards” (limits / warn / fail) | HTML | `per-file` | Recipe B · template **Gate Card** |
+| Check ↔ plot “recipe cards” (limits / warn / fail) | HTML or JSON `gate` | `per-file` | Recipe B · template **Gate Card** · sample **Gate cards (JSON)** |
 | One logical run split across CSVs (different columns) | HTML or JSON | `composite` + `source` | Recipe C · template **Split Run** |
 | Peer runs: overlay + one-row-per-file summary | JSON | `aggregate` | Recipe D |
 | Peer runs: full widget set stacked per file | JSON or HTML | `sections` | Recipe E |
@@ -28,7 +28,7 @@ Hub: [Dashboards](html-dashboards.md) · Configuration: [dashboard-configuration
 3. Write the fragment or widgets (column names must match headers **exactly**).
 4. Register under `__dashboards__` in `.vscode/vsplotter.json` (or embed a manifest + **Open as Dashboard**).
 5. Set `"x"` to the time/index column so detectors (`crossings`, `transitions`, …) bind correctly.
-6. Open via the Plots tree / **Open Dashboard**. Fix `err: …` by correcting `col('…')` names.
+6. Open via the Plots tree / **Open Dashboard** (or right-click the CSV). Fix `err: …` by correcting `col('…')` names.
 
 ### Bundled sample data (schemas)
 
@@ -129,6 +129,22 @@ For a full hero + sticky TOC + numbered sections, copy [`media/data/dashboards/r
 ```
 
 Scaffold **Gate Card** for the full copy-paste shell (status chip via CSS `:has(.check-pass|warn|fail)`).
+
+JSON sibling (shared `limits` on one `gate` card, plus optional `verdict` / `kpis`). Sample **Show Sample Dashboard → Gate cards (JSON)**:
+
+```json
+{
+  "type": "gate",
+  "id": "gate-temp-peak",
+  "span": 4,
+  "title": "Peak temp",
+  "y": ["Temp"],
+  "limits": { "column": "Temp", "max": 125, "warnMax": 120, "label": "max" },
+  "annotations": "crossings(col('Temp'), 100)"
+}
+```
+
+CLI: `vsplotter dash examples/cli/json-gate.json --check --json`.
 
 ### Recipe C — Composite HTML (two CSVs, no join)
 
