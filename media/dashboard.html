@@ -437,9 +437,12 @@
             width: fit-content;
         }
         .dash-gate-note { font-size: 11px; color: #999; line-height: 1.4; margin: 0; }
+        .dash-gate-checks { display: flex; flex-direction: column; gap: 8px; }
+        .dash-gate-checks > .dash-widget { flex: 1; border-radius: 8px; }
+        .dash-gate-card .check-label { font-size: 12px; font-weight: 600; color: #ddd; }
+        .dash-gate-card .check-detail { font-size: 11px; color: #999; }
         .dash-gate-plot { min-width: 0; min-height: 220px; }
         .dash-gate-plot .dash-widget { height: 100%; border-radius: 8px; }
-        .dash-gate-card .dash-widget { border: none; background: transparent; padding: 0; }
         .dash-gate-card.check-pass { border-left-color: #4EC9B0; }
         .dash-gate-card.check-pass .dash-gate-kicker { color: #4EC9B0; }
         .dash-gate-card.check-pass .dash-gate-status {

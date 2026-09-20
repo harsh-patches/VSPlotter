@@ -14,6 +14,8 @@
       "span": 4,
       "minSpan": 3,
       "title": "Peak temp",
+      "label": "Peak temp ≤ 125° (warn at 120°)",
+      "note": "Peak gate paired with a plot corridor.",
       "x": "Time",
       "y": ["Temp"],
       "limits": { "column": "Temp", "max": 125, "warnMax": 120, "label": "max" }

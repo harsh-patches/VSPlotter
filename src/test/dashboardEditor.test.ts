@@ -9,6 +9,7 @@ import {
     dashboardDefForSaveAs,
     dashboardEditorFlags,
     ensureWidgetIds,
+    gateKickerLabel,
     gateToCheckWidgets,
     gateToPlotWidget,
     inferColumnKinds,
@@ -207,6 +208,43 @@ suite('dashboardEditor helpers', () => {
         };
         assert.strictEqual(gateToPlotWidget(gate).type, 'plot');
         assert.strictEqual(gateToCheckWidgets(gate).length, 2);
+        assert.strictEqual(gateKickerLabel({
+            type: 'gate',
+            limits: { column: 'Temp', max: 125, warnMax: 120 }
+        }), 'Warn band');
+        assert.strictEqual(gateKickerLabel({
+            type: 'gate',
+            limits: { column: 'Temp', max: 125 }
+        }), 'Max-only');
+        assert.strictEqual(gateKickerLabel({
+            type: 'gate',
+            limits: { column: 'Temp', min: 0 }
+        }), 'Min-only');
+        assert.strictEqual(gateKickerLabel({
+            type: 'gate',
+            limits: { column: 'Temp', min: 0, max: 125 }
+        }), 'Min + max band');
+        assert.strictEqual(gateKickerLabel({
+            type: 'gate',
+            limits: { column: 'Temp', max: 125 },
+            sigmaBounds: { column: 'Temp', k: 2 }
+        }), 'Limits + sigma');
+        assert.strictEqual(gateKickerLabel({
+            type: 'gate',
+            timing: { column: 'State', sequence: ['WARMUP', 'RUN'] }
+        }), 'State sequence');
+        assert.strictEqual(gateKickerLabel({
+            type: 'gate',
+            timing: { column: 'State', hold: 'RUN', holdMin: 10 }
+        }), 'Timing');
+        assert.strictEqual(gateKickerLabel({
+            type: 'gate',
+            value: 'true'
+        }), 'Expression');
+        assert.strictEqual(gateKickerLabel({
+            type: 'gate',
+            checks: [{ type: 'check', label: 'extra', value: 'true' }]
+        }), 'Gate');
         const flat = collectCheckWidgets([
             gate,
             {

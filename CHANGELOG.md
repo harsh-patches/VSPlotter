@@ -13,6 +13,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ### Changed
 - **Edit layout chrome**: Split toolbox / canvas / inspector replaces the tall top dock. Span −/+ is width radios `1|2|3|4`. The cartesian per-column palette is gone; add widgets from a column, or Markdown / Grid / Verdict / KPIs from the toolbox.
+- **JSON gate card type**: Match the HTML Gate Card hierarchy — 10px category kicker (`Max-only` / `Warn band` / …), 11px note, nested check at 12px with widget padding. `title` is the check label, not the kicker.
 
 ## [1.10.8] - 2026-09-07
 

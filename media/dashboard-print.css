@@ -91,6 +91,7 @@
     .stat-label,
     .check-label,
     .check-detail,
+    .dash-gate-note,
     .export-meta,
     .section-heading,
     .dash-section > .section-heading,
@@ -122,6 +123,7 @@
     .dash-section > .section-heading,
     .hero-eyebrow,
     .report-runid,
+    .dash-gate-kicker,
     table.dash-table th,
     .vsp-export-table th,
     #dashboard-fileinfo .file-path-label {

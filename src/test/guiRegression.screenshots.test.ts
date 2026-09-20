@@ -1759,6 +1759,14 @@ suite('GUI regression screenshots', function () {
             'JSON gate export must emit recipe kicker + status chip'
         );
         assert.ok(
+            /Warn band/.test(gateHtml) && /Max-only/.test(gateHtml),
+            'JSON gate kicker must use HTML recipe categories, not the widget title'
+        );
+        assert.ok(
+            /dash-gate-checks/.test(gateHtml) && /check-label/.test(gateHtml),
+            'JSON gate export must keep nested check chrome + 12px label'
+        );
+        assert.ok(
             /dash-verdict/.test(gateHtml),
             'JSON verdict export must emit dash-verdict'
         );

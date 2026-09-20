@@ -423,9 +423,9 @@ export interface GateWidget {
     minSpan?: number;
     source?: WidgetSource;
     title?: string;
-    /** Supporting note under the title. */
+    /** Supporting note under the category kicker (HTML `.recipe-note`). */
     note?: string;
-    /** Primary check label (defaults to `title`). */
+    /** Primary check label (defaults to `title`); rendered at 12px like HTML `vsp-check`. */
     label?: string;
     x?: string;
     y?: string[];

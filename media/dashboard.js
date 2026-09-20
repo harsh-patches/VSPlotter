@@ -1400,6 +1400,47 @@
         return plot;
     }
 
+    /** HTML Gate Card `.recipe-kicker` — keep in sync with dashboardEditor.gateKickerLabel. */
+    function gateKickerLabel(g) {
+        const lim = g && g.limits;
+        if (lim && typeof lim === 'object') {
+            const hasMin = lim.min != null;
+            const hasMax = lim.max != null;
+            const hasWarn = lim.warnMin != null || lim.warnMax != null;
+            if (g.sigmaBounds) {
+                return 'Limits + sigma';
+            }
+            if (hasWarn) {
+                return 'Warn band';
+            }
+            if (hasMin && hasMax) {
+                return 'Min + max band';
+            }
+            if (hasMax) {
+                return 'Max-only';
+            }
+            if (hasMin) {
+                return 'Min-only';
+            }
+        }
+        if (g && g.timing && Array.isArray(g.timing.sequence) && g.timing.sequence.length) {
+            return 'State sequence';
+        }
+        if (g && g.timing) {
+            return 'Timing';
+        }
+        if (g && g.when) {
+            return 'When';
+        }
+        if (g && g.sigmaBounds) {
+            return 'Limits + sigma';
+        }
+        if (g && g.value) {
+            return 'Expression';
+        }
+        return 'Gate';
+    }
+
     function gateToCheckWidgets(g) {
         const out = [];
         const hasPrimary = (g.value && String(g.value).length) || g.limits || g.timing || g.when;
@@ -1453,7 +1494,7 @@
             handle.setAttribute('draggable', 'true');
             kickerRow.appendChild(handle);
         }
-        kickerRow.appendChild(el('div', 'dash-gate-kicker', widget.title || widget.label || 'Gate'));
+        kickerRow.appendChild(el('div', 'dash-gate-kicker', gateKickerLabel(widget)));
         kickerRow.appendChild(el('span', 'dash-gate-status'));
         meta.appendChild(kickerRow);
         if (widget.note) {
@@ -1461,16 +1502,19 @@
         }
         const checks = gateToCheckWidgets(widget);
         let worst = 'pass';
+        const checksWrap = el('div', 'dash-gate-checks');
         for (let i = 0; i < checks.length; i++) {
             const node = await renderCheck(checks[i], ctx, table, true);
-            meta.appendChild(node);
+            checksWrap.appendChild(node);
             const cls = ['check-pass', 'check-warn', 'check-fail', 'check-err']
                 .find(c => node.classList.contains(c));
             if (cls) {
                 worst = worseCheckState(worst, cls.replace('check-', ''));
             }
         }
-        if (!checks.length) {
+        if (checks.length) {
+            meta.appendChild(checksWrap);
+        } else {
             meta.appendChild(el('div', 'check-detail', 'No gate expression'));
         }
         outer.classList.add('check-' + worst);
@@ -6389,7 +6433,7 @@
         '.uplot,.uplot .uplot-legend,.dash-plot,[data-vsp-plot],.export-plot-img{' +
         'background:#1e1e1e!important;color:#d4d4d4!important;' +
         '-webkit-print-color-adjust:exact;print-color-adjust:exact;}' +
-        '.widget-title,.stat-label,.check-label,.check-detail,.export-meta,.section-heading,' +
+        '.widget-title,.stat-label,.check-label,.check-detail,.dash-gate-note,.export-meta,.section-heading,' +
         '.dash-section>.section-heading,.lead,.hero-sub,.hero-eyebrow,.report-subtitle,' +
         '.report-runid{color:#333!important;}' +
         '.uplot .uplot-title,.uplot .uplot-legend,.uplot .uplot-legend th,' +

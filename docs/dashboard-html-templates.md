@@ -202,8 +202,8 @@ One custom element that hydrates a JSON `gate`: shared `limits-*` (and optional 
 
 | Attribute | Required | Description |
 |---|---|---|
-| `title` / `label` | no | Card title / primary check label |
-| `note` | no | Supporting text under the title |
+| `title` / `label` | no | Primary check label (`label`, else `title`); the 10px kicker is derived from the spec (`Max-only`, `Warn band`, …) |
+| `note` | no | Supporting text under the kicker |
 | `y` | with plot | Comma-separated Y columns (defaults to `limits-column`) |
 | `x` | no | Plot X column |
 | `limits-*` / `timing-*` / `when-*` / `expr` | one of | Same gates as `<vsp-check>` |

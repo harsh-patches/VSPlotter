@@ -602,6 +602,50 @@ function primaryGateCheck(g: GateWidget): CheckWidget | undefined {
     return check;
 }
 
+/**
+ * HTML Gate Card `.recipe-kicker` text for a JSON `gate`.
+ * Keep in sync with `gateKickerLabel` in media/dashboard.js.
+ */
+export function gateKickerLabel(g: GateWidget): string {
+    const lim = g.limits;
+    if (lim && typeof lim === 'object') {
+        const hasMin = lim.min != null;
+        const hasMax = lim.max != null;
+        const hasWarn = lim.warnMin != null || lim.warnMax != null;
+        if (g.sigmaBounds) {
+            return 'Limits + sigma';
+        }
+        if (hasWarn) {
+            return 'Warn band';
+        }
+        if (hasMin && hasMax) {
+            return 'Min + max band';
+        }
+        if (hasMax) {
+            return 'Max-only';
+        }
+        if (hasMin) {
+            return 'Min-only';
+        }
+    }
+    if (g.timing && Array.isArray(g.timing.sequence) && g.timing.sequence.length) {
+        return 'State sequence';
+    }
+    if (g.timing) {
+        return 'Timing';
+    }
+    if (g.when) {
+        return 'When';
+    }
+    if (g.sigmaBounds) {
+        return 'Limits + sigma';
+    }
+    if (g.value) {
+        return 'Expression';
+    }
+    return 'Gate';
+}
+
 /** Primary + extra checks owned by a gate card. */
 export function gateToCheckWidgets(g: GateWidget): CheckWidget[] {
     const out: CheckWidget[] = [];

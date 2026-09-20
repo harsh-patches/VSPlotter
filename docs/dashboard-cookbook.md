@@ -130,7 +130,7 @@ For a full hero + sticky TOC + numbered sections, copy [`media/data/dashboards/r
 
 Scaffold **Gate Card** for the full copy-paste shell (status chip via CSS `:has(.check-pass|warn|fail)`).
 
-JSON sibling (shared `limits` on one `gate` card, plus optional `verdict` / `kpis`). The JSON card uses the same recipe layout as the HTML Gate Card (checks left, plot majority right; accent follows check status). Sample **Show Sample Dashboard → Gate cards (JSON)**. Optional `minSpan` (default 3) keeps the card from collapsing to one column in Edit layout.
+JSON sibling (shared `limits` on one `gate` card, plus optional `verdict` / `kpis`). The JSON card uses the same recipe layout as the HTML Gate Card (category kicker + 12px check on the left, plot majority right; accent follows check status). Sample **Show Sample Dashboard → Gate cards (JSON)**. Optional `minSpan` (default 3) keeps the card from collapsing to one column in Edit layout.
 
 ```json
 {
@@ -138,6 +138,7 @@ JSON sibling (shared `limits` on one `gate` card, plus optional `verdict` / `kpi
   "id": "gate-temp-peak",
   "span": 4,
   "title": "Peak temp",
+  "label": "Peak temp ≤ 125° (warn at 120°)",
   "y": ["Temp"],
   "limits": { "column": "Temp", "max": 125, "warnMax": 120, "label": "max" },
   "annotations": "crossings(col('Temp'), 100)"
