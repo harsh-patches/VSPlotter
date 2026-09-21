@@ -765,6 +765,92 @@ suite('GUI regression screenshots', function () {
         shot('02-plot-multi-y');
     });
 
+    test('plot — save to workspace and open saved plot', async function () {
+        this.timeout(60000);
+        const settings = PlotSettings.fromJSON({
+            x: 'X',
+            y: ['Sin(x)'],
+            opts: { title: 'Sin vs X' } as any
+        });
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createChart', vscode.Uri.file(SAMPLE_CSV), settings
+            )),
+            25000,
+            'createChart(save-workspace)'
+        );
+        await sleep(2500);
+        shot('27-save-plot-workspace');
+
+        const originalInput = vscode.window.showInputBox;
+        vscode.window.showInputBox = (async () => 'Workspace Sin vs X') as typeof vscode.window.showInputBox;
+        try {
+            const savedPlots = plotTreeDataProvider.savedPlotsRoot.getSavedPlotsForFile(SAMPLE_CSV);
+            const session = savedPlots.find(p => {
+                const s = p.settings as PlotSettings | undefined;
+                return !!(s && s.x === 'X' && Array.isArray(s.y) && s.y.length === 1 && s.y[0] === 'Sin(x)');
+            });
+            assert.ok(session, 'session plot must exist in Saved Plots before persist');
+            let saved = false;
+            const saveP = Promise.resolve(
+                vscode.commands.executeCommand('vsplotter.savePlotToWorkspace', session)
+            ).then(() => { saved = true; });
+            await withTimeout(saveP, 20000, 'savePlotToWorkspace');
+            assert.ok(saved, 'savePlotToWorkspace timed out');
+        } finally {
+            vscode.window.showInputBox = originalInput;
+        }
+
+        const cfgPath = path.join(
+            vscode.workspace.workspaceFolders![0].uri.fsPath,
+            '.vscode',
+            'vsplotter.json'
+        );
+        const disk = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Record<string, unknown>;
+        const dashboards = disk.__dashboards__ as Record<string, unknown> | undefined;
+        assert.ok(dashboards && dashboards['Signal Summary'], 'Save to workspace must not drop dashboards');
+        assert.ok(disk['.*sampledata\\.csv$'], 'must keep the existing sampledata grid pattern');
+        const anchored = disk['sampledata\\.csv$'] as Array<{ x?: string; y?: string[]; opts?: { title?: string } }>;
+        assert.ok(Array.isArray(anchored), 'expected basename-anchored plot bucket');
+        const plotEntry = anchored.find(e => e?.opts?.title === 'Workspace Sin vs X');
+        assert.ok(plotEntry, 'persisted plot missing from vsplotter.json');
+        assert.strictEqual(plotEntry.x, 'X');
+        assert.deepStrictEqual(plotEntry.y, ['Sin(x)']);
+
+        const fileItem = plotTreeDataProvider.fileExplorerRoot.findFileItem(SAMPLE_CSV);
+        assert.ok(fileItem, 'sampledata.csv file node');
+        const nested = fileItem!.children.filter(c => {
+            const s = c.settings as PlotSettings | undefined;
+            return !!(s && 'x' in (s as object) && s.title === 'Workspace Sin vs X');
+        });
+        assert.ok(nested.length >= 1, 'persisted plot must nest under the file');
+
+        await closePanels();
+        const originalPick = vscode.window.showQuickPick;
+        vscode.window.showQuickPick = (async (items: unknown) => {
+            const list = Array.isArray(items)
+                ? items as Array<{ label?: string; pick?: { kind?: string } }>
+                : [];
+            return (
+                list.find(i => i.label === 'Workspace Sin vs X') ||
+                list.find(i => i.pick?.kind === 'plot') ||
+                list[0]
+            );
+        }) as unknown as typeof vscode.window.showQuickPick;
+        try {
+            let opened = false;
+            const openP = Promise.resolve(
+                vscode.commands.executeCommand('vsplotter.openSavedPlot', vscode.Uri.file(SAMPLE_CSV))
+            ).then(() => { opened = true; });
+            await withTimeout(openP, 25000, 'openSavedPlot');
+            assert.ok(opened, 'openSavedPlot timed out');
+        } finally {
+            vscode.window.showQuickPick = originalPick;
+        }
+        await sleep(3500);
+        shot('28-open-saved-plot');
+    });
+
     test('plot — Y-axis precision (sig figs) on chart and Axes tab', async () => {
         const settings6 = PlotSettings.fromJSON({
             x: 'X',

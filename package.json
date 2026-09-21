@@ -154,6 +154,16 @@
         "icon": "$(search-expand-results)"
       },
       {
+        "command": "vsplotter.openSavedPlot",
+        "title": "VSPlotter: Open Saved Plot",
+        "icon": "$(graph)"
+      },
+      {
+        "command": "vsplotter.savePlotToWorkspace",
+        "title": "VSPlotter: Save Plot to Workspace",
+        "icon": "$(save-all)"
+      },
+      {
         "command": "vsplotter.copyFilePath",
         "title": "VSPlotter: Copy File Path to Clipboard",
         "icon": "$(copy)"
@@ -290,6 +300,11 @@
           "group": "navigation"
         },
         {
+          "command": "vsplotter.openSavedPlot",
+          "when": "resourceExtname == .csv || resourceExtname == .json || resourceExtname == .tsv || resourceExtname in vsplotter.supportedExtensions",
+          "group": "navigation"
+        },
+        {
           "command": "vsplotter.openHtmlAsDashboard",
           "when": "resourceExtname == .html",
           "group": "navigation"
@@ -298,6 +313,12 @@
       "commandPalette": [
         {
           "command": "vsplotter.openDashboard"
+        },
+        {
+          "command": "vsplotter.openSavedPlot"
+        },
+        {
+          "command": "vsplotter.savePlotToWorkspace"
         },
         {
           "command": "vsplotter.showSampleDashboard"
@@ -338,6 +359,11 @@
           "group": "navigation"
         },
         {
+          "command": "vsplotter.openSavedPlot",
+          "when": "resourceExtname == .csv || resourceExtname == .json || resourceExtname == .tsv || resourceExtname in vsplotter.supportedExtensions",
+          "group": "navigation"
+        },
+        {
           "command": "vsplotter.openHtmlAsDashboard",
           "when": "resourceExtname == .html",
           "group": "navigation"
@@ -362,6 +388,16 @@
         {
           "command": "vsplotter.openDashboard",
           "when": "view == vsplotterPlots && (viewItem == file || viewItem == savedPlotFile)",
+          "group": "context"
+        },
+        {
+          "command": "vsplotter.openSavedPlot",
+          "when": "view == vsplotterPlots && (viewItem == file || viewItem == savedPlotFile)",
+          "group": "context"
+        },
+        {
+          "command": "vsplotter.savePlotToWorkspace",
+          "when": "view == vsplotterPlots && viewItem == plot",
           "group": "context"
         },
         {

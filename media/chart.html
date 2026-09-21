@@ -352,6 +352,10 @@
                 <span class="codicon codicon-pulse"></span>
                 <span id="live-refresh-label">Live</span>
             </button>
+            <button type="button" class="toolbar-btn" data-ide-only="true" id="btn-save-plot-workspace" onclick="requestSavePlotToWorkspace()" title="Save this plot as one entry in .vscode/vsplotter.json (basename-anchored)">
+                <span class="codicon codicon-save-all"></span>
+                Save to workspace
+            </button>
             <button onclick="copyChartToClipboard()">📋 Copy to Clipboard</button>
             <button onclick="saveChartAsPng()">💾 Save as PNG</button>
             <button onclick="copyChartDataAsCsv()">Copy data (CSV)</button>
@@ -722,6 +726,21 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                     ? (gridLinked ? 'Following grid file changes' : 'Watching file for changes')
                     : '';
             }
+        }
+
+        function updateSaveToWorkspaceUi() {
+            const btn = document.getElementById('btn-save-plot-workspace');
+            if (!btn) {
+                return;
+            }
+            const overlay = !!(chartEditorMeta && chartEditorMeta.isOverlay);
+            const hasFile = !!(chartEditorMeta && chartEditorMeta.filename);
+            btn.style.display = (!overlay && hasFile) ? '' : 'none';
+        }
+
+        function requestSavePlotToWorkspace() {
+            vscode.postMessage({ command: 'savePlotToWorkspace' });
+            showExportStatus('Saving to workspace…');
         }
 
         function formatLiveRefreshAgo(ms) {
@@ -4604,11 +4623,13 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                 chart.setData(payload.data, true);
                 document.getElementById('row-count-text').textContent = formatPlotRowCount(payload);
                 updateLiveRefreshUi();
+                updateSaveToWorkspaceUi();
                 return;
             }
 
             createPlot(lastChartPayload);
             updateLiveRefreshUi();
+            updateSaveToWorkspaceUi();
         }
 
         window.addEventListener('message', event => {
@@ -4658,6 +4679,16 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                             drawnPoints: message.drawnPoints,
                             downsampled: message.downsampled
                         });
+                    }
+                    break;
+                }
+                case 'savePlotToWorkspaceResult': {
+                    if (message.ok) {
+                        showExportStatus('Saved to workspace');
+                    } else if (message.cancelled) {
+                        showExportStatus('');
+                    } else if (message.error) {
+                        showExportStatus(String(message.error));
                     }
                     break;
                 }

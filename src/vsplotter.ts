@@ -4783,6 +4783,44 @@ export class PlotTreeDataProvider implements vscode.TreeDataProvider<PlotTreeIte
     }
 
     /**
+     * Drop a plot from File Explorer / Saved Plots / Saved Plot Settings for one file
+     * (session node cleanup before a workspace-config reload).
+     */
+    removePlotNodesForFile(filename: string, settings: PlotSettings): void {
+        if (!filename || !settings) {
+            return;
+        }
+        this.fileExplorerRoot.removeSavedPlot(filename, settings);
+        const fileNode = this.savedPlotsRoot.getFileNode(filename);
+        if (fileNode) {
+            fileNode.children = fileNode.children.filter(child => child.settings?.json !== settings.json);
+            this.savedPlotsRoot.pruneEmptyFileFolders();
+        }
+        this.settingsRoot.children = this.settingsRoot.children.filter(
+            child => child.settings?.json !== settings.json
+        );
+        this.fireTreeDataChanged();
+    }
+
+    /**
+     * Drop a grid preset from File Explorer / Saved Grid Settings / the per-file map.
+     */
+    removeGridNodesForFile(filename: string, settings: GridSettings): void {
+        if (!filename || !settings) {
+            return;
+        }
+        this.fileExplorerRoot.removeSavedGrid(filename, settings);
+        this.gridSettingsRoot.children = this.gridSettingsRoot.children.filter(
+            child => child.settings?.json !== settings.json
+        );
+        const stored = this._gridSettingsMap.get(filename);
+        if (stored && stored.json === settings.json) {
+            this._gridSettingsMap.delete(filename);
+        }
+        this.fireTreeDataChanged();
+    }
+
+    /**
      * Removes a plot configuration from the auto-plot configs.
      * @param filename - The full path of the file associated with the plot.
      * @param settings - The PlotSettings for the plot.

@@ -265,6 +265,8 @@ Fixture quick reference:
 | E5 save auto-plot config | tree with presets | `executeCommand('vsplotter.saveConfigToFile', target)` (pass path to avoid save dialog) | valid JSON written | — | dialog hang / invalid JSON |
 | E6 explorer dashboard nest | `__dashboards__` with `files`/`match`/`glob` hitting explorer CSVs | after reload, expand a matching file in File Explorer | dashboard leaves under the file (catalog still under Dashboards); `"fileExplorer": false` stays catalog-only | `06c-explorer-dashboard-nest` | no nested leaves / duplicate ids |
 | E7 folder Open Dashboard | Plots **File Explorer** `runs/` folder | `openDashboard(folderItem)`; pick a **runs-only** def (`Runs (HTML report)`), not Feature Showcase | dashboard opens; Sources are `runs/*`; no `source not found` | `06d-explorer-folder-open-dashboard` | `source not found: process.csv` / sampledata (wrong def for folder filter) |
+| E8 Save to workspace | `sampledata.csv` chart | stub `showInputBox`; `savePlotToWorkspace` on the session plot | `.vscode/vsplotter.json` gains `sampledata\\.csv$` with **one** plot; `__dashboards__` unchanged | `27-save-plot-workspace` | full auto-plot dump / dashboards dropped |
+| E9 Open Saved Plot | same CSV after E8 | stub `showQuickPick` to the named plot; `openSavedPlot(uri)` | chart opens; picker also lists Create Plot/Grid | `28-open-saved-plot` | hang / empty pick / overlay-only |
 
 > `saveConfigToFile`/`loadConfigFromFile` open native file dialogs when no path arg is given.
 > Seed/read `.vscode/vsplotter.json` directly and call
@@ -505,7 +507,7 @@ evidence link.
 `exportDashboard`, `openHtmlAsDashboard`, `newDashboardFromTemplate`, `deleteDashboard`,
 `duplicateDashboard`, `cleanConvertedOutputs`, `createChart`, `refreshPlot`, `createNewChart`,
 `createNewGrid`, `deleteItem`, `createAGGrid`, `refreshExplorer`, `saveConfigToFile`,
-`loadConfigFromFile`, `openSettings`, `cancelRefresh`, `openAllSavedPlots`, `copyFilePath`,
+`loadConfigFromFile`, `openSettings`, `cancelRefresh`, `openAllSavedPlots`, `openSavedPlot`, `savePlotToWorkspace`, `copyFilePath`,
 `copyJSONSettings`, `editPlotSettings`, `duplicatePlotSettings`, `overlayPlot`,
 `openOverlayPlot`, `plotFromGrid`, `setSubplotLayout` (+ `.horizontal` / `.vertical` /
 `.grid` / `.none` / `.default`). All are under the `vsplotter.` namespace.

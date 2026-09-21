@@ -21,6 +21,7 @@ src/test/*
 !src/test/csvColumnar.test.ts
 !src/test/dashboardParseColumns.test.ts
 !src/test/dashboardEditor.test.ts
+!src/test/workspacePersist.test.ts
 !src/test/formats.test.ts
 !src/test/liveRefresh.test.ts
 !src/test/panelRegistry.test.ts

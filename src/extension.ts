@@ -125,6 +125,13 @@ import {
     type GenericDashboardKind,
     type LayoutDraft
 } from './dashboardEditor';
+import {
+    collectOpenSavedPlotPicks,
+    plotSettingsWithTitle,
+    upsertWorkspaceAutoPlotEntry,
+    type OpenSavedPlotPick,
+    type TreeSavedEntry
+} from './workspacePersist';
 import { plotFileDataToCliPayload } from './cli/cliTables';
 import { isStringCapError } from './cli/serialize';
 import {
@@ -3963,6 +3970,201 @@ export async function activate(context: vscode.ExtensionContext) {
         });
     }
 
+    type PersistAutoPlotResult =
+        | { ok: true }
+        | { ok: false; error?: string; cancelled?: boolean };
+
+    function collectTreeSavedForBasename(filePath: string): TreeSavedEntry[] {
+        const base = path.basename(filePath);
+        const out: TreeSavedEntry[] = [];
+        const seen = new Set<string>();
+        const add = (
+            kind: 'plot' | 'grid',
+            settings: PlotSettings | GridSettings,
+            title: string
+        ): void => {
+            if (seen.has(settings.json)) {
+                return;
+            }
+            seen.add(settings.json);
+            out.push({
+                kind,
+                title,
+                settings: settings.toJSON() as Record<string, unknown>
+            });
+        };
+        for (const fileNode of plotTreeDataProvider.savedPlotsRoot.children) {
+            if (!fileNode.filename || path.basename(fileNode.filename) !== base) {
+                continue;
+            }
+            for (const child of fileNode.children) {
+                if (child.settings && 'x' in child.settings && 'y' in child.settings) {
+                    const ps = child.settings as PlotSettings;
+                    if (!PlotSettings.isOverlay(ps)) {
+                        add('plot', ps, ps.title);
+                    }
+                }
+            }
+        }
+        for (const [fp, fileItem] of plotTreeDataProvider.fileExplorerRoot.getFileItemMap()) {
+            if (path.basename(fp) !== base) {
+                continue;
+            }
+            for (const child of fileItem.children) {
+                if (child.settings && GridSettings.isValid(child.settings)) {
+                    const gs = child.settings as GridSettings;
+                    add('grid', gs, gs.title || 'Grid');
+                } else if (child.settings && 'x' in child.settings && 'y' in child.settings) {
+                    const ps = child.settings as PlotSettings;
+                    if (!PlotSettings.isOverlay(ps)) {
+                        add('plot', ps, ps.title);
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    async function persistAutoPlotEntryToWorkspace(options: {
+        filePath: string;
+        kind: 'plot' | 'grid';
+        next: Record<string, unknown>;
+        previous?: Record<string, unknown>;
+        displayName: string;
+    }): Promise<PersistAutoPlotResult> {
+        const workspaceConfigPath = getWorkspaceVsplotterConfigPath();
+        const nextConfigFrom = (raw: Record<string, unknown>): Record<string, unknown> =>
+            upsertWorkspaceAutoPlotEntry(raw, options.filePath, options.next, {
+                kind: options.kind,
+                previous: options.previous
+            });
+
+        const dropSessionNodes = (): void => {
+            if (options.kind === 'plot') {
+                const drop = (plain?: Record<string, unknown>) => {
+                    if (!plain || !PlotSettings.isValid(plain)) {
+                        return;
+                    }
+                    plotTreeDataProvider.removePlotNodesForFile(
+                        options.filePath,
+                        PlotSettings.fromJSON(plain as Parameters<typeof PlotSettings.fromJSON>[0])
+                    );
+                };
+                drop(options.previous);
+                drop(options.next);
+            } else {
+                const drop = (plain?: Record<string, unknown>) => {
+                    if (!plain || !GridSettings.isValid(plain)) {
+                        return;
+                    }
+                    const gs = new GridSettings(
+                        plain.gridOptions as GridSettings['gridOptions'],
+                        plain.userOptions as GridSettings['userOptions'],
+                        typeof plain.title === 'string' ? plain.title : undefined
+                    );
+                    plotTreeDataProvider.removeGridNodesForFile(options.filePath, gs);
+                };
+                drop(options.previous);
+                drop(options.next);
+            }
+        };
+
+        if (workspaceConfigPath) {
+            const config = await readWorkspaceVsplotterConfig(workspaceConfigPath);
+            const nextConfig = nextConfigFrom(config);
+            await plotTreeDataProvider.withConfigWatcherSuppressed(async () => {
+                await writeWorkspaceVsplotterConfig(workspaceConfigPath, nextConfig);
+                dropSessionNodes();
+                await plotTreeDataProvider.reloadAutoPlotConfigs();
+            });
+            vscode.window.setStatusBarMessage(
+                `${options.kind === 'grid' ? 'Grid view' : 'Plot'} "${options.displayName}" saved to workspace`,
+                3000
+            );
+            return { ok: true };
+        }
+
+        const uri = await vscode.window.showSaveDialog({
+            defaultUri: vscode.Uri.file('vsplotter.json'),
+            filters: {
+                'JSON Files': ['json'],
+                'All Files': ['*']
+            },
+            saveLabel: 'Save plot/grid to vsplotter.json'
+        });
+        if (!uri) {
+            return { ok: false, cancelled: true };
+        }
+        let existing: Record<string, unknown> = {};
+        try {
+            const text = fs.readFileSync(uri.fsPath, 'utf8');
+            const parsed = JSON.parse(text);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                existing = parsed as Record<string, unknown>;
+            }
+        } catch {
+            // new file
+        }
+        const nextConfig = nextConfigFrom(existing);
+        const json = JSON.stringify(nextConfig, null, 2) + '\n';
+        try {
+            fs.mkdirSync(path.dirname(uri.fsPath), { recursive: true });
+        } catch {
+            // directory may already exist
+        }
+        await vscode.workspace.fs.writeFile(uri, Buffer.from(json, 'utf8'));
+        vscode.window.showInformationMessage(
+            `Saved to ${uri.fsPath} (no workspace folder for auto-reload)`
+        );
+        return { ok: true };
+    }
+
+    async function persistPlotSettingsToWorkspace(options: {
+        filePath: string;
+        settings: PlotSettings;
+        dataSource?: 'file' | 'grid';
+    }): Promise<PersistAutoPlotResult & { settings?: PlotSettings }> {
+        if (!options.filePath) {
+            return { ok: false, error: 'No file associated with this plot' };
+        }
+        if (PlotSettings.isOverlay(options.settings) || PlotSettings.isOverlayTemplate(options.settings)) {
+            vscode.window.showWarningMessage(
+                'Overlay plots are saved under "__overlays__", not as a per-file workspace entry.'
+            );
+            return { ok: false, error: 'Overlay plots cannot be saved as a per-file workspace entry' };
+        }
+        const base =
+            options.dataSource === 'grid'
+                ? plotSettingsStripPlotComputed(options.settings)
+                : options.settings;
+        const defaultTitle = (base.title || path.basename(options.filePath)).trim();
+        const titleInput = await vscode.window.showInputBox({
+            prompt: 'Name for this plot in .vscode/vsplotter.json',
+            value: defaultTitle,
+            placeHolder: 'e.g. Temp vs Time',
+            validateInput: (v) => (v.trim().length === 0 ? 'Name cannot be empty' : undefined)
+        });
+        if (titleInput === undefined) {
+            return { ok: false, cancelled: true };
+        }
+        const nextPlain = plotSettingsWithTitle(
+            base.toJSON() as Record<string, unknown>,
+            titleInput.trim()
+        );
+        const next = PlotSettings.fromJSON(nextPlain as Parameters<typeof PlotSettings.fromJSON>[0]);
+        const result = await persistAutoPlotEntryToWorkspace({
+            filePath: options.filePath,
+            kind: 'plot',
+            next: next.toJSON() as Record<string, unknown>,
+            previous: options.settings.toJSON() as Record<string, unknown>,
+            displayName: titleInput.trim()
+        });
+        if (!result.ok) {
+            return result;
+        }
+        return { ok: true, settings: next };
+    }
+
     /**
      * Register an HTML dashboard under `__dashboards__` in `.vscode/vsplotter.json`.
      * Returns the registered name, or undefined if there is no workspace.
@@ -4978,6 +5180,53 @@ export async function activate(context: vscode.ExtensionContext) {
                             workspaceEnabled: userSettings.liveRefreshEnabled,
                             panelEnabled: state.liveRefreshEnabled
                         });
+                    }
+                    break;
+                }
+                case 'savePlotToWorkspace': {
+                    try {
+                        if (!state.filePath) {
+                            panel.webview.postMessage({
+                                command: 'savePlotToWorkspaceResult',
+                                ok: false,
+                                error: 'No file associated with this plot'
+                            });
+                            vscode.window.showWarningMessage(
+                                'Cannot save this plot to the workspace: no data file is associated with the chart.'
+                            );
+                            break;
+                        }
+                        if (!state.plotInfo?.settings) {
+                            panel.webview.postMessage({
+                                command: 'savePlotToWorkspaceResult',
+                                ok: false,
+                                error: 'Plot not loaded yet'
+                            });
+                            break;
+                        }
+                        const result = await persistPlotSettingsToWorkspace({
+                            filePath: state.filePath,
+                            settings: state.plotInfo.settings,
+                            dataSource: state.dataSource
+                        });
+                        if (result.ok && result.settings && state.plotInfo) {
+                            state.plotInfo = { ...state.plotInfo, settings: result.settings };
+                            panel.title = result.settings.title;
+                        }
+                        panel.webview.postMessage({
+                            command: 'savePlotToWorkspaceResult',
+                            ok: result.ok,
+                            cancelled: !result.ok && 'cancelled' in result ? result.cancelled : undefined,
+                            error: result.ok ? undefined : result.error
+                        });
+                    } catch (error) {
+                        const errorMessage = error instanceof Error ? error.message : String(error);
+                        panel.webview.postMessage({
+                            command: 'savePlotToWorkspaceResult',
+                            ok: false,
+                            error: errorMessage
+                        });
+                        vscode.window.showErrorMessage(`Error saving plot to workspace: ${errorMessage}`);
                     }
                     break;
                 }
@@ -6092,57 +6341,29 @@ export async function activate(context: vscode.ExtensionContext) {
                                 }
                             }
 
-                            plotTreeDataProvider.upsertGridInAutoPlotConfigs(filePath, next, previous);
                             sourceGridSettingsJson = next.json;
-
-                            const merged = assembleMergedAutoPlotConfig(plotTreeDataProvider);
-                            const workspaceConfigPath = getWorkspaceVsplotterConfigPath();
-
-                            if (workspaceConfigPath) {
-                                await writeWorkspaceVsplotterConfigAndReload(workspaceConfigPath, merged);
-                                vscode.window.setStatusBarMessage(
-                                    `Grid view "${titleInput.trim()}" saved to auto-plot config`,
-                                    3000
-                                );
+                            const persistResult = await persistAutoPlotEntryToWorkspace({
+                                filePath,
+                                kind: 'grid',
+                                next: next.toJSON() as Record<string, unknown>,
+                                previous: previous
+                                    ? (previous.toJSON() as Record<string, unknown>)
+                                    : undefined,
+                                displayName: titleInput.trim()
+                            });
+                            if (persistResult.ok) {
                                 panel.webview.postMessage({
                                     command: 'gridSettingsSaveResult',
                                     ok: true
                                 });
                             } else {
-                                // No workspace folder — fall back to Save dialog
-                                const uri = await vscode.window.showSaveDialog({
-                                    defaultUri: vscode.Uri.file('vsplotter.json'),
-                                    filters: {
-                                        'JSON Files': ['json'],
-                                        'All Files': ['*']
-                                    },
-                                    saveLabel: 'Save Auto-Plot Configuration'
+                                panel.webview.postMessage({
+                                    command: 'gridSettingsSaveResult',
+                                    ok: false,
+                                    error: persistResult.cancelled
+                                        ? 'Save cancelled'
+                                        : persistResult.error || 'Save failed'
                                 });
-                                if (uri) {
-                                    const configJson = JSON.stringify(merged, null, 2) + '\n';
-                                    try {
-                                        fs.mkdirSync(path.dirname(uri.fsPath), { recursive: true });
-                                    } catch {
-                                        // directory may already exist
-                                    }
-                                    await vscode.workspace.fs.writeFile(
-                                        uri,
-                                        new TextEncoder().encode(configJson)
-                                    );
-                                    vscode.window.showInformationMessage(
-                                        `Grid view saved to ${uri.fsPath} (no workspace folder for auto-reload)`
-                                    );
-                                    panel.webview.postMessage({
-                                        command: 'gridSettingsSaveResult',
-                                        ok: true
-                                    });
-                                } else {
-                                    panel.webview.postMessage({
-                                        command: 'gridSettingsSaveResult',
-                                        ok: false,
-                                        error: 'Save cancelled'
-                                    });
-                                }
                             }
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
@@ -6672,6 +6893,142 @@ export async function activate(context: vscode.ExtensionContext) {
                 vscode.window.showErrorMessage(`Error opening saved plots: ${errorMessage}`);
             }
         })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand(
+            'vsplotter.savePlotToWorkspace',
+            async (arg?: PlotTreeItem | vscode.Uri | string) => {
+                try {
+                    if (arg && (arg as PlotTreeItem).settings && 'x' in ((arg as PlotTreeItem).settings as object)) {
+                        const item = arg as PlotTreeItem;
+                        const settings = item.settings as PlotSettings;
+                        const filePath = item.filename || '';
+                        if (!filePath) {
+                            vscode.window.showWarningMessage(
+                                'Save this plot from an open chart (or a plot nested under a file) so it can be anchored to a basename.'
+                            );
+                            return;
+                        }
+                        await persistPlotSettingsToWorkspace({ filePath, settings });
+                        return;
+                    }
+                    const entry = lastActiveChartEntry;
+                    if (entry?.state.plotInfo?.settings && entry.state.filePath) {
+                        const result = await persistPlotSettingsToWorkspace({
+                            filePath: entry.state.filePath,
+                            settings: entry.state.plotInfo.settings,
+                            dataSource: entry.state.dataSource
+                        });
+                        if (result.ok && result.settings && entry.state.plotInfo) {
+                            entry.state.plotInfo = { ...entry.state.plotInfo, settings: result.settings };
+                            entry.panel.title = result.settings.title;
+                        }
+                        return;
+                    }
+                    vscode.window.showWarningMessage(
+                        'Open a plot first, then use Save to workspace from the chart toolbar or a plot in the Plots tree.'
+                    );
+                } catch (error) {
+                    const errorMessage = error instanceof Error ? error.message : String(error);
+                    vscode.window.showErrorMessage(`Error saving plot to workspace: ${errorMessage}`);
+                }
+            }
+        )
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand(
+            'vsplotter.openSavedPlot',
+            async (arg?: vscode.Uri | PlotTreeItem | string) => {
+                try {
+                    let filePath = getFilePath(arg);
+                    if (filePath.length < 1) {
+                        const activeUri = getActiveFile(vscode);
+                        if (activeUri) {
+                            filePath = activeUri.fsPath;
+                        }
+                    }
+                    if (filePath.length < 1 || !isFilesystemFile(filePath)) {
+                        const uri = await showFileQuickPick();
+                        if (!uri) {
+                            return;
+                        }
+                        filePath = uri.fsPath;
+                    }
+                    const abs = path.resolve(filePath);
+                    let headers: string[] = [];
+                    try {
+                        headers = await parseCSVHeadersOnly(abs);
+                    } catch {
+                        headers = [];
+                    }
+                    const configPath = getWorkspaceVsplotterConfigPath();
+                    const config = configPath ? await readWorkspaceVsplotterConfig(configPath) : {};
+                    const picks = collectOpenSavedPlotPicks({
+                        filePath: abs,
+                        headers,
+                        treeItems: collectTreeSavedForBasename(abs),
+                        config,
+                        plotAppliesTo: (plain, hdrs) => {
+                            try {
+                                const ps = PlotSettings.fromJSON(
+                                    plain as Parameters<typeof PlotSettings.fromJSON>[0]
+                                );
+                                return ps.appliesTo({ headers: hdrs, rowData: [] });
+                            } catch {
+                                return false;
+                            }
+                        }
+                    });
+                    type FilePlotPick = vscode.QuickPickItem & { pick?: OpenSavedPlotPick };
+                    const items: FilePlotPick[] = picks.map(p => {
+                        if (p.kind === 'separator') {
+                            return { label: p.label, kind: vscode.QuickPickItemKind.Separator };
+                        }
+                        return {
+                            label: p.label,
+                            description: p.description,
+                            detail: p.detail,
+                            pick: p
+                        };
+                    });
+                    const selected = await vscode.window.showQuickPick(items, {
+                        placeHolder: `Open saved plot for ${path.basename(abs)}`
+                    });
+                    if (!selected?.pick) {
+                        return;
+                    }
+                    const pick = selected.pick;
+                    if (pick.kind === 'createPlot') {
+                        await createChart(vscode.Uri.file(abs));
+                        return;
+                    }
+                    if (pick.kind === 'createGrid') {
+                        await createAGGrid(vscode.Uri.file(abs));
+                        return;
+                    }
+                    if (pick.kind === 'grid' && pick.settings) {
+                        const gs = new GridSettings(
+                            pick.settings.gridOptions as GridSettings['gridOptions'],
+                            pick.settings.userOptions as GridSettings['userOptions'],
+                            typeof pick.settings.title === 'string' ? pick.settings.title : undefined
+                        );
+                        await createAGGrid(vscode.Uri.file(abs), gs);
+                        return;
+                    }
+                    if (pick.kind === 'plot' && pick.settings) {
+                        const ps = PlotSettings.fromJSON(
+                            pick.settings as Parameters<typeof PlotSettings.fromJSON>[0]
+                        );
+                        await createChart(vscode.Uri.file(abs), ps);
+                    }
+                } catch (error) {
+                    const errorMessage = error instanceof Error ? error.message : String(error);
+                    vscode.window.showErrorMessage(`Error opening saved plot: ${errorMessage}`);
+                }
+            }
+        )
     );
 
     context.subscriptions.push(
