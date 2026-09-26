@@ -103,7 +103,6 @@ import {
     shouldUseDashboardParseProgress,
     listDashboardExplorerMatches,
     shouldShowDashboardInFileExplorer,
-    isValidWidget,
 } from './dashboard';
 import {
     DashboardParseCache,
@@ -114,19 +113,25 @@ import { buildDashboardColumnPlan } from './dashboardParseColumns';
 import {
     applyLayoutDraftToConfig,
     buildGenericDashboardDef,
+    dashboardConfigEntryJson,
     dashboardDefForSaveAs,
     dashboardEditorFlags,
+    dashboardEntryUnchanged,
     genericDashboardPickLabel,
+    layoutSaveBlockedReason,
     markSampleJsonDashboardEphemeral,
+    pruneHostFilledLayoutFields,
+    shouldSaveLayoutAs,
     workspaceHasDashboardEntry,
     inferColumnKinds,
     insertDashboardConfigEntry,
-    uniqueDashboardConfigName,
+    invalidWidgetsReason,
     type GenericDashboardKind,
     type LayoutDraft
 } from './dashboardEditor';
 import {
     collectOpenSavedPlotPicks,
+    gridSettingsFromPlain,
     plotSettingsWithTitle,
     upsertWorkspaceAutoPlotEntry,
     type OpenSavedPlotPick,
@@ -2516,6 +2521,17 @@ export async function activate(context: vscode.ExtensionContext) {
             def: { name: liveDef.name, title: liveDef.title, mode: liveDef.mode },
             reload: postPayload
         };
+        if (!liveDef.ephemeral) {
+            const configPath = getWorkspaceVsplotterConfigPath();
+            if (configPath) {
+                try {
+                    const openedConfig = await readWorkspaceVsplotterConfig(configPath);
+                    entry.openedConfigEntryJson = dashboardConfigEntryJson(openedConfig, liveDef.name);
+                } catch {
+                    entry.openedConfigEntryJson = undefined;
+                }
+            }
+        }
         panelRegistry.registerDashboard(entry);
         lastActiveDashboardEntry = entry;
         liveRefreshService.onConfigurationOrPanelsChanged();
@@ -2612,39 +2628,73 @@ export async function activate(context: vscode.ExtensionContext) {
                 entry.layoutDirty = message.dirty === true;
                 return;
             }
-            if (message.command === 'saveDashboardLayout') {
-                await saveDashboardLayoutDraft(liveDef, message, files, (next) => {
-                    liveDef = next;
-                    if (entry.def) {
-                        entry.def.name = next.name;
-                        entry.def.title = next.title;
-                        entry.def.mode = next.mode;
-                    }
-                    entry.layoutDirty = false;
-                    panel.title = next.title || next.name;
-                    dashboardColumnPlans.set(parseCache, buildDashboardColumnPlan(liveDef, allowedRpcFiles));
-                    panel.webview.postMessage({ command: 'dashboardLayoutSaved', ok: true, name: next.name });
+            if (message.command === 'confirmDiscardLayout') {
+                const choice = await vscode.window.showWarningMessage(
+                    'This dashboard has unsaved layout changes.',
+                    { modal: true },
+                    'Save',
+                    'Discard'
+                );
+                panel.webview.postMessage({
+                    command: 'confirmDiscardLayoutResult',
+                    choice: choice === 'Save' ? 'save' : choice === 'Discard' ? 'discard' : 'cancel'
                 });
                 return;
             }
-            if (message.command === 'saveDashboardLayoutAs') {
-                await saveDashboardLayoutAs(liveDef, message, files, (next) => {
+            if (message.command === 'inspectorProbeResult') {
+                const wait = entry.inspectorProbeWait;
+                entry.inspectorProbeWait = undefined;
+                wait?.(message);
+                return;
+            }
+            if (message.command === 'saveDashboardLayout') {
+                const snapshot = await saveDashboardLayoutDraft(liveDef, message, files, (next) => {
                     liveDef = next;
                     if (entry.def) {
                         entry.def.name = next.name;
                         entry.def.title = next.title;
                         entry.def.mode = next.mode;
                     }
-                    entry.layoutDirty = false;
                     panel.title = next.title || next.name;
                     dashboardColumnPlans.set(parseCache, buildDashboardColumnPlan(liveDef, allowedRpcFiles));
                     panel.webview.postMessage({
                         command: 'dashboardLayoutSaved',
                         ok: true,
                         name: next.name,
+                        title: next.title,
+                        saveSeq: message.saveSeq,
+                        widgets: next.widgets,
+                        ephemeral: false
+                    });
+                }, entry.openedConfigEntryJson);
+                if (snapshot !== undefined) {
+                    entry.openedConfigEntryJson = snapshot;
+                }
+                return;
+            }
+            if (message.command === 'saveDashboardLayoutAs') {
+                const snapshot = await saveDashboardLayoutAs(liveDef, message, files, (next) => {
+                    liveDef = next;
+                    if (entry.def) {
+                        entry.def.name = next.name;
+                        entry.def.title = next.title;
+                        entry.def.mode = next.mode;
+                    }
+                    panel.title = next.title || next.name;
+                    dashboardColumnPlans.set(parseCache, buildDashboardColumnPlan(liveDef, allowedRpcFiles));
+                    panel.webview.postMessage({
+                        command: 'dashboardLayoutSaved',
+                        ok: true,
+                        name: next.name,
+                        title: next.title,
+                        saveSeq: message.saveSeq,
+                        widgets: next.widgets,
                         ephemeral: false
                     });
                 });
+                if (snapshot !== undefined) {
+                    entry.openedConfigEntryJson = snapshot;
+                }
                 return;
             }
             if (message.command === 'setDashboardLiveRefresh') {
@@ -2768,9 +2818,10 @@ export async function activate(context: vscode.ExtensionContext) {
         layout?: unknown;
         x?: unknown;
         title?: unknown;
-    }): LayoutDraft | undefined {
-        if (!Array.isArray(message.widgets) || !message.widgets.every(w => isValidWidget(w))) {
-            return undefined;
+    }): { draft?: LayoutDraft; error?: string } {
+        const widgetError = invalidWidgetsReason(message.widgets);
+        if (widgetError || !Array.isArray(message.widgets)) {
+            return { error: widgetError || 'widgets are missing' };
         }
         const draft: LayoutDraft = { widgets: message.widgets };
         if (typeof message.columns === 'number' && Number.isFinite(message.columns)) {
@@ -2785,7 +2836,7 @@ export async function activate(context: vscode.ExtensionContext) {
         if (typeof message.title === 'string') {
             draft.title = message.title;
         }
-        return draft;
+        return { draft };
     }
 
     async function saveDashboardLayoutDraft(
@@ -2797,42 +2848,54 @@ export async function activate(context: vscode.ExtensionContext) {
             layout?: unknown;
             x?: unknown;
             title?: unknown;
+            saveSeq?: unknown;
         },
         files: string[],
-        onSaved: (next: DashboardDef) => void
-    ): Promise<void> {
-        if (def.ephemeral) {
-            await saveDashboardLayoutAs(def, message, files, onSaved);
-            return;
-        }
-        const draft = layoutDraftFromMessage(message);
-        if (!draft) {
-            vscode.window.showWarningMessage('Save layout: widgets are invalid.');
-            return;
+        onSaved: (next: DashboardDef) => void,
+        openedConfigEntryJson?: string
+    ): Promise<string | undefined> {
+        const blocked = layoutSaveBlockedReason(def);
+        if (blocked) {
+            vscode.window.showWarningMessage(`Save layout: ${blocked}`);
+            return undefined;
         }
         const configPath = getWorkspaceVsplotterConfigPath();
+        const config = configPath ? await readWorkspaceVsplotterConfig(configPath) : {};
+        if (shouldSaveLayoutAs(def, config)) {
+            return saveDashboardLayoutAs(def, message, files, onSaved);
+        }
+        const parsed = layoutDraftFromMessage(message);
+        if (!parsed.draft) {
+            vscode.window.showWarningMessage(`Save layout: ${parsed.error || 'widgets are invalid.'}`);
+            return undefined;
+        }
         if (!configPath) {
             vscode.window.showWarningMessage(
                 'Save layout requires an open workspace with `.vscode/vsplotter.json`.'
             );
-            return;
+            return undefined;
         }
-        const name = typeof message.name === 'string' && message.name ? message.name : def.name;
-        const config = await readWorkspaceVsplotterConfig(configPath);
-        if (!workspaceHasDashboardEntry(config, name)) {
-            await saveDashboardLayoutAs(def, message, files, onSaved);
-            return;
+        const name = def.name;
+        if (!dashboardEntryUnchanged(openedConfigEntryJson, config, name)) {
+            vscode.window.showWarningMessage(
+                'Save layout: .vscode/vsplotter.json changed since this dashboard was opened. Reload it before saving.'
+            );
+            return undefined;
         }
+        const draft = pruneHostFilledLayoutFields(def, parsed.draft);
         const result = applyLayoutDraftToConfig(config, name, draft);
         if (!result.ok) {
             vscode.window.showWarningMessage(`Save layout: ${result.reason}`);
-            return;
+            return undefined;
         }
         await writeWorkspaceVsplotterConfigAndReload(configPath, result.config);
+        const savedWidgets = (
+            (result.config[VS_DASHBOARDS_CONFIG_KEY] as Record<string, { widgets?: DashboardDef['widgets'] }>)[name]
+        ).widgets || draft.widgets;
         onSaved({
             ...def,
             name,
-            widgets: draft.widgets,
+            widgets: savedWidgets,
             columns: draft.columns ?? def.columns,
             layout: draft.layout ?? def.layout,
             x: draft.x ?? def.x,
@@ -2840,6 +2903,7 @@ export async function activate(context: vscode.ExtensionContext) {
             ephemeral: false
         });
         vscode.window.setStatusBarMessage(`Saved layout for dashboard "${name}"`, 4000);
+        return dashboardConfigEntryJson(result.config, name);
     }
 
     async function saveDashboardLayoutAs(
@@ -2852,61 +2916,96 @@ export async function activate(context: vscode.ExtensionContext) {
             layout?: unknown;
             x?: unknown;
             title?: unknown;
+            titleEdited?: unknown;
             def?: unknown;
+            saveSeq?: unknown;
         },
         files: string[],
         onSaved: (next: DashboardDef) => void
-    ): Promise<void> {
+    ): Promise<string | undefined> {
+        const blocked = layoutSaveBlockedReason(def);
+        if (blocked) {
+            vscode.window.showWarningMessage(`Save as: ${blocked}`);
+            return undefined;
+        }
         const configPath = getWorkspaceVsplotterConfigPath();
         if (!configPath) {
             vscode.window.showWarningMessage(
                 'Save as requires an open workspace with `.vscode/vsplotter.json`.'
             );
-            return;
+            return undefined;
         }
-        const draft = layoutDraftFromMessage(message);
-        const widgets = draft?.widgets || def.widgets;
-        if (!widgets || !widgets.every(w => isValidWidget(w))) {
-            vscode.window.showWarningMessage('Save as: widgets are invalid.');
-            return;
+        const parsed = layoutDraftFromMessage(
+            Array.isArray(message.widgets) ? message : { ...message, widgets: def.widgets }
+        );
+        if (!parsed.draft) {
+            vscode.window.showWarningMessage(`Save as: ${parsed.error || 'widgets are invalid.'}`);
+            return undefined;
         }
+        const draft = parsed.draft;
         const filePath = files[0] || '';
         const suggested =
-            (typeof message.suggestedName === 'string' && message.suggestedName) ||
-            (typeof message.name === 'string' && message.name) ||
+            (typeof message.suggestedName === 'string' && message.suggestedName.trim()) ||
             def.name ||
             (filePath ? `Quick stats · ${path.basename(filePath)}` : 'Dashboard');
+        const existing = await readWorkspaceVsplotterConfig(configPath);
         const nameInput = await vscode.window.showInputBox({
             prompt: 'Workspace dashboard name',
             value: suggested,
-            ignoreFocusOut: true
+            ignoreFocusOut: true,
+            validateInput: (value) => {
+                const trimmed = value.trim();
+                if (!trimmed) {
+                    return 'Dashboard name is required';
+                }
+                if (workspaceHasDashboardEntry(existing, trimmed)) {
+                    return `A dashboard named "${trimmed}" already exists`;
+                }
+                return undefined;
+            }
         });
-        if (!nameInput) {
-            return;
+        if (nameInput === undefined) {
+            return undefined;
+        }
+        const name = nameInput.trim();
+        if (!name) {
+            vscode.window.showWarningMessage('Save as: dashboard name is required.');
+            return undefined;
         }
         const config = await readWorkspaceVsplotterConfig(configPath);
-        const name = uniqueDashboardConfigName(nameInput.trim(), config);
+        if (workspaceHasDashboardEntry(config, name)) {
+            vscode.window.showWarningMessage(
+                `Save as: a dashboard named "${name}" already exists.`
+            );
+            return undefined;
+        }
+        const titleEdited = message.titleEdited === true;
+        const chosenTitle = titleEdited
+            ? ((typeof message.title === 'string' && message.title.trim()) || name)
+            : name;
         const persistable = dashboardDefForSaveAs(
             {
                 ...def,
                 name,
-                title: draft?.title || def.title || name,
-                widgets,
-                columns: draft?.columns ?? def.columns,
-                layout: draft?.layout ?? def.layout,
-                x: draft?.x ?? def.x
+                title: chosenTitle,
+                widgets: draft.widgets,
+                columns: draft.columns ?? def.columns,
+                layout: draft.layout ?? def.layout,
+                x: draft.x ?? def.x
             },
             filePath || (def.files && def.files[0]) || name
         );
         persistable.name = name;
+        persistable.title = chosenTitle;
         const inserted = insertDashboardConfigEntry(config, name, persistable);
         if (!inserted.ok) {
             vscode.window.showWarningMessage(`Save as: ${inserted.reason}`);
-            return;
+            return undefined;
         }
         await writeWorkspaceVsplotterConfigAndReload(configPath, inserted.config);
-        onSaved({ ...persistable, name, ephemeral: false, files: files.slice() });
+        onSaved({ ...persistable, name, title: chosenTitle, ephemeral: false, files: files.slice() });
         vscode.window.setStatusBarMessage(`Saved dashboard "${name}"`, 4000);
+        return dashboardConfigEntryJson(inserted.config, name);
     }
 
     async function promptAndExportDashboard(
@@ -3682,11 +3781,29 @@ export async function activate(context: vscode.ExtensionContext) {
                     return;
                 }
                 entry.panel.reveal(undefined, true);
+                if (action === 'probeInspector') {
+                    return await new Promise(resolve => {
+                        const timer = setTimeout(() => {
+                            entry.inspectorProbeWait = undefined;
+                            resolve(undefined);
+                        }, 8000);
+                        entry.inspectorProbeWait = (result: unknown) => {
+                            clearTimeout(timer);
+                            resolve(result);
+                        };
+                        entry.panel.webview.postMessage({
+                            command: 'dashboardEditorAction',
+                            action,
+                            extra
+                        });
+                    });
+                }
                 entry.panel.webview.postMessage({
                     command: 'dashboardEditorAction',
                     action: action || 'toggle',
                     extra
                 });
+                return undefined;
             }
         )
     );
@@ -3981,7 +4098,8 @@ export async function activate(context: vscode.ExtensionContext) {
         const add = (
             kind: 'plot' | 'grid',
             settings: PlotSettings | GridSettings,
-            title: string
+            title: string,
+            itemPath: string
         ): void => {
             if (seen.has(settings.json)) {
                 return;
@@ -3990,6 +4108,7 @@ export async function activate(context: vscode.ExtensionContext) {
             out.push({
                 kind,
                 title,
+                filePath: itemPath,
                 settings: settings.toJSON() as Record<string, unknown>
             });
         };
@@ -4001,7 +4120,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 if (child.settings && 'x' in child.settings && 'y' in child.settings) {
                     const ps = child.settings as PlotSettings;
                     if (!PlotSettings.isOverlay(ps)) {
-                        add('plot', ps, ps.title);
+                        add('plot', ps, ps.title, fileNode.filename);
                     }
                 }
             }
@@ -4013,11 +4132,11 @@ export async function activate(context: vscode.ExtensionContext) {
             for (const child of fileItem.children) {
                 if (child.settings && GridSettings.isValid(child.settings)) {
                     const gs = child.settings as GridSettings;
-                    add('grid', gs, gs.title || 'Grid');
+                    add('grid', gs, gs.title || 'Grid', fp);
                 } else if (child.settings && 'x' in child.settings && 'y' in child.settings) {
                     const ps = child.settings as PlotSettings;
                     if (!PlotSettings.isOverlay(ps)) {
-                        add('plot', ps, ps.title);
+                        add('plot', ps, ps.title, fp);
                     }
                 }
             }
@@ -4057,12 +4176,10 @@ export async function activate(context: vscode.ExtensionContext) {
                     if (!plain || !GridSettings.isValid(plain)) {
                         return;
                     }
-                    const gs = new GridSettings(
-                        plain.gridOptions as GridSettings['gridOptions'],
-                        plain.userOptions as GridSettings['userOptions'],
-                        typeof plain.title === 'string' ? plain.title : undefined
+                    plotTreeDataProvider.removeGridNodesForFile(
+                        options.filePath,
+                        gridSettingsFromPlain(plain)
                     );
-                    plotTreeDataProvider.removeGridNodesForFile(options.filePath, gs);
                 };
                 drop(options.previous);
                 drop(options.next);
@@ -5216,6 +5333,7 @@ export async function activate(context: vscode.ExtensionContext) {
                         panel.webview.postMessage({
                             command: 'savePlotToWorkspaceResult',
                             ok: result.ok,
+                            settings: result.ok && result.settings ? result.settings.toJSON() : undefined,
                             cancelled: !result.ok && 'cancelled' in result ? result.cancelled : undefined,
                             error: result.ok ? undefined : result.error
                         });
@@ -6330,18 +6448,13 @@ export async function activate(context: vscode.ExtensionContext) {
                                 try {
                                     const prevRaw = JSON.parse(sourceGridSettingsJson);
                                     if (GridSettings.isValid(prevRaw)) {
-                                        previous = new GridSettings(
-                                            prevRaw.gridOptions,
-                                            prevRaw.userOptions,
-                                            prevRaw.title
-                                        );
+                                        previous = gridSettingsFromPlain(prevRaw);
                                     }
                                 } catch {
                                     // ignore malformed snapshot
                                 }
                             }
 
-                            sourceGridSettingsJson = next.json;
                             const persistResult = await persistAutoPlotEntryToWorkspace({
                                 filePath,
                                 kind: 'grid',
@@ -6352,6 +6465,7 @@ export async function activate(context: vscode.ExtensionContext) {
                                 displayName: titleInput.trim()
                             });
                             if (persistResult.ok) {
+                                sourceGridSettingsJson = next.json;
                                 panel.webview.postMessage({
                                     command: 'gridSettingsSaveResult',
                                     ok: true
@@ -6923,6 +7037,11 @@ export async function activate(context: vscode.ExtensionContext) {
                         if (result.ok && result.settings && entry.state.plotInfo) {
                             entry.state.plotInfo = { ...entry.state.plotInfo, settings: result.settings };
                             entry.panel.title = result.settings.title;
+                            entry.panel.webview.postMessage({
+                                command: 'savePlotToWorkspaceResult',
+                                ok: true,
+                                settings: result.settings.toJSON()
+                            });
                         }
                         return;
                     }
@@ -6979,6 +7098,14 @@ export async function activate(context: vscode.ExtensionContext) {
                             } catch {
                                 return false;
                             }
+                        },
+                        canonicalKey: (plain, kind) => {
+                            if (kind === 'grid') {
+                                return gridSettingsFromPlain(plain).json;
+                            }
+                            return PlotSettings.fromJSON(
+                                plain as Parameters<typeof PlotSettings.fromJSON>[0]
+                            ).json;
                         }
                     });
                     type FilePlotPick = vscode.QuickPickItem & { pick?: OpenSavedPlotPick };
@@ -7009,12 +7136,7 @@ export async function activate(context: vscode.ExtensionContext) {
                         return;
                     }
                     if (pick.kind === 'grid' && pick.settings) {
-                        const gs = new GridSettings(
-                            pick.settings.gridOptions as GridSettings['gridOptions'],
-                            pick.settings.userOptions as GridSettings['userOptions'],
-                            typeof pick.settings.title === 'string' ? pick.settings.title : undefined
-                        );
-                        await createAGGrid(vscode.Uri.file(abs), gs);
+                        await createAGGrid(vscode.Uri.file(abs), gridSettingsFromPlain(pick.settings));
                         return;
                     }
                     if (pick.kind === 'plot' && pick.settings) {

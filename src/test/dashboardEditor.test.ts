@@ -9,15 +9,21 @@ import {
     dashboardDefForSaveAs,
     dashboardEditorFlags,
     ensureWidgetIds,
+    dashboardConfigEntryJson,
+    dashboardEntryUnchanged,
     gateKickerLabel,
     gateToCheckWidgets,
     gateToPlotWidget,
     inferColumnKinds,
     inferDashboardXColumn,
     insertDashboardConfigEntry,
+    layoutSaveBlockedReason,
     markSampleJsonDashboardEphemeral,
+    pruneHostFilledLayoutFields,
     reorderWidgets,
+    saveAsPreservesSelectors,
     setWidgetSpan,
+    shouldSaveLayoutAs,
     slugifyWidgetId,
     workspaceHasDashboardEntry
 } from '../dashboardEditor';
@@ -48,6 +54,8 @@ suite('dashboardEditor helpers', () => {
             ['b', 'c', 'a']
         );
         assert.strictEqual(setWidgetSpan({ span: 1 }, 9, 4).span, 4);
+        assert.strictEqual(setWidgetSpan({ span: 1 }, 9).span, 2);
+        assert.strictEqual(setWidgetSpan({ span: 2.5 }, 2.5, 4).span, 3);
         assert.strictEqual(setWidgetSpan({ span: 4 }, 0, 2).span, 1);
         assert.strictEqual(setWidgetSpan({ type: 'gate', span: 4 }, 1, 4).span, 3);
         assert.strictEqual(setWidgetSpan({ type: 'gate', minSpan: 1, span: 4 }, 1, 4).span, 1);
@@ -90,12 +98,67 @@ suite('dashboardEditor helpers', () => {
             widgets: [{ type: 'markdown', text: 'hi' }]
         };
         const persistable = dashboardDefForSaveAs(def, '/data/run_001.csv');
-        assert.strictEqual(persistable.match, 'run_001\\.csv$');
+        assert.strictEqual(persistable.match, '(?:^|[\\\\/])run_001\\.csv$');
         assert.strictEqual(persistable.ephemeral, undefined);
         assert.ok(!persistable.files);
         const inserted = insertDashboardConfigEntry({}, 'Quick stats · run_001.csv', persistable);
         assert.ok(inserted.ok);
-        assert.strictEqual(basenameAnchoredMatch('/x/foo.bar.csv'), 'foo\\.bar\\.csv$');
+        assert.strictEqual(basenameAnchoredMatch('/x/foo.bar.csv'), '(?:^|[\\\\/])foo\\.bar\\.csv$');
+        assert.ok(!new RegExp(basenameAnchoredMatch('/data/run_001.csv')).test('/data/myrun_001.csv'));
+        assert.strictEqual(persistable.columns, 2);
+
+        const multi = dashboardDefForSaveAs({
+            name: 'Runs',
+            mode: 'sections',
+            match: '.*runs/run_.*\\.csv$',
+            glob: 'runs/*.csv',
+            files: ['/a/run_001.csv', '/a/run_002.csv'],
+            baseline: 'run_001.csv',
+            toc: true,
+            widgets: [{ type: 'markdown', text: 'hi', span: 6 }]
+        }, '/a/run_001.csv');
+        assert.ok(saveAsPreservesSelectors(multi));
+        assert.strictEqual(multi.match, '.*runs/run_.*\\.csv$');
+        assert.strictEqual(multi.glob, 'runs/*.csv');
+        assert.deepStrictEqual(multi.files, ['/a/run_001.csv', '/a/run_002.csv']);
+        assert.strictEqual(multi.baseline, 'run_001.csv');
+        assert.strictEqual(multi.toc, true);
+        assert.strictEqual(multi.columns, 2);
+        assert.ok(multi.widgets && multi.widgets[0].span === 2);
+
+        const kept = pruneHostFilledLayoutFields(
+            { name: 'Runs', widgets: [{ type: 'markdown', text: 'old' }] },
+            {
+                widgets: [{ type: 'markdown', text: 'new' }],
+                layout: 'grid',
+                title: 'Runs'
+            }
+        );
+        assert.strictEqual(kept.layout, undefined);
+        assert.strictEqual(kept.title, undefined);
+        assert.strictEqual(kept.widgets[0] && kept.widgets[0].type === 'markdown' && kept.widgets[0].text, 'new');
+        const config = {
+            [VS_DASHBOARDS_CONFIG_KEY]: {
+                Runs: { widgets: [{ type: 'markdown', text: 'old' }] }
+            }
+        };
+        const before = dashboardConfigEntryJson(config, 'Runs');
+        assert.ok(before);
+        assert.ok(dashboardEntryUnchanged(before, config, 'Runs'));
+        assert.ok(!dashboardEntryUnchanged(before, {
+            [VS_DASHBOARDS_CONFIG_KEY]: {
+                Runs: { widgets: [{ type: 'markdown', text: 'edited on disk' }] }
+            }
+        }, 'Runs'));
+        const clamped = applyLayoutDraftToConfig(config, 'Runs', {
+            widgets: [{ type: 'markdown', text: 'wide', span: 6 }]
+        });
+        assert.ok(clamped.ok);
+        if (clamped.ok) {
+            const entry = (clamped.config[VS_DASHBOARDS_CONFIG_KEY] as Record<string, { widgets: Array<{ span?: number }>; layout?: string }>).Runs;
+            assert.strictEqual(entry.widgets[0].span, 2);
+            assert.strictEqual(entry.layout, undefined);
+        }
     });
 
     test('dashboardEditorFlags: JSON on, include/html off', () => {
@@ -137,6 +200,27 @@ suite('dashboardEditor helpers', () => {
             include: ['pack'],
             widgets: [{ type: 'markdown', text: 'x' }]
         }).ephemeral, undefined);
+        assert.strictEqual(markSampleJsonDashboardEphemeral({
+            name: 'Hooked',
+            hook: 'hooks/demo.js'
+        }).ephemeral, undefined);
+        assert.strictEqual(layoutSaveBlockedReason({
+            name: 'Packed',
+            include: ['pack'],
+            widgets: [{ type: 'markdown', text: 'x' }]
+        }), 'Included packs are read-only in this version.');
+        assert.ok(layoutSaveBlockedReason({ name: 'HTML', html: 'a.html' }));
+        assert.ok(layoutSaveBlockedReason({ name: 'Hooked', hook: 'a.js' }));
+        assert.strictEqual(layoutSaveBlockedReason({
+            name: 'JSON',
+            widgets: [{ type: 'markdown', text: 'x' }]
+        }), undefined);
+        const bare: DashboardDef = { name: 'JSON', widgets: [{ type: 'markdown', text: 'x' }] };
+        assert.strictEqual(shouldSaveLayoutAs({ ...bare, ephemeral: true }, {}), true);
+        assert.strictEqual(shouldSaveLayoutAs(bare, {}), true);
+        assert.strictEqual(shouldSaveLayoutAs(bare, {
+            [VS_DASHBOARDS_CONFIG_KEY]: { JSON: { widgets: [] } }
+        }), false);
     });
 
     test('inferDashboardXColumn and generic defs', () => {
@@ -208,7 +292,10 @@ suite('dashboardEditor helpers', () => {
         }));
         assert.ok(!isValidWidget({ type: 'gate', title: 'x' }));
         assert.ok(isValidWidget({ type: 'verdict', span: 4, minSpan: 3, title: 'Overall' }));
-        assert.ok(!isValidWidget({ type: 'markdown', text: 'x', minSpan: 0 }));
+        assert.ok(isValidWidget({ type: 'markdown', text: 'x', span: 6 }));
+        assert.ok(isValidWidget({ type: 'markdown', text: 'x', span: 2.5 }));
+        assert.ok(isValidWidget({ type: 'markdown', text: 'x', minSpan: 0 }));
+        assert.ok(!isValidWidget({ type: 'markdown', text: 'x', span: Number.POSITIVE_INFINITY }));
         assert.ok(isValidWidget({
             type: 'kpis',
             items: [

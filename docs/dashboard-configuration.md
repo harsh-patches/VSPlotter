@@ -17,7 +17,7 @@ Right-click a CSV / JSON / TSV (VS Code Explorer, editor title menu, or a Plots 
 | **Numeric overview** | KPIs, `verdict`, plot of the first numeric Ys, grid |
 | **Categories** | Shown when a string/enum-like column is present — transitions + optional plot/grid |
 
-Starters are built from headers + a short type sniff. They stay **ephemeral** until **Save as** (prompts for a `__dashboards__` key; persists a basename-anchored `match` such as `run_001\\.csv$`, not an absolute `files` path). Generics do **not** nest under File Explorer files until saved. HTML / hook / `include` dashboards cannot use **Edit layout**.
+Starters are built from headers + a short type sniff. They stay **ephemeral** until **Save as** (prompts for a `__dashboards__` key; persists a basename-anchored `match` such as `(?:^|[\\/])run_001\\.csv$`, not an absolute `files` path). A name that already exists is rejected instead of silently renamed. Multi-file defs (`sections`, `both`, `aggregate`, `composite`, more than one `files` entry, `glob`, or `baseline`) keep their selectors. Omitted `columns` is saved as 2. Generics do **not** nest under File Explorer files until saved. HTML / hook / `include` dashboards cannot use **Edit layout**.
 
 ### Open as Dashboard (HTML files)
 

@@ -70,6 +70,10 @@ export type RegisteredDashboard = {
     requestExportEstimate?: () => Promise<number>;
     /** Webview Edit layout draft is dirty (toast on tab close). */
     layoutDirty?: boolean;
+    /** JSON of `__dashboards__[name]` when the panel opened (stale-save guard). */
+    openedConfigEntryJson?: string;
+    /** Test hook: resolves `vsplotter.dashboardEditorAction('probeInspector')`. */
+    inspectorProbeWait?: (result: unknown) => void;
 };
 
 /**

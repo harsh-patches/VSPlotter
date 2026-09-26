@@ -928,16 +928,12 @@
       "additionalProperties": true
     },
     "WidgetSpan": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 4,
-      "description": "Grid column span for layout: \"grid\" (clamped to 1–4 at render time)"
+      "type": "number",
+      "description": "Grid column span for layout: \"grid\". Finite values are clamped to an integer from 1 to 4 when the dashboard is rendered or saved."
     },
     "WidgetMinSpan": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 4,
-      "description": "Minimum grid column span. Width chips below this are disabled. Omitted gate/verdict/kpis default to 3 at edit/render time."
+      "type": "number",
+      "description": "Minimum grid column span. Width chips below this are disabled. Omitted gate/verdict/kpis default to 3 at edit/render time. Finite values are clamped to an integer from 1 to the column count when rendered or saved."
     },
     "WidgetSource": {
       "type": "string",

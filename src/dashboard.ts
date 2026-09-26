@@ -1437,7 +1437,8 @@ function isValidOptionalWidgetId(id: unknown): boolean {
 }
 
 function isValidOptionalWidgetSpan(v: unknown): boolean {
-    return v === undefined || (typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 4);
+    // Out-of-range and fractional spans load; render and save clamp them to 1–4.
+    return v === undefined || (typeof v === 'number' && Number.isFinite(v));
 }
 
 /** Validate a single widget object. */

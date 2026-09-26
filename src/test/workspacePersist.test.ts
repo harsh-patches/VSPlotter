@@ -16,10 +16,16 @@ suite('workspacePersist helpers', () => {
     const csvPath = '/data/runs/run_001.csv';
 
     test('basenameAnchoredMatch vs loose generateFilePattern', () => {
-        assert.strictEqual(basenameAnchoredMatch(csvPath), 'run_001\\.csv$');
+        const anchored = basenameAnchoredMatch(csvPath);
+        assert.strictEqual(anchored, '(?:^|[\\\\/])run_001\\.csv$');
         assert.strictEqual(looseBasenameFilePattern(csvPath), '.*run_001.*\\.csv$');
-        assert.ok(new RegExp(basenameAnchoredMatch(csvPath)).test('/other/run_001.csv'));
-        assert.ok(!new RegExp(basenameAnchoredMatch(csvPath)).test('/other/run_001_extra.csv'));
+        const re = new RegExp(anchored);
+        assert.ok(re.test('/other/run_001.csv'));
+        assert.ok(re.test('run_001.csv'));
+        assert.ok(re.test('C:\\data\\run_001.csv'));
+        assert.ok(!re.test('/other/myrun_001.csv'));
+        assert.ok(!re.test('/x/old_run_001.csv'));
+        assert.ok(!re.test('/other/run_001_extra.csv'));
         assert.ok(AUTO_PLOT_RESERVED_KEYS.has('__dashboards__'));
     });
 
@@ -34,7 +40,7 @@ suite('workspacePersist helpers', () => {
         assert.deepStrictEqual(next.__dashboards__, config.__dashboards__);
         assert.deepStrictEqual(next.__formats__, config.__formats__);
         assert.deepStrictEqual(next['.*other\\.csv$'], config['.*other\\.csv$']);
-        const bucket = next['run_001\\.csv$'] as unknown[];
+        const bucket = next[basenameAnchoredMatch(csvPath)] as unknown[];
         assert.strictEqual(bucket.length, 1);
         assert.deepStrictEqual(bucket[0], plot);
         assert.strictEqual(Object.keys(next).filter(k => !k.startsWith('__') && k !== '.*other\\.csv$').length, 1);
@@ -80,10 +86,33 @@ suite('workspacePersist helpers', () => {
 
     test('removePlainFromPatterns drops empty buckets', () => {
         const plot = { x: 'Time', y: ['Temp'] };
-        const config = { 'run_001\\.csv$': [plot], __dashboards__: { A: {} } };
-        const next = removePlainFromPatterns(config, ['run_001\\.csv$'], plot);
-        assert.ok(!('run_001\\.csv$' in next));
+        const key = basenameAnchoredMatch(csvPath);
+        const config = { [key]: [plot], __dashboards__: { A: {} } };
+        const next = removePlainFromPatterns(config, [key], plot);
+        assert.ok(!(key in next));
         assert.ok(next.__dashboards__);
+    });
+
+    test('upsert removes the previous plot from a custom pattern that matches the file', () => {
+        const previous = { x: 'Time', y: ['Temp'] };
+        const sibling = { x: 'Time', y: ['Other'] };
+        const next = { x: 'Time', y: ['Temp'], opts: { title: 'Named' } };
+        const custom = 'data/.*\\.csv$';
+        const file = '/ws/data/run_001.csv';
+        const config = {
+            [custom]: [previous, sibling],
+            __dashboards__: { A: { widgets: [] } }
+        };
+        const out = upsertWorkspaceAutoPlotEntry(config, file, next, {
+            kind: 'plot',
+            previous
+        });
+        const customBucket = out[custom] as unknown[];
+        assert.deepStrictEqual(customBucket, [sibling]);
+        const anchored = out[basenameAnchoredMatch(file)] as Array<{ opts?: { title?: string } }>;
+        assert.strictEqual(anchored.length, 1);
+        assert.strictEqual(anchored[0].opts?.title, 'Named');
+        assert.deepStrictEqual(out.__dashboards__, config.__dashboards__);
     });
 
     test('collectOpenSavedPlotPicks matches basename, appliesTo, skips overlays, always offers create', () => {
@@ -96,7 +125,7 @@ suite('workspacePersist helpers', () => {
         const grid = { title: 'Narrow', userOptions: { visibleColumns: ['Time'] } };
         const config = {
             '': [globalOk, globalNo],
-            'run_001\\.csv$': [otherFilePlot, overlay, grid],
+            [basenameAnchoredMatch(csvPath)]: [otherFilePlot, overlay, grid],
             __dashboards__: { Runs: {} }
         };
         const picks = collectOpenSavedPlotPicks({
@@ -125,6 +154,44 @@ suite('workspacePersist helpers', () => {
         const treeJson = JSON.stringify(treePlot);
         const dupes = picks.filter(p => p.kind === 'plot' && p.jsonKey === treeJson);
         assert.ok(dupes.length <= 1, 'tree + config same JSON must dedupe');
+    });
+
+    test('collectOpenSavedPlotPicks keeps file plots when headers are empty and labels other folders', () => {
+        const treePlot = { x: 'Time', y: ['Temp'], opts: { title: 'Tree plot' } };
+        const configPlot = { x: 'Nope', y: ['Missing'], opts: { title: 'Config plot' } };
+        const globalPlot = { y: ['Missing'], x: 'Nope', opts: { title: 'Global missing' } };
+        const handWrittenTwin = { y: ['Temp'], x: 'Time', opts: { title: 'Tree plot' } };
+        const picks = collectOpenSavedPlotPicks({
+            filePath: csvPath,
+            headers: [],
+            treeItems: [{
+                kind: 'plot',
+                title: 'Tree plot',
+                settings: treePlot,
+                filePath: '/other/run_001.csv'
+            }],
+            config: {
+                '': [globalPlot],
+                [basenameAnchoredMatch(csvPath)]: [configPlot, handWrittenTwin]
+            },
+            plotAppliesTo: () => false,
+            canonicalKey: (plain, kind) => {
+                if (kind !== 'plot') {
+                    return JSON.stringify(plain);
+                }
+                return PlotSettings.fromJSON(plain as Parameters<typeof PlotSettings.fromJSON>[0]).json;
+            }
+        });
+        const labels = picks.filter(p => p.kind !== 'separator').map(p => ('label' in p ? p.label : ''));
+        assert.ok(labels.includes('Tree plot'));
+        assert.ok(labels.includes('Config plot'));
+        assert.ok(labels.includes('Global missing'));
+        const treeRows = picks.filter(p => p.kind === 'plot' && p.label === 'Tree plot');
+        assert.strictEqual(treeRows.length, 1);
+        const tree = treeRows[0];
+        assert.ok(tree && tree.kind === 'plot' && tree.detail && tree.detail.includes('/other'));
+        const plots = picks.filter(p => p.kind === 'plot' && p.label === 'Global missing');
+        assert.strictEqual(plots.length, 1);
     });
 
     test('collectOpenSavedPlotPicks still offers create when nothing is saved', () => {

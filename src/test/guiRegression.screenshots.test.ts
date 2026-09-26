@@ -34,6 +34,7 @@ import {
     folderFilterFromOpenDashboardArg,
 } from '../vsplotter';
 import { decideGridLoadMode } from '../lazyGridHost';
+import { basenameAnchoredMatch } from '../workspacePersist';
 import {
     type FormatConversionHost,
     type ConversionSidecarRecord,
@@ -810,7 +811,7 @@ suite('GUI regression screenshots', function () {
         const dashboards = disk.__dashboards__ as Record<string, unknown> | undefined;
         assert.ok(dashboards && dashboards['Signal Summary'], 'Save to workspace must not drop dashboards');
         assert.ok(disk['.*sampledata\\.csv$'], 'must keep the existing sampledata grid pattern');
-        const anchored = disk['sampledata\\.csv$'] as Array<{ x?: string; y?: string[]; opts?: { title?: string } }>;
+        const anchored = disk[basenameAnchoredMatch(SAMPLE_CSV)] as Array<{ x?: string; y?: string[]; opts?: { title?: string } }>;
         assert.ok(Array.isArray(anchored), 'expected basename-anchored plot bucket');
         const plotEntry = anchored.find(e => e?.opts?.title === 'Workspace Sin vs X');
         assert.ok(plotEntry, 'persisted plot missing from vsplotter.json');
@@ -1863,6 +1864,29 @@ suite('GUI regression screenshots', function () {
         shot('08r-dashboard-json-gate-card');
         shot('08s-dashboard-verdict-widget');
         shot('08t-dashboard-kpis-band');
+
+        const probe = await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.dashboardEditorAction',
+                'probeInspector'
+            )),
+            15000,
+            'probeInspector'
+        ) as {
+            titleFocused?: boolean;
+            maxFocused?: boolean;
+            minFocused?: boolean;
+            limits?: { min?: number; max?: number; warnMax?: number } | null;
+            title?: string;
+        };
+        assert.ok(probe, 'inspector probe timed out');
+        assert.strictEqual(probe.titleFocused, true, 'Title field must keep focus while typing');
+        assert.strictEqual(probe.maxFocused, true, 'Max field must keep focus while typing');
+        assert.strictEqual(probe.minFocused, true, 'Min field must keep focus while typing');
+        assert.strictEqual(probe.limits && probe.limits.max, 130);
+        assert.strictEqual(probe.limits && probe.limits.min, undefined);
+        assert.strictEqual(probe.limits && probe.limits.warnMax, 120);
+        assert.ok(probe.title && probe.title.endsWith('!'), 'typed title must stick');
 
         await closePanels();
         await dismissNotifications();

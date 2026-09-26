@@ -4,6 +4,7 @@
  */
 import * as path from 'path';
 import { basenameAnchoredMatch } from './dashboardEditor';
+import { GridSettings, type GridOptions, type GridUserOptions } from './vsplotter';
 
 export { basenameAnchoredMatch };
 
@@ -33,7 +34,18 @@ export type TreeSavedEntry = {
     kind: 'plot' | 'grid';
     title: string;
     settings: Record<string, unknown>;
+    /** Absolute path of the tree file this entry was nested under. */
+    filePath?: string;
 };
+
+/** Build a {@link GridSettings} from a plain auto-plot JSON object. */
+export function gridSettingsFromPlain(plain: Record<string, unknown>): GridSettings {
+    return new GridSettings(
+        plain.gridOptions as GridOptions | undefined,
+        plain.userOptions as GridUserOptions | undefined,
+        typeof plain.title === 'string' ? plain.title : undefined
+    );
+}
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
     return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -151,12 +163,11 @@ export function removePlainFromPatterns(
     return next;
 }
 
-/** Append `next` under `pattern`, dropping same-kind duplicates of `next` / `previous`. */
+/** Append `next` under `pattern`, dropping a same-kind entry with the same JSON. */
 export function upsertPlainIntoPattern(
     config: Record<string, unknown>,
     pattern: string,
     next: unknown,
-    previous: unknown | undefined,
     kind: AutoPlotEntryKind
 ): Record<string, unknown> {
     if (isReservedAutoPlotKey(pattern)) {
@@ -164,28 +175,31 @@ export function upsertPlainIntoPattern(
     }
     const out = { ...config };
     const nextKey = plainSettingsKey(next);
-    const previousKey = previous !== undefined ? plainSettingsKey(previous) : undefined;
     const filtered = bucketOf(out, pattern).filter(s => {
         if (!sameKind(s, kind)) {
             return true;
         }
-        const key = plainSettingsKey(s);
-        if (previousKey !== undefined && key === previousKey) {
-            return false;
-        }
-        if (key === nextKey) {
-            return false;
-        }
-        return true;
+        return plainSettingsKey(s) !== nextKey;
     });
     filtered.push(cloneJson(toPlainSettings(next) ?? next));
     out[pattern] = filtered;
     return out;
 }
 
+function matchingAutoPlotPatterns(config: Record<string, unknown>, filePath: string): string[] {
+    const keys: string[] = [];
+    for (const key of Object.keys(config)) {
+        if (patternMatchesFile(key, filePath)) {
+            keys.push(key);
+        }
+    }
+    return keys;
+}
+
 /**
- * Write one plot/grid under a basename-anchored key (`run_001\\.csv$`).
- * Removes the same JSON from the historical loose `.*basename.*ext$` key so reload does not duplicate.
+ * Write one plot/grid under a basename-anchored key (`(?:^|[\\/])run_001\\.csv$`).
+ * Removes the previous and next JSON from every non-reserved pattern that matches
+ * the file (including the historical loose `.*basename.*ext$` key) so reload does not duplicate.
  */
 export function upsertWorkspaceAutoPlotEntry(
     config: Record<string, unknown>,
@@ -195,6 +209,11 @@ export function upsertWorkspaceAutoPlotEntry(
 ): Record<string, unknown> {
     const anchored = basenameAnchoredMatch(filePath);
     const loose = looseBasenameFilePattern(filePath);
+    const patterns = Array.from(new Set([
+        anchored,
+        loose,
+        ...matchingAutoPlotPatterns(config, filePath)
+    ]));
     let out: Record<string, unknown> = { ...config };
     const drop = [options.previous, next].filter(
         (v): v is Record<string, unknown> => v !== undefined
@@ -206,9 +225,9 @@ export function upsertWorkspaceAutoPlotEntry(
             continue;
         }
         seen.add(k);
-        out = removePlainFromPatterns(out, [anchored, loose], p);
+        out = removePlainFromPatterns(out, patterns, p);
     }
-    return upsertPlainIntoPattern(out, anchored, next, undefined, options.kind);
+    return upsertPlainIntoPattern(out, anchored, next, options.kind);
 }
 
 function patternMatchesFile(pattern: string, filePath: string): boolean {
@@ -247,12 +266,19 @@ function gridPickMeta(plain: Record<string, unknown>): { label: string; descript
     };
 }
 
-function sourceDetail(source: 'tree' | 'config' | 'global'): string {
+function sourceDetail(
+    source: 'tree' | 'config' | 'global',
+    itemPath: string | undefined,
+    openedPath: string
+): string {
     if (source === 'global') {
         return 'Saved Plot Settings';
     }
     if (source === 'config') {
         return 'Workspace config';
+    }
+    if (itemPath && path.resolve(itemPath) !== path.resolve(openedPath)) {
+        return `Same name · ${path.dirname(itemPath)}`;
     }
     return 'This file';
 }
@@ -266,7 +292,13 @@ export function collectOpenSavedPlotPicks(input: {
     headers: string[];
     treeItems: TreeSavedEntry[];
     config: Record<string, unknown>;
+    /** Global `""` recipes only. Per-file and tree plots stay listed when this returns false. */
     plotAppliesTo?: (settings: Record<string, unknown>, headers: string[]) => boolean;
+    /**
+     * Dedupe key. Callers should pass `PlotSettings.fromJSON(x).json` / `GridSettings.json`
+     * so a hand-written config entry and its tree node collapse to one row.
+     */
+    canonicalKey?: (settings: Record<string, unknown>, kind: 'plot' | 'grid') => string;
 }): OpenSavedPlotPick[] {
     const seen = new Set<string>();
     const plots: OpenSavedPlotPick[] = [];
@@ -277,15 +309,30 @@ export function collectOpenSavedPlotPicks(input: {
         kind: 'plot' | 'grid',
         plain: Record<string, unknown>,
         source: 'tree' | 'config' | 'global',
-        titleHint?: string
+        titleHint?: string,
+        itemPath?: string
     ): void => {
         if (kind === 'plot' && isOverlayPlain(plain)) {
             return;
         }
-        if (kind === 'plot' && applies && !applies(plain, input.headers)) {
+        // Column filtering applies to global recipes only, and only when headers were read.
+        if (
+            kind === 'plot' &&
+            source === 'global' &&
+            input.headers.length > 0 &&
+            applies &&
+            !applies(plain, input.headers)
+        ) {
             return;
         }
-        const jsonKey = plainSettingsKey(plain);
+        let jsonKey = plainSettingsKey(plain);
+        if (input.canonicalKey) {
+            try {
+                jsonKey = input.canonicalKey(plain, kind);
+            } catch {
+                // Keep the plain JSON key when settings cannot be reconstructed.
+            }
+        }
         if (seen.has(jsonKey)) {
             return;
         }
@@ -296,7 +343,7 @@ export function collectOpenSavedPlotPicks(input: {
                 kind: 'plot',
                 label: titleHint || meta.label,
                 description: meta.description,
-                detail: sourceDetail(source),
+                detail: sourceDetail(source, itemPath, input.filePath),
                 source,
                 settings: cloneJson(plain),
                 jsonKey
@@ -307,7 +354,7 @@ export function collectOpenSavedPlotPicks(input: {
                 kind: 'grid',
                 label: titleHint || meta.label,
                 description: meta.description,
-                detail: sourceDetail(source),
+                detail: sourceDetail(source, itemPath, input.filePath),
                 source,
                 settings: cloneJson(plain),
                 jsonKey
@@ -320,7 +367,7 @@ export function collectOpenSavedPlotPicks(input: {
         if (!plain) {
             continue;
         }
-        pushEntry(item.kind, plain, 'tree', item.title);
+        pushEntry(item.kind, plain, 'tree', item.title, item.filePath);
     }
 
     for (const [pattern, value] of Object.entries(input.config)) {

@@ -151,7 +151,9 @@ Next: [Open as Dashboard / embedded manifests / templates / export](dashboard-co
 | Want one run split across CSVs (different columns) | Prefer `mode: "composite"` + widget/tag `source` — no join required |
 | Want custom multi-file cards | Prefer a JS `hook` with a `for` loop over `files` |
 | Edit layout missing | Dashboard has `html`, `hook`, or `include` — JSON widgets only. **Show Sample Dashboard** JSON without include (Signal Summary, Gate cards) can edit; Runs include packs cannot. |
-| Save layout: not registered | Sample / unsaved canvas — use **Save as** (prompts for a workspace `__dashboards__` name). Registered tree dashboards use **Save**. |
+| Save layout: not registered | Sample / unsaved canvas — use **Save as** (prompts for a workspace `__dashboards__` name; a name that already exists is rejected). Registered tree dashboards use **Save**. |
+| Save layout: file changed | `.vscode/vsplotter.json` changed since the panel opened. Reload the dashboard, then save again. |
+| Export does nothing while Edit is on | Exit **Edit layout** first. Export stays available in view mode. |
 | Width radios stop at 3 | Dashboard `columns` is 3 (e.g. Signal Summary). Chips are `1`…`columns` (max 4). |
 
 **Escaping in HTML:** write `&amp;` for `&` in titles/text (`Temperature &amp; Pressure`). Inside attribute expressions, normal JS is fine (`&&`, `===`).

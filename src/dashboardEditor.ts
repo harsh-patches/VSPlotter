@@ -2,6 +2,7 @@
  * JSON dashboard layout editor helpers (host + tests).
  * Webview Edit chrome lives in media/dashboard.js; persist writes __dashboards__.
  */
+import { createRequire } from 'module';
 import * as path from 'path';
 import {
     VS_DASHBOARDS_CONFIG_KEY,
@@ -18,6 +19,36 @@ import {
     type StatWidget
 } from './dashboard';
 
+const requireLayout = createRequire(__filename);
+const layoutJs = requireLayout(path.join(__dirname, '..', 'media', 'dashboard-layout.js')) as {
+    DEFAULT_DASHBOARD_COLUMNS: number;
+    defaultMinSpan(type: string | undefined): number;
+    effectiveMinSpan(widget: { type?: string; minSpan?: number }, columns?: number): number;
+    setWidgetSpan<T extends { type?: string; span?: number; minSpan?: number }>(
+        widget: T,
+        span: number,
+        columns?: number
+    ): T;
+    clampWidgetSpans<T>(widgets: T[], columns?: number): T[];
+    gateKickerLabel(g: GateWidget): string;
+    effectiveDashboardColumns(columns?: number): number;
+};
+
+/** Column count used when a dashboard omits `columns`. */
+export const DEFAULT_DASHBOARD_COLUMNS = layoutJs.DEFAULT_DASHBOARD_COLUMNS;
+
+export const defaultMinSpan = layoutJs.defaultMinSpan;
+export const effectiveMinSpan = layoutJs.effectiveMinSpan;
+export const setWidgetSpan = layoutJs.setWidgetSpan;
+
+export function gateKickerLabel(g: GateWidget): string {
+    return layoutJs.gateKickerLabel(g);
+}
+
+export function clampWidgetSpans<T>(widgets: T[], columns?: number): T[] {
+    return layoutJs.clampWidgetSpans(widgets, columns);
+}
+
 /** Must match `ROW_NUM_NAME` in vsplotter.ts (avoid importing that module here). */
 const ROW_INDEX_NAME = '<Row>';
 
@@ -33,6 +64,99 @@ export type LayoutDraft = {
     x?: string;
     title?: string;
 };
+
+/** First invalid widget, named by index and type. */
+export function invalidWidgetsReason(widgets: unknown): string | undefined {
+    if (!Array.isArray(widgets)) {
+        return 'widgets are missing';
+    }
+    for (let i = 0; i < widgets.length; i++) {
+        if (!isValidWidget(widgets[i])) {
+            const raw = widgets[i];
+            const t = raw && typeof raw === 'object' && 'type' in raw ? (raw as { type?: unknown }).type : undefined;
+            const typeBit = typeof t === 'string' && t ? ` (type "${t}")` : '';
+            return `widget #${i + 1}${typeBit} is invalid`;
+        }
+    }
+    return undefined;
+}
+
+/** Why a host save must be rejected. Undefined when Edit layout is allowed. */
+export function layoutSaveBlockedReason(def: DashboardDef): string | undefined {
+    const flags = dashboardEditorFlags(def);
+    if (flags.enabled) {
+        return undefined;
+    }
+    if (flags.includeLocked) {
+        return 'Included packs are read-only in this version.';
+    }
+    if (def.html || def.hook) {
+        return 'HTML and hook dashboards cannot be edited as JSON layout.';
+    }
+    return 'This dashboard cannot be edited as JSON layout.';
+}
+
+/** Ephemeral canvases and names missing from the workspace file use Save as. */
+export function shouldSaveLayoutAs(def: DashboardDef, config: Record<string, unknown>): boolean {
+    return def.ephemeral === true || !workspaceHasDashboardEntry(config, def.name);
+}
+
+/** JSON of `__dashboards__[name]`, or undefined when that entry is absent. */
+export function dashboardConfigEntryJson(
+    config: Record<string, unknown>,
+    name: string
+): string | undefined {
+    const dashboardsRaw = config[VS_DASHBOARDS_CONFIG_KEY];
+    if (!dashboardsRaw || typeof dashboardsRaw !== 'object' || Array.isArray(dashboardsRaw)) {
+        return undefined;
+    }
+    const entry = (dashboardsRaw as Record<string, unknown>)[name];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        return undefined;
+    }
+    return JSON.stringify(entry);
+}
+
+/**
+ * True when the on-disk entry still matches the snapshot taken when the panel opened.
+ * A missing snapshot allows the save (the panel had nothing to compare).
+ */
+export function dashboardEntryUnchanged(
+    before: string | undefined,
+    config: Record<string, unknown>,
+    name: string
+): boolean {
+    if (before === undefined) {
+        return true;
+    }
+    return before === dashboardConfigEntryJson(config, name);
+}
+
+/**
+ * Drop layout/title/columns/x that the host filled into the webview payload
+ * and the user did not change, so Save does not write those defaults into the file.
+ */
+export function pruneHostFilledLayoutFields(def: DashboardDef, draft: LayoutDraft): LayoutDraft {
+    const next: LayoutDraft = { widgets: draft.widgets };
+    if (typeof draft.columns === 'number' && draft.columns !== def.columns) {
+        next.columns = draft.columns;
+    }
+    if (draft.layout && draft.layout !== def.layout) {
+        if (!(def.layout === undefined && draft.layout === 'grid')) {
+            next.layout = draft.layout;
+        }
+    }
+    if (typeof draft.x === 'string' && draft.x !== def.x) {
+        next.x = draft.x;
+    }
+    if (typeof draft.title === 'string' && draft.title !== def.title) {
+        const filled = def.title || def.name;
+        if (!(def.title === undefined && draft.title === filled)) {
+            next.title = draft.title;
+        }
+    }
+    return next;
+}
 
 export type ApplyLayoutDraftResult =
     | { ok: true; config: Record<string, unknown> }
@@ -134,39 +258,6 @@ export function reorderWidgets<T>(widgets: T[], from: number, to: number): T[] {
     return list;
 }
 
-/** Default editor floor when JSON omits `minSpan`. */
-export function defaultMinSpan(type: string | undefined): number {
-    if (type === 'gate' || type === 'verdict' || type === 'kpis') {
-        return 3;
-    }
-    return 1;
-}
-
-/** Clamp `minSpan` to 1…min(4, columns), applying type floors when omitted. */
-export function effectiveMinSpan(
-    widget: { type?: string; minSpan?: number },
-    columns = 4
-): number {
-    const cols = Math.max(1, Math.min(4, Number(columns) || 4));
-    const declared = Number(widget.minSpan);
-    if (Number.isFinite(declared) && declared >= 1) {
-        return Math.min(cols, Math.max(1, Math.round(declared)));
-    }
-    return Math.min(cols, defaultMinSpan(widget.type));
-}
-
-/** Clamp `span` to minSpan…min(4, columns). */
-export function setWidgetSpan<T extends { type?: string; span?: number; minSpan?: number }>(
-    widget: T,
-    span: number,
-    columns = 4
-): T {
-    const cols = Math.max(1, Math.min(4, Number(columns) || 4));
-    const minS = effectiveMinSpan(widget, cols);
-    const n = Math.min(cols, Math.max(minS, Math.round(Number(span) || minS)));
-    return { ...widget, span: n };
-}
-
 /** Editor chrome flags posted on the dashboard payload. */
 export function dashboardEditorFlags(def: DashboardDef): DashboardEditorFlags {
     const includeLocked = Array.isArray(def.include) && def.include.length > 0;
@@ -234,10 +325,14 @@ export function applyLayoutDraftToConfig(
     if (entryObj.html !== undefined || entryObj.hook !== undefined) {
         return { ok: false, reason: 'HTML and hook dashboards cannot be edited as JSON layout.' };
     }
-    if (!Array.isArray(draft.widgets) || !draft.widgets.every(w => isValidWidget(w))) {
-        return { ok: false, reason: 'layout draft widgets are invalid' };
+    const widgetError = invalidWidgetsReason(draft.widgets);
+    if (widgetError) {
+        return { ok: false, reason: widgetError };
     }
-    entryObj.widgets = cloneJson(ensureWidgetIds(draft.widgets));
+    const columnSource = typeof draft.columns === 'number'
+        ? draft.columns
+        : (typeof entryObj.columns === 'number' ? entryObj.columns : undefined);
+    entryObj.widgets = cloneJson(ensureWidgetIds(clampWidgetSpans(draft.widgets, columnSource)));
     if (draft.columns !== undefined) {
         entryObj.columns = draft.columns;
     }
@@ -280,10 +375,13 @@ export function insertDashboardConfigEntry(
     return { ok: true, config: next };
 }
 
-/** `run_001.csv` → `run_001\\.csv$` (basename-anchored match). */
+/**
+ * `run_001.csv` → `(?:^|[\\/])run_001\\.csv$`.
+ * Matches that basename at the start of the path or after a slash, so `myrun_001.csv` does not match.
+ */
 export function basenameAnchoredMatch(filePath: string): string {
-    const base = path.basename(filePath);
-    return `${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
+    const escaped = path.basename(filePath).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return `(?:^|[\\\\/])${escaped}$`;
 }
 
 /** Unique `__dashboards__` key from a preferred label. */
@@ -299,20 +397,54 @@ export function uniqueDashboardConfigName(
     return uniqueDashboardName(preferred, new Set(keys));
 }
 
-/** Strip runtime-only fields and pin a basename `match` for Save as. */
+/** Multi-file / comparison defs keep their selectors. Single-file starters get a basename match. */
+export function saveAsPreservesSelectors(def: DashboardDef): boolean {
+    if (Array.isArray(def.files) && def.files.length > 1) {
+        return true;
+    }
+    if (def.glob || def.baseline) {
+        return true;
+    }
+    return !!def.mode && def.mode !== 'per-file';
+}
+
+/** Strip runtime-only fields. Single-file defs get a basename `match`; multi-file defs keep selectors. */
 export function dashboardDefForSaveAs(def: DashboardDef, filePath: string): DashboardDef {
-    const widgets = ensureWidgetIds(def.widgets || []);
+    const columns = def.columns === undefined
+        ? DEFAULT_DASHBOARD_COLUMNS
+        : layoutJs.effectiveDashboardColumns(def.columns);
+    const widgets = ensureWidgetIds(clampWidgetSpans(def.widgets || [], columns));
     const out: DashboardDef = {
         name: def.name,
         title: def.title,
         mode: def.mode || 'per-file',
-        layout: def.layout || 'grid',
-        columns: def.columns || 4,
+        columns,
         x: def.x,
         widgets,
-        match: basenameAnchoredMatch(filePath),
         fileExplorer: def.fileExplorer !== false
     };
+    if (def.layout) {
+        out.layout = def.layout;
+    }
+    if (saveAsPreservesSelectors(def)) {
+        if (def.match !== undefined) {
+            out.match = def.match;
+        }
+        if (def.glob !== undefined) {
+            out.glob = def.glob;
+        }
+        if (def.files) {
+            out.files = cloneJson(def.files);
+        }
+        if (def.baseline) {
+            out.baseline = def.baseline;
+        }
+        if (def.toc !== undefined) {
+            out.toc = def.toc;
+        }
+    } else if (filePath) {
+        out.match = basenameAnchoredMatch(filePath);
+    }
     if (def.params) {
         out.params = cloneJson(def.params);
     }
@@ -627,51 +759,6 @@ function primaryGateCheck(g: GateWidget): CheckWidget | undefined {
         check.value = g.value;
     }
     return check;
-}
-
-/**
- * HTML Gate Card `.recipe-kicker` text for a JSON `gate`.
- * Keep in sync with `gateKickerLabel` in media/dashboard.js.
- */
-export function gateKickerLabel(g: GateWidget): string {
-    const lim = g.limits;
-    if (lim && typeof lim === 'object') {
-        const hasMin = lim.min !== undefined && lim.min !== null;
-        const hasMax = lim.max !== undefined && lim.max !== null;
-        const hasWarn = (lim.warnMin !== undefined && lim.warnMin !== null) ||
-            (lim.warnMax !== undefined && lim.warnMax !== null);
-        if (g.sigmaBounds) {
-            return 'Limits + sigma';
-        }
-        if (hasWarn) {
-            return 'Warn band';
-        }
-        if (hasMin && hasMax) {
-            return 'Min + max band';
-        }
-        if (hasMax) {
-            return 'Max-only';
-        }
-        if (hasMin) {
-            return 'Min-only';
-        }
-    }
-    if (g.timing && Array.isArray(g.timing.sequence) && g.timing.sequence.length) {
-        return 'State sequence';
-    }
-    if (g.timing) {
-        return 'Timing';
-    }
-    if (g.when) {
-        return 'When';
-    }
-    if (g.sigmaBounds) {
-        return 'Limits + sigma';
-    }
-    if (g.value) {
-        return 'Expression';
-    }
-    return 'Gate';
 }
 
 /** Primary + extra checks owned by a gate card. */

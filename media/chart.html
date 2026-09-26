@@ -4683,6 +4683,14 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                     break;
                 }
                 case 'savePlotToWorkspaceResult': {
+                    if (message.ok && message.settings && plotSettingsDraft && message.settings.opts) {
+                        plotSettingsDraft.opts = Object.assign({}, plotSettingsDraft.opts || {});
+                        if (message.settings.opts.title) {
+                            plotSettingsDraft.opts.title = message.settings.opts.title;
+                        } else {
+                            delete plotSettingsDraft.opts.title;
+                        }
+                    }
                     if (message.ok) {
                         showExportStatus('Saved to workspace');
                     } else if (message.cancelled) {

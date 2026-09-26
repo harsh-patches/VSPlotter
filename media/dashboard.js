@@ -90,6 +90,9 @@
     let layoutDraft = null;
     let layoutSnapshot = null;
     let layoutDirty = false;
+    let layoutSaveSeq = 0;
+    let exitAfterSave = false;
+    let editorRootClickBound = false;
     let selectedWidgetIndex = -1;
     let dragFromIndex = -1;
     let dragInProgress = false;
@@ -421,6 +424,9 @@
 
     if (exportBtn) {
         exportBtn.addEventListener('click', () => {
+            if (blockExportWhileEditing()) {
+                return;
+            }
             vscode.postMessage({
                 command: 'requestExportOptions',
                 estimatedInteractiveBytes: estimateInteractiveExportBytes()
@@ -537,17 +543,50 @@
             return;
         }
         if (m.command === 'dashboardLayoutSaved') {
-            layoutDirty = false;
+            if (typeof m.saveSeq === 'number' && m.saveSeq !== layoutSaveSeq) {
+                return;
+            }
             if (m.ephemeral === false && payload && payload.editor) {
                 payload.editor.ephemeral = false;
             }
             if (m.name && payload) {
                 payload.name = m.name;
             }
-            if (layoutDraft) {
-                layoutSnapshot = cloneWidgets(layoutDraft.widgets);
+            if (typeof m.title === 'string' && payload) {
+                payload.title = m.title;
+                if (layoutDraft) {
+                    layoutDraft.title = m.title;
+                }
+                if (titleEl) {
+                    titleEl.textContent = m.title;
+                }
+            }
+            const savedWidgets = Array.isArray(m.widgets)
+                ? m.widgets
+                : (layoutDraft ? layoutDraft.widgets : []);
+            layoutSnapshot = cloneWidgets(savedWidgets);
+            layoutDirty = layoutDraft
+                ? layoutApi().layoutStillDirty(layoutDraft.widgets, layoutSnapshot)
+                : false;
+            if (vscode) {
+                vscode.postMessage({ command: 'dashboardEditDirty', dirty: layoutDirty });
             }
             syncEditorChrome();
+            if (exitAfterSave && !layoutDirty) {
+                exitAfterSave = false;
+                exitEdit({ discard: false });
+            } else {
+                exitAfterSave = false;
+            }
+            return;
+        }
+        if (m.command === 'confirmDiscardLayoutResult') {
+            if (m.choice === 'save') {
+                exitAfterSave = true;
+                saveLayoutDraft();
+            } else if (m.choice === 'discard') {
+                exitEdit({ discard: true });
+            }
             return;
         }
         if (m.command === 'dashboardEditorAction') {
@@ -562,6 +601,9 @@
             return;
         }
         if (m.command === 'exportDashboard') {
+            if (blockExportWhileEditing()) {
+                return;
+            }
             exportOutputPath = m.outputPath != null ? m.outputPath : null;
             let format = m.format === 'interactive' || m.format === 'static' ? m.format : null;
             if (!format) {
@@ -1223,6 +1265,10 @@
         return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     }
 
+    function layoutApi() {
+        return globalThis.VsplotterLayout;
+    }
+
     /** Active grid column count for span clamping (include island or payload). */
     function layoutColumnCount() {
         if (activeLayoutColumns != null && Number.isFinite(activeLayoutColumns) && activeLayoutColumns >= 1) {
@@ -1251,16 +1297,12 @@
     }
 
     function typeMinSpan(type) {
-        return (type === 'gate' || type === 'verdict' || type === 'kpis') ? 3 : 1;
+        return layoutApi().defaultMinSpan(type);
     }
 
-    function effectiveMinSpan(widget) {
-        const cols = layoutColumnCount();
-        const declared = widget && widget.minSpan != null ? Number(widget.minSpan) : NaN;
-        if (Number.isFinite(declared) && declared >= 1) {
-            return Math.min(cols, Math.max(1, Math.round(declared)));
-        }
-        return Math.min(cols, typeMinSpan(widget && widget.type));
+    function effectiveMinSpan(widget, columns) {
+        const cols = columns == null ? layoutColumnCount() : columns;
+        return layoutApi().effectiveMinSpan(widget, cols);
     }
 
     function widgetShell(widget, titleText, flags) {
@@ -1274,7 +1316,7 @@
         const cols = layoutColumnCount();
         const minS = nested ? 1 : effectiveMinSpan(widget);
         const rawSpan = widget && widget.span != null ? Number(widget.span) : minS;
-        const span = nested ? 1 : Math.min(cols, Math.max(minS, Math.min(4, Math.max(1, rawSpan || minS))));
+        const span = nested ? 1 : layoutApi().clampRenderedSpan(rawSpan, minS, cols);
         if (!nested && span > 1) {
             w.classList.add('span-' + span);
         }
@@ -1403,46 +1445,8 @@
         return plot;
     }
 
-    /** HTML Gate Card `.recipe-kicker` — keep in sync with dashboardEditor.gateKickerLabel. */
     function gateKickerLabel(g) {
-        const lim = g && g.limits;
-        if (lim && typeof lim === 'object') {
-            const hasMin = lim.min !== undefined && lim.min !== null;
-            const hasMax = lim.max !== undefined && lim.max !== null;
-            const hasWarn = (lim.warnMin !== undefined && lim.warnMin !== null) ||
-                (lim.warnMax !== undefined && lim.warnMax !== null);
-            if (g.sigmaBounds) {
-                return 'Limits + sigma';
-            }
-            if (hasWarn) {
-                return 'Warn band';
-            }
-            if (hasMin && hasMax) {
-                return 'Min + max band';
-            }
-            if (hasMax) {
-                return 'Max-only';
-            }
-            if (hasMin) {
-                return 'Min-only';
-            }
-        }
-        if (g && g.timing && Array.isArray(g.timing.sequence) && g.timing.sequence.length) {
-            return 'State sequence';
-        }
-        if (g && g.timing) {
-            return 'Timing';
-        }
-        if (g && g.when) {
-            return 'When';
-        }
-        if (g && g.sigmaBounds) {
-            return 'Limits + sigma';
-        }
-        if (g && g.value) {
-            return 'Expression';
-        }
-        return 'Gate';
+        return layoutApi().gateKickerLabel(g);
     }
 
     function gateToCheckWidgets(g) {
@@ -3274,7 +3278,8 @@
         const container = makeLayoutContainer();
         await appendWidgetsToContainer(container, activeWidgets(), table, {
             generation: generation,
-            progress: progress
+            progress: progress,
+            stampEditIndex: isEditing()
         });
         return container;
     }
@@ -3300,7 +3305,7 @@
         }
 
         try {
-        async function mountOne(widget, into) {
+        async function mountOne(widget, into, listIndex) {
             if (rejectCompare && widget.type === 'compare') {
                 const stub = el('div', 'dash-error');
                 stub.textContent =
@@ -3357,6 +3362,9 @@
                 return;
             }
             if (node) {
+                if (opts && opts.stampEditIndex && listIndex != null) {
+                    node.setAttribute('data-edit-index', String(listIndex));
+                }
                 into.appendChild(node);
             }
         }
@@ -3401,15 +3409,18 @@
                     widget.title || (widget.type === 'plot' || widget.type === 'gate' ? 'Plot' : 'Grid')
                 );
                 placeholder.appendChild(el('div', 'dash-widget-pending', 'Loading…'));
+                if (opts && opts.stampEditIndex) {
+                    placeholder.setAttribute('data-edit-index', String(i));
+                }
                 container.appendChild(placeholder);
                 heavyJobs.push(
-                    (function (ph, w) {
+                    (function (ph, w, listIndex) {
                         return async function () {
                         try {
                             // Mount into a live in-grid shell so subplot hosts inherit a
                             // definite width (detached holders measure ~0 and collapse).
                             ph.innerHTML = '';
-                            await mountOne(w, ph);
+                            await mountOne(w, ph, listIndex);
                             if (generation !== undefined && generation !== renderGeneration) {
                                 return;
                             }
@@ -3447,10 +3458,10 @@
                             );
                         }
                         };
-                    })(placeholder, widget)
+                    })(placeholder, widget, i)
                 );
             } else {
-                await mountOne(widget, container);
+                await mountOne(widget, container, i);
             }
         }
         if (heavyJobs.length) {
@@ -4994,16 +5005,47 @@
         return w.type || 'widget';
     }
 
+    function inspectorTextFocused() {
+        const ae = document.activeElement;
+        if (!ae || !inspectorEl || !inspectorEl.contains(ae)) {
+            return false;
+        }
+        return ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA';
+    }
+
+    function updateEditorStatus() {
+        const editing = isEditing();
+        if (editStatusEl) {
+            if (editing) {
+                editStatusEl.style.display = '';
+                editStatusEl.textContent = layoutDirty ? 'Editing · unsaved' : 'Editing';
+            } else {
+                editStatusEl.style.display = 'none';
+            }
+        }
+    }
+
     function markLayoutDirty() {
+        const wasDirty = layoutDirty;
         layoutDirty = true;
-        if (vscode) {
+        if (!wasDirty && vscode) {
             vscode.postMessage({ command: 'dashboardEditDirty', dirty: true });
         }
-        syncEditorChrome();
+        updateEditorStatus();
     }
 
     function layoutColumnCap() {
-        return Math.max(1, Math.min(4, (payload && payload.columns) || 4));
+        return layoutApi().editorColumnCap(layoutColumnCount());
+    }
+
+    function blockExportWhileEditing() {
+        if (!isEditing()) {
+            return false;
+        }
+        if (infoEl) {
+            infoEl.textContent = 'Exit Edit layout before exporting';
+        }
+        return true;
     }
 
     function syncEditorChrome() {
@@ -5040,14 +5082,7 @@
             cancelLayoutBtn.style.display = editing ? '' : 'none';
             cancelLayoutBtn.disabled = false;
         }
-        if (editStatusEl) {
-            if (editing) {
-                editStatusEl.style.display = '';
-                editStatusEl.textContent = layoutDirty ? 'Editing · unsaved' : 'Editing';
-            } else {
-                editStatusEl.style.display = 'none';
-            }
-        }
+        updateEditorStatus();
         document.body.classList.toggle('dash-editing', editing);
         if (editorDockEl) {
             editorDockEl.style.display = editing ? 'flex' : 'none';
@@ -5061,7 +5096,9 @@
         if (editing) {
             renderOutline();
             renderPalette();
-            renderInspector();
+            if (!inspectorTextFocused()) {
+                renderInspector();
+            }
         }
     }
 
@@ -5123,10 +5160,11 @@
             exitEdit({ discard: true });
             return;
         }
-        const leave = window.confirm('Discard unsaved layout changes and leave Edit?');
-        if (leave) {
+        if (!vscode) {
             exitEdit({ discard: true });
+            return;
         }
+        vscode.postMessage({ command: 'confirmDiscardLayout' });
     }
 
     function saveLayoutDraft() {
@@ -5134,6 +5172,12 @@
             return;
         }
         const ephemeral = !!(payload.editor && payload.editor.ephemeral);
+        const saveSeq = ++layoutSaveSeq;
+        const cols = layoutApi().effectiveDashboardColumns(
+            layoutDraft.columns != null ? layoutDraft.columns : (payload && payload.columns)
+        );
+        layoutDraft.widgets = layoutApi().clampWidgetSpans(layoutDraft.widgets, cols);
+        payload.widgets = layoutDraft.widgets;
         vscode.postMessage({
             command: ephemeral ? 'saveDashboardLayoutAs' : 'saveDashboardLayout',
             name: payload.name,
@@ -5142,7 +5186,9 @@
             columns: layoutDraft.columns,
             layout: layoutDraft.layout,
             x: layoutDraft.x,
-            title: layoutDraft.title
+            title: layoutDraft.title,
+            titleEdited: false,
+            saveSeq: saveSeq
         });
     }
 
@@ -5174,7 +5220,7 @@
         }
         const w = layoutDraft.widgets[selectedWidgetIndex];
         const cols = layoutColumnCap();
-        const minS = effectiveMinSpan(w);
+        const minS = effectiveMinSpan(w, cols);
         const cur = Math.min(cols, Math.max(minS, Number(w.span) || minS));
         const next = Math.min(cols, Math.max(minS, cur + delta));
         w.span = next;
@@ -5326,11 +5372,10 @@
         if (w.minSpan == null && typeMinSpan(w.type) > 1) {
             w.minSpan = typeMinSpan(w.type);
         }
-        const minS = effectiveMinSpan(w);
         const fullBleed = typeMinSpan(w.type) > 1 ||
             w.type === 'plot' || w.type === 'grid' || w.type === 'markdown' || w.type === 'events';
         const desired = w.span != null ? Number(w.span) : (fullBleed ? cols : 1);
-        w.span = Math.min(cols, Math.max(minS, desired || minS));
+        w.span = layoutApi().setWidgetSpan(w, desired, cols).span;
         return w;
     }
 
@@ -5347,38 +5392,61 @@
         rerenderKeepingCache();
     }
 
+    function recipeStatReducer(value) {
+        const m = String(value || '').match(/^(max|min|mean)\(col\('[^']*'\)\)$/);
+        return m ? m[1] : '';
+    }
+
+    function recipeEventsValue(value, col) {
+        const v = String(value || '');
+        if (/^transitions\(col\('[^']*'\)\)$/.test(v)) {
+            return 'transitions(' + colExprJs(col) + ')';
+        }
+        const crossings = v.match(/^crossings\(col\('[^']*'\),\s*(-?\d+(?:\.\d+)?)\)$/);
+        if (crossings) {
+            return 'crossings(' + colExprJs(col) + ', ' + crossings[1] + ')';
+        }
+        return '';
+    }
+
     function retargetWidgetColumn(w, col) {
         if (!w || !col) {
             return;
         }
+        let changed = false;
         if (w.type === 'plot' || w.type === 'gate') {
             w.y = [col];
-            if (w.limits) {
+            if (w.limits && (w.limits.min != null || w.limits.max != null)) {
                 w.limits.column = col;
             }
             if (w.type === 'gate' && !w.title) {
                 w.title = 'Peak ' + col;
             }
+            changed = true;
         } else if (w.type === 'check') {
-            if (!w.limits) {
-                w.limits = {};
+            if (w.limits && (w.limits.min != null || w.limits.max != null)) {
+                w.limits.column = col;
+                changed = true;
             }
-            w.limits.column = col;
         } else if (w.type === 'stat') {
-            const m = String(w.value || '').match(/^(max|min|mean)\(col\('/);
-            const fn = m ? m[1] : 'max';
-            w.value = fn + '(' + colExprJs(col) + ')';
-            if (!w.label || /^(Peak|Min|Mean) /.test(w.label)) {
-                w.label = (fn === 'max' ? 'Peak ' : fn === 'min' ? 'Min ' : 'Mean ') + col;
+            const fn = recipeStatReducer(w.value);
+            if (fn) {
+                w.value = fn + '(' + colExprJs(col) + ')';
+                if (!w.label || /^(Peak|Min|Mean) /.test(w.label)) {
+                    w.label = (fn === 'max' ? 'Peak ' : fn === 'min' ? 'Min ' : 'Mean ') + col;
+                }
+                changed = true;
             }
         } else if (w.type === 'events') {
-            if (/transitions\(/.test(String(w.value || ''))) {
-                w.value = 'transitions(' + colExprJs(col) + ')';
-            } else {
-                w.value = 'crossings(' + colExprJs(col) + ', 0)';
+            const next = recipeEventsValue(w.value, col);
+            if (next) {
+                w.value = next;
+                changed = true;
             }
         }
-        scheduleInspectorApply();
+        if (changed) {
+            scheduleInspectorApply();
+        }
     }
 
     function togglePlotOrGridColumn(w, col, on) {
@@ -5400,7 +5468,7 @@
             }
             const vis = Array.isArray(w.userOptions.visibleColumns)
                 ? w.userOptions.visibleColumns.slice()
-                : inspectableHeaders(firstTable());
+                : gridColumnHeaders(firstTable());
             const ix = vis.indexOf(col);
             if (on && ix < 0) {
                 vis.push(col);
@@ -5412,12 +5480,28 @@
         scheduleInspectorApply();
     }
 
+    function gridColumnHeaders(table) {
+        const headers = (table && table.headers) || [];
+        const out = [];
+        for (let i = 0; i < headers.length; i++) {
+            const h = headers[i];
+            if (!h || h === '<Row>') {
+                continue;
+            }
+            out.push(h);
+        }
+        return out;
+    }
+
     function widgetBoundColumns(w) {
         if (!w) {
             return [];
         }
-        if (w.type === 'grid' && w.userOptions && Array.isArray(w.userOptions.visibleColumns)) {
-            return w.userOptions.visibleColumns.slice();
+        if (w.type === 'grid') {
+            if (w.userOptions && Array.isArray(w.userOptions.visibleColumns)) {
+                return w.userOptions.visibleColumns.slice();
+            }
+            return gridColumnHeaders(firstTable());
         }
         const out = [];
         if (Array.isArray(w.y)) {
@@ -5526,15 +5610,30 @@
         insertDraftWidget(item);
     }
 
+    function optionalRecipeNumber(value) {
+        if (typeof value === 'number') {
+            return Number.isFinite(value) ? value : NaN;
+        }
+        if (value == null) {
+            return NaN;
+        }
+        const text = String(value).trim();
+        if (!text) {
+            return NaN;
+        }
+        const n = Number(text);
+        return Number.isFinite(n) ? n : NaN;
+    }
+
     function commitPendingRecipe() {
         if (!inspectorPending || !inspectorColumn) {
             return;
         }
         const col = inspectorColumn;
         const p = inspectorPending;
-        const maxN = p.max != null ? Number(p.max) : NaN;
-        const minN = p.min != null ? Number(p.min) : NaN;
-        const thrN = p.threshold != null ? Number(p.threshold) : NaN;
+        const maxN = optionalRecipeNumber(p.max);
+        const minN = optionalRecipeNumber(p.min);
+        const thrN = optionalRecipeNumber(p.threshold);
         if (p.kind === 'check-max' || p.kind === 'gate') {
             if (!Number.isFinite(maxN)) {
                 return;
@@ -5573,8 +5672,9 @@
             });
         } else if (p.kind === 'gate') {
             const lim = { column: col, max: maxN, label: 'max' };
-            if (Number.isFinite(Number(p.warnMax))) {
-                lim.warnMax = Number(p.warnMax);
+            const warnN = optionalRecipeNumber(p.warnMax);
+            if (Number.isFinite(warnN)) {
+                lim.warnMax = warnN;
             }
             insertDraftWidget({
                 type: 'gate',
@@ -5732,7 +5832,9 @@
         const list = el('div', 'dash-col-list');
         wrap.appendChild(list);
         inspectorEl.appendChild(wrap);
-        const headers = inspectableHeaders(table);
+        const headers = host && host.type === 'grid'
+            ? gridColumnHeaders(table)
+            : inspectableHeaders(table);
         const host = selectedDraftWidget();
         const bound = widgetBoundColumns(host);
         const multi = host && (host.type === 'plot' || host.type === 'gate' || host.type === 'grid');
@@ -5790,7 +5892,7 @@
 
     function renderWidthRadios(w) {
         const cols = layoutColumnCap();
-        const minS = effectiveMinSpan(w);
+        const minS = effectiveMinSpan(w, cols);
         const cur = Math.min(cols, Math.max(minS, Number(w.span) || minS));
         const row = el('div', 'dash-width-radios');
         for (let i = 1; i <= cols; i++) {
@@ -5816,7 +5918,7 @@
         inspectorEl.appendChild(renderWidthRadios(w));
 
         if (w.type === 'plot' || w.type === 'gate' || w.type === 'events' || w.type === 'verdict' ||
-            w.type === 'grid' || w.type === 'markdown' || w.type === 'kpis') {
+            w.type === 'grid' || w.type === 'kpis') {
             const titleInp = document.createElement('input');
             titleInp.value = w.title || '';
             titleInp.addEventListener('input', function () {
@@ -5863,16 +5965,26 @@
         if (w.type === 'plot' || w.type === 'gate') {
             const xSel = document.createElement('select');
             const headers = inspectableHeaders(firstTable());
-            const curX = w.x || (payload && payload.x) || '';
+            const defaultOpt = document.createElement('option');
+            defaultOpt.value = '';
+            defaultOpt.textContent = (payload && payload.x)
+                ? ('Default (' + payload.x + ')')
+                : 'Row index';
+            defaultOpt.selected = !w.x;
+            xSel.appendChild(defaultOpt);
             for (let i = 0; i < headers.length; i++) {
                 const opt = document.createElement('option');
                 opt.value = headers[i];
                 opt.textContent = headers[i];
-                opt.selected = headers[i] === curX;
+                opt.selected = w.x === headers[i];
                 xSel.appendChild(opt);
             }
             xSel.addEventListener('change', function () {
-                w.x = xSel.value;
+                if (!xSel.value) {
+                    delete w.x;
+                } else {
+                    w.x = xSel.value;
+                }
                 scheduleInspectorApply();
             });
             inspectorEl.appendChild(field('X-axis', xSel));
@@ -5893,7 +6005,12 @@
             warnInp.type = 'number';
             warnInp.value = lim.warnMax != null ? String(lim.warnMax) : '';
             function applyNum(next, key, inp) {
-                const n = Number(inp.value);
+                const raw = String(inp.value == null ? '' : inp.value).trim();
+                if (!raw) {
+                    delete next[key];
+                    return;
+                }
+                const n = Number(raw);
                 if (Number.isFinite(n)) {
                     next[key] = n;
                 } else {
@@ -5909,7 +6026,11 @@
                 applyNum(next, 'max', maxInp);
                 applyNum(next, 'warnMin', warnMinInp);
                 applyNum(next, 'warnMax', warnInp);
-                w.limits = next;
+                if (next.min == null && next.max == null && next.warnMin == null && next.warnMax == null) {
+                    delete w.limits;
+                } else {
+                    w.limits = next;
+                }
                 scheduleInspectorApply();
             }
             minInp.addEventListener('input', applyLimits);
@@ -5999,14 +6120,32 @@
         }, 300);
     }
 
-    function highlightSelectedWidget() {
-        if (!rootEl) {
-            return;
+    function editIndexOf(node) {
+        if (!node || !node.getAttribute) {
+            return -1;
         }
-        const layout = rootEl.querySelector('.dash-grid-layout, .dash-rows-layout, .dash-columns-layout');
-        const nodes = layout ? layout.querySelectorAll(':scope > .dash-widget') : [];
+        const raw = node.getAttribute('data-edit-index');
+        if (raw == null || raw === '') {
+            return -1;
+        }
+        const n = Number(raw);
+        return Number.isInteger(n) && n >= 0 ? n : -1;
+    }
+
+    function editorWidgetNodes() {
+        if (!rootEl) {
+            return [];
+        }
+        return rootEl.querySelectorAll(
+            '.dash-grid-layout > .dash-widget, .dash-rows-layout > .dash-widget, .dash-columns-layout > .dash-widget'
+        );
+    }
+
+    function highlightSelectedWidget() {
+        const nodes = editorWidgetNodes();
         for (let i = 0; i < nodes.length; i++) {
-            nodes[i].classList.toggle('is-selected', i === selectedWidgetIndex);
+            const idx = editIndexOf(nodes[i]);
+            nodes[i].classList.toggle('is-selected', idx === selectedWidgetIndex);
         }
     }
 
@@ -6014,14 +6153,16 @@
         if (!isEditing() || !rootEl) {
             return;
         }
-        const layout = rootEl.querySelector('.dash-grid-layout, .dash-rows-layout, .dash-columns-layout');
-        const nodes = layout ? layout.querySelectorAll(':scope > .dash-widget') : [];
+        const nodes = editorWidgetNodes();
         for (let i = 0; i < nodes.length; i++) {
             const node = nodes[i];
+            const idx = editIndexOf(node);
+            if (idx < 0) {
+                continue;
+            }
             node.classList.add('is-editing');
-            node.classList.toggle('is-selected', i === selectedWidgetIndex);
-            node.setAttribute('data-edit-index', String(i));
-            node.addEventListener('click', (function (idx) {
+            node.classList.toggle('is-selected', idx === selectedWidgetIndex);
+            node.addEventListener('click', (function (widgetIndex) {
                 return function (ev) {
                     if (!isEditing()) {
                         return;
@@ -6029,25 +6170,25 @@
                     if (ev.target && ev.target.closest && ev.target.closest('.dash-edit-handle')) {
                         return;
                     }
-                    selectedWidgetIndex = idx;
+                    selectedWidgetIndex = widgetIndex;
                     inspectorPending = null;
                     renderOutline();
                     renderInspector();
                     highlightSelectedWidget();
                 };
-            })(i));
+            })(idx));
             const handle = node.querySelector('.dash-edit-handle');
             if (handle) {
-                handle.addEventListener('dragstart', (function (idx) {
+                handle.addEventListener('dragstart', (function (widgetIndex) {
                     return function (ev) {
-                        dragFromIndex = idx;
+                        dragFromIndex = widgetIndex;
                         dragInProgress = true;
                         if (ev.dataTransfer) {
-                            ev.dataTransfer.setData('text/plain', String(idx));
+                            ev.dataTransfer.setData('text/plain', String(widgetIndex));
                             ev.dataTransfer.effectAllowed = 'move';
                         }
                     };
-                })(i));
+                })(idx));
                 handle.addEventListener('dragend', function () {
                     dragInProgress = false;
                     clearDropMarks();
@@ -6063,22 +6204,16 @@
                 node.classList.toggle('dash-drop-before', before);
                 node.classList.toggle('dash-drop-after', !before);
             });
-            node.addEventListener('drop', (function (idx) {
+            node.addEventListener('drop', (function (widgetIndex) {
                 return function (ev) {
                     ev.preventDefault();
                     if (dragFromIndex < 0) {
                         return;
                     }
                     const mid = node.getBoundingClientRect();
-                    let to = idx;
+                    let to = widgetIndex;
                     if (ev.clientX >= mid.left + mid.width / 2) {
-                        to = idx + (dragFromIndex < idx ? 0 : 1);
-                    }
-                    if (ev.clientY > mid.bottom - 8) {
-                        const dropped = layoutDraft.widgets[dragFromIndex];
-                        if (dropped) {
-                            dropped.span = layoutColumnCap();
-                        }
+                        to = widgetIndex + (dragFromIndex < widgetIndex ? 0 : 1);
                     }
                     if (to !== dragFromIndex) {
                         const item = layoutDraft.widgets.splice(dragFromIndex, 1)[0];
@@ -6095,9 +6230,15 @@
                     dragFromIndex = -1;
                     clearDropMarks();
                 };
-            })(i));
+            })(idx));
         }
-        if (layout) {
+        const layouts = rootEl.querySelectorAll('.dash-grid-layout, .dash-rows-layout, .dash-columns-layout');
+        for (let li = 0; li < layouts.length; li++) {
+            const layout = layouts[li];
+            if (layout.dataset.editorClickBound === '1') {
+                continue;
+            }
+            layout.dataset.editorClickBound = '1';
             layout.addEventListener('click', function (ev) {
                 if (!isEditing()) {
                     return;
@@ -6107,14 +6248,17 @@
                 }
             });
         }
-        rootEl.addEventListener('click', function (ev) {
-            if (!isEditing()) {
-                return;
-            }
-            if (ev.target === rootEl) {
-                deselectWidget();
-            }
-        });
+        if (!editorRootClickBound) {
+            editorRootClickBound = true;
+            rootEl.addEventListener('click', function (ev) {
+                if (!isEditing()) {
+                    return;
+                }
+                if (ev.target === rootEl) {
+                    deselectWidget();
+                }
+            });
+        }
     }
 
     function clearDropMarks() {
@@ -6217,6 +6361,74 @@
             if (paletteListEl && paletteListEl.querySelector('button')) {
                 paletteListEl.querySelector('button').click();
             }
+        } else if (action === 'probeInspector') {
+            probeInspectorInputs();
+        }
+    }
+
+    function inspectorFieldControl(label) {
+        if (!inspectorEl) {
+            return null;
+        }
+        const fields = inspectorEl.querySelectorAll('.dash-inspector-field');
+        for (let i = 0; i < fields.length; i++) {
+            const lab = fields[i].querySelector('label');
+            if (lab && lab.textContent === label) {
+                return fields[i].querySelector('input, textarea, select');
+            }
+        }
+        return null;
+    }
+
+    function typeInspectorControl(input, value) {
+        if (!input) {
+            return false;
+        }
+        input.focus();
+        input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return document.activeElement === input;
+    }
+
+    function probeInspectorInputs() {
+        if (!layoutDraft) {
+            enterEdit();
+        }
+        if (!layoutDraft) {
+            return;
+        }
+        let idx = -1;
+        for (let i = 0; i < layoutDraft.widgets.length; i++) {
+            if (layoutDraft.widgets[i] && layoutDraft.widgets[i].type === 'gate') {
+                idx = i;
+                break;
+            }
+        }
+        if (idx < 0) {
+            idx = layoutDraft.widgets.length ? 0 : -1;
+        }
+        selectedWidgetIndex = idx;
+        inspectorPending = null;
+        renderInspector();
+        const titleInp = inspectorFieldControl('Title');
+        const maxInp = inspectorFieldControl('Max');
+        const minInp = inspectorFieldControl('Min');
+        const titleFocused = typeInspectorControl(
+            titleInp,
+            (titleInp && titleInp.value ? titleInp.value : '') + '!'
+        );
+        const maxFocused = typeInspectorControl(maxInp, '130');
+        const minFocused = minInp ? typeInspectorControl(minInp, '') : true;
+        const w = idx >= 0 ? layoutDraft.widgets[idx] : null;
+        if (vscode) {
+            vscode.postMessage({
+                command: 'inspectorProbeResult',
+                titleFocused: titleFocused,
+                maxFocused: maxFocused,
+                minFocused: minFocused,
+                title: w && w.title,
+                limits: w && w.limits ? JSON.parse(JSON.stringify(w.limits)) : null
+            });
         }
     }
 

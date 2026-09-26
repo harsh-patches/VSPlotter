@@ -266,8 +266,8 @@ Each unique X and Y-Axis combination is saved under the `Saved Plot Settings` se
 
 Each time a plot is created, it is listed under both `File Explorer` and `Saved Plots` in the **VSPlotter Plots** tree for this session. Reloading the window drops those session nodes unless you persist them.
 
-  - Click **Save to workspace** on the chart toolbar (or right-click a plot → **Save Plot to Workspace**) to write **one** named entry to `.vscode/vsplotter.json` under a basename-anchored match (`run_001\\.csv$`). Reserved sections (`__dashboards__`, `__formats__`, …) stay intact.
-  - Right-click a CSV/JSON/TSV (Explorer, editor title, or Plots file node) → **Open Saved Plot**. The picker lists plots and grids for that **basename** (tree + workspace config + global recipes that apply to the file’s columns), then **Create Plot** / **Create Grid**. Overlay recipes are skipped.
+  - Click **Save to workspace** on the chart toolbar (or right-click a plot → **Save Plot to Workspace**) to write **one** named entry to `.vscode/vsplotter.json` under a basename-anchored match (`(?:^|[\\/])run_001\\.csv$`). The same JSON is removed from any other pattern that matches the file. Reserved sections (`__dashboards__`, `__formats__`, …) stay intact.
+  - Right-click a CSV/JSON/TSV (Explorer, editor title, or Plots file node) → **Open Saved Plot**. The picker lists plots and grids for that **basename** (tree + workspace config). Global `""` recipes are included only when their columns exist on the file. Another folder with the same basename shows that folder. Then **Create Plot** / **Create Grid**. Overlay recipes are skipped.
   - Click the ✚ symbol to create a new plot from the same file
   - Click the 🗂️ symbol to open the file in a Grid Table.
   - Click a nested plot to restore it.
