@@ -5832,10 +5832,10 @@
         const list = el('div', 'dash-col-list');
         wrap.appendChild(list);
         inspectorEl.appendChild(wrap);
+        const host = selectedDraftWidget();
         const headers = host && host.type === 'grid'
             ? gridColumnHeaders(table)
             : inspectableHeaders(table);
-        const host = selectedDraftWidget();
         const bound = widgetBoundColumns(host);
         const multi = host && (host.type === 'plot' || host.type === 'gate' || host.type === 'grid');
         function paint(q) {
@@ -6391,44 +6391,59 @@
     }
 
     function probeInspectorInputs() {
-        if (!layoutDraft) {
-            enterEdit();
-        }
-        if (!layoutDraft) {
-            return;
-        }
-        let idx = -1;
-        for (let i = 0; i < layoutDraft.widgets.length; i++) {
-            if (layoutDraft.widgets[i] && layoutDraft.widgets[i].type === 'gate') {
-                idx = i;
-                break;
+        try {
+            if (!layoutDraft) {
+                enterEdit();
             }
-        }
-        if (idx < 0) {
-            idx = layoutDraft.widgets.length ? 0 : -1;
-        }
-        selectedWidgetIndex = idx;
-        inspectorPending = null;
-        renderInspector();
-        const titleInp = inspectorFieldControl('Title');
-        const maxInp = inspectorFieldControl('Max');
-        const minInp = inspectorFieldControl('Min');
-        const titleFocused = typeInspectorControl(
-            titleInp,
-            (titleInp && titleInp.value ? titleInp.value : '') + '!'
-        );
-        const maxFocused = typeInspectorControl(maxInp, '130');
-        const minFocused = minInp ? typeInspectorControl(minInp, '') : true;
-        const w = idx >= 0 ? layoutDraft.widgets[idx] : null;
-        if (vscode) {
-            vscode.postMessage({
-                command: 'inspectorProbeResult',
-                titleFocused: titleFocused,
-                maxFocused: maxFocused,
-                minFocused: minFocused,
-                title: w && w.title,
-                limits: w && w.limits ? JSON.parse(JSON.stringify(w.limits)) : null
-            });
+            if (!layoutDraft) {
+                if (vscode) {
+                    vscode.postMessage({
+                        command: 'inspectorProbeResult',
+                        error: 'Edit layout is not available for this dashboard'
+                    });
+                }
+                return;
+            }
+            let idx = -1;
+            for (let i = 0; i < layoutDraft.widgets.length; i++) {
+                if (layoutDraft.widgets[i] && layoutDraft.widgets[i].type === 'gate') {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx < 0) {
+                idx = layoutDraft.widgets.length ? 0 : -1;
+            }
+            selectedWidgetIndex = idx;
+            inspectorPending = null;
+            renderInspector();
+            const titleInp = inspectorFieldControl('Title');
+            const maxInp = inspectorFieldControl('Max');
+            const minInp = inspectorFieldControl('Min');
+            const titleFocused = typeInspectorControl(
+                titleInp,
+                (titleInp && titleInp.value ? titleInp.value : '') + '!'
+            );
+            const maxFocused = typeInspectorControl(maxInp, '130');
+            const minFocused = minInp ? typeInspectorControl(minInp, '') : true;
+            const w = idx >= 0 ? layoutDraft.widgets[idx] : null;
+            if (vscode) {
+                vscode.postMessage({
+                    command: 'inspectorProbeResult',
+                    titleFocused: titleFocused,
+                    maxFocused: maxFocused,
+                    minFocused: minFocused,
+                    title: w && w.title,
+                    limits: w && w.limits ? JSON.parse(JSON.stringify(w.limits)) : null
+                });
+            }
+        } catch (err) {
+            if (vscode) {
+                vscode.postMessage({
+                    command: 'inspectorProbeResult',
+                    error: err && err.message ? String(err.message) : String(err)
+                });
+            }
         }
     }
 

@@ -1878,8 +1878,10 @@ suite('GUI regression screenshots', function () {
             minFocused?: boolean;
             limits?: { min?: number; max?: number; warnMax?: number } | null;
             title?: string;
+            error?: string;
         };
         assert.ok(probe, 'inspector probe timed out');
+        assert.ok(!probe.error, probe.error || 'inspector probe error');
         assert.strictEqual(probe.titleFocused, true, 'Title field must keep focus while typing');
         assert.strictEqual(probe.maxFocused, true, 'Max field must keep focus while typing');
         assert.strictEqual(probe.minFocused, true, 'Min field must keep focus while typing');
