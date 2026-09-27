@@ -295,8 +295,33 @@
                       "description": "Auto-calculate min/max from data",
                       "default": true
                     },
+                    "rangeFrom": {
+                      "type": "object",
+                      "description": "Home window from column data. column defaults to the X column on scale x. when limits the rows. Points outside the window stay in the series. Drag-zoom still works; double-click returns to this window.",
+                      "properties": {
+                        "column": {
+                          "type": "string",
+                          "description": "Column whose min/max becomes the window. Scale x defaults to the plot X column."
+                        },
+                        "when": {
+                          "type": "object",
+                          "properties": {
+                            "column": { "type": "string" },
+                            "op": {
+                              "type": "string",
+                              "enum": ["eq", "ne", "gt", "gte", "lt", "lte"]
+                            },
+                            "value": {
+                              "description": "Comparison value. eq/ne compare labels or numbers; other ops are numeric."
+                            }
+                          },
+                          "required": ["column", "op", "value"]
+                        }
+                      },
+                      "additionalProperties": false
+                    },
                     "range": {
-                      "description": "Static scale range as [min, max] or a function to calculate range",
+                      "description": "Home window [min, max]. Drag-zoom still works; double-click returns here. A one-sided pair stays a soft/hard limit.",
                       "oneOf": [
                         {
                           "type": "array",
@@ -1419,7 +1444,7 @@
     },
     "CompareWidget": {
       "type": "object",
-      "description": "Aggregate-mode (or aggregate half of both) comparison table: one row per matched file, columns are declared expressions. When a baseline is set, cells show value and delta text; optional limits color the delta (when present) or the value. JSON-only — there is no HTML <vsp-compare> tag.",
+      "description": "Comparison table for aggregate, the aggregate half of both, or once above sections: one row per matched file, columns are declared expressions. When a baseline is set, cells show value and delta text; optional limits color the delta (when present) or the value. Not repeated inside each file section. JSON-only — there is no HTML <vsp-compare> tag.",
       "required": ["type", "columns"],
       "additionalProperties": false,
       "properties": {

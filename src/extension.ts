@@ -1913,7 +1913,8 @@ export async function activate(context: vscode.ExtensionContext) {
             datetimeTimezone: info.datetimeTimezone,
             downsampled: ds.downsampled,
             totalPoints: ds.totalPoints,
-            drawnPoints: ds.drawnPoints
+            drawnPoints: ds.drawnPoints,
+            rangeWarnings: info.rangeWarnings
         };
     }
 
@@ -2608,6 +2609,65 @@ export async function activate(context: vscode.ExtensionContext) {
             );
         }
 
+        /**
+         * Re-read the workspace dashboard definition (widgets, HTML, hook) so Refresh
+         * picks up Edit Dashboard Settings and hand-edited JSON. Ephemeral samples
+         * stay as opened. An unsaved Edit-layout draft still wins in the webview.
+         */
+        async function refreshLiveDefFromWorkspace(): Promise<void> {
+            if (liveDef.ephemeral) {
+                return;
+            }
+            const name = liveDef.name;
+            try {
+                await plotTreeDataProvider.reloadAutoPlotConfigs(vscode);
+            } catch (err) {
+                console.warn('Dashboard refresh: could not reload workspace config', err);
+            }
+            const fresh = plotTreeDataProvider.getDashboards().find(d => d.name === name);
+            if (!fresh) {
+                return;
+            }
+            const resolved = resolveHtmlDashboardDef(fresh, baseDir);
+            liveDef = JSON.parse(JSON.stringify(resolved.def)) as DashboardDef;
+            const nextOpts: typeof panelOptions = { ...panelOptions };
+            delete nextOpts.hookBody;
+            delete nextOpts.htmlBody;
+            delete nextOpts.htmlIncludes;
+            let body = resolved.htmlBody;
+            if (body === undefined && liveDef.html) {
+                body = readDashboardHtmlTemplate(liveDef.html, baseDir)?.body;
+            }
+            if (body !== undefined) {
+                if (/<vsp-include\b/i.test(body)) {
+                    const inc = resolveHtmlBodyIncludes(body, baseDir, nextOpts.includeCatalog);
+                    if (!inc.error) {
+                        nextOpts.htmlBody = inc.htmlBody;
+                        nextOpts.htmlIncludes = inc.htmlIncludes;
+                    }
+                } else {
+                    nextOpts.htmlBody = body;
+                }
+            }
+            panelOptions = nextOpts;
+            if (entry.def) {
+                entry.def.name = liveDef.name;
+                entry.def.title = liveDef.title;
+                entry.def.mode = liveDef.mode;
+            }
+            panel.title = liveDef.title || liveDef.name;
+            dashboardColumnPlans.set(parseCache, buildDashboardColumnPlan(liveDef, allowedRpcFiles));
+            const configPath = getWorkspaceVsplotterConfigPath();
+            if (configPath) {
+                try {
+                    const openedConfig = await readWorkspaceVsplotterConfig(configPath);
+                    entry.openedConfigEntryJson = dashboardConfigEntryJson(openedConfig, liveDef.name);
+                } catch {
+                    entry.openedConfigEntryJson = undefined;
+                }
+            }
+        }
+
         panel.webview.onDidReceiveMessage(async message => {
             if (message.command === 'initComplete') {
                 postPayload();
@@ -2768,6 +2828,7 @@ export async function activate(context: vscode.ExtensionContext) {
             }
             if (message.command === 'reloadDashboard') {
                 // Preserve in-session param values across Refresh (webview also merges).
+                await refreshLiveDefFromWorkspace();
                 getDashboardParseCache(panel).clear();
                 warmDashboardParseCache(panel, allowedRpcFiles);
                 const session =
@@ -3187,12 +3248,13 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
             const mediaRoot = path.join(context.extensionPath, 'media');
-            const [uPlotJs, uPlotCss, runtimeJs, decorJs, axisFormatJs, printCss] = await Promise.all([
+            const [uPlotJs, uPlotCss, runtimeJs, decorJs, axisFormatJs, scaleRangeJs, printCss] = await Promise.all([
                 fs.promises.readFile(path.join(mediaRoot, 'lib', 'uPlot.iife.min.js'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, 'lib', 'uPlot.min.css'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, 'export-runtime.js'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, 'plot-decor.js'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, 'plot-axis-format.js'), 'utf8'),
+                fs.promises.readFile(path.join(mediaRoot, 'plot-scale-range.js'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, DASHBOARD_PRINT_CSS_FILENAME), 'utf8')
             ]);
             const manifestDef = message.manifest?.def as any;
@@ -3237,6 +3299,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 runtimeJs,
                 decorJs,
                 axisFormatJs,
+                scaleRangeJs,
                 printCss,
                 metaLine: message.metaLine,
                 reportMetaHtml,

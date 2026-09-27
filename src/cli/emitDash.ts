@@ -66,6 +66,7 @@ const DASH_MEDIA_ROOT = [
     'dashboard-hook-realm.js',
     'plot-decor.js',
     'plot-axis-format.js',
+    'plot-scale-range.js',
     'export-uplot.js',
     'cli-webview-boot.js',
     'cli-dashboard-provider.js'

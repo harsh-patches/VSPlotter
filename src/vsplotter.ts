@@ -46,6 +46,12 @@ import {
     type PlotDecorBundle,
     type PlotDecorConfig
 } from './plotDecor';
+import {
+    applyScaleRangeFrom,
+    collectScaleRangeColumnNames,
+    type ScaleRangeColumn,
+    type ScaleRangeContext
+} from './plotScaleRange';
 
 export type { PlotDecorBundle, PlotDecorConfig } from './plotDecor';
 export {
@@ -786,6 +792,7 @@ export function collectPhysicalCsvColumnKeysForPlot(
         y: string[];
         plotComputedColumns?: Readonly<Record<string, PlotComputedColumnDef>>;
         plotComputedColumnPrefix?: string;
+        opts?: { scales?: unknown };
     },
     csvHeaders: string[]
 ): string[] {
@@ -803,6 +810,23 @@ export function collectPhysicalCsvColumnKeysForPlot(
         if (d) {
             if (d.source !== ROW_NUM_NAME) {
                 physical.add(d.source);
+            }
+            continue;
+        }
+        physical.add(col);
+    }
+    for (const col of collectScaleRangeColumnNames(settings.opts?.scales)) {
+        if (!col || col === ROW_NUM_NAME) {
+            continue;
+        }
+        if (csvHeaders.includes(col)) {
+            physical.add(col);
+            continue;
+        }
+        const derived = parseGridDerivedColumnName(col);
+        if (derived) {
+            if (derived.source !== ROW_NUM_NAME) {
+                physical.add(derived.source);
             }
             continue;
         }
@@ -2276,6 +2300,8 @@ export type PlotInfo = {
     datetimeTimezone?: DatetimeTimezone;
     /** Computed decorations for `plot-decor.js` (absent when nothing to draw). */
     decor?: PlotDecorBundle;
+    /** Host `rangeFrom` messages (also appended to `decor.warnings` for chart Settings). */
+    rangeWarnings?: string[];
 };
 
 /** Prefix scopes so TreeItem.id values are unique across all sidebar sections. */
@@ -5880,6 +5906,53 @@ export function sanitizeCombinedSingleChartScalesAndSeries(
 }
 
 /** Picks only listed scale keys from saved opts (e.g. subplot panels must not inherit `numeric`). */
+function scaleRangeContext(
+    xColumn: string | undefined,
+    fileData: PlotFileData,
+    enumData: EnumeratedData
+): ScaleRangeContext {
+    const axisSeries: Record<string, ScaleRangeColumn> = {};
+    for (const [key, values] of Object.entries(enumData.data)) {
+        axisSeries[key] = values as ScaleRangeColumn;
+    }
+    const rawColumns: Record<string, ScaleRangeColumn> = {};
+    for (const header of fileData.headers) {
+        rawColumns[header] = plotFileColumn(fileData, header);
+    }
+    return { xColumn, axisSeries, rawColumns };
+}
+
+/** Resolve `rangeFrom` on each chart's scales. Does not mutate saved plot settings. */
+function applyHomeScaleRanges(
+    charts: Array<{ scales?: uPlot.Options['scales'] } | undefined>,
+    xColumn: string | undefined,
+    fileData: PlotFileData,
+    enumData: EnumeratedData
+): string[] {
+    const ctx = scaleRangeContext(xColumn, fileData, enumData);
+    const warnings: string[] = [];
+    for (const chart of charts) {
+        if (!chart) {
+            continue;
+        }
+        warnings.push(...applyScaleRangeFrom(chart, ctx));
+    }
+    return warnings;
+}
+
+function mergeRangeWarnings(
+    decor: PlotDecorBundle | undefined,
+    warnings: string[]
+): PlotDecorBundle | undefined {
+    if (!warnings.length) {
+        return decor;
+    }
+    return {
+        ...(decor || {}),
+        warnings: [...(decor?.warnings || []), ...warnings]
+    };
+}
+
 function scalesSubset(user: ScalesConfig | undefined, keys: readonly string[]): ScalesConfig | undefined {
     if (!user || typeof user !== 'object') {
         return undefined;
@@ -8039,6 +8112,8 @@ export async function createOverlayPlotInfo(
     const pfx = settings.plotComputedColumnPrefix;
     const displayNames = disambiguateFilePaths(overlayFiles);
     const allSeriesData: { name: string; x: (number | null)[]; y: Map<string, (number | null)[]> }[] = [];
+    let rangeSourceFile: PlotFileData | undefined;
+    let rangeSourceEnum: EnumeratedData | undefined;
 
     for (let fileIdx = 0; fileIdx < overlayFiles.length; fileIdx++) {
         const filePath = overlayFiles[fileIdx];
@@ -8081,6 +8156,10 @@ export async function createOverlayPlotInfo(
             yMap.set(yCol, (enumData.data[yCol] ?? []) as (number | null)[]);
         }
         allSeriesData.push({ name: basename, x: xData, y: yMap });
+        if (fileIdx === 0) {
+            rangeSourceFile = fileData;
+            rangeSourceEnum = enumData;
+        }
     }
 
     let xIsDatetime = false;
@@ -8196,10 +8275,19 @@ export async function createOverlayPlotInfo(
     for (const yCol of yColumns) {
         decorSeries.push({ name: yCol, values: firstFile?.y.get(yCol) ?? [] });
     }
-    const decor = computePlotDecor(settings.decor, decorSeries, firstFile?.x ?? [], {
+    let decor = computePlotDecor(settings.decor, decorSeries, firstFile?.x ?? [], {
         isOverlay: true,
         xName: xColumn
     });
+    const rangeWarnings = rangeSourceFile && rangeSourceEnum
+        ? applyHomeScaleRanges(
+            [opts, ...(subplotConfigs || []).map(sp => sp.opts)],
+            xColumn,
+            rangeSourceFile,
+            rangeSourceEnum
+        )
+        : [];
+    decor = mergeRangeWarnings(decor, rangeWarnings);
 
     return {
         data: plotData,
@@ -8211,7 +8299,8 @@ export async function createOverlayPlotInfo(
         subplotLayout: subplotConfigs && subplotLayout !== 'none' ? subplotLayout : undefined,
         xIsDatetime: xIsDatetime || undefined,
         datetimeTimezone: xIsDatetime ? settings.datetimeTimezone : undefined,
-        decor
+        decor,
+        rangeWarnings: rangeWarnings.length ? rangeWarnings : undefined
     };
 }
 
@@ -8347,6 +8436,16 @@ export async function createPlotInfo(
         xName: settings.x,
         enumLabels: enumLabelsOrUndefined
     });
+    const rangeWarnings = applyHomeScaleRanges(
+        [options, ...(subplotConfigs || []).map(sp => sp.opts)],
+        settings.x,
+        fileData,
+        enumData
+    );
+    plotInfo.decor = mergeRangeWarnings(plotInfo.decor, rangeWarnings);
+    if (rangeWarnings.length) {
+        plotInfo.rangeWarnings = rangeWarnings;
+    }
 
     if (!skipTreeAdd) {
         plotTreeDataProvider.addItem(filename, settings);

@@ -50,6 +50,7 @@ const PLOT_MEDIA_ROOT = [
     'cli-webview-boot.js',
     'plot-decor.js',
     'plot-axis-format.js',
+    'plot-scale-range.js',
     'plot-decimate.js',
     'csv-export.js'
 ];

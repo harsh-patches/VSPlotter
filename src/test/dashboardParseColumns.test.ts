@@ -101,4 +101,43 @@ suite('dashboardParseColumns', () => {
         assert.ok(cols!.includes('Time'));
         assert.ok(cols!.includes('Temp'));
     });
+
+    test('plot and gate rangeFrom columns are included in the parse plan', () => {
+        const def: DashboardDef = {
+            name: 'Window',
+            mode: 'per-file',
+            x: 'Time',
+            widgets: [
+                {
+                    type: 'plot',
+                    x: 'Time',
+                    y: ['Temp'],
+                    opts: {
+                        scales: {
+                            x: {
+                                rangeFrom: {
+                                    when: { column: 'State', op: 'eq', value: 'RUN' }
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    type: 'gate',
+                    title: 'Peak',
+                    y: ['Pressure'],
+                    opts: {
+                        scales: {
+                            numeric: { rangeFrom: { column: 'Pressure' } }
+                        }
+                    }
+                }
+            ]
+        };
+        const cols = collectDashboardColumnsToInclude(def, '/data/run.csv', ['/data/run.csv']);
+        assert.ok(cols);
+        assert.ok(cols!.includes('State'));
+        assert.ok(cols!.includes('Pressure'));
+        assert.ok(cols!.includes('Time'));
+    });
 });

@@ -37,7 +37,7 @@ Hub: [Dashboards](html-dashboards.md) · Cookbook: [dashboard-cookbook.md](dashb
 | `check` | `label`, `value?`, `limits?`, `timing?`, `when?`, `severity?`, `detail?`, `detailPass?`, `detailFail?`, `detailWarn?`, `format?`, `span?`, `source?` | Freeform `value` and/or declarative `limits` / `timing` / `when` → **PASS** / **WARN** / **FAIL** (precedence: when > timing > limits > value). Opt-in `detailPass` / `detailFail` / `detailWarn` pick a detail expression by outcome; string `detail` still applies to every outcome (fallback). |
 | `events` | `title`, `value`, `x?`, `columns?`, `span?`, `source?` | Expression returning event points, rendered as a table. (`title` is required in JSON.) Optional `x` overrides the dashboard X column for detectors in `value`. Optional `columns` (`#`/`x`/`kind`/`y`/`from`/`to`) controls the table; default omits `kind` when every row shares the same kind. |
 | `plot` | `x?`, `y?`, `annotations?`, `sigmaBounds?`, `referenceLines?`, `limits?`, `subplots?`, `subplotGroups?`, `overlayAlignMode?`, `enumMap?`, `span?`, `source?`, plus plot fields (`opts`, `xColumnType`, …) | Chart; `annotations` overlay events using the same X as the chart (`widget.x`, else dashboard `x` on this `source` table); `subplots` is `vertical` \| `horizontal` \| `grid` \| `none`; `subplotGroups` is `string[][]`; `overlayAlignMode` is `interpolate` \| `index`; `enumMap` is `{ [column]: { values: { "0": "LABEL", … }, default?: string } }` for integer→string axis labels; `sigmaBounds` is `{ column?, k?, scale?, mode?, window? }` (`mode`: `control` \| `series`; `window`: trailing samples ≥ 2 for rolling μ/σ); `referenceLines` is `{ column?, stat?, value?, scale?, label?, color? }` or an array; `limits` is `{ column?, min?, max?, warnMin?, warnMax?, label?, scale? }` or an array (spec corridor + fail regions). Multi-file overlay in JSON is `mode: "aggregate"` on the dashboard (HTML may also set `overlay-sources` on one plot). Optional `opts.axes[].precision` (integer 1–12) sets significant figures for that Y axis’s ticks and legend (omit for auto). The same four decoration fields (`limits`, `sigmaBounds`, `referenceLines`, `annotations`) also work on saved standalone plots (`PlotSettings.decor`). |
-| `compare` | `columns`, `title?`, `limits?`, `span?` | **Aggregate/both only.** Per-file table of exprs with optional baseline deltas (JSON-only; see below). |
+| `compare` | `columns`, `title?`, `limits?`, `span?` | **Aggregate, both, and sections.** Per-file table of exprs with optional baseline deltas (JSON-only; see below). |
 | `grid` | `title?`, `gridOptions?`, `userOptions?`, `span?`, `source?` | Embedded AG Grid. `gridOptions` / `userOptions` merge on top of workspace `vsplotter.gridOptions.*` / `vsplotter.gridUserOptions.*` (auto-config file presets are skipped for embedded grids). String `columnDefs[].cellClassRules` / `defaultColDef.cellClassRules` compile like standalone grids (`value` + `params`); `userOptions.styles` inject as CSS; **`userOptions.columnFilters`** (AG Grid filter model) apply on mount via `setFilterModel`. HTML **Export** (static + interactive) re-applies string `cellClassRules` onto table cells, embeds styles, and respects the active filter/sort. |
 | `gate` | `title?`, `label?`, `note?`, `y?`, `x?`, `limits?`, `timing?`, `when?`, `value?`, `checks?`, plot overlays, `span?`, `minSpan?`, `source?` | Check ↔ plot recipe card with **shared** `limits` (optional extra `checks[]`; worst status wins). Renders like the HTML Gate Card: 10px category kicker (`Max-only` / `Warn band` / … from the spec) + PASS/WARN/FAIL chip + 12px check label (`label`, else `title`) on the left, plot on the right. Default `minSpan` 3. Aggregate flattens to overlay plot + check columns. |
 | `verdict` | `title?`, `span?`, `minSpan?` | In-body PASS/WARN/FAIL counts from checks on the same dashboard (including nested `gate` / `kpis` checks). Default `minSpan` 3. |
@@ -46,7 +46,29 @@ Hub: [Dashboards](html-dashboards.md) · Cookbook: [dashboard-cookbook.md](dashb
 
 All widgets accept optional **`id`** (`[a-zA-Z0-9._-]+`) for check `link`s and Edit layout, and optional **`span`** / **`minSpan`** (any finite number; render and save clamp them to an integer from 1 through `columns`, and at most 4). Width chips below `minSpan` are disabled; omitted `gate` / `verdict` / `kpis` / `rollup` default to a floor of **3**. `markdown` / `stat` / `check` / `events` / `plot` / `grid` / `gate` / `verdict` / `kpis` also accept optional **`source`** (basename, path suffix, absolute path, or **filename-stem suffix** of a matched CSV — e.g. `"data_002"` binds `run_20260729_data_002.csv`). Matching is shared by the IDE webview, HTML export, and CLI `dash --check` / `src()`. In **`sections`** (and other per-file rendering), `source: "data.csv"` prefers the **section's own file** when that file matches, so peer runs that share a basename (e.g. `run_003/data.csv` vs `run_004/data.csv`) bind locally. If several files match at the same tier and no section context disambiguates, the widget shows an ambiguity error instead of silently picking the first. In **`aggregate`**, markdown and grid widgets honor `source` the same way (they no longer always use the first file). `compare` does not use `source` — it always walks every matched file. Use `layout` / `columns` on the dashboard def to control the overall grid.
 
-In **`mode: "both"`**, `grid` widgets render only under the per-file switcher (not duplicated in the aggregate section). `compare` remains aggregate-only.
+In **`mode: "both"`**, `grid` widgets render only under the per-file switcher (not duplicated in the aggregate section). `compare` stays in that aggregate half. In **`sections`** it renders once above the file sections, not inside each file.
+
+### Axis window
+
+`opts.scales` sets the **home** view of a plot. It is not the spec corridor (`limits` min/max). Drag-zoom still works. Double-click returns to the home window (a decimated chart re-samples that interval). Y-axis drag stays off.
+
+- Static: `"x": { "auto": false, "range": [0, 10] }`. A single chart’s Y scale key is `numeric`. Subplots and aggregate overlays use `y`.
+- From data: min/max of a column, optionally only on rows where another column matches. Other points stay in the series. Scale `x` defaults `column` to the plot X column. `op` is `eq`, `ne`, `gt`, `gte`, `lt`, or `lte`. `eq` / `ne` compare labels (enum/text) or numbers.
+
+```json
+"opts": {
+  "scales": {
+    "x": {
+      "rangeFrom": {
+        "column": "Time",
+        "when": { "column": "State", "op": "eq", "value": "RUN" }
+      }
+    }
+  }
+}
+```
+
+If no row matches, the scale stays auto-ranged and the plot shows a warning. **Edit layout** writes the same fields under **X window** / **Y window** on plot and gate cards.
 
 ### Edit layout (JSON)
 
@@ -59,7 +81,7 @@ Toolbar **Edit layout** (IDE only) is on when the dashboard is JSON widgets with
 1. Open a JSON dashboard (Plots tree, **Open Dashboard**, or **Show Sample Dashboard** → Signal Summary / Gate cards (JSON)).
 2. Click **Edit layout**. The canvas sits between a left **Widget toolbox** and a right inspector. **Dashboard** (above the widget fields) edits **Title**, **Mode**, and **Match**.
 3. **Add a widget:** clear the selection (**Clear selection**, Esc, or empty canvas space), pick a file column, then **Kind** and **Recipe**. Stats include peak, min, mean, median, population and sample std, variance, sum, count, percentile, first, latest, range, slope, R², correlation, crossing counts, dwell, and state-path counts. Checks include ≤ max, ≥ min, band, enter-within, and hold. Events include crossings (rising / falling / both), transitions, pulses, peaks, plateaus, outliers, samples above / below / equal, regions, step violations, and monotonic breaks. **Plot** charts the column against X. **Gate card** pairs a check with that plot (peak, floor, band, or enter-within). **Add widget** stays disabled until required fields are filled. While a card is selected, the inspector edits that card. **Clear selection** or Esc inserts the next widget after that card. A click in a gap chooses a different slot (a blue bar marks it). With nothing chosen yet, new widgets append. Page widgets — Markdown, Grid, Verdict, Rollup, KPIs, **Gate card**, and **Compare** — live under **Page widgets**. **Gate card** opens the gate recipe. **Rollup** starts with every check, gate, and KPI band that has a check; uncheck the ones to leave out. **Compare** is a file-by-file table (aggregate or both).
-4. **Edit a card:** click it (or the outline). Set **Width** (radios `1`…`columns`, max 4; chips below `minSpan` are disabled — omitted gate / verdict / kpis / rollup floor at 3). Omitted `columns` is 2. Title / label (not on Markdown), X (including **Default** / row index; also on events), and limits (Min / Max / Warn min / Warn max) on checks, gates, and plots. An empty limit field removes that bound. Gate also has **Check label** and **Note**. A rollup lists check, gate, and KPI bands that contain a check; check the ones that count. Plot and gate **Overlays** edit marker expressions (or insert an event recipe), a σ band (k, control / series, optional window), and reference lines. Clicking a column retargets recipe expressions (`max(col('…'))`, `transitions(col('…'))`, `crossings(col('…'), n)`) and does not invent an empty `limits` object. **Advanced JSON** stays collapsed. Finite `span` / `minSpan` values outside 1–4 still load; render and save clamp them.
+4. **Edit a card:** click it (or the outline). Set **Width** (radios `1`…`columns`, max 4; chips below `minSpan` are disabled — omitted gate / verdict / kpis / rollup floor at 3). Omitted `columns` is 2. Title / label (not on Markdown), X (including **Default** / row index; also on events), an **axis window** (Auto / min / max, or **From data**) on plots and gates, and limits (Min / Max / Warn min / Warn max) on checks, gates, and plots. Limits are the spec corridor. The axis window is the home view (drag-zoom still works; double-click returns there). An empty limit field removes that bound. Gate also has **Check label** and **Note**. A rollup lists check, gate, and KPI bands that contain a check; check the ones that count. Plot and gate **Overlays** edit marker expressions (or insert an event recipe), a σ band (k, control / series, optional window), and reference lines (stat or constant, label, and CSS color). The color field accepts any CSS color; the swatch writes a hex value into it. Clearing the color keeps the default amber stroke. Clicking a column retargets recipe expressions (`max(col('…'))`, `transitions(col('…'))`, `crossings(col('…'), n)`) and does not invent an empty `limits` object. **Advanced JSON** stays collapsed. Finite `span` / `minSpan` values outside 1–4 still load; render and save clamp them.
 5. Reorder with outline ↑↓, Alt+↑/↓, or the gripper. Duplicate / Delete are on the outline and the inspector footer.
 6. Persist:
    - **Save** — dashboard already in workspace `.vscode/vsplotter.json` `__dashboards__`. Stays in Edit; the snapshot updates so **Discard** will not rewind past this save.
@@ -123,7 +145,7 @@ JSON declarative gate examples:
 
 ### `compare` — baseline delta table
 
-**JSON-only** (no `<vsp-compare>`). Renders in `mode: "aggregate"` or the aggregate half of `both`. In `per-file` / `sections` / `composite` the widget is ignored.
+**JSON-only** (no `<vsp-compare>`). Renders in `mode: "aggregate"`, the aggregate half of `both`, and once above the stacked files in `sections`. In `per-file` / `composite` the widget is ignored (Edit layout shows a note). It is not repeated inside each file section.
 
 | Field | Required | Description |
 |---|---|---|
@@ -174,7 +196,7 @@ Worked recipe: [Cookbook Recipe H](dashboard-cookbook.md#recipe-h--market-compar
 | `<vsp-grid pagination="true" page-size="25">` | `"gridOptions": { "pagination": true, "paginationPageSize": 25 }` | convenience attrs |
 | `<vsp-grid grid-options='{"pagination":true}'>` | `"gridOptions": { … }` | full AG Grid options JSON; also `user-options='{…}'` |
 | `<vsp-markdown>` | `{ "type": "markdown", "text": "…" }` | Prefer real HTML around widgets for richer reports; optional `source` |
-| *(no HTML tag)* | `{ "type": "compare", "columns": […] }` | JSON-only; aggregate / `both` |
+| *(no HTML tag)* | `{ "type": "compare", "columns": […] }` | JSON-only; aggregate, `both`, and once in `sections` |
 | `<vsp-gate>` | `{ "type": "gate", … }` | Shared `limits-*` / `y` / `x` / `title` / `note`; nested `<vsp-check>` / `<vsp-plot>` inside the tag are skipped (the gate owns them) |
 | `<vsp-verdict>` | `{ "type": "verdict" }` | In-body check rollup (export header verdict is separate) |
 | `<vsp-rollup widgets="gate-temp,kpis-run">` | `{ "type": "rollup", "widgets": ["gate-temp", "kpis-run"] }` | Subset card. Omit `widgets` inside an include, or set `rollup` on `<vsp-include>` |

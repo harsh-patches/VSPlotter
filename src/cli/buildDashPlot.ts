@@ -55,6 +55,7 @@ export type CliDashPlotPayload = {
     downsampled: boolean;
     totalPoints: number;
     drawnPoints?: number;
+    rangeWarnings?: string[];
 };
 
 /** Wire format: fingerprint → serialized plot (same shape as IDE dashboard RPC). */
@@ -173,7 +174,8 @@ export function serializeDashPlotInfo(
         datetimeTimezone: info.datetimeTimezone,
         downsampled: ds.downsampled,
         totalPoints: ds.totalPoints,
-        drawnPoints: ds.drawnPoints
+        drawnPoints: ds.drawnPoints,
+        rangeWarnings: info.rangeWarnings
     };
 }
 

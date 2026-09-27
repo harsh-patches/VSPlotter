@@ -402,7 +402,7 @@ Day-0 daily returns are typically empty/NaN — skip them with `.slice(1)` befor
 
 Notes:
 
-- `compare` is **JSON-only** (no `<vsp-compare>` tag) and renders in `aggregate` or the aggregate half of `both`.
+- `compare` is **JSON-only** (no `<vsp-compare>` tag) and renders in `aggregate`, the aggregate half of `both`, or once above the file sections in `sections`.
 - When `baseline` is set, each cell shows the value plus a delta vs the baseline file; optional `limits` on the widget color the **delta** (when present) or the value.
 - Full sample (overlays, more gates, events): **Show Sample Dashboard → Market Comparison (aggregate)** in [`vsplotter.dashboards.example.json`](../media/data/dashboards/vsplotter.dashboards.example.json). Field reference: [JSON widgets — `compare`](dashboard-json-widgets.md#compare--baseline-delta-table).
 

@@ -1210,6 +1210,11 @@ suite('VSPlotter CLI', () => {
             fs.existsSync(path.join(outDir, 'plot-axis-format.js')),
             'plot-axis-format.js is copied into the output dir'
         );
+        assert.ok(html.includes('plot-scale-range.js'), 'emitted HTML references plot-scale-range.js');
+        assert.ok(
+            fs.existsSync(path.join(outDir, 'plot-scale-range.js')),
+            'plot-scale-range.js is copied into the output dir'
+        );
         assert.ok(html.includes('csv-export.js'), 'emitted HTML references csv-export.js');
         assert.ok(
             fs.existsSync(path.join(outDir, 'csv-export.js')),

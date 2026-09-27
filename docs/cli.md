@@ -34,6 +34,35 @@ printf '%s\n' '#!/usr/bin/env bash' \
   > ~/bin/vsplotter && chmod +x ~/bin/vsplotter
 ```
 
+### Without a system Node install
+
+The CLI is plain Node (`out/cli.js`). If Node is not on `PATH`, VS Code or Cursor’s Electron binary can run that same file. `ELECTRON_RUN_AS_NODE=1` makes Electron behave as Node. This does **not** replace Node for `npm` / `npx`, and the bundled runtime must still be **Node 18+**:
+
+```bash
+ELECTRON_RUN_AS_NODE=1 "/Applications/Visual Studio Code.app/Contents/MacOS/Electron" -p "process.version"
+```
+
+Point the binary at the extension’s `out/cli.js` (same locations as above):
+
+```bash
+# macOS — use the binary inside the app. A `code` shell wrapper may drop the env var.
+ELECTRON_RUN_AS_NODE=1 "/Applications/Visual Studio Code.app/Contents/MacOS/Electron" \
+  ~/.vscode/extensions/rafaelarvelo.vsplotter-*/out/cli.js doctor
+
+ELECTRON_RUN_AS_NODE=1 "/Applications/Cursor.app/Contents/MacOS/Cursor" \
+  ~/.cursor/extensions/rafaelarvelo.vsplotter-*/out/cli.js doctor
+
+# Linux — `code` / `cursor` on PATH is usually the Electron binary
+ELECTRON_RUN_AS_NODE=1 code ~/.vscode/extensions/rafaelarvelo.vsplotter-*/out/cli.js doctor
+ELECTRON_RUN_AS_NODE=1 cursor ~/.cursor/extensions/rafaelarvelo.vsplotter-*/out/cli.js doctor
+
+# Windows (cmd)
+set ELECTRON_RUN_AS_NODE=1
+"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe" %USERPROFILE%\.vscode\extensions\rafaelarvelo.vsplotter-*\out\cli.js doctor
+```
+
+Inside the extension, custom-format handlers with `"command": "node"` already fall back to that runtime when the extension host has no `node` on `PATH`. See [Custom formats](custom-formats.md).
+
 ### Root discovery order
 
 The CLI resolves its install root (directory with `media/chart.html` + `package.json`) in this order:

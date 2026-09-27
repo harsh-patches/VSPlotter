@@ -133,7 +133,7 @@ Very large inputs used to crash both the IDE and the CLI. See
 
 ## CLI
 
-Generate offline HTML plots, grids, and dashboards from the terminal (same TypeScript parsers/builders as the extension). Requires **Node.js 18+**; VS Code is optional.
+Generate offline HTML plots, grids, and dashboards from the terminal (same TypeScript parsers/builders as the extension). Requires **Node.js 18+**; VS Code is optional. If Node is not installed, the editor’s Electron binary can run `out/cli.js` with `ELECTRON_RUN_AS_NODE=1` — see [CLI — without a system Node install](docs/cli.md#without-a-system-node-install).
 
 ### Install from npm
 
@@ -201,7 +201,7 @@ After `npm link` (or a global/`npx` install / VSIX), the `vsplotter` command is 
 5. Click `OK` to create the plot.
  - Hover over the graph to see point values.
  - Click, hold, and drag to zoom.
- - Double click to reset zoom.
+ - Double click to reset zoom. A custom axis range (**Settings → Scales**, or `opts.scales` `range` / `rangeFrom`) is the home window: drag-zoom still works, and double-click returns to that range instead of the full data extent.
 
 ![Create Plot from file](media/gifs/create-plot.gif)
 
@@ -403,7 +403,7 @@ From any chart panel, click **Settings** (gear icon) in the toolbar to open a mo
 - **Layout** – Title, width/height (leave empty for automatic sizing). Subplot layout and optional **subplot groups** (each group row has **Select all** / **Unselect all**) apply to **single-file** plots and to **multi-file overlays** when you have **two or more Y columns** (each subplot stacks the same metrics across overlay files; groups use the same rules as single-file plots). On overlays, the default title (`Overlay: … vs …`, or `Overlay: …` when X is the built-in `<Row>` column) is recomputed when you change X or Y only if the title was still that default for the *previous* columns; a customized title is kept.
 - **Series** – Per–Y-series line options (label, stroke, fill, width, visibility, gaps, points).
 - **Axes** – Labels, axis **side** (dropdown: top/right/bottom/left → uPlot 0–3), scale key, stroke, grid; optional **Precision (sig figs)** on Y axes (1–12; empty = auto). Combined numeric Ys share one left axis and one precision — add a second Y axis with its own scale key for different precisions. Add extra axes if needed.
-- **Scales** – Time/auto flags, direction, numeric min/max range; add custom scale keys.
+- **Scales** – Time/auto flags, direction, numeric min/max home window, and **From data** (`rangeFrom`: min/max of a column, optionally where another column matches). Drag-zoom still works; double-click returns to that window. The same **Axis window** fields are on a dashboard plot or gate card in **Edit layout**. Add custom scale keys.
 - **Decorations** – Limit corridors, μ±kσ bands, reference lines, and annotation markers (see [Chart decorations](#chart-decorations)).
 - **Legend / Cursor** – Legend and cursor visibility options.
 - **Advanced** – Full `opts` object as JSON (functions and hooks cannot be round-tripped from the webview).

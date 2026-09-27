@@ -385,16 +385,17 @@ export function checkHasCustomDetail(widget: {
 export interface CompareColumn {
     /** Column header shown in the compare table. */
     label: string;
-    /** Sandboxed expression evaluated per file (aggregate mode), returning a scalar. */
+    /** Sandboxed expression evaluated per matched file, returning a scalar. */
     expr: string;
     /** Optional number format applied to the resolved value. */
     format?: string;
 }
 
 /**
- * Multi-run comparison table (aggregate mode): rows are matched files, columns are
- * the declared expressions. When a `baseline` is set, each cell shows the value and
- * its delta vs the baseline row, colored by optional `limits`.
+ * Multi-run comparison table (aggregate, the aggregate half of both, or once above
+ * sections): rows are matched files, columns are the declared expressions. When a
+ * `baseline` is set, each cell shows the value and its delta vs the baseline row,
+ * colored by optional `limits`.
  */
 export interface CompareWidget {
     type: 'compare';
@@ -2794,6 +2795,8 @@ export type InteractiveExportAssembleOptions = {
     decorJs?: string;
     /** Numeric axis tick formatter (plot-axis-format.js). */
     axisFormatJs?: string;
+    /** Zoomable home ranges (plot-scale-range.js). */
+    scaleRangeJs?: string;
     /** Contents of media/dashboard-print.css (appended last so print beats dark chrome). */
     printCss?: string;
     /** Optional stamp / sources line for the header meta. */
@@ -2882,6 +2885,7 @@ export function assembleInteractiveExportHtml(opts: InteractiveExportAssembleOpt
         '\n</script>\n' +
         (opts.decorJs ? '<script>\n' + opts.decorJs + '\n</script>\n' : '') +
         (opts.axisFormatJs ? '<script>\n' + opts.axisFormatJs + '\n</script>\n' : '') +
+        (opts.scaleRangeJs ? '<script>\n' + opts.scaleRangeJs + '\n</script>\n' : '') +
         '<script>\n' +
         opts.runtimeJs +
         '\n</script>\n</body>\n</html>\n'

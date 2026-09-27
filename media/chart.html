@@ -503,6 +503,7 @@
                     <button type="button" class="toolbar-btn" onclick="plotSettingsAddAxis()"><span class="codicon codicon-add"></span> Add axis</button>
                 </div>
                 <div id="tab-ps-scales" class="tab-content">
+                    <p class="hint" style="margin-top:0;">Min and max are the home window. Drag to zoom; double-click returns here. <strong>From data</strong> sets that window from a column, optionally only where another column matches.</p>
                     <div id="ps-scales-wrap"></div>
                     <div class="form-row" style="margin-top:8px; gap:8px; align-items:flex-end; flex-wrap:wrap;">
                         <div class="form-group" style="flex:1; min-width:140px;">
@@ -627,6 +628,7 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
     <script src="{{MEDIA_URI}}/lib/uPlot.iife.min.js"></script>
     <script src="{{MEDIA_URI}}/plot-decor.js"></script>
     <script src="{{MEDIA_URI}}/plot-axis-format.js"></script>
+    <script src="{{MEDIA_URI}}/plot-scale-range.js"></script>
     <script src="{{MEDIA_URI}}/plot-decimate.js"></script>
     <script src="{{MEDIA_URI}}/csv-export.js"></script>
     <script>
@@ -2385,6 +2387,8 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
             keys.forEach(key => {
                 const sc = plotSettingsDraft.opts.scales[key] || {};
                 const rng = Array.isArray(sc.range) ? sc.range : [null, null];
+                const rf = sc.rangeFrom && typeof sc.rangeFrom === 'object' ? sc.rangeFrom : null;
+                const when = rf && rf.when && typeof rf.when === 'object' ? rf.when : {};
                 const card = document.createElement('div');
                 card.className = 'dyn-card';
                 card.innerHTML =
@@ -2397,9 +2401,65 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                     '<div class="form-group"><label>Dir (1 / -1)</label><input type="number" class="input ps-sc-inp" data-k="' + escapeHtml(key) + '" data-f="dir" value="' + (sc.dir != null ? escapeHtml(sc.dir) : '') + '" step="1"></div>' +
                     '<div class="form-group"><label>Min</label><input type="number" class="input ps-sc-inp" data-k="' + escapeHtml(key) + '" data-f="r0" value="' + (rng[0] != null ? escapeHtml(rng[0]) : '') + '" step="any"></div>' +
                     '<div class="form-group"><label>Max</label><input type="number" class="input ps-sc-inp" data-k="' + escapeHtml(key) + '" data-f="r1" value="' + (rng[1] != null ? escapeHtml(rng[1]) : '') + '" step="any"></div>' +
+                    '</div>' +
+                    '<div class="form-row">' +
+                    '<label style="font-size:11px;"><input type="checkbox" class="ps-sc-from-chk" data-k="' + escapeHtml(key) + '" ' + (rf ? 'checked' : '') + '> From data</label>' +
+                    '</div>' +
+                    '<div class="form-row ps-sc-from-fields" data-k="' + escapeHtml(key) + '" style="' + (rf ? '' : 'display:none;') + '">' +
+                    '<div class="form-group"><label>Column</label>' + plotSettingsScaleColumnSelect(key, 'column', rf && rf.column ? rf.column : '', key === 'x' ? 'Default (X column)' : 'Select column…') + '</div>' +
+                    '<div class="form-group"><label>When column</label>' + plotSettingsScaleColumnSelect(key, 'whenColumn', when.column || '', '(entire column)') + '</div>' +
+                    '<div class="form-group"><label>Op</label><select class="input ps-sc-from-op" data-k="' + escapeHtml(key) + '">' +
+                    plotSettingsScaleOpOptions(when.op || 'eq') +
+                    '</select></div>' +
+                    '<div class="form-group"><label>Value</label><input type="text" class="input ps-sc-from-val" data-k="' + escapeHtml(key) + '" value="' + escapeHtml(when.value != null ? when.value : '') + '"></div>' +
                     '</div>';
                 wrap.appendChild(card);
             });
+            wrap.querySelectorAll('.ps-sc-from-chk').forEach(cb => {
+                cb.addEventListener('change', function () {
+                    const k = cb.getAttribute('data-k');
+                    wrap.querySelectorAll('.ps-sc-from-fields').forEach(function (row) {
+                        if (row.getAttribute('data-k') === k) {
+                            row.style.display = cb.checked ? '' : 'none';
+                        }
+                    });
+                });
+            });
+        }
+
+        function plotSettingsScaleColumnSelect(scaleKey, field, selected, blankLabel) {
+            const headers = (columnHeadersForSettings || []).slice();
+            if (selected && headers.indexOf(selected) === -1) {
+                headers.unshift(selected);
+            }
+            let html = '<select class="input ps-sc-from-sel" data-k="' + escapeHtml(scaleKey) + '" data-f="' + field + '">';
+            html += '<option value="">' + escapeHtml(blankLabel) + '</option>';
+            headers.forEach(function (h) {
+                html += '<option value="' + escapeHtml(h) + '"' + (h === selected ? ' selected' : '') + '>' + escapeHtml(h) + '</option>';
+            });
+            html += '</select>';
+            return html;
+        }
+
+        function plotSettingsScaleOpOptions(selected) {
+            const ops = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte'];
+            return ops.map(function (op) {
+                return '<option value="' + op + '"' + (op === selected ? ' selected' : '') + '>' + op + '</option>';
+            }).join('');
+        }
+
+        function plotSettingsParseRangeFromValue(raw, op) {
+            const text = String(raw == null ? '' : raw).trim();
+            if (text === '') {
+                return '';
+            }
+            if ((op === 'gt' || op === 'gte' || op === 'lt' || op === 'lte') && Number.isFinite(Number(text))) {
+                return Number(text);
+            }
+            if (Number.isFinite(Number(text)) && String(Number(text)) === text) {
+                return Number(text);
+            }
+            return text;
         }
 
         function plotSettingsAddScale() {
@@ -2928,6 +2988,49 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                         plotSettingsDraft.opts.scales[k].range = r;
                     }
                 }
+            });
+            function plotSettingsFromField(selector, k, field) {
+                const nodes = document.querySelectorAll(selector);
+                for (let i = 0; i < nodes.length; i++) {
+                    if (nodes[i].getAttribute('data-k') !== k) {
+                        continue;
+                    }
+                    if (field && nodes[i].getAttribute('data-f') !== field) {
+                        continue;
+                    }
+                    return nodes[i];
+                }
+                return null;
+            }
+            document.querySelectorAll('.ps-sc-from-chk').forEach(cb => {
+                const k = cb.getAttribute('data-k');
+                if (!plotSettingsDraft.opts.scales[k]) {
+                    plotSettingsDraft.opts.scales[k] = {};
+                }
+                if (!cb.checked) {
+                    delete plotSettingsDraft.opts.scales[k].rangeFrom;
+                    return;
+                }
+                const rf = {};
+                const colSel = plotSettingsFromField('.ps-sc-from-sel', k, 'column');
+                const whenSel = plotSettingsFromField('.ps-sc-from-sel', k, 'whenColumn');
+                const opSel = plotSettingsFromField('.ps-sc-from-op', k);
+                const valInp = plotSettingsFromField('.ps-sc-from-val', k);
+                const col = colSel && colSel.value ? colSel.value.trim() : '';
+                if (col) {
+                    rf.column = col;
+                }
+                const whenCol = whenSel && whenSel.value ? whenSel.value.trim() : '';
+                if (whenCol) {
+                    const op = opSel && opSel.value ? opSel.value : 'eq';
+                    rf.when = {
+                        column: whenCol,
+                        op: op,
+                        value: plotSettingsParseRangeFromValue(valInp ? valInp.value : '', op)
+                    };
+                }
+                plotSettingsDraft.opts.scales[k].rangeFrom = rf;
+                delete plotSettingsDraft.opts.scales[k].range;
             });
             normalizePlotSettingsScalesYvsNumeric(plotSettingsDraft, lastChartPayload);
             const title = document.getElementById('ps-title').value.trim();
@@ -3544,6 +3647,26 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
             return opts;
         }
 
+        function installChartHomeRanges(opts) {
+            if (!window.VSPlotterScaleRange || typeof window.VSPlotterScaleRange.installZoomableHomeRanges !== 'function') {
+                return null;
+            }
+            return window.VSPlotterScaleRange.installZoomableHomeRanges(opts, {
+                onHomeReset: function (_u, homes) {
+                    if (hostViewportDecimate && homes && homes.x) {
+                        requestHostViewport(homes.x[0], homes.x[1]);
+                    }
+                }
+            });
+        }
+
+        function requestHomeViewportIfNeeded(homes) {
+            if (!hostViewportDecimate || !homes || !homes.x) {
+                return;
+            }
+            requestHostViewport(homes.x[0], homes.x[1]);
+        }
+
         function applyViewportDecorBands(nextBands) {
             const bands = lastChartPayload && lastChartPayload.decor && lastChartPayload.decor.bands;
             if (!bands || !nextBands || !nextBands.length) {
@@ -3667,9 +3790,11 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
 
             info.opts.plugins = decorPluginsFor(info.decor);
             attachHostViewportHook(info.opts);
+            const singleHomes = installChartHomeRanges(info.opts);
 
             container.innerHTML = '';
             chart = new uPlot(info.opts, info.data, container);
+            requestHomeViewportIfNeeded(singleHomes);
             
             if (responsiveWidth || responsiveHeight) {
                 resizeObserver.observe(container);
@@ -3780,8 +3905,10 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
                     ? subplotConfig.yColumns
                     : undefined;
                 subplotConfig.opts.plugins = decorPluginsFor(info.decor, seriesNames);
+                const subplotHomes = installChartHomeRanges(subplotConfig.opts);
 
                 const subChart = new uPlot(subplotConfig.opts, subplotConfig.data, subplotDiv);
+                requestHomeViewportIfNeeded(subplotHomes);
                 charts.push({ chart: subChart, container: subplotDiv });
             });
             

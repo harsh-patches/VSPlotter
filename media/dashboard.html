@@ -390,6 +390,30 @@
         .dash-edit-mini:disabled { opacity: 0.45; cursor: default; }
         .dash-ref-line { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-bottom: 4px; }
         .dash-ref-line select, .dash-ref-line input { flex: 1 1 70px; min-width: 0; }
+        .dash-ref-color { display: flex; flex: 1 1 110px; gap: 4px; align-items: center; min-width: 0; }
+        .dash-ref-line .dash-ref-color input[type="text"] {
+            flex: 1 1 70px;
+            min-width: 0;
+            background: var(--vscode-input-background, #3c3c3c);
+            color: var(--vscode-input-foreground, #ccc);
+            border: 1px solid var(--vscode-input-border, #454545);
+            border-radius: 3px;
+            padding: 3px 6px;
+            font-size: 12px;
+            font-family: inherit;
+        }
+        .dash-ref-line input.dash-ref-swatch {
+            flex: 0 0 22px;
+            width: 22px;
+            height: 22px;
+            padding: 0;
+            border: 1px solid var(--vscode-input-border, #454545);
+            border-radius: 3px;
+            background: transparent;
+            cursor: pointer;
+        }
+        .dash-ref-line input.dash-ref-swatch::-webkit-color-swatch-wrapper { padding: 0; }
+        .dash-ref-line input.dash-ref-swatch::-webkit-color-swatch { border: none; border-radius: 2px; }
         .dash-inspector-footer { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--vscode-panel-border, #454545); }
         details.dash-advanced-json { margin-top: 8px; }
         details.dash-advanced-json summary { cursor: pointer; font-size: 11px; color: #999; }
@@ -662,6 +686,7 @@
     <script src="{{MEDIA_URI}}/export-uplot.js"></script>
     <script src="{{MEDIA_URI}}/plot-decor.js"></script>
     <script src="{{MEDIA_URI}}/plot-axis-format.js"></script>
+    <script src="{{MEDIA_URI}}/plot-scale-range.js"></script>
     <script src="{{MEDIA_URI}}/dashboard-analysis.js"></script>
     <script src="{{MEDIA_URI}}/dashboard-hook-realm.js"></script>
     <script src="{{MEDIA_URI}}/dashboard-layout.js"></script>

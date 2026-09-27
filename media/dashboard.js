@@ -1341,6 +1341,7 @@
         flags = flags || {};
         const nested = !!flags.nested;
         const bare = !!flags.bare;
+        const synthetic = !!flags.synthetic;
         const w = el('div', 'dash-widget');
         // Clamp span to the active layout column count. span:4 with columns:2 creates
         // implicit auto tracks that collapse full-bleed plot hosts (~90px). Include
@@ -1363,7 +1364,7 @@
         }
         if (titleText) {
             const titleRow = el('div', 'widget-title');
-            if (isEditing()) {
+            if (isEditing() && !synthetic) {
                 const handle = el('span', 'dash-edit-handle codicon codicon-gripper');
                 handle.title = 'Drag to reorder';
                 handle.setAttribute('draggable', 'true');
@@ -1371,13 +1372,47 @@
             }
             titleRow.appendChild(document.createTextNode(titleText));
             w.appendChild(titleRow);
-        } else if (isEditing()) {
+        } else if (isEditing() && !synthetic) {
             const handle = el('span', 'dash-edit-handle codicon codicon-gripper');
             handle.title = 'Drag to reorder';
             handle.setAttribute('draggable', 'true');
             w.insertBefore(handle, w.firstChild);
         }
         return w;
+    }
+
+    /**
+     * Mark a rendered card with its outline index so Edit layout can draw the
+     * selection ring. An array marks a synthetic card (the aggregate summary)
+     * that stands in for several collapsed widgets.
+     */
+    function stampEditIndex(node, index) {
+        if (!isEditing() || !node) {
+            return node;
+        }
+        let text = '';
+        if (Array.isArray(index)) {
+            const parts = [];
+            for (let i = 0; i < index.length; i++) {
+                const n = Number(index[i]);
+                if (Number.isInteger(n) && n >= 0) {
+                    parts.push(String(n));
+                }
+            }
+            text = parts.join(',');
+            if (text) {
+                node.setAttribute('data-edit-synthetic', '1');
+            }
+        } else if (index != null && index !== '') {
+            const n = Number(index);
+            if (Number.isInteger(n) && n >= 0) {
+                text = String(n);
+            }
+        }
+        if (text) {
+            node.setAttribute('data-edit-index', text);
+        }
+        return node;
     }
 
     /** Smooth-scroll to a widget by its data-widget-id and briefly flash it. */
@@ -2598,6 +2633,9 @@
         if (window.VSPlotterAxisFormat && typeof window.VSPlotterAxisFormat.applyNumericAxisFormatters === 'function') {
             window.VSPlotterAxisFormat.applyNumericAxisFormatters(opts);
         }
+        if (window.VSPlotterScaleRange && typeof window.VSPlotterScaleRange.installZoomableHomeRanges === 'function') {
+            window.VSPlotterScaleRange.installZoomableHomeRanges(opts);
+        }
         return opts;
     }
 
@@ -2918,6 +2956,11 @@
             renderPlotInto(w, resolved, annotations, bands, refLines, limitInfo.overlays, fullX);
             if (annotationError) {
                 w.appendChild(el('div', 'dash-error', 'annotation error: ' + annotationError));
+            }
+            if (resolved && Array.isArray(resolved.rangeWarnings)) {
+                for (let wi = 0; wi < resolved.rangeWarnings.length; wi++) {
+                    w.appendChild(el('div', 'dash-error', resolved.rangeWarnings[wi]));
+                }
             }
         } catch (e) {
             w.appendChild(el('div', 'dash-error', 'plot error: ' + e.message));
@@ -3472,7 +3515,7 @@
             if (rejectCompare && widget.type === 'compare') {
                 const stub = el('div', 'dash-error');
                 stub.textContent =
-                    'compare widgets are not supported inside <vsp-include> (JSON aggregate only)';
+                    'compare widgets are not supported inside <vsp-include>';
                 into.appendChild(stub);
                 return;
             }
@@ -3523,15 +3566,18 @@
                     node.appendChild(el('div', 'dash-error', 'grid error: ' + e.message));
                 }
             } else if (widget.type === 'compare') {
-                // Aggregate / both draw the real table on the aggregate path.
-                // Other modes keep an editor card so the outline still has a target.
+                // Drawn once on the aggregate path, or once above sections.
+                // per-file / composite keep an editor card so the outline has a target.
                 const dashMode = (payload && payload.mode) || 'per-file';
-                if (!isEditing() || dashMode === 'aggregate' || dashMode === 'both') {
+                if (dashMode === 'aggregate' || dashMode === 'both' || dashMode === 'sections') {
+                    return;
+                }
+                if (!isEditing()) {
                     return;
                 }
                 node = widgetShell(widget, widget.title || 'Compare');
                 node.appendChild(el('div', 'check-detail',
-                    'Compare tables render when the dashboard mode is aggregate or both.'));
+                    'Compare tables render when the dashboard mode is aggregate, both, or sections.'));
             }
             if (node) {
                 if (opts && opts.stampEditIndex && listIndex != null) {
@@ -3720,6 +3766,7 @@
         const eventWidgets = [];
         const checkWidgets = [];
         const aggWidgets = activeWidgets();
+        const summaryIndexes = [];
         let heavyTotal = 0;
         for (const w of aggWidgets) {
             if (w && (w.type === 'plot' || w.type === 'grid' || w.type === 'gate')) {
@@ -3731,7 +3778,8 @@
         }
         let yieldedForHeavy = false;
 
-        for (const widget of aggWidgets) {
+        for (let wi = 0; wi < aggWidgets.length; wi++) {
+            const widget = aggWidgets[wi];
             if (widget.type === 'markdown') {
                 const bound = await tableForWidget(widget, tables[payload.files[0]]);
                 const node = widgetShell(widget);
@@ -3753,9 +3801,10 @@
                         node.appendChild(cap);
                     }
                 }
+                stampEditIndex(node, wi);
                 container.appendChild(node);
             } else if (widget.type === 'compare') {
-                container.appendChild(renderCompareWidget(widget, tables));
+                container.appendChild(stampEditIndex(renderCompareWidget(widget, tables), wi));
             } else if (widget.type === 'plot' || widget.type === 'grid' || widget.type === 'gate') {
                 // In `both` mode, grids belong only in the per-file half (selected file).
                 // Aggregate still shows first-file grids in pure `aggregate` mode.
@@ -3778,9 +3827,10 @@
                     widget.title || (widget.type === 'plot' || widget.type === 'gate' ? 'Plot' : 'Grid')
                 );
                 placeholder.appendChild(el('div', 'dash-widget-pending', 'Loading…'));
+                stampEditIndex(placeholder, wi);
                 container.appendChild(placeholder);
                 heavyJobs.push(
-                    (function (ph, w) {
+                    (function (ph, w, listIndex) {
                         return async function () {
                         try {
                             let node;
@@ -3820,6 +3870,7 @@
                                 return;
                             }
                             if (node) {
+                                stampEditIndex(node, listIndex);
                                 ph.replaceWith(node);
                                 flushDeferredMounts();
                                 requestAnimationFrame(function () {
@@ -3839,15 +3890,19 @@
                             );
                         }
                         };
-                    })(placeholder, widget)
+                    })(placeholder, widget, wi)
                 );
             } else if (widget.type === 'stat') {
+                summaryIndexes.push(wi);
                 statWidgets.push(widget);
             } else if (widget.type === 'check') {
+                summaryIndexes.push(wi);
                 checkWidgets.push(widget);
             } else if (widget.type === 'events') {
+                summaryIndexes.push(wi);
                 eventWidgets.push(widget);
             } else if (widget.type === 'kpis') {
+                summaryIndexes.push(wi);
                 const items = widget.items || [];
                 for (let ki = 0; ki < items.length; ki++) {
                     if (items[ki] && items[ki].type === 'check') {
@@ -3857,15 +3912,18 @@
                     }
                 }
             } else if (widget.type === 'verdict') {
-                container.appendChild(await renderVerdict(widget));
+                container.appendChild(stampEditIndex(await renderVerdict(widget), wi));
             } else if (widget.type === 'rollup') {
-                container.appendChild(await renderRollup(widget));
+                container.appendChild(stampEditIndex(await renderRollup(widget), wi));
             }
         }
 
         if (statWidgets.length || eventWidgets.length || checkWidgets.length) {
-            const summary = widgetShell({ span: payload.columns || 2 }, 'Per-file summary');
+            const summary = widgetShell({ span: payload.columns || 2 }, 'Per-file summary', { synthetic: true });
             summary.appendChild(await buildSummaryTable(tables, statWidgets, eventWidgets, checkWidgets));
+            if (summaryIndexes.length) {
+                stampEditIndex(summary, summaryIndexes);
+            }
             container.appendChild(summary);
         }
 
@@ -3950,9 +4008,10 @@
     }
 
     /**
-     * Multi-run comparison table (aggregate mode). Rows are matched files; columns are
+     * Multi-run comparison table. Rows are matched files; columns are
      * declared expressions. When a baseline file is known, each non-baseline cell also
      * shows the delta vs the baseline value. Cells are colored via optional limits.
+     * Drawn in aggregate, the aggregate half of both, and once above sections.
      */
     function renderCompareWidget(widget, tables) {
         const w = widgetShell({ span: widget.span || (payload.columns || 2), id: widget.id, title: widget.title },
@@ -4806,6 +4865,31 @@
         }
     }
 
+    /**
+     * One cross-file compare table per widget, above the stacked file sections.
+     * The same widget is not repeated inside each file.
+     */
+    function appendSectionCompare(tables) {
+        const widgets = activeWidgets();
+        let container = null;
+        for (let wi = 0; wi < widgets.length; wi++) {
+            const w = widgets[wi];
+            if (!w || w.type !== 'compare') {
+                continue;
+            }
+            if (!container) {
+                container = makeLayoutContainer();
+            }
+            container.appendChild(stampEditIndex(renderCompareWidget(w, tables), wi));
+        }
+        if (!container) {
+            return;
+        }
+        const section = el('div', 'dash-section');
+        section.appendChild(container);
+        renderTarget.appendChild(section);
+    }
+
     async function renderSectionsMode(generation) {
         switcherWrap.style.display = 'none';
         renderSourceList();
@@ -4844,6 +4928,16 @@
             }
             nav.appendChild(ol);
             renderTarget.appendChild(nav);
+        }
+        if (!payload.html) {
+            const tables = {};
+            for (let ti = 0; ti < files.length; ti++) {
+                if (generation !== undefined && generation !== renderGeneration) {
+                    return;
+                }
+                tables[files[ti]] = await getTable(files[ti], generation);
+            }
+            appendSectionCompare(tables);
         }
         let heavyEach = 0;
         const widgets = activeWidgets();
@@ -7072,6 +7166,48 @@
         }
     }
 
+    /** Swatch preview of the default reference-line stroke (`rgba(255,180,80,0.9)`). */
+    const DEFAULT_REFLINE_SWATCH = '#ffb450';
+    let reflineColorProbe = null;
+
+    function cssColorToHex(text) {
+        const raw = String(text == null ? '' : text).trim();
+        if (!raw || typeof document === 'undefined') {
+            return '';
+        }
+        if (!reflineColorProbe) {
+            reflineColorProbe = document.createElement('span');
+            reflineColorProbe.setAttribute('aria-hidden', 'true');
+            reflineColorProbe.style.cssText = 'position:absolute;left:-9999px;visibility:hidden;';
+            document.body.appendChild(reflineColorProbe);
+        }
+        reflineColorProbe.style.color = '';
+        reflineColorProbe.style.color = raw;
+        if (!reflineColorProbe.style.color) {
+            return '';
+        }
+        const computed = getComputedStyle(reflineColorProbe).color || '';
+        const m = computed.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/);
+        if (!m) {
+            return '';
+        }
+        let hex = '#';
+        for (let i = 1; i <= 3; i++) {
+            const n = Math.max(0, Math.min(255, Math.round(Number(m[i]))));
+            hex += ('0' + n.toString(16)).slice(-2);
+        }
+        return hex;
+    }
+
+    function syncReflineSwatch(text, swatch) {
+        const hex = cssColorToHex(text);
+        if (!String(text || '').trim()) {
+            swatch.value = DEFAULT_REFLINE_SWATCH;
+        } else if (hex) {
+            swatch.value = hex;
+        }
+    }
+
     function readRefLines(w) {
         if (!w.referenceLines) {
             return [];
@@ -7244,6 +7380,21 @@
             labInp.type = 'text';
             labInp.placeholder = 'Label';
             labInp.value = line.label || '';
+            const colorWrap = el('div', 'dash-ref-color');
+            const colorInp = document.createElement('input');
+            colorInp.type = 'text';
+            colorInp.placeholder = 'css color';
+            colorInp.setAttribute('aria-label', 'CSS color');
+            colorInp.title = 'CSS color. Empty keeps the default amber line.';
+            colorInp.spellcheck = false;
+            colorInp.value = line.color || '';
+            const swatch = document.createElement('input');
+            swatch.type = 'color';
+            swatch.className = 'dash-ref-swatch';
+            swatch.setAttribute('aria-label', 'Pick a color');
+            swatch.title = 'Pick a color';
+            swatch.value = DEFAULT_REFLINE_SWATCH;
+            syncReflineSwatch(line.color || '', swatch);
             function applyLine() {
                 const next = readRefLines(w);
                 const item = Object.assign({}, next[i] || {});
@@ -7268,6 +7419,12 @@
                 } else {
                     delete item.label;
                 }
+                const color = colorInp.value.trim();
+                if (color) {
+                    item.color = color;
+                } else {
+                    delete item.color;
+                }
                 next[i] = item;
                 writeRefLines(w, next);
                 valInp.style.display = statSel.value === 'value' ? '' : 'none';
@@ -7276,6 +7433,14 @@
             statSel.addEventListener('change', applyLine);
             valInp.addEventListener('input', applyLine);
             labInp.addEventListener('input', applyLine);
+            colorInp.addEventListener('input', function () {
+                syncReflineSwatch(colorInp.value, swatch);
+                applyLine();
+            });
+            swatch.addEventListener('input', function () {
+                colorInp.value = swatch.value;
+                applyLine();
+            });
             const remove = el('button', 'dash-edit-mini');
             remove.type = 'button';
             remove.textContent = 'Remove';
@@ -7288,9 +7453,12 @@
                     scheduleInspectorApply();
                 };
             })(i));
+            colorWrap.appendChild(colorInp);
+            colorWrap.appendChild(swatch);
             row.appendChild(statSel);
             row.appendChild(valInp);
             row.appendChild(labInp);
+            row.appendChild(colorWrap);
             row.appendChild(remove);
             box.appendChild(row);
         }
@@ -7394,6 +7562,214 @@
         inspectorEl.appendChild(box);
     }
 
+    function widgetYScaleKey(w) {
+        if (w.subplots && w.subplots !== 'none' && !(w.subplotGroups && w.subplotGroups.length)) {
+            return 'y';
+        }
+        return 'numeric';
+    }
+
+    function axisScaleBag(w) {
+        if (!w.opts || typeof w.opts !== 'object' || Array.isArray(w.opts)) {
+            w.opts = {};
+        }
+        if (!w.opts.scales || typeof w.opts.scales !== 'object' || Array.isArray(w.opts.scales)) {
+            w.opts.scales = {};
+        }
+        return w.opts.scales;
+    }
+
+    function readAxisScale(w, key) {
+        const scales = w.opts && w.opts.scales;
+        const sc = scales && scales[key];
+        if (!sc || typeof sc !== 'object' || Array.isArray(sc)) {
+            return {};
+        }
+        return sc;
+    }
+
+    function displayAxisScale(w, key) {
+        const primary = readAxisScale(w, key);
+        if (primary.rangeFrom || primary.range || primary.auto === false) {
+            return primary;
+        }
+        const altKey = key === 'numeric' ? 'y' : (key === 'y' ? 'numeric' : null);
+        if (!altKey) {
+            return primary;
+        }
+        const alt = readAxisScale(w, altKey);
+        if (alt.rangeFrom || alt.range) {
+            return alt;
+        }
+        return primary;
+    }
+
+    function parseAxisRangeValue(raw, op) {
+        const text = String(raw == null ? '' : raw).trim();
+        if (!text) {
+            return '';
+        }
+        if ((op === 'gt' || op === 'gte' || op === 'lt' || op === 'lte') && Number.isFinite(Number(text))) {
+            return Number(text);
+        }
+        if (Number.isFinite(Number(text)) && String(Number(text)) === text) {
+            return Number(text);
+        }
+        return text;
+    }
+
+    function fillAxisColumnSelect(sel, headers, selected, blankLabel) {
+        const blank = document.createElement('option');
+        blank.value = '';
+        blank.textContent = blankLabel;
+        sel.appendChild(blank);
+        const seen = {};
+        const list = headers.slice();
+        if (selected && list.indexOf(selected) === -1) {
+            list.unshift(selected);
+        }
+        for (let i = 0; i < list.length; i++) {
+            const name = list[i];
+            if (!name || seen[name]) {
+                continue;
+            }
+            seen[name] = true;
+            const opt = document.createElement('option');
+            opt.value = name;
+            opt.textContent = name;
+            opt.selected = name === selected;
+            sel.appendChild(opt);
+        }
+    }
+
+    /** Axis home window for plot and gate cards. Spec Min/Max stay separate. */
+    function renderAxisWindow(w) {
+        const yKey = widgetYScaleKey(w);
+        inspectorEl.appendChild(el('div', 'dash-inspector-hint',
+            'Axis window. Drag-zoom still works; double-click returns here. Not the spec limits below.'));
+        renderOneAxisWindow(w, 'x', 'X window', true);
+        renderOneAxisWindow(w, yKey, 'Y window', false);
+    }
+
+    function renderOneAxisWindow(w, scaleKey, title, isX) {
+        const sc = displayAxisScale(w, scaleKey);
+        const rf = sc.rangeFrom && typeof sc.rangeFrom === 'object' ? sc.rangeFrom : null;
+        const when = rf && rf.when && typeof rf.when === 'object' ? rf.when : {};
+        const rng = Array.isArray(sc.range) ? sc.range : [null, null];
+        const headers = inspectableHeaders(firstTable());
+        const box = el('div', 'dash-inspector-field');
+        box.appendChild(el('label', null, title));
+
+        const autoRow = el('label', 'dash-inspector-hint');
+        const autoChk = document.createElement('input');
+        autoChk.type = 'checkbox';
+        const hasFixed = rng[0] != null && rng[1] != null && !rf;
+        autoChk.checked = !rf && !hasFixed && sc.auto !== false;
+        autoRow.appendChild(autoChk);
+        autoRow.appendChild(document.createTextNode(' Auto'));
+        box.appendChild(autoRow);
+
+        const minInp = document.createElement('input');
+        minInp.type = 'number';
+        minInp.step = 'any';
+        minInp.placeholder = 'Min';
+        minInp.value = !rf && rng[0] != null ? String(rng[0]) : '';
+        const maxInp = document.createElement('input');
+        maxInp.type = 'number';
+        maxInp.step = 'any';
+        maxInp.placeholder = 'Max';
+        maxInp.value = !rf && rng[1] != null ? String(rng[1]) : '';
+        box.appendChild(minInp);
+        box.appendChild(maxInp);
+
+        const fromRow = el('label', 'dash-inspector-hint');
+        const fromChk = document.createElement('input');
+        fromChk.type = 'checkbox';
+        fromChk.checked = !!rf;
+        fromRow.appendChild(fromChk);
+        fromRow.appendChild(document.createTextNode(' From data'));
+        box.appendChild(fromRow);
+
+        const fromBox = el('div', null);
+        fromBox.style.display = rf ? '' : 'none';
+        const colSel = document.createElement('select');
+        fillAxisColumnSelect(colSel, headers, rf && rf.column ? rf.column : '', isX ? 'Default (X column)' : 'Column…');
+        const whenSel = document.createElement('select');
+        fillAxisColumnSelect(whenSel, headers, when.column || '', '(entire column)');
+        const opSel = document.createElement('select');
+        const ops = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte'];
+        for (let i = 0; i < ops.length; i++) {
+            const opt = document.createElement('option');
+            opt.value = ops[i];
+            opt.textContent = ops[i];
+            opt.selected = (when.op || 'eq') === ops[i];
+            opSel.appendChild(opt);
+        }
+        const valInp = document.createElement('input');
+        valInp.type = 'text';
+        valInp.placeholder = 'Value';
+        valInp.value = when.value != null ? String(when.value) : '';
+        fromBox.appendChild(colSel);
+        fromBox.appendChild(whenSel);
+        fromBox.appendChild(opSel);
+        fromBox.appendChild(valInp);
+        box.appendChild(fromBox);
+
+        function applyAxis() {
+            const scales = axisScaleBag(w);
+            const prev = readAxisScale(w, scaleKey);
+            const next = Object.assign({}, prev);
+            if (fromChk.checked) {
+                const spec = {};
+                if (colSel.value) {
+                    spec.column = colSel.value;
+                }
+                if (whenSel.value) {
+                    const op = opSel.value || 'eq';
+                    spec.when = {
+                        column: whenSel.value,
+                        op: op,
+                        value: parseAxisRangeValue(valInp.value, op)
+                    };
+                }
+                next.rangeFrom = spec;
+                delete next.range;
+                delete next.auto;
+            } else {
+                delete next.rangeFrom;
+                const minRaw = String(minInp.value == null ? '' : minInp.value).trim();
+                const maxRaw = String(maxInp.value == null ? '' : maxInp.value).trim();
+                const min = minRaw === '' ? null : Number(minRaw);
+                const max = maxRaw === '' ? null : Number(maxRaw);
+                const minOk = min != null && Number.isFinite(min);
+                const maxOk = max != null && Number.isFinite(max);
+                if (minOk || maxOk) {
+                    next.range = [minOk ? min : null, maxOk ? max : null];
+                } else {
+                    delete next.range;
+                }
+                next.auto = autoChk.checked;
+            }
+            scales[scaleKey] = next;
+            const alt = scaleKey === 'numeric' ? 'y' : (scaleKey === 'y' ? 'numeric' : null);
+            if (alt && scales[alt] && typeof scales[alt] === 'object') {
+                delete scales[alt].range;
+                delete scales[alt].rangeFrom;
+            }
+            fromBox.style.display = fromChk.checked ? '' : 'none';
+            scheduleInspectorApply();
+        }
+        autoChk.addEventListener('change', applyAxis);
+        minInp.addEventListener('input', applyAxis);
+        maxInp.addEventListener('input', applyAxis);
+        fromChk.addEventListener('change', applyAxis);
+        colSel.addEventListener('change', applyAxis);
+        whenSel.addEventListener('change', applyAxis);
+        opSel.addEventListener('change', applyAxis);
+        valInp.addEventListener('input', applyAxis);
+        inspectorEl.appendChild(box);
+    }
+
     function renderEditProperties(w) {
         inspectorEl.appendChild(el('div', 'check-detail', w.type + (w.id ? ' · ' + w.id : '')));
         inspectorEl.appendChild(renderWidthRadios(w));
@@ -7475,6 +7851,10 @@
             inspectorEl.appendChild(field('X-axis', xSel));
         }
 
+        if (w.type === 'plot' || w.type === 'gate') {
+            renderAxisWindow(w);
+        }
+
         if (w.type === 'check' || w.type === 'gate' || w.type === 'plot') {
             const lim = w.limits || {};
             const minInp = document.createElement('input');
@@ -7526,6 +7906,10 @@
             inspectorEl.appendChild(field('Max', maxInp));
             inspectorEl.appendChild(field('Warn min', warnMinInp));
             inspectorEl.appendChild(field('Warn max', warnInp));
+            if (w.type === 'plot' || w.type === 'gate') {
+                inspectorEl.appendChild(el('div', 'dash-inspector-hint',
+                    'Spec corridor drawn on the chart, separate from the axis window.'));
+            }
         }
 
         if (w.type === 'plot' || w.type === 'gate') {
@@ -7635,35 +8019,52 @@
         }, 300);
     }
 
-    function editIndexOf(node) {
+    function editIndexList(node) {
         if (!node || !node.getAttribute) {
-            return -1;
+            return [];
         }
         const raw = node.getAttribute('data-edit-index');
         if (raw == null || raw === '') {
-            return -1;
+            return [];
         }
-        const n = Number(raw);
-        return Number.isInteger(n) && n >= 0 ? n : -1;
+        const parts = String(raw).split(',');
+        const out = [];
+        for (let i = 0; i < parts.length; i++) {
+            const n = Number(parts[i]);
+            if (Number.isInteger(n) && n >= 0) {
+                out.push(n);
+            }
+        }
+        return out;
     }
 
-    let cachedEditorNodes = null;
+    function editIndexOf(node) {
+        const list = editIndexList(node);
+        return list.length === 1 ? list[0] : -1;
+    }
+
+    function nodeHasEditIndex(node, index) {
+        const list = editIndexList(node);
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] === index) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     function editorWidgetNodes() {
-        if (cachedEditorNodes && cachedEditorNodes.length && cachedEditorNodes[0].isConnected) {
-            return cachedEditorNodes;
-        }
-        cachedEditorNodes = [];
+        const found = [];
         if (!rootEl) {
-            return cachedEditorNodes;
+            return found;
         }
-        const found = rootEl.querySelectorAll(
+        const nodes = rootEl.querySelectorAll(
             '.dash-grid-layout > .dash-widget, .dash-rows-layout > .dash-widget, .dash-columns-layout > .dash-widget'
         );
-        for (let i = 0; i < found.length; i++) {
-            cachedEditorNodes.push(found[i]);
+        for (let i = 0; i < nodes.length; i++) {
+            found.push(nodes[i]);
         }
-        return cachedEditorNodes;
+        return found;
     }
 
     function paintSelectionChrome() {
@@ -7720,7 +8121,7 @@
         const nodes = editorWidgetNodes();
         if (selectedWidgetIndex >= 0) {
             for (let i = 0; i < nodes.length; i++) {
-                if (editIndexOf(nodes[i]) === selectedWidgetIndex) {
+                if (nodeHasEditIndex(nodes[i], selectedWidgetIndex)) {
                     nodes[i].classList.add('is-selected');
                     highlightedNodes.push(nodes[i]);
                 }
@@ -7758,61 +8159,71 @@
         const nodes = editorWidgetNodes();
         for (let i = 0; i < nodes.length; i++) {
             const node = nodes[i];
-            const idx = editIndexOf(node);
-            if (idx < 0) {
+            const indexes = editIndexList(node);
+            if (!indexes.length) {
                 continue;
             }
             node.classList.add('is-editing');
-            if (idx === selectedWidgetIndex) {
-                node.classList.add('is-selected');
+            const selected = indexes.indexOf(selectedWidgetIndex) >= 0;
+            node.classList.toggle('is-selected', selected);
+            if (selected) {
                 highlightedNodes.push(node);
             }
-            node.addEventListener('pointerdown', (function (widgetIndex) {
-                return function (ev) {
-                    if (!isEditing()) {
-                        return;
-                    }
-                    const target = ev.target;
-                    if (target && target.closest && target.closest('button, a, input, textarea, select, .dash-edit-handle')) {
-                        return;
-                    }
-                    const chartHit = target && target.closest &&
-                        target.closest('.dash-plot, .dash-grid-host, .uplot, canvas');
-                    if (chartHit) {
-                        ev.stopPropagation();
-                    }
-                    selectWidget(widgetIndex);
-                };
-            })(idx), true);
-            node.addEventListener('click', (function (widgetIndex) {
-                return function (ev) {
-                    if (!isEditing()) {
-                        return;
-                    }
-                    const target = ev.target;
-                    if (target && target.closest && target.closest('.dash-edit-handle')) {
-                        return;
-                    }
-                    const chartHit = target && target.closest &&
-                        target.closest('.dash-plot, .dash-grid-host, .uplot, canvas');
-                    if (chartHit) {
-                        ev.stopPropagation();
-                    }
-                    selectWidget(widgetIndex);
-                };
-            })(idx), true);
+            if (node.getAttribute('data-editor-bound') === '1') {
+                continue;
+            }
+            node.setAttribute('data-editor-bound', '1');
+            const synthetic = node.getAttribute('data-edit-synthetic') === '1';
+            const chooseIndex = function () {
+                if (indexes.indexOf(selectedWidgetIndex) >= 0) {
+                    return selectedWidgetIndex;
+                }
+                return indexes[0];
+            };
+            node.addEventListener('pointerdown', function (ev) {
+                if (!isEditing()) {
+                    return;
+                }
+                const target = ev.target;
+                if (target && target.closest && target.closest('button, a, input, textarea, select, .dash-edit-handle')) {
+                    return;
+                }
+                const chartHit = target && target.closest &&
+                    target.closest('.dash-plot, .dash-grid-host, .uplot, canvas');
+                if (chartHit) {
+                    ev.stopPropagation();
+                }
+                selectWidget(chooseIndex());
+            }, true);
+            node.addEventListener('click', function (ev) {
+                if (!isEditing()) {
+                    return;
+                }
+                const target = ev.target;
+                if (target && target.closest && target.closest('.dash-edit-handle')) {
+                    return;
+                }
+                const chartHit = target && target.closest &&
+                    target.closest('.dash-plot, .dash-grid-host, .uplot, canvas');
+                if (chartHit) {
+                    ev.stopPropagation();
+                }
+                selectWidget(chooseIndex());
+            }, true);
+            if (synthetic) {
+                continue;
+            }
+            const widgetIndex = indexes[0];
             const handle = node.querySelector('.dash-edit-handle');
             if (handle) {
-                handle.addEventListener('dragstart', (function (widgetIndex) {
-                    return function (ev) {
-                        dragFromIndex = widgetIndex;
-                        dragInProgress = true;
-                        if (ev.dataTransfer) {
-                            ev.dataTransfer.setData('text/plain', String(widgetIndex));
-                            ev.dataTransfer.effectAllowed = 'move';
-                        }
-                    };
-                })(idx));
+                handle.addEventListener('dragstart', function (ev) {
+                    dragFromIndex = widgetIndex;
+                    dragInProgress = true;
+                    if (ev.dataTransfer) {
+                        ev.dataTransfer.setData('text/plain', String(widgetIndex));
+                        ev.dataTransfer.effectAllowed = 'move';
+                    }
+                });
                 handle.addEventListener('dragend', function () {
                     dragInProgress = false;
                     clearDropMarks();
@@ -7854,7 +8265,7 @@
                     dragFromIndex = -1;
                     clearDropMarks();
                 };
-            })(idx));
+            })(widgetIndex));
         }
         const layouts = rootEl.querySelectorAll('.dash-grid-layout, .dash-rows-layout, .dash-columns-layout');
         for (let li = 0; li < layouts.length; li++) {

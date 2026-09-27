@@ -72,7 +72,8 @@ function addPlotColumns(
         plotComputedColumns: widget.plotComputedColumns as
             | Record<string, PlotComputedColumnDef>
             | undefined,
-        plotComputedColumnPrefix: widget.plotComputedColumnPrefix
+        plotComputedColumnPrefix: widget.plotComputedColumnPrefix,
+        opts: widget.opts
     };
     const physical = headers
         ? collectPhysicalCsvColumnKeysForPlot(settings, headers)
@@ -329,7 +330,7 @@ export function collectDashboardColumnsToInclude(
                 if (!cmp.columns?.length) {
                     needsFull = true;
                 }
-                // Aggregate compare reads every file; keep default X.
+                // Compare reads every matched file; keep default X.
                 if (def.x) {
                     cols.add(def.x);
                 }

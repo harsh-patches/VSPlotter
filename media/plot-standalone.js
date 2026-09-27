@@ -5405,6 +5405,9 @@ function createPlot(fileData, settings) {
     if (typeof window !== 'undefined' && window.VSPlotterAxisFormat) {
         window.VSPlotterAxisFormat.applyNumericAxisFormatters(model.opts);
     }
+    if (typeof window !== 'undefined' && window.VSPlotterScaleRange) {
+        window.VSPlotterScaleRange.installZoomableHomeRanges(model.opts);
+    }
     const host = document.getElementById(model.opts.id);
     let chart = null;
     if (host) {
@@ -5540,6 +5543,7 @@ function openPlotInNewTab(xAxisColumn, columns, xLabel, yLabels, dataToPlot = nu
                 <link rel="stylesheet" href="${assetBase}darktheme.css">
                 <style>html,body{margin:0;height:100%;background:#1e1e1e;color:#ccc;}#chart{width:100%;height:100%;}</style>
                 <script src="${assetBase}lib/uPlot.iife.min.js"><\/script>
+                <script src="${assetBase}plot-scale-range.js"><\/script>
             </head>
             <body><div id="chart"></div>
             <script>
@@ -5610,6 +5614,9 @@ function openPlotInNewTab(xAxisColumn, columns, xLabel, yLabels, dataToPlot = nu
                 var AxisFmt = window.VSPlotterAxisFormat || (window.opener && window.opener.VSPlotterAxisFormat);
                 if (AxisFmt) {
                     AxisFmt.applyNumericAxisFormatters(opts);
+                }
+                if (window.VSPlotterScaleRange) {
+                    window.VSPlotterScaleRange.installZoomableHomeRanges(opts);
                 }
                 new uPlot(opts, data, document.getElementById('chart'));
             })();

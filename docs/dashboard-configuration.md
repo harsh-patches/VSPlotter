@@ -166,7 +166,7 @@ Optional `baseline` (basename or path fragment) designates a golden file among t
   expr="pct(max(col('Temp')), max(baseline.col('Temp')))" format="1"></vsp-stat>
 ```
 
-In `aggregate` (or the aggregate half of `both`), JSON `type: "compare"` widgets build a per-file table of declared expressions. When a baseline is set, each cell shows value **and** delta text; optional `limits` color the **delta** (when present) or the raw value. There is no `<vsp-compare>` HTML tag — see [JSON widgets — compare](dashboard-json-widgets.md#compare--baseline-delta-table).
+In `aggregate`, the aggregate half of `both`, and once above the file sections in `sections`, JSON `type: "compare"` widgets build a per-file table of declared expressions. When a baseline is set, each cell shows value **and** delta text; optional `limits` color the **delta** (when present) or the raw value. There is no `<vsp-compare>` HTML tag — see [JSON widgets — compare](dashboard-json-widgets.md#compare--baseline-delta-table).
 
 ### Performance settings
 
@@ -278,7 +278,7 @@ In **Edit layout**, the inspector’s **Dashboard** section sets `title`, `match
 | **`per-file`** (default) | One section at a time with a **File** switcher in the toolbar. Switcher labels use the shortest unique path suffix; hover the select for the full path. HTML templates shine here. |
 | **`aggregate`** | `plot` widgets overlay all files; `stat` / `events` / `check` collapse into a one-row-per-file **summary table**. File labels use the shortest unique path suffix (full path in the tooltip) so peer runs like `run1/data.csv` and `run2/data.csv` stay distinguishable. Strongest with JSON widgets. Peer runs with a **shared schema**. |
 | **`both`** | Aggregate section on top, plus the per-file switcher below. **`grid` widgets appear only in the per-file half** (selected file); the aggregate half shows plots / compare / summary only. Pure `aggregate` mode still previews grids against the first matched file. |
-| **`sections`** | Every matched file renders as its own stacked section (same widgets/HTML) on a **single pane** — no switcher. Each section heading shows the full file path. With more than one file, a **Contents** table of contents is shown by default (`toc: false` to hide). Peer runs you want to scan together. |
+| **`sections`** | Every matched file renders as its own stacked section (same widgets/HTML) on a **single pane** — no switcher. Each section heading shows the full file path. With more than one file, a **Contents** table of contents is shown by default (`toc: false` to hide). A `compare` widget renders once above those sections. Peer runs you want to scan together. |
 | **`composite`** | One pane; each widget/tag binds to a CSV via optional **`source`**. A **single logical run** split across files with different columns — **no join required**. |
 
 Joining / merging rows across CSVs is **not required** and is not provided by these modes. Summarize each file with its own widgets (or stack sections); optionally bind widgets to different files with `source`.
@@ -288,7 +288,7 @@ Joining / merging rows across CSVs is **not required** and is not provided by th
 - A **`File:` / `Files:`** bar shows the current source file (follows the switcher) or, in `aggregate` / `sections` / `composite`, lists all source basenames (full paths in the tooltip).
 - **Open in Grid** opens that file in a full AG Grid table; for multi-file modes it opens a multi-select quick pick.
 - **Export** saves interactive or static self-contained HTML (see [Export / print to PDF](#export--print-to-pdf)); also available as **VSPlotter: Export Dashboard** / **`vsplotter.exportDashboardTo`**.
-- **Refresh** reloads from disk; **Live** toggles per-panel auto-reload (overrides `vsplotter.liveRefresh.enabled`).
+- **Refresh** reloads data from disk and re-reads the dashboard definition (widgets in `.vscode/vsplotter.json`, or the HTML/hook template). An unsaved **Edit layout** draft is left as-is. **Live** toggles per-panel auto-reload (overrides `vsplotter.liveRefresh.enabled`).
 - While a dashboard loads, the toolbar and a thin status banner show progress (file `N/M`, chart/grid placeholders). VS Code’s status bar reports host parse progress for files **≥ 5 MB** (`Dashboard: parsing …`); smaller files use a brief `Dashboard: loading …` message. **Refresh** / live reload invalidate the host parse cache so edits are not served from stale tables.
 - With `vsplotter.liveRefresh.enabled`, open dashboards reload when any source file changes (honors `maxFileSizeMb`).
 - To test the complete watcher path, run **VSPlotter: Show Sample Dashboard → Live Refresh Dashboard**. The command copies `vsplotter-live-refresh-demo.csv` into the selected workspace and opens the CSV plus dashboard. Change or append a row and save; the stats, plots, and grid should update within `liveRefresh.throttleMs` (100 ms by default). Turn **Live: Off** and repeat to verify the panel override, then use **Refresh** to load the pending edit. The CSV uses the same schema as `scripts/live-refresh-demo.py` (development checkout), so `python3 scripts/live-refresh-demo.py stream --smooth --output vsplotter-live-refresh-demo.csv` streams rows into the open dashboard continuously.
