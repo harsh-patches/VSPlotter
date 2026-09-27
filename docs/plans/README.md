@@ -6,7 +6,7 @@ Handoff specs that shipped in **1.10.8** / **1.10.9** (kept for diagnosis notes;
 
 | Plan | Status | Outcome |
 |---|---|---|
-| [plan-dashboard-editor.md](plan-dashboard-editor.md) | **done** (1.10.9) | JSON **Edit layout** (ephemeral draft, Save / Save as / Discard) + **Open Dashboard** on a CSV with generic starters; **`gate` / `verdict` / `kpis`** widgets |
+| [plan-dashboard-editor.md](plan-dashboard-editor.md) | **done** (1.10.9) | JSON **Edit layout** (ephemeral draft, Save / Save as / Discard; inspector **title** / **match** / **mode**) + **Open Dashboard** on a CSV with generic starters; **`gate` / `verdict` / `rollup` / `kpis`**. The plan text still says Save / Cancel and “match is out of inspector v1” — that is the original spec, not the shipped editor. |
 
 ## Shipped in 1.10.8
 

@@ -152,6 +152,8 @@ Next: [Open as Dashboard / embedded manifests / templates / export](dashboard-co
 | Want custom multi-file cards | Prefer a JS `hook` with a `for` loop over `files` |
 | Edit layout missing | Dashboard has `html`, `hook`, or `include` — JSON widgets only. **Show Sample Dashboard** JSON without include (Signal Summary, Gate cards) can edit; Runs include packs cannot. |
 | Save layout: not registered | Sample / unsaved canvas — use **Save as** (prompts for a workspace `__dashboards__` name; a name that already exists is rejected). Registered tree dashboards use **Save**. |
+| Match will not save | The **Match** field is not a valid regular expression. The hint under the field shows the parser error. |
+| Saved match did not change files | The dashboard has explicit `files` or a `glob` (those win), the pattern found no workspace files, or Match was cleared. The open file list stays as it was; a warning explains which case. |
 | Save layout: file changed | `.vscode/vsplotter.json` changed since the panel opened. Reload the dashboard, then save again. |
 | Export does nothing while Edit is on | Exit **Edit layout** first. Export stays available in view mode. |
 | Width radios stop at 3 | Dashboard `columns` is 3 (e.g. Signal Summary). Chips are `1`…`columns` (max 4). |

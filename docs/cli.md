@@ -78,7 +78,7 @@ For a local dry-run before publish: `npm run compile && npm pack`, then `npm ins
 | `serve` | Host an emitted folder over HTTP; sidecar grids can **Plot Selected** |
 | `dash` | Folder with `index.html` + dashboard runtime + embedded CSV tables |
 | `plot` / `grid` / `dash --pdf` | Same emit, then Print → PDF via system Chrome/Chromium/Edge |
-| `dash --check` | Exit code + PASS/WARN/FAIL for `when` / `timing` / `limits` / `expr` gates (HTML `<vsp-check>` **and** JSON `check` / nested `gate` / `kpis` checks; no browser required) |
+| `dash --check` | Exit code + PASS/WARN/FAIL for `when` / `timing` / `limits` / `expr` gates (HTML `<vsp-check>` **and** JSON `check` / nested `gate` / `kpis` checks; no browser required). Page `verdict` and `rollup` cards do not change the exit code |
 | `list` | Discover dashboards, format converters, and HTML templates |
 | `doctor` | Diagnose install root, Node, Chrome (PDF), catalogs, and formats |
 

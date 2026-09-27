@@ -1,6 +1,6 @@
 # Plan — JSON dashboard editor + Open Dashboard from CSV
 
-**Status: implemented in 1.10.9.** Decisions locked in §15.
+**Status: implemented in 1.10.9.** Decisions locked in §15. Shipped editor uses **Save / Save as / Discard** (not Save / Cancel), and the inspector edits dashboard **title**, **match**, and **mode**. **`rollup`** shipped with `gate` / `verdict` / `kpis`. Treat the sections below as the original spec.
 
 **Outcome:** a JSON dashboard panel can enter **Edit layout**, reshape widgets against live data, and **Save** or **Cancel**. Right-clicking a CSV (same places as Create Plot / Create Grid) can **Open Dashboard** for that file, including a few schema-agnostic bundled starters that do not write config until the user saves. A follow-on widget pack adds JSON **`gate`** (check ↔ plot, shared limits), **`verdict`**, and **`kpis`** so JSON authors are not stuck copying the HTML Gate Card CSS.
 
