@@ -6701,12 +6701,15 @@
         ];
     }
 
-    function recipeKinds(kpisBand) {
+    function recipeKinds(hostKind) {
+        if (hostKind === 'compare') {
+            return [{ id: 'stat', label: 'Stat' }];
+        }
         const kinds = [
             { id: 'stat', label: 'Stat' },
             { id: 'check', label: 'Check' }
         ];
-        if (!kpisBand) {
+        if (hostKind !== 'kpis') {
             kinds.push(
                 { id: 'plot', label: 'Plot' },
                 { id: 'gate', label: 'Gate card' },
@@ -6732,8 +6735,8 @@
         return list[0] || null;
     }
 
-    function ensureRecipeDraft(numeric, kpisBand) {
-        const kinds = recipeKinds(kpisBand);
+    function ensureRecipeDraft(numeric, hostKind) {
+        const kinds = recipeKinds(hostKind);
         if (!kinds.some(function (k) { return k.id === recipeDraft.kind; })) {
             recipeDraft.kind = 'stat';
             recipeDraft.variant = 'max';
@@ -6805,6 +6808,22 @@
                 return;
             }
             host.items.push(widget);
+            scheduleInspectorApply();
+            return;
+        }
+        if (host && host.type === 'compare' && widget && widget.type === 'stat') {
+            if (!Array.isArray(host.columns)) {
+                host.columns = [];
+            }
+            const column = {
+                label: widget.label || 'Column',
+                expr: widget.value || 'data.rowCount'
+            };
+            if (widget.format) {
+                column.format = widget.format;
+            }
+            host.columns.push(column);
+            renderInspector();
             scheduleInspectorApply();
             return;
         }
@@ -6934,17 +6953,23 @@
     function renderAddForm(col, table) {
         const numeric = isNumericHeader(table, col);
         const host = selectedDraftWidget();
-        const kpisBand = !!(host && host.type === 'kpis');
-        ensureRecipeDraft(numeric, kpisBand);
-        const kinds = recipeKinds(kpisBand);
+        const hostKind = host && (host.type === 'kpis' || host.type === 'compare') ? host.type : '';
+        ensureRecipeDraft(numeric, hostKind);
+        const kinds = recipeKinds(hostKind);
         const variants = recipeVariants(recipeDraft.kind, numeric);
         const variant = activeRecipeVariant(numeric);
         const values = recipeParamValues(variant, numeric);
 
-        const box = recipeBlock(kpisBand ? 'Add to KPI band' : 'Add widget');
-        box.appendChild(el('div', 'dash-inspector-hint',
-            (kpisBand ? 'Adds an item to this KPI band (max 8), using ' : 'Adds a new card using ') +
-            col + '.'));
+        const boxTitle = hostKind === 'compare'
+            ? 'Add column'
+            : (hostKind === 'kpis' ? 'Add to KPI band' : 'Add widget');
+        const box = recipeBlock(boxTitle);
+        const boxHint = hostKind === 'compare'
+            ? 'Adds a column to this compare table, using '
+            : (hostKind === 'kpis'
+                ? 'Adds an item to this KPI band (max 8), using '
+                : 'Adds a new card using ');
+        box.appendChild(el('div', 'dash-inspector-hint', boxHint + col + '.'));
 
         const kindSel = document.createElement('select');
         for (let i = 0; i < kinds.length; i++) {
@@ -6960,7 +6985,9 @@
             recipeDraft.params = {};
             renderInspector();
         });
-        box.appendChild(field('Kind', kindSel));
+        if (kinds.length > 1) {
+            box.appendChild(field('Kind', kindSel));
+        }
 
         const varSel = document.createElement('select');
         for (let i = 0; i < variants.length; i++) {
@@ -7036,7 +7063,7 @@
 
         const add = el('button', 'dash-edit-mini');
         add.type = 'button';
-        add.textContent = kpisBand ? 'Add item' : 'Add widget';
+        add.textContent = hostKind === 'compare' ? 'Add column' : (hostKind === 'kpis' ? 'Add item' : 'Add widget');
         function refreshAddButton() {
             add.disabled = !recipeReady(variant, recipeParamValues(variant, numeric));
         }
@@ -7071,9 +7098,9 @@
                     continue;
                 }
                 const row = el('div', 'dash-col-row');
-                const checked = host
-                    ? bound.indexOf(name) >= 0
-                    : inspectorColumn === name;
+                const checked = host && host.type === 'compare'
+                    ? inspectorColumn === name
+                    : (host ? bound.indexOf(name) >= 0 : inspectorColumn === name);
                 if (checked) {
                     row.classList.add('selected');
                 }
@@ -7098,7 +7125,8 @@
                         renderInspector();
                         return;
                     }
-                    if (host && (host.type === 'plot' || host.type === 'gate' || host.type === 'grid' || host.type === 'kpis')) {
+                    if (host && (host.type === 'plot' || host.type === 'gate' || host.type === 'grid' ||
+                        host.type === 'kpis' || host.type === 'compare')) {
                         renderInspector();
                         return;
                     }
@@ -7770,12 +7798,131 @@
         inspectorEl.appendChild(box);
     }
 
+    function renderCompareColumns(w) {
+        if (!Array.isArray(w.columns)) {
+            w.columns = [];
+        }
+        const box = el('div', 'dash-inspector-field');
+        box.appendChild(el('label', null, 'Table columns'));
+        for (let i = 0; i < w.columns.length; i++) {
+            const column = w.columns[i] && typeof w.columns[i] === 'object' ? w.columns[i] : { label: '', expr: '' };
+            w.columns[i] = column;
+            const row = el('div', 'dash-compare-col');
+            const labelInp = document.createElement('input');
+            labelInp.type = 'text';
+            labelInp.placeholder = 'Label';
+            labelInp.value = column.label || '';
+            labelInp.addEventListener('input', function () {
+                column.label = labelInp.value;
+                scheduleInspectorApply();
+            });
+            const formatInp = document.createElement('input');
+            formatInp.type = 'text';
+            formatInp.className = 'dash-compare-format';
+            formatInp.placeholder = 'Fmt';
+            formatInp.title = 'Decimal places';
+            formatInp.value = column.format || '';
+            formatInp.addEventListener('input', function () {
+                const raw = String(formatInp.value || '').trim();
+                if (raw) {
+                    column.format = raw;
+                } else {
+                    delete column.format;
+                }
+                scheduleInspectorApply();
+            });
+            const remove = el('button', 'dash-edit-mini');
+            remove.type = 'button';
+            remove.textContent = 'Remove';
+            remove.disabled = w.columns.length <= 1;
+            remove.addEventListener('click', (function (index) {
+                return function () {
+                    if (!Array.isArray(w.columns) || w.columns.length <= 1) {
+                        return;
+                    }
+                    w.columns.splice(index, 1);
+                    renderInspector();
+                    scheduleInspectorApply();
+                };
+            })(i));
+            row.appendChild(labelInp);
+            row.appendChild(formatInp);
+            row.appendChild(remove);
+            box.appendChild(row);
+            box.appendChild(el('div', 'check-detail dash-compare-expr', column.expr || ''));
+        }
+        inspectorEl.appendChild(box);
+        if (inspectorColumn) {
+            renderAddForm(inspectorColumn, firstTable());
+        } else {
+            inspectorEl.appendChild(el('div', 'dash-inspector-hint',
+                'Pick a file column above. Stat recipes add a column, the same way a KPI band adds an item.'));
+        }
+    }
+
+    function renderCompareLimits(w) {
+        if (Array.isArray(w.limits)) {
+            inspectorEl.appendChild(el('div', 'dash-inspector-hint',
+                'Per-column limits are edited in Advanced JSON.'));
+            return;
+        }
+        const lim = w.limits && typeof w.limits === 'object' ? w.limits : {};
+        const minInp = document.createElement('input');
+        minInp.type = 'number';
+        minInp.value = lim.min != null ? String(lim.min) : '';
+        const maxInp = document.createElement('input');
+        maxInp.type = 'number';
+        maxInp.value = lim.max != null ? String(lim.max) : '';
+        const warnMinInp = document.createElement('input');
+        warnMinInp.type = 'number';
+        warnMinInp.value = lim.warnMin != null ? String(lim.warnMin) : '';
+        const warnInp = document.createElement('input');
+        warnInp.type = 'number';
+        warnInp.value = lim.warnMax != null ? String(lim.warnMax) : '';
+        function applyNum(next, key, inp) {
+            const raw = String(inp.value == null ? '' : inp.value).trim();
+            if (!raw) {
+                delete next[key];
+                return;
+            }
+            const n = Number(raw);
+            if (Number.isFinite(n)) {
+                next[key] = n;
+            } else {
+                delete next[key];
+            }
+        }
+        function applyLimits() {
+            const next = Object.assign({}, w.limits && !Array.isArray(w.limits) ? w.limits : {});
+            applyNum(next, 'min', minInp);
+            applyNum(next, 'max', maxInp);
+            applyNum(next, 'warnMin', warnMinInp);
+            applyNum(next, 'warnMax', warnInp);
+            if (next.min == null && next.max == null && next.warnMin == null && next.warnMax == null) {
+                delete w.limits;
+            } else {
+                w.limits = next;
+            }
+            scheduleInspectorApply();
+        }
+        minInp.addEventListener('input', applyLimits);
+        maxInp.addEventListener('input', applyLimits);
+        warnMinInp.addEventListener('input', applyLimits);
+        warnInp.addEventListener('input', applyLimits);
+        inspectorEl.appendChild(field('Min', minInp));
+        inspectorEl.appendChild(field('Max', maxInp));
+        inspectorEl.appendChild(field('Warn min', warnMinInp));
+        inspectorEl.appendChild(field('Warn max', warnInp));
+        inspectorEl.appendChild(el('div', 'dash-inspector-hint',
+            'Colors the delta when a baseline is set, otherwise the value. One spec applies to every column. Clear a field to remove that bound.'));
+    }
+
     function renderEditProperties(w) {
         inspectorEl.appendChild(el('div', 'check-detail', w.type + (w.id ? ' · ' + w.id : '')));
         inspectorEl.appendChild(renderWidthRadios(w));
 
         if (w.type === 'plot' || w.type === 'gate' || w.type === 'events' || w.type === 'verdict' ||
-            w.type === 'rollup' || w.type === 'grid' || w.type === 'kpis') {
+            w.type === 'rollup' || w.type === 'grid' || w.type === 'kpis' || w.type === 'compare') {
             const titleInp = document.createElement('input');
             titleInp.value = w.title || '';
             titleInp.addEventListener('input', function () {
@@ -7916,6 +8063,11 @@
             renderPlotDecor(w);
         }
 
+        if (w.type === 'compare') {
+            renderCompareColumns(w);
+            renderCompareLimits(w);
+        }
+
         const details = document.createElement('details');
         details.className = 'dash-advanced-json';
         const sum = document.createElement('summary');
@@ -7991,10 +8143,12 @@
         const w = selectedDraftWidget();
         const row = el('div', 'dash-inspector-hint-row');
         if (w) {
-            row.appendChild(el('div', 'dash-inspector-hint',
-                w.type === 'kpis'
-                    ? 'This KPI band is selected. Column recipes add items to it. Clear the selection to add the next card after this one, or click a gap to choose another slot.'
-                    : 'A card is selected, so this panel edits that card. Clear the selection to add the next card after this one, or click a gap to choose another slot.'));
+            const hint = w.type === 'kpis'
+                ? 'This KPI band is selected. Column recipes add items to it. Clear the selection to add the next card after this one, or click a gap to choose another slot.'
+                : w.type === 'compare'
+                    ? 'This compare table is selected. Column recipes add columns to it. Clear the selection to add the next card after this one, or click a gap to choose another slot.'
+                    : 'A card is selected, so this panel edits that card. Clear the selection to add the next card after this one, or click a gap to choose another slot.';
+            row.appendChild(el('div', 'dash-inspector-hint', hint));
             const btn = el('button', 'dash-edit-mini');
             btn.type = 'button';
             btn.textContent = 'Clear selection';

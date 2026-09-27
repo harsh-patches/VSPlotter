@@ -23,22 +23,26 @@
         }
         #info-bar {
             display: flex;
-            flex-wrap: wrap;
+            flex-wrap: nowrap;
             align-items: center;
-            align-content: flex-start;
             gap: 10px;
             margin: 5px;
             min-width: 0;
-            width: 100%;
-            flex-shrink: 0;
+            /* Definite width: container-type otherwise sizes this flex item as if it were empty. */
+            width: calc(100% - 10px);
+            flex: 0 0 auto;
             box-sizing: border-box;
+            overflow-x: auto;
+            overflow-y: hidden;
+            container-type: inline-size;
+            container-name: chart-chrome;
         }
         #export-toolbar {
             display: flex;
-            flex-wrap: wrap;
+            flex-wrap: nowrap;
             gap: 8px;
             align-items: center;
-            flex: 0 1 auto;
+            flex: 0 0 auto;
             min-width: 0;
         }
         #export-toolbar button, #export-toolbar .toolbar-btn {
@@ -54,6 +58,34 @@
             gap: 6px;
             white-space: nowrap;
             flex-shrink: 0;
+        }
+        /* Labels drop out below ~1200px so the bar stays one row and the chart keeps the height. */
+        @container chart-chrome (max-width: 1200px) {
+            #export-toolbar .btn-label {
+                position: absolute;
+                width: 1px;
+                height: 1px;
+                padding: 0;
+                margin: -1px;
+                overflow: hidden;
+                clip: rect(0, 0, 0, 0);
+                white-space: nowrap;
+                border: 0;
+            }
+            #export-toolbar button,
+            #export-toolbar .toolbar-btn {
+                position: relative;
+                padding: 4px 7px;
+                gap: 0;
+            }
+        }
+        #export-status {
+            font-size: 11px;
+            color: #888;
+            max-width: 16em;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
         }
         #export-toolbar .toolbar-btn {
             background: transparent;
@@ -289,10 +321,12 @@
             gap: 15px;
             min-width: 0;
             flex: 1 1 200px;
+            overflow: hidden;
         }
         #file-info .file-path {
             font-weight: 600;
             color: #fff;
+            flex: 1 1 auto;
             min-width: 0;
             overflow: hidden;
             text-overflow: ellipsis;
@@ -301,6 +335,10 @@
         #file-info .row-count {
             color: #aaa;
             flex-shrink: 0;
+        }
+        #file-info .live-refresh-status {
+            flex: 0 0 auto;
+            white-space: nowrap;
         }
         #chart {
             flex: 1 1 auto;
@@ -341,26 +379,38 @@
     <div id="info-bar">
         <div id="export-toolbar">
             <button type="button" class="toolbar-btn" data-ide-only="true" onclick="openPlotSettingsModal()" title="Edit plot settings">
-                <span class="codicon codicon-gear"></span>
-                Settings
+                <span class="codicon codicon-gear" aria-hidden="true"></span>
+                <span class="btn-label">Settings</span>
             </button>
             <button type="button" class="toolbar-btn" data-ide-only="true" id="btn-refresh-plot" onclick="requestRefreshPlot()" title="Reload plot from file or linked grid">
-                <span class="codicon codicon-refresh"></span>
-                Refresh
+                <span class="codicon codicon-refresh" aria-hidden="true"></span>
+                <span class="btn-label">Refresh</span>
             </button>
             <button type="button" class="toolbar-btn" data-ide-only="true" id="btn-live-refresh" onclick="toggleLiveRefresh()" title="Auto-refresh when the data file changes on disk">
-                <span class="codicon codicon-pulse"></span>
-                <span id="live-refresh-label">Live</span>
+                <span class="codicon codicon-pulse" aria-hidden="true"></span>
+                <span class="btn-label" id="live-refresh-label">Live</span>
             </button>
             <button type="button" class="toolbar-btn" data-ide-only="true" id="btn-save-plot-workspace" onclick="requestSavePlotToWorkspace()" title="Save this plot as one entry in .vscode/vsplotter.json (basename-anchored)">
-                <span class="codicon codicon-save-all"></span>
-                Save to workspace
+                <span class="codicon codicon-save-all" aria-hidden="true"></span>
+                <span class="btn-label">Save to workspace</span>
             </button>
-            <button onclick="copyChartToClipboard()">📋 Copy to Clipboard</button>
-            <button onclick="saveChartAsPng()">💾 Save as PNG</button>
-            <button onclick="copyChartDataAsCsv()">Copy data (CSV)</button>
-            <button onclick="saveChartDataAsCsv()">Save data as CSV</button>
-            <span id="export-status" style="font-size: 11px; color: #888;"></span>
+            <button type="button" onclick="copyChartToClipboard()" title="Copy chart as PNG to the clipboard">
+                <span class="codicon codicon-clippy" aria-hidden="true"></span>
+                <span class="btn-label">Copy to Clipboard</span>
+            </button>
+            <button type="button" onclick="saveChartAsPng()" title="Save chart as PNG">
+                <span class="codicon codicon-device-camera" aria-hidden="true"></span>
+                <span class="btn-label">Save as PNG</span>
+            </button>
+            <button type="button" onclick="copyChartDataAsCsv()" title="Copy plotted series as CSV">
+                <span class="codicon codicon-copy" aria-hidden="true"></span>
+                <span class="btn-label">Copy data (CSV)</span>
+            </button>
+            <button type="button" onclick="saveChartDataAsCsv()" title="Save plotted series as CSV">
+                <span class="codicon codicon-save" aria-hidden="true"></span>
+                <span class="btn-label">Save data as CSV</span>
+            </button>
+            <span id="export-status"></span>
         </div>
         <div id="file-info">
             <span class="file-path">File: <span id="file-path-text">Loading...</span></span>
@@ -712,15 +762,16 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
             const label = document.getElementById('live-refresh-label');
             const status = document.getElementById('live-refresh-status');
             const gridLinked = chartEditorMeta && chartEditorMeta.dataSource === 'grid';
+            const active = isLiveRefreshActive();
+            const liveHint = gridLinked
+                ? "Auto-refresh when the source grid's data file changes on disk"
+                : 'Auto-refresh when the data file changes on disk';
             if (btn) {
-                btn.title = gridLinked
-                    ? "Auto-refresh when the source grid's data file changes on disk"
-                    : 'Auto-refresh when the data file changes on disk';
+                btn.title = liveHint + (active ? ' (on)' : ' (off)');
             }
             if (!btn || !label) {
                 return;
             }
-            const active = isLiveRefreshActive();
             btn.classList.toggle('active', active);
             label.textContent = active ? 'Live on' : 'Live off';
             if (status && !status.dataset.lastMsg) {

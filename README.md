@@ -377,7 +377,7 @@ Optional host tools for example converters: Python + `h5py` / `numpy` for the HD
 Charts can be exported directly from the plot panel:
 
 1. Open any plot (from a file, saved plot, or overlay).
-2. Use the toolbar buttons at the top of the chart panel:
+2. Use the toolbar buttons at the top of the chart panel. On a narrow panel the bar stays a single row: labels collapse to icons (hover for the name) and the file path ellipsizes, so the chart keeps the height. A very narrow panel scrolls that bar sideways.
    - **Copy to Clipboard** – Copies the chart as a PNG image to the system clipboard.
    - **Save as PNG** – Opens a file dialog to save the chart as a `.png` file.
    - **Copy data (CSV)** – Copies the plotted series as CSV. Rows are limited to the current x-axis zoom window (the full series when unzoomed). In the IDE, export always uses the **source series** held by the host — not the decimated draw buffer — so a zoomed large plot still copies every sample in the window. Copy is meant for glanceable slices: it confirms above 50k rows and refuses above 200k (use **Save** for those).
