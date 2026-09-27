@@ -27,7 +27,7 @@
     }
 
     function defaultMinSpan(type) {
-        if (type === 'gate' || type === 'verdict' || type === 'kpis') {
+        if (type === 'gate' || type === 'verdict' || type === 'kpis' || type === 'rollup') {
             return 3;
         }
         return 1;

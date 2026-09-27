@@ -9,6 +9,7 @@ import {
     type CheckWidget,
     type CompareWidget,
     type DashboardDef,
+    type DashboardWidget,
     type EventsWidget,
     type GateWidget,
     type GridWidget,
@@ -40,15 +41,16 @@ export function extractColRefsFromExpr(expr: string | undefined): string[] {
 }
 
 function widgetAppliesToFile(
-    widget: { source?: string },
+    widget: DashboardWidget,
     file: string,
     files: string[]
 ): boolean {
-    if (!widget.source) {
+    const source = 'source' in widget ? widget.source : undefined;
+    if (!source) {
         // Overlay/aggregate plots bind every matched file; per-file widgets do too.
         return true;
     }
-    const hit = resolveMatchedSource(widget.source, files, file);
+    const hit = resolveMatchedSource(source, files, file);
     return hit === file || hit === undefined;
 }
 
@@ -212,6 +214,7 @@ export function collectDashboardColumnsToInclude(
                 break;
             }
             case 'verdict':
+            case 'rollup':
                 break;
             case 'kpis': {
                 const k = widget as KpisWidget;

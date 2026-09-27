@@ -55,6 +55,7 @@ Use a top-level HTML shell for section chrome (headings, borders, TOC) and pull 
 | `dashboard` | one of | `__dashboards__` map key whose **widgets** (after JSON `include` expansion) are mounted |
 | `layout` | no | Island layout: `grid` (default), `rows`, or `columns` |
 | `columns` | no | Column count when `layout="grid"` |
+| `rollup` | no | Prepend a PASS/WARN/FAIL card for this pack only. `rollup` or `rollup="true"` titles it **Rollup**; `rollup="Thermal"` uses that title. Counts checks mounted by this tag, including nested JSON includes. Do not also put a bare `{ "type": "rollup" }` in the same pack. |
 
 The host resolves packs before the webview runs (IDE + CLI). Direction is **HTML → JSON packs only**.
 
@@ -66,7 +67,7 @@ The host resolves packs before the webview runs (IDE + CLI). Direction is **HTML
 | `dashboard="Registered JSON name"` | Including html/hook-only dashboards (no widgets) |
 | Nested **JSON** `include` inside the resolved pack | `<vsp-include>` inside another HTML file / SSI-style HTML partials |
 | Modes where the HTML body renders: `per-file`, `sections`, `composite`, per-file half of `both` | Driving the **aggregate** surface via includes (`mode: aggregate` ignores HTML; aggregate half of `both` does not fold packs into the summary table) |
-| Widget types `markdown` / `stat` / `check` / `events` / `plot` / `grid` / `gate` / `verdict` / `kpis` | `compare` inside an HTML-mounted pack (shows an island error stub) |
+| Widget types `markdown` / `stat` / `check` / `events` / `plot` / `grid` / `gate` / `verdict` / `kpis` / `rollup` | `compare` inside an HTML-mounted pack (shows an island error stub) |
 | Multiple `<vsp-include>` tags + plain HTML section delimiters | Top-level `"html"` + `"include"` on the same `__dashboards__` entry (still a validation error — use the tag instead) |
 | | JS hooks (hook replaces the HTML path; tags never run) |
 
@@ -224,6 +225,14 @@ Renders PASS/WARN/FAIL counts from checks already on the dashboard (including ne
 
 ```html
 <vsp-verdict title="Overall acceptance"></vsp-verdict>
+```
+
+#### `<vsp-rollup>` — subset of checks
+
+Same card as `verdict`, limited to the comma-separated widget ids in `widgets` (`check`, `gate`, or `kpis`). For one included section, prefer `rollup` on `<vsp-include>` instead of listing ids.
+
+```html
+<vsp-rollup title="Thermal" widgets="gate-temp-peak,kpis-run"></vsp-rollup>
 ```
 
 #### `<vsp-plot>` — interactive chart

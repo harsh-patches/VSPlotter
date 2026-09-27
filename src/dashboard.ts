@@ -453,10 +453,39 @@ export interface VerdictWidget {
     type: 'verdict';
     id?: string;
     span?: number;
-    /** Floor for editor width chips; omitted gate/verdict/kpis default to 3. */
+    /** Floor for editor width chips; omitted gate/verdict/kpis/rollup default to 3. */
     minSpan?: number;
     source?: WidgetSource;
     title?: string;
+}
+
+/**
+ * Runtime include boundary stamped on expanded clones. Not an authoring field
+ * and not written back by {@link dashboardDefToConfigValue}.
+ */
+export interface IncludeScopeStamp {
+    /** Include ref (catalog key or fragment path) that authored this widget. */
+    origin: string;
+    /** Ancestor include refs, outermost first. */
+    ancestors: string[];
+}
+
+/**
+ * PASS/WARN/FAIL card for a subset of checks.
+ * `widgets` names check, gate, or kpis ids. Omit it only inside an include:
+ * the card then counts checks from that include (including nested includes).
+ */
+export interface RollupWidget {
+    type: 'rollup';
+    id?: string;
+    span?: number;
+    /** Floor for editor width chips; omitted gate/verdict/kpis/rollup default to 3. */
+    minSpan?: number;
+    title?: string;
+    /** Check, gate, or kpis ids. Omit to count the enclosing include. */
+    widgets?: string[];
+    /** Set by include expansion or `<vsp-include rollup>`. */
+    includeScope?: IncludeScopeStamp;
 }
 
 /** One draggable band of stat/check cards (cap 8 items). */
@@ -481,7 +510,8 @@ export type DashboardWidget =
     | CompareWidget
     | GateWidget
     | VerdictWidget
-    | KpisWidget;
+    | KpisWidget
+    | RollupWidget;
 
 /** Optional report metadata shown in the live header and HTML export. */
 export interface DashboardReportMeta {
@@ -748,7 +778,8 @@ const WIDGET_TYPES = new Set([
     'compare',
     'gate',
     'verdict',
-    'kpis'
+    'kpis',
+    'rollup'
 ]);
 
 const WIDGET_ID_RE = /^[a-zA-Z0-9._-]+$/;
@@ -1441,6 +1472,29 @@ function isValidOptionalWidgetSpan(v: unknown): boolean {
     return v === undefined || (typeof v === 'number' && Number.isFinite(v));
 }
 
+function isValidRollupShape(w: Record<string, unknown>): boolean {
+    if (w.source !== undefined) {
+        return false;
+    }
+    if (w.title !== undefined && typeof w.title !== 'string') {
+        return false;
+    }
+    if (w.widgets === undefined) {
+        return true;
+    }
+    if (!Array.isArray(w.widgets) || w.widgets.length < 1) {
+        return false;
+    }
+    const seen = new Set<string>();
+    for (const id of w.widgets) {
+        if (typeof id !== 'string' || !WIDGET_ID_RE.test(id) || seen.has(id)) {
+            return false;
+        }
+        seen.add(id);
+    }
+    return true;
+}
+
 /** Validate a single widget object. */
 export function isValidWidget(w: unknown): w is DashboardWidget {
     if (!isPlainObject(w) || typeof w.type !== 'string' || !WIDGET_TYPES.has(w.type)) {
@@ -1491,6 +1545,8 @@ export function isValidWidget(w: unknown): w is DashboardWidget {
             return isValidCheckFields(w, true);
         case 'verdict':
             return w.title === undefined || typeof w.title === 'string';
+        case 'rollup':
+            return isValidRollupShape(w);
         case 'kpis': {
             if (w.title !== undefined && typeof w.title !== 'string') {
                 return false;
@@ -1839,6 +1895,115 @@ export interface DashboardParseError {
     path?: string;
 }
 
+/** A rendered check, for {@link rollupIncludesCheck}. */
+export interface RollupCheckRef {
+    /** Top-level check id, or the owning gate / kpis id. */
+    ownerId?: string;
+    includeOrigin?: string;
+    includeAncestors?: string[];
+}
+
+function readIncludeScope(w: DashboardWidget): IncludeScopeStamp | undefined {
+    const raw = (w as RollupWidget).includeScope;
+    if (!raw || typeof raw !== 'object') {
+        return undefined;
+    }
+    if (typeof raw.origin !== 'string' || !raw.origin.length) {
+        return undefined;
+    }
+    const ancestors = Array.isArray(raw.ancestors)
+        ? raw.ancestors.filter((a): a is string => typeof a === 'string' && a.length > 0)
+        : [];
+    return { origin: raw.origin, ancestors };
+}
+
+/**
+ * True when a check counts toward this rollup.
+ * An id list matches `ownerId`. A bare rollup matches its include origin,
+ * including checks brought in by nested includes (their ancestor list).
+ */
+export function rollupIncludesCheck(rollup: RollupWidget, entry: RollupCheckRef): boolean {
+    const ids = rollup.widgets;
+    if (Array.isArray(ids) && ids.length > 0) {
+        return typeof entry.ownerId === 'string' && entry.ownerId.length > 0 && ids.includes(entry.ownerId);
+    }
+    const origin = readIncludeScope(rollup)?.origin;
+    if (!origin) {
+        return false;
+    }
+    if (entry.includeOrigin === origin) {
+        return true;
+    }
+    return Array.isArray(entry.includeAncestors) && entry.includeAncestors.includes(origin);
+}
+
+function rollupTargetContributesCheck(w: DashboardWidget): boolean {
+    if (w.type === 'check') {
+        return true;
+    }
+    if (w.type === 'gate') {
+        if (w.limits || w.timing || w.when || (typeof w.value === 'string' && w.value.length > 0)) {
+            return true;
+        }
+        return Array.isArray(w.checks) && w.checks.some(c => c && c.type === 'check');
+    }
+    if (w.type === 'kpis') {
+        return Array.isArray(w.items) && w.items.some(item => item && item.type === 'check');
+    }
+    return false;
+}
+
+/**
+ * Validate rollup cards against a widget list.
+ * `trustIncludeScope` is set only after include expansion stamps scopes.
+ * A bare rollup (no `widgets`) is valid only then, and only when that stamp is present.
+ */
+export function rollupScopeError(
+    widgets: DashboardWidget[] | undefined,
+    opts?: { trustIncludeScope?: boolean }
+): string | null {
+    if (!widgets || !widgets.length) {
+        return null;
+    }
+    const trust = opts?.trustIncludeScope === true;
+    const byId = new Map<string, DashboardWidget[]>();
+    for (const w of widgets) {
+        if (!w || typeof w.id !== 'string' || !w.id.length) {
+            continue;
+        }
+        const list = byId.get(w.id) || [];
+        list.push(w);
+        byId.set(w.id, list);
+    }
+    for (let i = 0; i < widgets.length; i++) {
+        const w = widgets[i];
+        if (!w || w.type !== 'rollup') {
+            continue;
+        }
+        const where = `rollup #${i + 1}${w.title ? ` ("${w.title}")` : ''}`;
+        const ids = w.widgets;
+        if (ids === undefined) {
+            if (!trust || !readIncludeScope(w)) {
+                return `${where} requires a widgets list (a bare rollup must live inside an include)`;
+            }
+            continue;
+        }
+        for (const id of ids) {
+            const hits = byId.get(id) || [];
+            if (hits.length === 0) {
+                return `${where} references unknown id "${id}"`;
+            }
+            if (hits.length > 1) {
+                return `${where} id "${id}" matches more than one widget`;
+            }
+            if (!rollupTargetContributesCheck(hits[0])) {
+                return `${where} id "${id}" must be a check, gate, or kpis band with a check`;
+            }
+        }
+    }
+    return null;
+}
+
 /**
  * Parse the `__dashboards__` config value (a map of name -> definition), returning both the
  * valid definitions (with `name` filled in) and structured errors for the invalid ones.
@@ -1868,9 +2033,14 @@ export function parseDashboardsWithErrors(
         }
     }
 
-    // Pass 2: expand includes into effective widgets.
+    // Pass 2: expand includes into effective widgets, then check rollup scope.
     for (const [name, entry] of catalog) {
         if (!entry.include?.length) {
+            const scopeErr = rollupScopeError(entry.widgets);
+            if (scopeErr) {
+                errors.push(configPath ? { name, reason: scopeErr, path: configPath } : { name, reason: scopeErr });
+                continue;
+            }
             dashboards.push(entry);
             continue;
         }
@@ -1884,6 +2054,11 @@ export function parseDashboardsWithErrors(
                     ? { name, reason: expanded.error, path: configPath }
                     : { name, reason: expanded.error }
             );
+            continue;
+        }
+        const scopeErr = rollupScopeError(expanded.widgets, { trustIncludeScope: true });
+        if (scopeErr) {
+            errors.push(configPath ? { name, reason: scopeErr, path: configPath } : { name, reason: scopeErr });
             continue;
         }
         dashboards.push({
@@ -1950,7 +2125,32 @@ export function expandDashboardIncludes(
 }
 
 function cloneWidgets(widgets: DashboardWidget[]): DashboardWidget[] {
-    return JSON.parse(JSON.stringify(widgets)) as DashboardWidget[];
+    const cloned = JSON.parse(JSON.stringify(widgets)) as DashboardWidget[];
+    for (const w of cloned) {
+        if (w && typeof w === 'object' && 'includeScope' in w) {
+            delete (w as RollupWidget).includeScope;
+        }
+    }
+    return cloned;
+}
+
+/** Record `ref` as the include that contributed these widgets (nested origins keep their author). */
+function stampIncludeRef(widgets: DashboardWidget[], ref: string): void {
+    if (!ref) {
+        return;
+    }
+    for (const w of widgets) {
+        const existing = readIncludeScope(w);
+        if (!existing) {
+            (w as RollupWidget).includeScope = { origin: ref, ancestors: [] };
+            continue;
+        }
+        if (existing.origin === ref || existing.ancestors.includes(ref)) {
+            continue;
+        }
+        existing.ancestors.unshift(ref);
+        (w as RollupWidget).includeScope = existing;
+    }
 }
 
 /**
@@ -1981,7 +2181,7 @@ function resolveIncludeRef(
         // Prefer authoring-local widgets when the entry was already expanded.
         const local =
             named.localWidgets !== undefined ? named.localWidgets : named.widgets;
-        return expandDashboardIncludes(
+        const expanded = expandDashboardIncludes(
             {
                 name: named.name,
                 include: named.include,
@@ -1991,6 +2191,10 @@ function resolveIncludeRef(
             searchRoots,
             stack
         );
+        if (!expanded.error) {
+            stampIncludeRef(expanded.widgets, ref);
+        }
+        return expanded;
     }
 
     const abs = resolveDashboardAssetPath(ref, searchRoots);
@@ -2017,7 +2221,7 @@ function resolveIncludeRef(
     }
     const frag = parsed as DashboardFragment;
     // Use the file path as the stack label so cycles through files are detectable.
-    return expandDashboardIncludes(
+    const expanded = expandDashboardIncludes(
         {
             name: `file:${abs}`,
             include: frag.include,
@@ -2027,6 +2231,10 @@ function resolveIncludeRef(
         searchRoots,
         stack
     );
+    if (!expanded.error) {
+        stampIncludeRef(expanded.widgets, ref);
+    }
+    return expanded;
 }
 
 /** Attribute stamped on resolved `<vsp-include>` tags for webview island lookup. */
@@ -2089,13 +2297,62 @@ export function extractAndResolveHtmlIncludes(
             return includeErrorStub(slotId, resolved.error);
         }
 
-        htmlIncludes[slotId] = resolved.widgets;
+        const rollup = includeRollupRequest(attrChunk || '', attrs);
+        if (rollup) {
+            const bare = resolved.widgets.some(
+                w => w.type === 'rollup' && (!w.widgets || w.widgets.length === 0)
+            );
+            if (bare) {
+                const message = 'rollup attribute conflicts with a bare rollup in the pack';
+                errors.push(`<vsp-include> #${slot} (${ref}): ${message}`);
+                return includeErrorStub(slotId, message);
+            }
+            const card: RollupWidget = {
+                type: 'rollup',
+                title: rollup.title,
+                span: 4,
+                minSpan: 3,
+                includeScope: { origin: ref, ancestors: [] }
+            };
+            htmlIncludes[slotId] = [card, ...resolved.widgets];
+        } else {
+            htmlIncludes[slotId] = resolved.widgets;
+        }
         const layout = attrs.layout ? ` layout="${escapeHtmlAttr(attrs.layout)}"` : '';
         const columns = attrs.columns ? ` columns="${escapeHtmlAttr(attrs.columns)}"` : '';
         return `<vsp-include ${VSP_INCLUDE_ID_ATTR}="${slotId}"${layout}${columns}></vsp-include>`;
     });
 
     return { body, htmlIncludes, errors };
+}
+
+/** `rollup` or `rollup="Title"` on `<vsp-include>`. Absent when the attribute is not set. */
+function includeRollupRequest(
+    attrChunk: string,
+    attrs: Record<string, string>
+): { title: string } | undefined {
+    const assigned = Object.prototype.hasOwnProperty.call(attrs, 'rollup');
+    const booleanOn = booleanAttributeNames(attrChunk).includes('rollup');
+    if (!assigned && !booleanOn) {
+        return undefined;
+    }
+    const raw = assigned ? String(attrs.rollup ?? '').trim() : '';
+    const title = raw && raw.toLowerCase() !== 'true' ? raw : 'Rollup';
+    return { title };
+}
+
+function booleanAttributeNames(attrChunk: string): string[] {
+    const stripped = attrChunk.replace(
+        /([A-Za-z_:][\w:.-]*)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)/g,
+        ' '
+    );
+    const names: string[] = [];
+    const re = /([A-Za-z_:][\w:.-]+)/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(stripped)) !== null) {
+        names.push(m[1].toLowerCase());
+    }
+    return names;
 }
 
 function includeErrorStub(slotId: string, message: string): string {

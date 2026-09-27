@@ -1680,18 +1680,24 @@ suite('GUI regression screenshots', function () {
         await closePanels();
         await dismissNotifications();
 
-        await exportRenderedDashboard(
+        const includeShellHtml = await exportRenderedDashboard(
             'Runs (HTML include shell)',
             'runs-html-include-shell.html',
             [
                 'Runs — HTML include shell',
                 'Thermal KPIs',
+                'Thermal',
                 'Charts pack',
                 'Peak Temp',
                 'Temp / Pressure vs Time'
             ]
         );
+        assert.ok(
+            /dash-rollup-card/.test(includeShellHtml),
+            'HTML include shell must emit a section rollup card'
+        );
         shot('08j-dashboard-html-include-shell');
+        shot('08u-dashboard-section-rollup');
         await closePanels();
         await dismissNotifications();
 
@@ -1835,7 +1841,7 @@ suite('GUI regression screenshots', function () {
         const gateHtml = await exportRenderedDashboard(
             'Gate cards (JSON)',
             'gate-cards-json.html',
-            ['Gate cards (JSON)', 'Peak temp', 'Overall acceptance', 'Peak Temp']
+            ['Gate cards (JSON)', 'Peak temp', 'Overall acceptance', 'Thermal', 'Peak Temp']
         );
         assert.ok(
             /dash-gate-card/.test(gateHtml),
@@ -1856,6 +1862,10 @@ suite('GUI regression screenshots', function () {
         assert.ok(
             /dash-verdict/.test(gateHtml),
             'JSON verdict export must emit dash-verdict'
+        );
+        assert.ok(
+            /dash-rollup-card/.test(gateHtml),
+            'JSON rollup export must emit dash-rollup-card'
         );
         assert.ok(
             /dash-kpis/.test(gateHtml),

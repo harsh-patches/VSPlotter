@@ -933,7 +933,7 @@
     },
     "WidgetMinSpan": {
       "type": "number",
-      "description": "Minimum grid column span. Width chips below this are disabled. Omitted gate/verdict/kpis default to 3 at edit/render time. Finite values are clamped to an integer from 1 to the column count when rendered or saved."
+      "description": "Minimum grid column span. Width chips below this are disabled. Omitted gate/verdict/kpis/rollup default to 3 at edit/render time. Finite values are clamped to an integer from 1 to the column count when rendered or saved."
     },
     "WidgetSource": {
       "type": "string",
@@ -1585,6 +1585,26 @@
         "title": { "type": "string" }
       }
     },
+    "RollupWidget": {
+      "type": "object",
+      "description": "PASS/WARN/FAIL card for a subset of checks. widgets names check, gate, or kpis ids. Omit widgets only inside an include, where the card counts that include.",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "rollup" },
+        "id": { "$ref": "#/definitions/WidgetId" },
+        "span": { "$ref": "#/definitions/WidgetSpan" },
+        "minSpan": { "$ref": "#/definitions/WidgetMinSpan" },
+        "title": { "type": "string" },
+        "widgets": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/definitions/WidgetId" },
+          "uniqueItems": true,
+          "description": "Ids of check, gate, or kpis widgets. Omit to count the include that contains this card."
+        }
+      }
+    },
     "KpisWidget": {
       "type": "object",
       "description": "One band of stat/check cards (max 8). Editor treats the band as a single tile.",
@@ -1622,7 +1642,8 @@
         { "$ref": "#/definitions/CompareWidget" },
         { "$ref": "#/definitions/GateWidget" },
         { "$ref": "#/definitions/VerdictWidget" },
-        { "$ref": "#/definitions/KpisWidget" }
+        { "$ref": "#/definitions/KpisWidget" },
+        { "$ref": "#/definitions/RollupWidget" }
       ]
     },
     "DashboardFragment": {

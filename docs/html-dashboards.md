@@ -9,7 +9,7 @@ This hub covers orientation and a minimal first dashboard. Detailed chapters:
 | [Cookbook](dashboard-cookbook.md) | Decision tree, sample schemas, Recipes A–K (Market Comparison, JSON `include`, HTML `<vsp-include>`) |
 | [Configuration](dashboard-configuration.md) | `__dashboards__`, modes, includes, manifests, params, baseline, export, samples |
 | [HTML templates](dashboard-html-templates.md) | `<vsp-*>` tags, `<vsp-include>`, CSS layout patterns |
-| [JSON widgets](dashboard-json-widgets.md) | Widget reference, aggregate/composite, `compare`, `include`, `gate` / `verdict` / `kpis`, Edit layout |
+| [JSON widgets](dashboard-json-widgets.md) | Widget reference, aggregate/composite, `compare`, `include`, `gate` / `verdict` / `rollup` / `kpis`, Edit layout |
 | [JS hooks](dashboard-js-hooks.md) | Hook contract, curated stdlib (`Math`, …), `api` / `ui` |
 | [Expression language](dashboard-expressions.md) | Scalars, detectors, `src()`, baseline / `delta` / `pct` |
 | [Analysis API](dashboard-analysis-api.md) | **Full** per-function signatures (expressions + hooks) |

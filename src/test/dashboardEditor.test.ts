@@ -1,4 +1,6 @@
 import * as assert from 'assert';
+import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import {
     applyLayoutDraftToConfig,
@@ -27,7 +29,17 @@ import {
     slugifyWidgetId,
     workspaceHasDashboardEntry
 } from '../dashboardEditor';
-import { isValidWidget, VS_DASHBOARDS_CONFIG_KEY, type DashboardDef } from '../dashboard';
+import {
+    extractAndResolveHtmlIncludes,
+    isValidWidget,
+    parseDashboardsWithErrors,
+    rollupIncludesCheck,
+    rollupScopeError,
+    VS_DASHBOARDS_CONFIG_KEY,
+    type DashboardDef,
+    type DashboardWidget,
+    type RollupWidget
+} from '../dashboard';
 
 suite('dashboardEditor helpers', () => {
     test('isValidWidget accepts optional id', () => {
@@ -362,5 +374,167 @@ suite('dashboardEditor helpers', () => {
         assert.strictEqual(collectPlotWidgets([gate, { type: 'plot', y: ['A'] }]).length, 2);
         assert.ok(slugifyWidgetId('Peak Temp!!').startsWith('peak-temp'));
         assert.ok(path.basename('/x/y.csv') === 'y.csv');
+    });
+
+    test('rollup shape and id-list scope', () => {
+        assert.ok(isValidWidget({ type: 'rollup', title: 'Thermal', widgets: ['gate-temp'] }));
+        assert.ok(isValidWidget({ type: 'rollup', title: 'Section' }));
+        assert.ok(!isValidWidget({ type: 'rollup', widgets: [] }));
+        assert.ok(!isValidWidget({ type: 'rollup', widgets: ['gate-temp', 'gate-temp'] }));
+        assert.ok(!isValidWidget({ type: 'rollup', widgets: ['bad id'] }));
+        assert.ok(!isValidWidget({ type: 'rollup', source: 'run.csv', widgets: ['gate-temp'] }));
+
+        const check = { type: 'check' as const, id: 'peak', label: 'Peak', value: '1' };
+        const gate = {
+            type: 'gate' as const,
+            id: 'gate-temp',
+            title: 'Temp',
+            limits: { column: 'Temp', max: 125 }
+        };
+        const kpis = {
+            type: 'kpis' as const,
+            id: 'kpis-run',
+            items: [{ type: 'check' as const, label: 'Peak', limits: { column: 'Temp', max: 125 } }]
+        };
+        const statsOnly = {
+            type: 'kpis' as const,
+            id: 'stats',
+            items: [{ type: 'stat' as const, label: 'Peak', value: '1' }]
+        };
+        assert.strictEqual(rollupScopeError([
+            check, gate, kpis,
+            { type: 'rollup', title: 'Thermal', widgets: ['gate-temp', 'kpis-run'] }
+        ]), null);
+        assert.match(
+            rollupScopeError([{ type: 'rollup', title: 'Nope' }]) || '',
+            /bare rollup must live inside an include/
+        );
+        assert.match(
+            rollupScopeError([check, { type: 'rollup', widgets: ['missing'] }]) || '',
+            /unknown id "missing"/
+        );
+        assert.match(
+            rollupScopeError([
+                check,
+                { type: 'check', id: 'peak', label: 'Other', value: '1' },
+                { type: 'rollup', widgets: ['peak'] }
+            ]) || '',
+            /more than one widget/
+        );
+        assert.match(
+            rollupScopeError([
+                { type: 'plot', id: 'plot-temp', y: ['Temp'] },
+                { type: 'rollup', widgets: ['plot-temp'] }
+            ]) || '',
+            /must be a check, gate, or kpis/
+        );
+        assert.match(
+            rollupScopeError([
+                { type: 'stat', id: 'stat-peak', label: 'Peak', value: '1' },
+                { type: 'rollup', widgets: ['stat-peak'] }
+            ]) || '',
+            /must be a check, gate, or kpis/
+        );
+        assert.match(
+            rollupScopeError([
+                { type: 'verdict', id: 'verdict-run', title: 'Overall' },
+                { type: 'rollup', widgets: ['verdict-run'] }
+            ]) || '',
+            /must be a check, gate, or kpis/
+        );
+        assert.match(
+            rollupScopeError([statsOnly, { type: 'rollup', widgets: ['stats'] }]) || '',
+            /must be a check, gate, or kpis/
+        );
+        const saved = applyLayoutDraftToConfig(
+            { [VS_DASHBOARDS_CONFIG_KEY]: { Runs: { widgets: [] } } },
+            'Runs',
+            { widgets: [{ type: 'rollup', title: 'Nope' }] }
+        );
+        assert.strictEqual(saved.ok, false);
+    });
+});
+
+suite('dashboard rollup include scope', () => {
+    test('bare rollup counts its include and nested includes', () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplotter-rollup-'));
+        fs.writeFileSync(path.join(dir, 'inner.json'), JSON.stringify({
+            widgets: [{ type: 'check', id: 'inner-check', label: 'Inner', value: '1' }]
+        }));
+        fs.writeFileSync(path.join(dir, 'outer.json'), JSON.stringify({
+            include: ['inner.json'],
+            widgets: [
+                { type: 'rollup', title: 'Outer' },
+                { type: 'check', id: 'outer-check', label: 'Outer', value: '1' }
+            ]
+        }));
+        const { dashboards, errors } = parseDashboardsWithErrors({
+            Parent: {
+                include: ['outer.json'],
+                widgets: [{ type: 'check', id: 'parent-check', label: 'Parent', value: '1' }]
+            }
+        }, undefined, { searchRoots: [dir] });
+        assert.deepStrictEqual(errors, []);
+        const widgets = dashboards[0].widgets || [];
+        const rollup = widgets.find(w => w.type === 'rollup') as RollupWidget;
+        assert.ok(rollup);
+        assert.strictEqual(rollup.includeScope && rollup.includeScope.origin, 'outer.json');
+        const byId = (id: string) => widgets.find(w => w.id === id) as DashboardWidget & {
+            includeScope?: { origin: string; ancestors: string[] };
+        };
+        const inner = byId('inner-check');
+        const outer = byId('outer-check');
+        const parent = byId('parent-check');
+        assert.ok(rollupIncludesCheck(rollup, {
+            ownerId: inner.id,
+            includeOrigin: inner.includeScope && inner.includeScope.origin,
+            includeAncestors: inner.includeScope && inner.includeScope.ancestors
+        }));
+        assert.ok(rollupIncludesCheck(rollup, {
+            ownerId: outer.id,
+            includeOrigin: outer.includeScope && outer.includeScope.origin,
+            includeAncestors: outer.includeScope && outer.includeScope.ancestors
+        }));
+        assert.strictEqual(rollupIncludesCheck(rollup, {
+            ownerId: parent.id,
+            includeOrigin: parent.includeScope && parent.includeScope.origin,
+            includeAncestors: parent.includeScope && parent.includeScope.ancestors
+        }), false);
+        const flat = parseDashboardsWithErrors({
+            Flat: { widgets: [{ type: 'rollup', title: 'Nope' }] }
+        });
+        assert.ok(flat.errors.some(e => /bare rollup/.test(e.reason)));
+    });
+
+    test('vsp-include rollup prepends a section card and rejects a bare pack rollup', () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsplotter-rollup-html-'));
+        fs.writeFileSync(path.join(dir, 'pack.json'), JSON.stringify({
+            widgets: [{ type: 'check', id: 'pack-check', label: 'Pack', value: '1' }]
+        }));
+        const ok = extractAndResolveHtmlIncludes(
+            '<vsp-include src="pack.json" rollup="Thermal"></vsp-include>',
+            new Map(),
+            [dir]
+        );
+        assert.deepStrictEqual(ok.errors, []);
+        const slot = Object.keys(ok.htmlIncludes)[0];
+        const widgets = ok.htmlIncludes[slot];
+        assert.strictEqual(widgets[0].type, 'rollup');
+        assert.strictEqual((widgets[0] as RollupWidget).title, 'Thermal');
+        assert.strictEqual((widgets[0] as RollupWidget).includeScope && (widgets[0] as RollupWidget).includeScope!.origin, 'pack.json');
+        assert.strictEqual(widgets[1].id, 'pack-check');
+
+        fs.writeFileSync(path.join(dir, 'bare.json'), JSON.stringify({
+            widgets: [
+                { type: 'rollup', title: 'Pack' },
+                { type: 'check', id: 'bare-check', label: 'Bare', value: '1' }
+            ]
+        }));
+        const conflict = extractAndResolveHtmlIncludes(
+            '<vsp-include src="bare.json" rollup></vsp-include>',
+            new Map(),
+            [dir]
+        );
+        assert.ok(conflict.errors.some(e => /conflicts with a bare rollup/.test(e)));
     });
 });

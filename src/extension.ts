@@ -2481,8 +2481,8 @@ export async function activate(context: vscode.ExtensionContext) {
             }
         );
         panel.iconPath = {
-            light: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-graph-light.svg')),
-            dark: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-graph-dark.svg'))
+            light: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-dashboard-light.svg')),
+            dark: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-dashboard-dark.svg'))
         };
         const mediaUri = panel.webview
             .asWebviewUri(vscode.Uri.file(path.join(context.extensionPath, 'media')))

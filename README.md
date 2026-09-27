@@ -356,7 +356,7 @@ Minimal JSON example:
 }
 ```
 
-Authoring docs: hub [`docs/html-dashboards.md`](docs/html-dashboards.md) · [cookbook](docs/dashboard-cookbook.md) (includes **Market Comparison**, Recipe J **include**, Recipe B JSON `gate`) · [configuration](docs/dashboard-configuration.md) · [HTML](docs/dashboard-html-templates.md) · [JSON](docs/dashboard-json-widgets.md) (`compare` / `baseline` / `include` / `gate` / `verdict` / `kpis` / Edit layout) · [hooks](docs/dashboard-js-hooks.md) (curated stdlib + full `api`/`ui`) · [expressions](docs/dashboard-expressions.md) · [analysis API](docs/dashboard-analysis-api.md). Index: [`docs/README.md`](docs/README.md).
+Authoring docs: hub [`docs/html-dashboards.md`](docs/html-dashboards.md) · [cookbook](docs/dashboard-cookbook.md) (includes **Market Comparison**, Recipe J **include**, Recipe B JSON `gate`) · [configuration](docs/dashboard-configuration.md) · [HTML](docs/dashboard-html-templates.md) · [JSON](docs/dashboard-json-widgets.md) (`compare` / `baseline` / `include` / `gate` / `verdict` / `rollup` / `kpis` / Edit layout) · [hooks](docs/dashboard-js-hooks.md) (curated stdlib + full `api`/`ui`) · [expressions](docs/dashboard-expressions.md) · [analysis API](docs/dashboard-analysis-api.md). Index: [`docs/README.md`](docs/README.md).
 
 ## Custom file formats
 

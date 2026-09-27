@@ -75,7 +75,7 @@
             text-overflow: ellipsis;
         }
         #dashboard-fileinfo .file-path-label { color: #4FC1FF; }
-        #dashboard-root { padding: 12px; flex: 1 1 auto; overflow: auto; min-height: 0; min-width: 0; width: 100%; box-sizing: border-box; }
+        #dashboard-root { padding: 12px; flex: 1 1 auto; overflow: auto; min-height: 0; min-width: 0; width: 100%; box-sizing: border-box; scrollbar-gutter: stable; }
         #dash-edit-stage {
             display: flex;
             flex: 1 1 auto;
@@ -380,9 +380,30 @@
         .dash-width-chip:disabled { opacity: 0.35; cursor: default; }
         .dash-width-hint { font-size: 10px; color: #888; margin-left: 4px; }
         .dash-inspector-hint { font-size: 11px; color: #888; margin: 8px 0; line-height: 1.4; }
+        .dash-inspector-hint-row { margin: 0 0 8px; }
+        .dash-inspector-hint-row .dash-inspector-hint { margin-top: 0; }
+        .dash-edit-mini:disabled { opacity: 0.45; cursor: default; }
+        .dash-ref-line { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-bottom: 4px; }
+        .dash-ref-line select, .dash-ref-line input { flex: 1 1 70px; min-width: 0; }
         .dash-inspector-footer { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--vscode-panel-border, #454545); }
         details.dash-advanced-json { margin-top: 8px; }
         details.dash-advanced-json summary { cursor: pointer; font-size: 11px; color: #999; }
+        details.dash-advanced-json textarea {
+            display: block;
+            width: 100%;
+            min-height: 420px;
+            margin-top: 6px;
+            box-sizing: border-box;
+            resize: vertical;
+            background: var(--vscode-input-background, #3c3c3c);
+            color: var(--vscode-input-foreground, #ccc);
+            border: 1px solid var(--vscode-input-border, #454545);
+            border-radius: 3px;
+            padding: 6px 8px;
+            font-size: 12px;
+            line-height: 1.4;
+            font-family: Consolas, Monaco, monospace;
+        }
         .dash-widget.is-editing {
             outline: 1px dashed rgba(79,193,255,0.55);
             outline-offset: 1px;
@@ -390,6 +411,12 @@
         .dash-widget.is-selected {
             outline: 2px solid rgba(79,193,255,0.9);
             outline-offset: 1px;
+        }
+        /* uPlot's overlay sits above the card and redraws on click. Descendants keep
+           pointer-events even when the parent opts out, so the whole plot is skipped. */
+        body.dash-editing .dash-plot,
+        body.dash-editing .dash-plot * {
+            pointer-events: none;
         }
         .dash-edit-handle {
             display: none;
@@ -399,8 +426,8 @@
             user-select: none;
         }
         body.dash-editing .dash-edit-handle { display: inline-flex; align-items: center; }
-        .dash-widget.dash-drop-before { box-shadow: inset 3px 0 0 #4FC1FF; }
-        .dash-widget.dash-drop-after { box-shadow: inset -3px 0 0 #4FC1FF; }
+        .dash-widget.dash-drop-before, .dash-widget.dash-insert-before { box-shadow: inset 3px 0 0 #4FC1FF; }
+        .dash-widget.dash-drop-after, .dash-widget.dash-insert-after { box-shadow: inset -3px 0 0 #4FC1FF; }
         .dash-gate-card {
             display: grid;
             grid-template-columns: minmax(200px, 0.9fr) minmax(0, 1.6fr);
@@ -619,7 +646,7 @@
         <div id="dash-editor-right" data-ide-only="true">
             <div class="dash-editor-pane">
                 <h3>Widget inspector</h3>
-                <div id="dash-inspector"><span class="check-detail">Select a column to add a widget, or click a card.</span></div>
+                <div id="dash-inspector"><span class="check-detail">Pick a column, then a recipe, to add a widget. Clear the selection before adding another card.</span></div>
             </div>
         </div>
     </div>

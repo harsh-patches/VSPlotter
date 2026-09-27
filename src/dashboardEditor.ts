@@ -8,6 +8,7 @@ import {
     VS_DASHBOARDS_CONFIG_KEY,
     dashboardDefToConfigValue,
     isValidWidget,
+    rollupScopeError,
     uniqueDashboardName,
     type DashboardDef,
     type DashboardLayout,
@@ -196,6 +197,9 @@ function widgetTitle(w: DashboardWidget): string {
     if (w.type === 'verdict') {
         return 'Verdict';
     }
+    if (w.type === 'rollup') {
+        return 'Rollup';
+    }
     if (w.type === 'gate') {
         return 'Gate';
     }
@@ -329,6 +333,10 @@ export function applyLayoutDraftToConfig(
     if (widgetError) {
         return { ok: false, reason: widgetError };
     }
+    const scopeErr = rollupScopeError(draft.widgets);
+    if (scopeErr) {
+        return { ok: false, reason: scopeErr };
+    }
     const columnSource = typeof draft.columns === 'number'
         ? draft.columns
         : (typeof entryObj.columns === 'number' ? entryObj.columns : undefined);
@@ -364,10 +372,15 @@ export function insertDashboardConfigEntry(
         dashboardsRaw && typeof dashboardsRaw === 'object' && !Array.isArray(dashboardsRaw)
             ? { ...(dashboardsRaw as Record<string, unknown>) }
             : {};
+    const widgets = ensureWidgetIds(def.widgets || []);
+    const scopeErr = rollupScopeError(widgets);
+    if (scopeErr) {
+        return { ok: false, reason: scopeErr };
+    }
     const persistable: DashboardDef = {
         ...def,
         name,
-        widgets: ensureWidgetIds(def.widgets || [])
+        widgets
     };
     delete persistable.ephemeral;
     dashboards[name] = dashboardDefToConfigValue(persistable);

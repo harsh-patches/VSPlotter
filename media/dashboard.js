@@ -94,11 +94,21 @@
     let exitAfterSave = false;
     let editorRootClickBound = false;
     let selectedWidgetIndex = -1;
+    /** Where the next new widget is spliced. Null appends. */
+    let insertAtIndex = null;
     let dragFromIndex = -1;
     let dragInProgress = false;
     let inspectorDebounce = null;
     let inspectorColumn = null;
     let inspectorPending = null;
+    /** Deferred inspector rebuild so the selection ring paints first. */
+    let inspectorPaintTimer = 0;
+    /** Cards whose selection/insert chrome was applied, so the next click can clear them. */
+    let highlightedNodes = [];
+    /** Per-widget data/chrome signatures from the last full render. Null forces a full rebuild. */
+    let editWidgetSnapshots = null;
+    /** Add-widget form. Survives inspector redraws so half-typed limits are kept. */
+    let recipeDraft = { kind: 'stat', variant: 'max', params: {} };
 
     let lastDashStatusText = '';
     /**
@@ -185,6 +195,8 @@
     let exportOutputPath = null;
     /** @type {{ host: HTMLElement, chart: object, observer?: ResizeObserver }[]} */
     const plotCharts = [];
+    /** Coalesce ResizeObserver callbacks so one layout pass does not setSize every chart separately. */
+    let plotResizeFrame = 0;
 
     function getMountedUplotCharts() {
         const out = [];
@@ -1512,7 +1524,10 @@
         let worst = 'pass';
         const checksWrap = el('div', 'dash-gate-checks');
         for (let i = 0; i < checks.length; i++) {
-            const node = await renderCheck(checks[i], ctx, table, true);
+            const node = await renderCheck(checks[i], ctx, table, true, {
+                id: widget.id || '',
+                includeScope: widget.includeScope
+            });
             checksWrap.appendChild(node);
             const cls = ['check-pass', 'check-warn', 'check-fail', 'check-err']
                 .find(c => node.classList.contains(c));
@@ -1534,32 +1549,114 @@
         return outer;
     }
 
-    async function renderVerdict(widget) {
-        const w = widgetShell(widget, widget.title || 'Overall acceptance');
-        w.classList.add('dash-verdict-card');
+    function tallyCheckEntries(entries) {
         let worst = 'pass';
         let pass = 0;
         let warn = 0;
         let fail = 0;
-        for (let i = 0; i < checkRollup.length; i++) {
-            const st = checkRollup[i].state === 'err' ? 'fail' : checkRollup[i].state;
+        for (let i = 0; i < entries.length; i++) {
+            const st = entries[i].state === 'err' ? 'fail' : entries[i].state;
             worst = worseCheckState(worst, st);
-            if (checkRollup[i].state === 'pass') {
+            if (entries[i].state === 'pass') {
                 pass++;
-            } else if (checkRollup[i].state === 'warn') {
+            } else if (entries[i].state === 'warn') {
                 warn++;
             } else {
                 fail++;
             }
         }
-        const label = checkRollup.length
+        const label = entries.length
             ? (worst === 'pass' ? 'PASS' : (worst === 'warn' ? 'WARN' : 'FAIL'))
             : 'SKIP';
-        const banner = el('div', 'dash-verdict dash-verdict-' + (checkRollup.length ? worst : 'pass'));
-        banner.appendChild(el('span', null, (widget.title || 'Verdict') + ': ' + label));
-        banner.appendChild(el('span', 'verdict-counts',
-            pass + ' pass · ' + warn + ' warn · ' + fail + ' fail'));
+        return { worst: worst, pass: pass, warn: warn, fail: fail, label: label, empty: !entries.length };
+    }
+
+    function paintVerdictInner(inner, title, tally) {
+        inner.className = 'dash-verdict dash-verdict-' + (tally.empty ? 'pass' : tally.worst);
+        inner.textContent = '';
+        inner.appendChild(el('span', null, title + ': ' + tally.label));
+        inner.appendChild(el('span', 'verdict-counts',
+            tally.pass + ' pass · ' + tally.warn + ' warn · ' + tally.fail + ' fail'));
+    }
+
+    /** Same rules as rollupIncludesCheck in src/dashboard.ts. */
+    function rollupEntryMatches(entry, card) {
+        if (card.getAttribute('data-rollup-unconfigured') === '1') {
+            return false;
+        }
+        const ids = card.getAttribute('data-rollup-ids');
+        if (ids != null && ids !== '') {
+            return ids.split(',').indexOf(entry.ownerId) >= 0;
+        }
+        const origin = card.getAttribute('data-rollup-include');
+        if (origin) {
+            if (entry.includeOrigin === origin) {
+                return true;
+            }
+            const ancestors = entry.includeAncestors || [];
+            return ancestors.indexOf(origin) >= 0;
+        }
+        return true;
+    }
+
+    function entriesForVerdictCard(card) {
+        const out = [];
+        for (let i = 0; i < checkRollup.length; i++) {
+            if (rollupEntryMatches(checkRollup[i], card)) {
+                out.push(checkRollup[i]);
+            }
+        }
+        return out;
+    }
+
+    function stampVerdictCard(w, title, filter) {
+        w.classList.add('dash-verdict-card');
+        w.setAttribute('data-verdict-title', title);
+        if (filter && filter.ids && filter.ids.length) {
+            w.setAttribute('data-rollup-ids', filter.ids.join(','));
+            w.removeAttribute('data-rollup-include');
+            w.removeAttribute('data-rollup-unconfigured');
+        } else if (filter && filter.include) {
+            w.setAttribute('data-rollup-include', filter.include);
+            w.removeAttribute('data-rollup-ids');
+            w.removeAttribute('data-rollup-unconfigured');
+        } else if (filter && filter.unconfigured) {
+            w.setAttribute('data-rollup-unconfigured', '1');
+            w.removeAttribute('data-rollup-ids');
+            w.removeAttribute('data-rollup-include');
+        }
+        const banner = el('div', 'dash-verdict');
+        if (filter && filter.unconfigured) {
+            banner.className = 'dash-verdict dash-verdict-pass';
+            banner.appendChild(el('span', null, title + ': SKIP'));
+            banner.appendChild(el('span', 'verdict-counts',
+                'Select at least one check, gate, or KPI band.'));
+        } else {
+            paintVerdictInner(banner, title, tallyCheckEntries(entriesForVerdictCard(w)));
+        }
         w.appendChild(banner);
+    }
+
+    async function renderVerdict(widget) {
+        const title = widget.title || 'Verdict';
+        const w = widgetShell(widget, widget.title || 'Overall acceptance');
+        stampVerdictCard(w, title, null);
+        return w;
+    }
+
+    async function renderRollup(widget) {
+        const title = widget.title || 'Rollup';
+        const w = widgetShell(widget, title);
+        w.classList.add('dash-rollup-card');
+        const ids = Array.isArray(widget.widgets) ? widget.widgets.filter(Boolean) : [];
+        const origin = widget.includeScope && widget.includeScope.origin;
+        if (ids.length) {
+            stampVerdictCard(w, title, { ids: ids });
+        } else if (origin) {
+            stampVerdictCard(w, title, { include: origin });
+        } else {
+            stampVerdictCard(w, title, { unconfigured: true });
+        }
         return w;
     }
 
@@ -1573,7 +1670,10 @@
                 continue;
             }
             if (item.type === 'check') {
-                w.appendChild(await renderCheck(item, ctx, table));
+                w.appendChild(await renderCheck(item, ctx, table, false, {
+                    id: widget.id || '',
+                    includeScope: widget.includeScope
+                }));
             } else {
                 w.appendChild(await renderStat(item, ctx, table));
             }
@@ -2116,10 +2216,17 @@
         return 'FAIL';
     }
 
-    async function renderCheck(widget, ctx, table, nested) {
+    async function renderCheck(widget, ctx, table, nested, owner) {
         const w = widgetShell(widget, null, { nested: !!nested });
         const res = await evalCheck(widget, ctx);
-        checkRollup.push({ label: widget.label, state: res.state });
+        const scope = (owner && owner.includeScope) || widget.includeScope || null;
+        checkRollup.push({
+            label: widget.label,
+            state: res.state,
+            ownerId: (owner && owner.id) || widget.id || '',
+            includeOrigin: scope && scope.origin ? scope.origin : '',
+            includeAncestors: scope && Array.isArray(scope.ancestors) ? scope.ancestors : []
+        });
         w.classList.add('check-' + res.state);
 
         // Optional link to a related plot: explicit widget.link, else auto-detect a plot
@@ -2319,6 +2426,7 @@
         delete opts.title;
         if (isEditing()) {
             opts.cursor = Object.assign({}, opts.cursor || {}, {
+                show: false,
                 drag: { setScale: false, x: false, y: false }
             });
             opts.select = Object.assign({}, opts.select || {}, { show: false });
@@ -2473,6 +2581,31 @@
         return opts;
     }
 
+    function schedulePlotBuild(entry) {
+        if (!entry) {
+            return;
+        }
+        entry._resizePending = true;
+        if (plotResizeFrame) {
+            return;
+        }
+        plotResizeFrame = requestAnimationFrame(function () {
+            plotResizeFrame = 0;
+            for (let i = 0; i < plotCharts.length; i++) {
+                const e = plotCharts[i];
+                if (!e || !e._resizePending) {
+                    continue;
+                }
+                e._resizePending = false;
+                if (typeof e.build === 'function') {
+                    try {
+                        e.build();
+                    } catch (_) { /* ignore */ }
+                }
+            }
+        });
+    }
+
     function mountUplot(host, resolvedLike, data, annotations, bands, refLines, limitOverlays, syncCtx) {
         let chart = null;
         let observer = null;
@@ -2497,23 +2630,33 @@
             const rect = host.getBoundingClientRect();
             // Prefer the laid-out host width (critical for horizontal/grid subplot panels).
             // Only fall back to 220 when the host has not been measured yet.
-            let measured = Math.floor(rect.width || host.clientWidth || 0);
-            // Detached→live swaps and plot-only dashboards can first layout at ~90px;
-            // uPlot's width:min-content then freezes that size. Floor against the
-            // dashboard root (or widget) so panels expand to the real editor width.
+            const hostW = Math.floor(rect.width || host.clientWidth || 0);
+            // Identical host width means this observation is noise (selection chrome,
+            // scrollbar). Do not setSize — that redraws every series.
+            if (chart && entry._lastHostW === hostW) {
+                return;
+            }
+            entry._lastHostW = hostW;
+            let measured = hostW;
+            // Detached→live swaps can first layout a host at ~90px inside a wider card.
+            // Expand to the card in that case. A card that is itself narrow (span 1 in
+            // the editor) must keep that width — do not substitute the window.
             if (measured < 200) {
                 const widget = host.closest('.dash-widget');
                 const root = document.getElementById('dashboard-root');
                 const widgetW = widget ? Math.floor(widget.getBoundingClientRect().width) : 0;
                 const rootW = root ? Math.floor(root.getBoundingClientRect().width) : 0;
-                // window.innerWidth is the real webview size even when body/root
-                // shrink-wrap to uPlot min-content.
                 const winW = Math.floor(
                     (typeof window !== 'undefined' && window.innerWidth) ||
                     (document.documentElement && document.documentElement.clientWidth) ||
                     0
                 );
-                const refW = Math.max(widgetW, rootW, winW > 40 ? winW - 24 : 0);
+                let refW = 0;
+                if (widgetW > measured + 24) {
+                    refW = widgetW;
+                } else if (widgetW < 80 && rootW < 80 && winW > 200) {
+                    refW = winW - 24;
+                }
                 if (refW > measured + 20) {
                     const wrap = host.parentElement;
                     let peers = 1;
@@ -2581,7 +2724,7 @@
         entry.build = build;
         requestAnimationFrame(build);
         if (typeof ResizeObserver !== 'undefined') {
-            observer = new ResizeObserver(() => build());
+            observer = new ResizeObserver(function () { schedulePlotBuild(entry); });
             observer.observe(host);
             entry.observer = observer;
         }
@@ -3340,6 +3483,8 @@
                 node = await renderGate(widget, ctx, tbl);
             } else if (widget.type === 'verdict') {
                 node = await renderVerdict(widget);
+            } else if (widget.type === 'rollup') {
+                node = await renderRollup(widget);
             } else if (widget.type === 'kpis') {
                 node = await renderKpis(widget, ctx, tbl);
             } else if (widget.type === 'grid') {
@@ -3358,8 +3503,15 @@
                     node.appendChild(el('div', 'dash-error', 'grid error: ' + e.message));
                 }
             } else if (widget.type === 'compare') {
-                // Aggregate path handles compare; ignore here if somehow present.
-                return;
+                // Aggregate / both draw the real table on the aggregate path.
+                // Other modes keep an editor card so the outline still has a target.
+                const dashMode = (payload && payload.mode) || 'per-file';
+                if (!isEditing() || dashMode === 'aggregate' || dashMode === 'both') {
+                    return;
+                }
+                node = widgetShell(widget, widget.title || 'Compare');
+                node.appendChild(el('div', 'check-detail',
+                    'Compare tables render when the dashboard mode is aggregate or both.'));
             }
             if (node) {
                 if (opts && opts.stampEditIndex && listIndex != null) {
@@ -3686,6 +3838,8 @@
                 }
             } else if (widget.type === 'verdict') {
                 container.appendChild(await renderVerdict(widget));
+            } else if (widget.type === 'rollup') {
+                container.appendChild(await renderRollup(widget));
             }
         }
 
@@ -4124,6 +4278,25 @@
             node.appendChild(await renderVerdict({
                 type: 'verdict',
                 title: node.getAttribute('title') || 'Overall acceptance',
+                span: Number(node.getAttribute('span')) || undefined
+            }));
+        }
+
+        const rollupNodes = Array.prototype.slice.call(container.querySelectorAll('vsp-rollup'));
+        for (const node of rollupNodes) {
+            const raw = node.getAttribute('widgets') || '';
+            const ids = raw.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+            const title = node.getAttribute('title') || 'Rollup';
+            node.textContent = '';
+            if (!ids.length) {
+                node.appendChild(el('div', 'dash-error',
+                    'vsp-rollup requires widgets="id,id", or use rollup on vsp-include'));
+                continue;
+            }
+            node.appendChild(await renderRollup({
+                type: 'rollup',
+                title: title,
+                widgets: ids,
                 span: Number(node.getAttribute('span')) || undefined
             }));
         }
@@ -4896,8 +5069,305 @@
         bar.appendChild(saveBtn);
     }
 
+    function widgetDataSig(w) {
+        if (!w || typeof w !== 'object') {
+            return '';
+        }
+        const copy = {};
+        const keys = Object.keys(w).sort();
+        for (let i = 0; i < keys.length; i++) {
+            const k = keys[i];
+            if (k === 'title' || k === 'label' || k === 'note' || k === 'span') {
+                continue;
+            }
+            if (k === 'text' && w.type === 'markdown') {
+                continue;
+            }
+            copy[k] = w[k];
+        }
+        return JSON.stringify(copy);
+    }
+
+    function widgetLightSig(w) {
+        return JSON.stringify({
+            title: (w && w.title) || '',
+            label: (w && w.label) || '',
+            note: (w && w.note) || '',
+            span: !w || w.span == null ? null : Number(w.span),
+            text: w && w.type === 'markdown' ? (w.text || '') : ''
+        });
+    }
+
+    function rememberEditSnapshots() {
+        if (!isEditing() || !layoutDraft) {
+            editWidgetSnapshots = null;
+            return;
+        }
+        const list = layoutDraft.widgets;
+        const next = [];
+        for (let i = 0; i < list.length; i++) {
+            const w = list[i];
+            next.push({
+                id: (w && w.id) || '',
+                data: widgetDataSig(w),
+                light: widgetLightSig(w)
+            });
+        }
+        editWidgetSnapshots = next;
+    }
+
+    function editingPatchModeOk() {
+        const mode = (payload && payload.mode) || 'per-file';
+        return mode === 'per-file' || mode === 'sections';
+    }
+
+    function renderedSpan(widget) {
+        const cols = layoutColumnCount();
+        const minS = effectiveMinSpan(widget, cols);
+        const raw = widget && widget.span != null ? Number(widget.span) : minS;
+        return layoutApi().clampRenderedSpan(raw, minS, cols);
+    }
+
+    function currentSpanChip(widget) {
+        const cols = layoutColumnCap();
+        const minS = effectiveMinSpan(widget, cols);
+        return Math.min(cols, Math.max(minS, Number(widget.span) || minS));
+    }
+
+    function applySpanClass(node, widget) {
+        const span = renderedSpan(widget);
+        const classes = node.className ? node.className.split(/\s+/) : [];
+        for (let i = 0; i < classes.length; i++) {
+            if (/^span-\d+$/.test(classes[i])) {
+                node.classList.remove(classes[i]);
+            }
+        }
+        if (span > 1) {
+            node.classList.add('span-' + span);
+        }
+    }
+
+    function setWidgetTitleText(titleRow, text) {
+        const handle = titleRow.querySelector('.dash-edit-handle');
+        let textNode = null;
+        for (let i = 0; i < titleRow.childNodes.length; i++) {
+            if (titleRow.childNodes[i].nodeType === 3) {
+                textNode = titleRow.childNodes[i];
+                break;
+            }
+        }
+        if (!text) {
+            if (textNode) {
+                textNode.nodeValue = '';
+            }
+            return;
+        }
+        if (textNode) {
+            textNode.nodeValue = text;
+        } else {
+            titleRow.appendChild(document.createTextNode(text));
+        }
+        if (handle && titleRow.firstChild !== handle) {
+            titleRow.insertBefore(handle, titleRow.firstChild);
+        }
+    }
+
+    function applyLightChrome(node, widget, prevLight) {
+        const title = widget.title || '';
+        const label = widget.label || '';
+        const note = widget.note || '';
+        const spanChanged = !prevLight || Number(prevLight.span) !== Number(widget.span == null ? null : widget.span);
+        if (spanChanged) {
+            applySpanClass(node, widget);
+        }
+        if (!prevLight || prevLight.title !== title) {
+            let titleRow = node.querySelector(':scope > .widget-title');
+            const usesTitle = widget.type === 'plot' || widget.type === 'events' ||
+                widget.type === 'grid' || widget.type === 'kpis' ||
+                widget.type === 'verdict' || widget.type === 'rollup' || widget.type === 'compare';
+            if (!titleRow && title && usesTitle) {
+                titleRow = el('div', 'widget-title');
+                const handle = node.querySelector(':scope > .dash-edit-handle');
+                if (handle) {
+                    titleRow.appendChild(handle);
+                }
+                node.insertBefore(titleRow, node.firstChild);
+            }
+            if (titleRow) {
+                setWidgetTitleText(titleRow, title);
+            }
+            if (widget.type === 'verdict' || widget.type === 'rollup') {
+                const heading = title || (widget.type === 'rollup' ? 'Rollup' : 'Verdict');
+                node.setAttribute('data-verdict-title', heading);
+                const span = node.querySelector(':scope > .dash-verdict > span');
+                if (span) {
+                    const m = String(span.textContent || '').match(/:\s*(PASS|WARN|FAIL|SKIP)\s*$/);
+                    span.textContent = heading + ': ' + (m ? m[1] : 'SKIP');
+                }
+            }
+        }
+        if (!prevLight || prevLight.label !== label || (widget.type === 'gate' && prevLight.title !== title)) {
+            if (widget.type === 'stat') {
+                const lab = node.querySelector(':scope > .stat-card > .stat-label');
+                if (lab) {
+                    lab.textContent = label;
+                }
+            } else if (widget.type === 'check') {
+                const lab = node.querySelector(':scope > .check-card .check-label');
+                if (lab) {
+                    lab.textContent = label;
+                }
+            } else if (widget.type === 'gate') {
+                const lab = node.querySelector(':scope > .dash-gate-meta .dash-gate-checks > .dash-widget .check-label');
+                if (lab) {
+                    lab.textContent = label || title || 'Gate';
+                }
+            }
+        }
+        if (widget.type === 'gate' && (!prevLight || prevLight.note !== note)) {
+            const meta = node.querySelector(':scope > .dash-gate-meta');
+            if (meta) {
+                let noteEl = meta.querySelector(':scope > .dash-gate-note');
+                if (note) {
+                    if (!noteEl) {
+                        noteEl = el('p', 'dash-gate-note', note);
+                        const before = meta.querySelector(':scope > .dash-gate-checks, :scope > .check-detail');
+                        meta.insertBefore(noteEl, before);
+                    } else {
+                        noteEl.textContent = note;
+                    }
+                } else if (noteEl && noteEl.parentNode) {
+                    noteEl.parentNode.removeChild(noteEl);
+                }
+            }
+        }
+        if (widget.type === 'markdown' && (!prevLight || prevLight.text !== (widget.text || ''))) {
+            const body = node.querySelector(':scope > .markdown-body');
+            if (body && body.parentNode) {
+                body.parentNode.replaceChild(tinyMarkdown(widget.text || ''), body);
+            }
+        }
+        return spanChanged;
+    }
+
+    function editNodesByIndex() {
+        const nodes = editorWidgetNodes();
+        const map = [];
+        for (let i = 0; i < nodes.length; i++) {
+            const idx = editIndexOf(nodes[i]);
+            if (idx < 0) {
+                continue;
+            }
+            if (!map[idx]) {
+                map[idx] = [];
+            }
+            map[idx].push(nodes[i]);
+        }
+        return map;
+    }
+
+    function resizePlotsIn(node) {
+        for (let i = 0; i < plotCharts.length; i++) {
+            const e = plotCharts[i];
+            if (e && e.host && node.contains(e.host) && typeof e.build === 'function') {
+                try {
+                    e.build();
+                } catch (_) { /* ignore */ }
+            }
+        }
+    }
+
+    function syncWidthChips(span) {
+        if (!inspectorEl) {
+            return;
+        }
+        const chips = inspectorEl.querySelectorAll('.dash-width-chip');
+        const cur = Number(span);
+        for (let i = 0; i < chips.length; i++) {
+            chips[i].classList.toggle('selected', Number(chips[i].textContent) === cur);
+        }
+    }
+
+    /**
+     * Title, label, note, span, and markdown text do not need a new plot/grid.
+     * Any other widget change, or a mode that draws shared aggregate charts, falls through.
+     */
+    function tryPatchEditingCanvas() {
+        if (!isEditing() || !layoutDraft || !editWidgetSnapshots || !rootEl) {
+            return false;
+        }
+        if (!editingPatchModeOk()) {
+            return false;
+        }
+        const list = layoutDraft.widgets;
+        if (list.length !== editWidgetSnapshots.length) {
+            return false;
+        }
+        const changed = [];
+        for (let i = 0; i < list.length; i++) {
+            const w = list[i];
+            const prev = editWidgetSnapshots[i];
+            if (!prev || prev.id !== ((w && w.id) || '') || prev.data !== widgetDataSig(w)) {
+                return false;
+            }
+            if (prev.light !== widgetLightSig(w)) {
+                changed.push(i);
+            }
+        }
+        if (!changed.length) {
+            return true;
+        }
+        const byIndex = editNodesByIndex();
+        for (let c = 0; c < changed.length; c++) {
+            if (!byIndex[changed[c]] || !byIndex[changed[c]].length) {
+                return false;
+            }
+        }
+        const spanNodes = [];
+        for (let c = 0; c < changed.length; c++) {
+            const idx = changed[c];
+            const w = list[idx];
+            let prevLight = null;
+            try {
+                prevLight = JSON.parse(editWidgetSnapshots[idx].light);
+            } catch (_) {
+                prevLight = null;
+            }
+            const nodes = byIndex[idx];
+            for (let n = 0; n < nodes.length; n++) {
+                if (applyLightChrome(nodes[n], w, prevLight)) {
+                    spanNodes.push(nodes[n]);
+                }
+            }
+            const li = outlineEl && outlineEl.children[idx];
+            if (li && li.lastChild && li.lastChild.nodeType === 3) {
+                li.lastChild.nodeValue = widgetLabel(w);
+            }
+            if (idx === selectedWidgetIndex) {
+                syncWidthChips(currentSpanChip(w));
+            }
+        }
+        rememberEditSnapshots();
+        if (spanNodes.length) {
+            // The span class is laid out on the next frame; measure on the one after that.
+            requestAnimationFrame(function () {
+                requestAnimationFrame(function () {
+                    for (let i = 0; i < spanNodes.length; i++) {
+                        resizePlotsIn(spanNodes[i]);
+                    }
+                });
+            });
+        }
+        return true;
+    }
+
     /** Re-render the dashboard from the current paramValues without dropping cached tables. */
     function rerenderKeepingCache() {
+        try {
+            if (tryPatchEditingCanvas()) {
+                return;
+            }
+        } catch (_) { /* structural edit falls through to a full render */ }
         scheduleRenderDashboard(true);
     }
 
@@ -4941,6 +5411,7 @@
         updateVerdictBanner();
         refreshVerdictCards();
         decorateEditorWidgets();
+        rememberEditSnapshots();
         syncEditorChrome();
         // Resize plots to the webview width, then notify host (pending export / tests).
         settleLayout().then(function () {
@@ -5001,6 +5472,9 @@
         }
         if (w.type === 'verdict') {
             return 'Verdict';
+        }
+        if (w.type === 'rollup') {
+            return 'Rollup';
         }
         return w.type || 'widget';
     }
@@ -5116,6 +5590,7 @@
         layoutSnapshot = cloneWidgets(layoutDraft.widgets);
         layoutDirty = false;
         selectedWidgetIndex = layoutDraft.widgets.length ? 0 : -1;
+        editWidgetSnapshots = null;
         payload.widgets = layoutDraft.widgets;
         if (vscode) {
             vscode.postMessage({ command: 'dashboardEditDirty', dirty: false });
@@ -5145,6 +5620,7 @@
         }
         layoutDraft = null;
         layoutSnapshot = null;
+        editWidgetSnapshots = null;
         layoutDirty = false;
         selectedWidgetIndex = -1;
         document.body.classList.remove('dash-editing');
@@ -5297,13 +5773,7 @@
             li.appendChild(el('span', 'ol-type', w.type || '?'));
             li.appendChild(document.createTextNode(widgetLabel(w)));
             li.addEventListener('click', (function (idx) {
-                return function () {
-                    selectedWidgetIndex = idx;
-                    inspectorPending = null;
-                    renderOutline();
-                    renderInspector();
-                    highlightSelectedWidget();
-                };
+                return function () { selectWidget(idx); };
             })(i));
             li.addEventListener('dragstart', (function (idx) {
                 return function (ev) {
@@ -5355,9 +5825,18 @@
         return out;
     }
 
+    const numericHeaderCache = new WeakMap();
+
     function isNumericHeader(table, name) {
-        const nums = numericHeaders(table);
-        return nums.indexOf(name) >= 0;
+        if (!table || !name) {
+            return false;
+        }
+        let set = numericHeaderCache.get(table);
+        if (!set) {
+            set = new Set(numericHeaders(table));
+            numericHeaderCache.set(table, set);
+        }
+        return set.has(name);
     }
 
     function selectedDraftWidget() {
@@ -5383,9 +5862,11 @@
         if (!layoutDraft) {
             return;
         }
-        layoutDraft.widgets.push(normalizeNewWidget(w));
+        const at = nextInsertIndex();
+        layoutDraft.widgets.splice(at, 0, normalizeNewWidget(w));
         ensureDraftIds(layoutDraft.widgets);
-        selectedWidgetIndex = layoutDraft.widgets.length - 1;
+        selectedWidgetIndex = at;
+        insertAtIndex = at + 1;
         inspectorPending = null;
         payload.widgets = layoutDraft.widgets;
         markLayoutDirty();
@@ -5529,12 +6010,91 @@
         return uniq;
     }
 
-    function deselectWidget() {
+    function nextInsertIndex() {
+        const n = layoutDraft && layoutDraft.widgets ? layoutDraft.widgets.length : 0;
+        if (insertAtIndex == null) {
+            return n;
+        }
+        return Math.max(0, Math.min(n, insertAtIndex));
+    }
+
+    /**
+     * Document-order slot nearest a canvas click. A click below the last row
+     * appends; a click above the first row inserts at the start; otherwise the
+     * nearest card's near edge decides before vs after.
+     */
+    function insertIndexAtPoint(x, y) {
+        const nodes = editorWidgetNodes();
+        const items = [];
+        for (let i = 0; i < nodes.length; i++) {
+            const idx = editIndexOf(nodes[i]);
+            if (idx < 0) {
+                continue;
+            }
+            items.push({ idx: idx, rect: nodes[i].getBoundingClientRect() });
+        }
+        items.sort(function (a, b) { return a.idx - b.idx; });
+        if (!items.length) {
+            return 0;
+        }
+        let minTop = Infinity;
+        let maxBottom = -Infinity;
+        for (let i = 0; i < items.length; i++) {
+            minTop = Math.min(minTop, items[i].rect.top);
+            maxBottom = Math.max(maxBottom, items[i].rect.bottom);
+        }
+        if (y > maxBottom + 8) {
+            return items[items.length - 1].idx + 1;
+        }
+        if (y < minTop - 8) {
+            return items[0].idx;
+        }
+        let best = items[0];
+        let bestDist = Infinity;
+        for (let i = 0; i < items.length; i++) {
+            const r = items[i].rect;
+            const dx = x < r.left ? r.left - x : (x > r.right ? x - r.right : 0);
+            const dy = y < r.top ? r.top - y : (y > r.bottom ? y - r.bottom : 0);
+            const dist = dx * dx + dy * dy;
+            if (dist < bestDist) {
+                bestDist = dist;
+                best = items[i];
+            }
+        }
+        const midX = (best.rect.left + best.rect.right) / 2;
+        const midY = (best.rect.top + best.rect.bottom) / 2;
+        const sameRow = y >= best.rect.top - 12 && y <= best.rect.bottom + 12;
+        const before = sameRow ? x < midX : y < midY;
+        return before ? best.idx : best.idx + 1;
+    }
+
+    function deselectWidget(point) {
+        if (point && layoutDraft) {
+            insertAtIndex = insertIndexAtPoint(point.x, point.y);
+        } else if (selectedWidgetIndex >= 0) {
+            insertAtIndex = selectedWidgetIndex + 1;
+        }
         selectedWidgetIndex = -1;
         inspectorPending = null;
-        renderOutline();
-        renderInspector();
-        highlightSelectedWidget();
+        paintSelectionChrome();
+        scheduleInspectorPaint();
+    }
+
+    function insertAnchorPhrase() {
+        if (!layoutDraft || !layoutDraft.widgets) {
+            return 'at the end';
+        }
+        const at = nextInsertIndex();
+        const list = layoutDraft.widgets;
+        if (at <= 0) {
+            return 'at the start';
+        }
+        if (at >= list.length) {
+            return 'at the end';
+        }
+        const prev = list[at - 1];
+        const name = (prev && (prev.title || prev.label)) || (prev && prev.type) || 'the previous card';
+        return 'after ' + name;
     }
 
     function renderPalette() {
@@ -5560,10 +6120,49 @@
         addBtn('Verdict', function () {
             return { type: 'verdict', span: layoutColumnCap(), minSpan: 3, title: 'Overall acceptance' };
         });
+        addBtn('Rollup', function () {
+            if (layoutDraft && layoutDraft.widgets) {
+                ensureDraftIds(layoutDraft.widgets);
+            }
+            const ids = [];
+            const list = layoutDraft && layoutDraft.widgets ? layoutDraft.widgets : [];
+            for (let i = 0; i < list.length; i++) {
+                if (isRollupTarget(list[i]) && list[i].id) {
+                    ids.push(list[i].id);
+                }
+            }
+            const card = { type: 'rollup', span: layoutColumnCap(), minSpan: 3, title: 'Rollup' };
+            if (ids.length) {
+                card.widgets = ids;
+            }
+            return card;
+        });
         addBtn('KPIs', function () {
             return { type: 'kpis', span: layoutColumnCap(), minSpan: 3, items: [
                 { type: 'stat', label: 'Rows', value: 'data.rowCount' }
             ] };
+        });
+        const gateBtn = el('button', 'dash-palette-item');
+        gateBtn.type = 'button';
+        gateBtn.textContent = 'Gate card';
+        gateBtn.title = 'Opens the Gate card recipe. Set the limit, then Add widget.';
+        gateBtn.addEventListener('click', function () {
+            if (!inspectorColumn) {
+                inspectorColumn = preferredRecipeColumn() || null;
+            }
+            recipeDraft = { kind: 'gate', variant: 'max', params: {} };
+            deselectWidget();
+        });
+        paletteListEl.appendChild(gateBtn);
+        addBtn('Compare', function () {
+            const col = preferredRecipeColumn();
+            const expr = col ? ('max(' + colExprJs(col) + ')') : 'data.rowCount';
+            return {
+                type: 'compare',
+                span: layoutColumnCap(),
+                title: 'Compare',
+                columns: [{ label: col ? ('Peak ' + col) : 'Rows', expr: expr, format: '2' }]
+            };
         });
     }
 
@@ -5574,40 +6173,477 @@
         return wrap;
     }
 
-    function recipeChip(label, onClick) {
-        const b = el('button', 'dash-palette-item');
-        b.type = 'button';
-        b.textContent = label;
-        b.addEventListener('click', onClick);
-        return b;
-    }
-
     function recipeBlock(title) {
         const box = el('div', 'dash-recipe-block');
         box.appendChild(el('h4', null, title));
         return box;
     }
 
-    function addStatRecipe(col, reducer) {
-        const item = {
-            type: 'stat',
-            label: (reducer === 'max' ? 'Peak ' : reducer === 'min' ? 'Min ' : 'Mean ') + col,
-            value: reducer + '(' + colExprJs(col) + ')',
-            format: '2'
-        };
+    function quoteJs(value) {
+        return "'" + String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
+    }
+
+    function eqLit(raw, numeric) {
+        const text = raw == null ? '' : String(raw).trim();
+        if (numeric && text && Number.isFinite(Number(text))) {
+            return String(Number(text));
+        }
+        return quoteJs(text);
+    }
+
+    function preferredRecipeColumn() {
+        if (inspectorColumn) {
+            return inspectorColumn;
+        }
+        const table = firstTable();
+        const headers = inspectableHeaders(table);
+        for (let i = 0; i < headers.length; i++) {
+            if (isNumericHeader(table, headers[i])) {
+                return headers[i];
+            }
+        }
+        return headers[0] || '';
+    }
+
+    /**
+     * Column recipes. `numeric: true` is numeric columns only, `false` is
+     * categorical only, omitted means both. `expr` builds a sandboxed expression
+     * from col('…') text plus the form values.
+     */
+    function recipeCatalog(kind) {
+        if (kind === 'stat') {
+            return [
+                { id: 'max', label: 'Peak (max)', numeric: true, format: '2',
+                    title: function (col) { return 'Peak ' + col; },
+                    expr: function (c) { return 'max(' + c + ')'; } },
+                { id: 'min', label: 'Min', numeric: true,
+                    title: function (col) { return 'Min ' + col; },
+                    expr: function (c) { return 'min(' + c + ')'; } },
+                { id: 'mean', label: 'Mean', numeric: true,
+                    title: function (col) { return 'Mean ' + col; },
+                    expr: function (c) { return 'mean(' + c + ')'; } },
+                { id: 'median', label: 'Median', numeric: true,
+                    title: function (col) { return 'Median ' + col; },
+                    expr: function (c) { return 'median(' + c + ')'; } },
+                { id: 'std', label: 'Std dev (population)', numeric: true,
+                    title: function (col) { return 'Std ' + col; },
+                    expr: function (c) { return 'std(' + c + ')'; } },
+                { id: 'stdSample', label: 'Std dev (sample)', numeric: true,
+                    title: function (col) { return 'Sample std ' + col; },
+                    expr: function (c) { return 'stdSample(' + c + ')'; } },
+                { id: 'variance', label: 'Variance', numeric: true,
+                    title: function (col) { return 'Variance ' + col; },
+                    expr: function (c) { return 'variance(' + c + ')'; } },
+                { id: 'sum', label: 'Sum', numeric: true,
+                    title: function (col) { return 'Sum ' + col; },
+                    expr: function (c) { return 'sum(' + c + ')'; } },
+                { id: 'count', label: 'Finite count', numeric: true, format: '0',
+                    title: function (col) { return 'Count ' + col; },
+                    expr: function (c) { return 'count(' + c + ')'; } },
+                { id: 'percentile', label: 'Percentile', numeric: true,
+                    params: [{ key: 'p', label: 'Percent (0–100)', placeholder: '95', default: '95' }],
+                    title: function (col, v) { return 'P' + v.p + ' ' + col; },
+                    expr: function (c, v) { return 'percentile(' + c + ', ' + v.p + ')'; },
+                    ready: function (v) { return v.p >= 0 && v.p <= 100; } },
+                { id: 'first', label: 'First value', numeric: true,
+                    title: function (col) { return 'First ' + col; },
+                    expr: function (c) { return c + '[0]'; } },
+                { id: 'latest', label: 'Latest value', numeric: true,
+                    title: function (col) { return 'Latest ' + col; },
+                    expr: function (c) { return c + '[data.rowCount - 1]'; } },
+                { id: 'range', label: 'Range (max − min)', numeric: true,
+                    title: function (col) { return 'Range ' + col; },
+                    expr: function (c) { return 'max(' + c + ') - min(' + c + ')'; } },
+                { id: 'slope', label: 'Slope vs X', numeric: true,
+                    title: function (col) { return 'Slope ' + col; },
+                    expr: function (c) { return 'linfit(' + c + ').slope'; } },
+                { id: 'r2', label: 'Fit R²', numeric: true,
+                    title: function (col) { return 'R² ' + col; },
+                    expr: function (c) { return 'linfit(' + c + ').r2'; } },
+                { id: 'corr', label: 'Correlation', numeric: true,
+                    params: [{ key: 'other', label: 'Against', columns: 'numeric' }],
+                    title: function (col, v) { return col + ' vs ' + v.other; },
+                    expr: function (c, v) { return 'corr(' + c + ', ' + colExprJs(v.other) + ')'; } },
+                { id: 'crossCount', label: 'Crossing count', numeric: true, format: '0',
+                    params: [{ key: 'level', label: 'Level' }],
+                    title: function (col) { return col + ' crossings'; },
+                    expr: function (c, v) { return 'crossings(' + c + ', ' + v.level + ').length'; } },
+                { id: 'firstCross', label: 'First crossing (x)', numeric: true,
+                    params: [{ key: 'level', label: 'Level' }],
+                    title: function (col) { return 'First cross ' + col; },
+                    expr: function (c, v) { return 'firstCross(' + c + ', ' + v.level + ')?.x'; } },
+                { id: 'lastCross', label: 'Last crossing (x)', numeric: true,
+                    params: [{ key: 'level', label: 'Level' }],
+                    title: function (col) { return 'Last cross ' + col; },
+                    expr: function (c, v) { return 'lastCross(' + c + ', ' + v.level + ')?.x'; } },
+                { id: 'transitions', label: 'Transition count', format: '0',
+                    title: function (col) { return col + ' transitions'; },
+                    expr: function (c) { return 'transitions(' + c + ').length'; } },
+                { id: 'states', label: 'States in path', format: '0',
+                    title: function (col) { return col + ' states'; },
+                    expr: function (c) { return 'statePath(' + c + ').length'; } },
+                { id: 'dwell', label: 'Total dwell',
+                    params: [{ key: 'value', label: 'Value', text: true }],
+                    title: function (col, v) { return col + ' dwell ' + v.value; },
+                    expr: function (c, v) { return 'dwell(' + c + ', ' + eqLit(v.value, v.numeric) + ')'; } },
+                { id: 'maxDwell', label: 'Longest dwell',
+                    params: [{ key: 'value', label: 'Value', text: true }],
+                    title: function (col, v) { return col + ' longest ' + v.value; },
+                    expr: function (c, v) { return 'maxDwell(' + c + ', ' + eqLit(v.value, v.numeric) + ')'; } },
+                { id: 'timeUntil', label: 'Time from → to',
+                    params: [
+                        { key: 'from', label: 'From', text: true },
+                        { key: 'to', label: 'To', text: true }
+                    ],
+                    title: function (col, v) { return col + ' ' + v.from + ' → ' + v.to; },
+                    expr: function (c, v) {
+                        return 'timeUntil(' + c + ', ' + eqLit(v.from, v.numeric) + ', ' +
+                            eqLit(v.to, v.numeric) + ')';
+                    } }
+            ];
+        }
+        if (kind === 'check') {
+            return [
+                { id: 'max', label: '≤ max', numeric: true,
+                    params: [
+                        { key: 'max', label: 'Max' },
+                        { key: 'warnMax', label: 'Warn max (optional)', optional: true }
+                    ] },
+                { id: 'min', label: '≥ min', numeric: true,
+                    params: [
+                        { key: 'min', label: 'Min' },
+                        { key: 'warnMin', label: 'Warn min (optional)', optional: true }
+                    ] },
+                { id: 'band', label: 'In band', numeric: true,
+                    params: [
+                        { key: 'min', label: 'Min' },
+                        { key: 'max', label: 'Max' }
+                    ] },
+                { id: 'enter', label: 'Enter value within',
+                    params: [
+                        { key: 'enter', label: 'Enter value', text: true },
+                        { key: 'within', label: 'Within' }
+                    ] },
+                { id: 'hold', label: 'Hold value',
+                    params: [
+                        { key: 'hold', label: 'Value', text: true },
+                        { key: 'holdMin', label: 'Min duration' }
+                    ] }
+            ];
+        }
+        if (kind === 'events') {
+            return [
+                { id: 'crossings', label: 'Crossings', numeric: true,
+                    params: [
+                        { key: 'level', label: 'Level' },
+                        { key: 'dir', label: 'Direction', select: ['both', 'rising', 'falling'] }
+                    ],
+                    title: function (col) { return col + ' crossings'; },
+                    expr: function (c, v) {
+                        return v.dir && v.dir !== 'both'
+                            ? 'crossings(' + c + ', ' + v.level + ', ' + quoteJs(v.dir) + ')'
+                            : 'crossings(' + c + ', ' + v.level + ')';
+                    } },
+                { id: 'transitions', label: 'Transitions',
+                    title: function (col) { return col + ' transitions'; },
+                    expr: function (c) { return 'transitions(' + c + ')'; } },
+                { id: 'pulses', label: 'Pulses', numeric: true,
+                    params: [{ key: 'level', label: 'Level' }],
+                    title: function (col) { return col + ' pulses'; },
+                    expr: function (c, v) { return 'pulses(' + c + ', ' + v.level + ')'; } },
+                { id: 'peaks', label: 'Peaks', numeric: true,
+                    title: function (col) { return col + ' peaks'; },
+                    expr: function (c) { return 'peaks(' + c + ')'; } },
+                { id: 'plateaus', label: 'Plateaus', numeric: true,
+                    params: [{ key: 'tol', label: 'Tolerance', placeholder: '0', optional: true }],
+                    title: function (col) { return col + ' plateaus'; },
+                    expr: function (c, v) {
+                        const tol = Number.isFinite(v.tol) ? v.tol : 0;
+                        return 'plateaus(' + c + ', ' + tol + ')';
+                    } },
+                { id: 'outliers', label: 'Outliers', numeric: true,
+                    params: [{ key: 'k', label: 'k·σ', placeholder: '3', optional: true }],
+                    title: function (col) { return col + ' outliers'; },
+                    expr: function (c, v) {
+                        return Number.isFinite(v.k) ? 'outliers(' + c + ', ' + v.k + ')' : 'outliers(' + c + ')';
+                    } },
+                { id: 'whereAbove', label: 'Samples above', numeric: true,
+                    params: [{ key: 'level', label: 'Level' }],
+                    title: function (col) { return col + ' above'; },
+                    expr: function (c, v) { return 'where(' + c + ', v => v > ' + v.level + ')'; } },
+                { id: 'whereBelow', label: 'Samples below', numeric: true,
+                    params: [{ key: 'level', label: 'Level' }],
+                    title: function (col) { return col + ' below'; },
+                    expr: function (c, v) { return 'where(' + c + ', v => v < ' + v.level + ')'; } },
+                { id: 'whereEq', label: 'Samples equal to',
+                    params: [{ key: 'value', label: 'Value', text: true }],
+                    title: function (col, v) { return col + ' = ' + v.value; },
+                    expr: function (c, v) {
+                        return 'where(' + c + ', v => v === ' + eqLit(v.value, v.numeric) + ')';
+                    } },
+                { id: 'regions', label: 'Regions equal to',
+                    params: [{ key: 'value', label: 'Value', text: true }],
+                    title: function (col, v) { return col + ' regions ' + v.value; },
+                    expr: function (c, v) {
+                        return 'regions(' + c + ', v => v === ' + eqLit(v.value, v.numeric) + ')';
+                    } },
+                { id: 'step', label: 'Step violations', numeric: true,
+                    params: [{ key: 'step', label: 'Expected step' }],
+                    title: function (col) { return col + ' step violations'; },
+                    expr: function (c, v) { return 'stepViolations(' + c + ', ' + v.step + ')'; } },
+                { id: 'mono', label: 'Monotonic breaks', numeric: true,
+                    params: [{ key: 'dir', label: 'Direction',
+                        select: ['nondecreasing', 'increasing', 'nonincreasing', 'decreasing'] }],
+                    title: function (col) { return col + ' monotonic breaks'; },
+                    expr: function (c, v) {
+                        return v.dir && v.dir !== 'nondecreasing'
+                            ? 'monotonicViolations(' + c + ', { direction: ' + quoteJs(v.dir) + ' })'
+                            : 'monotonicViolations(' + c + ')';
+                    } }
+            ];
+        }
+        if (kind === 'gate') {
+            return [
+                { id: 'max', label: 'Peak ≤ max + plot', numeric: true,
+                    params: [
+                        { key: 'max', label: 'Max' },
+                        { key: 'warnMax', label: 'Warn max (optional)', optional: true }
+                    ] },
+                { id: 'min', label: 'Floor ≥ min + plot', numeric: true,
+                    params: [
+                        { key: 'min', label: 'Min' },
+                        { key: 'warnMin', label: 'Warn min (optional)', optional: true }
+                    ] },
+                { id: 'band', label: 'Band + plot', numeric: true,
+                    params: [
+                        { key: 'min', label: 'Min' },
+                        { key: 'max', label: 'Max' }
+                    ] },
+                { id: 'enter', label: 'Enter value within + plot',
+                    params: [
+                        { key: 'enter', label: 'Enter value', text: true },
+                        { key: 'within', label: 'Within' }
+                    ] }
+            ];
+        }
+        return [
+            { id: 'vsx', label: 'vs X', expr: function () { return ''; }, title: function (col) { return col; } }
+        ];
+    }
+
+    function recipeKinds(kpisBand) {
+        const kinds = [
+            { id: 'stat', label: 'Stat' },
+            { id: 'check', label: 'Check' }
+        ];
+        if (!kpisBand) {
+            kinds.push(
+                { id: 'plot', label: 'Plot' },
+                { id: 'gate', label: 'Gate card' },
+                { id: 'events', label: 'Events' }
+            );
+        }
+        return kinds;
+    }
+
+    function recipeVariants(kind, numeric) {
+        return recipeCatalog(kind).filter(function (v) {
+            return v.numeric == null || v.numeric === numeric;
+        });
+    }
+
+    function activeRecipeVariant(numeric) {
+        const list = recipeVariants(recipeDraft.kind, numeric);
+        for (let i = 0; i < list.length; i++) {
+            if (list[i].id === recipeDraft.variant) {
+                return list[i];
+            }
+        }
+        return list[0] || null;
+    }
+
+    function ensureRecipeDraft(numeric, kpisBand) {
+        const kinds = recipeKinds(kpisBand);
+        if (!kinds.some(function (k) { return k.id === recipeDraft.kind; })) {
+            recipeDraft.kind = 'stat';
+            recipeDraft.variant = 'max';
+            recipeDraft.params = {};
+        }
+        const list = recipeVariants(recipeDraft.kind, numeric);
+        if (!list.length) {
+            recipeDraft.kind = 'stat';
+            recipeDraft.variant = recipeVariants('stat', numeric)[0].id;
+            recipeDraft.params = {};
+            return;
+        }
+        if (!list.some(function (v) { return v.id === recipeDraft.variant; })) {
+            recipeDraft.variant = list[0].id;
+            recipeDraft.params = {};
+        }
+    }
+
+    function recipeParamValues(variant, numeric) {
+        const out = { numeric: numeric };
+        const params = (variant && variant.params) || [];
+        for (let i = 0; i < params.length; i++) {
+            const spec = params[i];
+            const raw = recipeDraft.params[spec.key];
+            const filled = raw == null || raw === '' ? spec.default : raw;
+            if (spec.select) {
+                out[spec.key] = filled || spec.select[0];
+            } else if (spec.text || spec.columns) {
+                out[spec.key] = filled == null ? '' : String(filled);
+            } else {
+                out[spec.key] = optionalRecipeNumber(filled);
+            }
+        }
+        return out;
+    }
+
+    function recipeReady(variant, values) {
+        if (!variant) {
+            return false;
+        }
+        const params = variant.params || [];
+        for (let i = 0; i < params.length; i++) {
+            const spec = params[i];
+            if (spec.optional) {
+                continue;
+            }
+            const v = values[spec.key];
+            if (spec.text || spec.columns || spec.select) {
+                if (!String(v || '').trim()) {
+                    return false;
+                }
+            } else if (!Number.isFinite(v)) {
+                return false;
+            }
+        }
+        if (variant.ready && !variant.ready(values)) {
+            return false;
+        }
+        return true;
+    }
+
+    function insertWidgetOrKpi(widget) {
         const host = selectedDraftWidget();
-        if (host && host.type === 'kpis') {
+        if (host && host.type === 'kpis' && (widget.type === 'stat' || widget.type === 'check')) {
             if (!host.items) {
                 host.items = [];
             }
             if (host.items.length >= 8) {
                 return;
             }
-            host.items.push(item);
+            host.items.push(widget);
             scheduleInspectorApply();
             return;
         }
-        insertDraftWidget(item);
+        insertDraftWidget(widget);
+    }
+
+    function buildRecipeWidget(col, numeric, variant, values) {
+        const c = colExprJs(col);
+        if (recipeDraft.kind === 'stat') {
+            return {
+                type: 'stat',
+                label: variant.title(col, values),
+                value: variant.expr(c, values),
+                format: variant.format || '2'
+            };
+        }
+        if (recipeDraft.kind === 'plot') {
+            return {
+                type: 'plot',
+                span: layoutColumnCap(),
+                title: col,
+                x: payload && payload.x,
+                y: [col]
+            };
+        }
+        if (recipeDraft.kind === 'events') {
+            return {
+                type: 'events',
+                span: layoutColumnCap(),
+                title: variant.title(col, values),
+                value: variant.expr(c, values),
+                x: payload && payload.x
+            };
+        }
+        if (recipeDraft.kind === 'check' || recipeDraft.kind === 'gate') {
+            if (variant.id === 'enter' || variant.id === 'hold') {
+                const timing = { column: col };
+                let label = col;
+                if (variant.id === 'enter') {
+                    timing.enter = numeric && Number.isFinite(Number(values.enter))
+                        ? Number(values.enter) : String(values.enter).trim();
+                    timing.within = values.within;
+                    label = col + ' enters ' + timing.enter + ' within ' + timing.within;
+                } else {
+                    timing.hold = numeric && Number.isFinite(Number(values.hold))
+                        ? Number(values.hold) : String(values.hold).trim();
+                    timing.holdMin = values.holdMin;
+                    label = col + ' holds ' + timing.hold + ' ≥ ' + timing.holdMin;
+                }
+                if (recipeDraft.kind === 'check') {
+                    return { type: 'check', label: label, timing: timing, format: '1' };
+                }
+                return {
+                    type: 'gate',
+                    span: layoutColumnCap(),
+                    minSpan: 3,
+                    title: label,
+                    label: label,
+                    x: payload && payload.x,
+                    y: [col],
+                    timing: timing
+                };
+            }
+            const lim = { column: col };
+            if (variant.id === 'max' || variant.id === 'band') {
+                lim.max = values.max;
+            }
+            if (variant.id === 'min' || variant.id === 'band') {
+                lim.min = values.min;
+            }
+            if (Number.isFinite(values.warnMax)) {
+                lim.warnMax = values.warnMax;
+            }
+            if (Number.isFinite(values.warnMin)) {
+                lim.warnMin = values.warnMin;
+            }
+            const label = variant.id === 'max'
+                ? (col + ' ≤ ' + values.max)
+                : variant.id === 'min'
+                    ? (col + ' ≥ ' + values.min)
+                    : (col + ' in band');
+            if (recipeDraft.kind === 'check') {
+                return { type: 'check', label: label, limits: lim, format: '1' };
+            }
+            lim.label = variant.id === 'min' ? 'min' : 'max';
+            return {
+                type: 'gate',
+                span: layoutColumnCap(),
+                minSpan: 3,
+                title: variant.id === 'max' ? ('Peak ' + col) : label,
+                label: label,
+                x: payload && payload.x,
+                y: [col],
+                limits: lim
+            };
+        }
+        return null;
+    }
+
+    function commitRecipe(col, numeric) {
+        const variant = activeRecipeVariant(numeric);
+        const values = recipeParamValues(variant, numeric);
+        if (!recipeReady(variant, values)) {
+            return;
+        }
+        const widget = buildRecipeWidget(col, numeric, variant, values);
+        if (widget) {
+            insertWidgetOrKpi(widget);
+        }
     }
 
     function optionalRecipeNumber(value) {
@@ -5625,201 +6661,119 @@
         return Number.isFinite(n) ? n : NaN;
     }
 
-    function commitPendingRecipe() {
-        if (!inspectorPending || !inspectorColumn) {
-            return;
-        }
-        const col = inspectorColumn;
-        const p = inspectorPending;
-        const maxN = optionalRecipeNumber(p.max);
-        const minN = optionalRecipeNumber(p.min);
-        const thrN = optionalRecipeNumber(p.threshold);
-        if (p.kind === 'check-max' || p.kind === 'gate') {
-            if (!Number.isFinite(maxN)) {
-                return;
-            }
-        }
-        if (p.kind === 'check-min' && !Number.isFinite(minN)) {
-            return;
-        }
-        if (p.kind === 'check-band' && (!Number.isFinite(minN) || !Number.isFinite(maxN))) {
-            return;
-        }
-        if (p.kind === 'crossings' && !Number.isFinite(thrN)) {
-            return;
-        }
-        if (p.kind === 'check-max') {
-            insertDraftWidget({
-                type: 'check',
-                label: col + ' ≤ ' + maxN,
-                limits: { column: col, max: maxN },
-                format: '1'
-            });
-        } else if (p.kind === 'check-min') {
-            insertDraftWidget({
-                type: 'check',
-                label: col + ' ≥ ' + minN,
-                limits: { column: col, min: minN },
-                format: '1'
-            });
-        } else if (p.kind === 'check-band') {
-            const lim = { column: col, min: minN, max: maxN };
-            insertDraftWidget({
-                type: 'check',
-                label: col + ' in band',
-                limits: lim,
-                format: '1'
-            });
-        } else if (p.kind === 'gate') {
-            const lim = { column: col, max: maxN, label: 'max' };
-            const warnN = optionalRecipeNumber(p.warnMax);
-            if (Number.isFinite(warnN)) {
-                lim.warnMax = warnN;
-            }
-            insertDraftWidget({
-                type: 'gate',
-                span: layoutColumnCap(),
-                minSpan: 3,
-                title: 'Peak ' + col,
-                x: payload && payload.x,
-                y: [col],
-                limits: lim
-            });
-        } else if (p.kind === 'crossings') {
-            insertDraftWidget({
-                type: 'events',
-                span: layoutColumnCap(),
-                title: col + ' crossings',
-                value: 'crossings(' + colExprJs(col) + ', ' + thrN + ')'
-            });
-        }
-    }
-
-    function renderPendingFields() {
-        if (!inspectorPending) {
-            return;
-        }
-        const p = inspectorPending;
-        if (p.kind === 'check-max' || p.kind === 'gate') {
-            const maxInp = document.createElement('input');
-            maxInp.type = 'number';
-            maxInp.value = p.max != null ? String(p.max) : '';
-            maxInp.addEventListener('input', function () { p.max = maxInp.value; });
-            inspectorEl.appendChild(field('Max', maxInp));
-        }
-        if (p.kind === 'check-min' || p.kind === 'check-band') {
-            const minInp = document.createElement('input');
-            minInp.type = 'number';
-            minInp.value = p.min != null ? String(p.min) : '';
-            minInp.addEventListener('input', function () { p.min = minInp.value; });
-            inspectorEl.appendChild(field('Min', minInp));
-        }
-        if (p.kind === 'check-band') {
-            const maxInp = document.createElement('input');
-            maxInp.type = 'number';
-            maxInp.value = p.max != null ? String(p.max) : '';
-            maxInp.addEventListener('input', function () { p.max = maxInp.value; });
-            inspectorEl.appendChild(field('Max', maxInp));
-        }
-        if (p.kind === 'gate') {
-            const warnInp = document.createElement('input');
-            warnInp.type = 'number';
-            warnInp.value = p.warnMax != null ? String(p.warnMax) : '';
-            warnInp.addEventListener('input', function () { p.warnMax = warnInp.value; });
-            inspectorEl.appendChild(field('Warn max (optional)', warnInp));
-        }
-        if (p.kind === 'crossings') {
-            const thr = document.createElement('input');
-            thr.type = 'number';
-            thr.value = p.threshold != null ? String(p.threshold) : '';
-            thr.addEventListener('input', function () { p.threshold = thr.value; });
-            inspectorEl.appendChild(field('Threshold', thr));
-        }
-        const add = el('button', 'dash-edit-mini');
-        add.type = 'button';
-        add.textContent = 'Add widget';
-        add.addEventListener('click', commitPendingRecipe);
-        inspectorEl.appendChild(add);
-    }
-
-    function renderRecipeCategories(col, table) {
+    function renderAddForm(col, table) {
         const numeric = isNumericHeader(table, col);
-        inspectorEl.appendChild(el('div', 'dash-inspector-hint',
-            'Adding uses ' + col + '. Set Max when you pick Check or Gate.'));
         const host = selectedDraftWidget();
         const kpisBand = !!(host && host.type === 'kpis');
+        ensureRecipeDraft(numeric, kpisBand);
+        const kinds = recipeKinds(kpisBand);
+        const variants = recipeVariants(recipeDraft.kind, numeric);
+        const variant = activeRecipeVariant(numeric);
+        const values = recipeParamValues(variant, numeric);
 
-        const stat = recipeBlock('Stat');
-        stat.appendChild(recipeChip('Peak', function () { addStatRecipe(col, 'max'); }));
-        stat.appendChild(recipeChip('Min', function () { addStatRecipe(col, 'min'); }));
-        stat.appendChild(recipeChip('Mean', function () { addStatRecipe(col, 'mean'); }));
-        inspectorEl.appendChild(stat);
+        const box = recipeBlock(kpisBand ? 'Add to KPI band' : 'Add widget');
+        box.appendChild(el('div', 'dash-inspector-hint',
+            (kpisBand ? 'Adds an item to this KPI band (max 8), using ' : 'Adds a new card using ') +
+            col + '.'));
 
-        if (numeric && !kpisBand) {
-            const chk = recipeBlock('Check');
-            chk.appendChild(recipeChip('≤ max', function () {
-                inspectorPending = { kind: 'check-max' };
-                renderInspector();
-            }));
-            chk.appendChild(recipeChip('≥ min', function () {
-                inspectorPending = { kind: 'check-min' };
-                renderInspector();
-            }));
-            chk.appendChild(recipeChip('band', function () {
-                inspectorPending = { kind: 'check-band' };
-                renderInspector();
-            }));
-            inspectorEl.appendChild(chk);
-
-            const plot = recipeBlock('Plot');
-            plot.appendChild(recipeChip('vs ' + ((payload && payload.x) || 'X'), function () {
-                insertDraftWidget({
-                    type: 'plot',
-                    span: layoutColumnCap(),
-                    title: col,
-                    x: payload && payload.x,
-                    y: [col]
-                });
-            }));
-            inspectorEl.appendChild(plot);
-
-            const gate = recipeBlock('Gate');
-            gate.appendChild(recipeChip('Peak ≤ max + plot', function () {
-                inspectorPending = { kind: 'gate' };
-                renderInspector();
-            }));
-            inspectorEl.appendChild(gate);
-
-            const ev = recipeBlock('Events');
-            ev.appendChild(recipeChip('crossings', function () {
-                inspectorPending = { kind: 'crossings' };
-                renderInspector();
-            }));
-            inspectorEl.appendChild(ev);
-        } else if (!numeric && !kpisBand) {
-            const ev = recipeBlock('Events');
-            ev.appendChild(recipeChip('transitions', function () {
-                insertDraftWidget({
-                    type: 'events',
-                    span: layoutColumnCap(),
-                    title: col + ' transitions',
-                    value: 'transitions(' + colExprJs(col) + ')'
-                });
-            }));
-            inspectorEl.appendChild(ev);
-            const plot = recipeBlock('Plot');
-            plot.appendChild(recipeChip('vs ' + ((payload && payload.x) || 'X'), function () {
-                insertDraftWidget({
-                    type: 'plot',
-                    span: layoutColumnCap(),
-                    title: col,
-                    x: payload && payload.x,
-                    y: [col]
-                });
-            }));
-            inspectorEl.appendChild(plot);
+        const kindSel = document.createElement('select');
+        for (let i = 0; i < kinds.length; i++) {
+            const opt = document.createElement('option');
+            opt.value = kinds[i].id;
+            opt.textContent = kinds[i].label;
+            opt.selected = kinds[i].id === recipeDraft.kind;
+            kindSel.appendChild(opt);
         }
-        renderPendingFields();
+        kindSel.addEventListener('change', function () {
+            recipeDraft.kind = kindSel.value;
+            recipeDraft.variant = '';
+            recipeDraft.params = {};
+            renderInspector();
+        });
+        box.appendChild(field('Kind', kindSel));
+
+        const varSel = document.createElement('select');
+        for (let i = 0; i < variants.length; i++) {
+            const opt = document.createElement('option');
+            opt.value = variants[i].id;
+            opt.textContent = variants[i].label;
+            opt.selected = variant && variants[i].id === variant.id;
+            varSel.appendChild(opt);
+        }
+        varSel.addEventListener('change', function () {
+            recipeDraft.variant = varSel.value;
+            recipeDraft.params = {};
+            renderInspector();
+        });
+        box.appendChild(field('Recipe', varSel));
+
+        const params = (variant && variant.params) || [];
+        for (let i = 0; i < params.length; i++) {
+            const spec = params[i];
+            let input;
+            if (spec.select) {
+                input = document.createElement('select');
+                const cur = values[spec.key] || spec.select[0];
+                for (let s = 0; s < spec.select.length; s++) {
+                    const opt = document.createElement('option');
+                    opt.value = spec.select[s];
+                    opt.textContent = spec.select[s];
+                    opt.selected = opt.value === cur;
+                    input.appendChild(opt);
+                }
+            } else if (spec.columns === 'numeric') {
+                input = document.createElement('select');
+                const headers = inspectableHeaders(table);
+                const blank = document.createElement('option');
+                blank.value = '';
+                blank.textContent = 'Select column…';
+                input.appendChild(blank);
+                for (let h = 0; h < headers.length; h++) {
+                    if (headers[h] === col || !isNumericHeader(table, headers[h])) {
+                        continue;
+                    }
+                    const opt = document.createElement('option');
+                    opt.value = headers[h];
+                    opt.textContent = headers[h];
+                    opt.selected = values[spec.key] === headers[h];
+                    input.appendChild(opt);
+                }
+            } else {
+                input = document.createElement('input');
+                input.type = spec.text ? 'text' : 'number';
+                if (spec.placeholder) {
+                    input.placeholder = spec.placeholder;
+                }
+                const raw = recipeDraft.params[spec.key];
+                input.value = raw == null || raw === ''
+                    ? (spec.default != null ? String(spec.default) : '')
+                    : String(raw);
+            }
+            input.addEventListener('input', (function (key, elInput) {
+                return function () {
+                    recipeDraft.params[key] = elInput.value;
+                    refreshAddButton();
+                };
+            })(spec.key, input));
+            input.addEventListener('change', (function (key, elInput) {
+                return function () {
+                    recipeDraft.params[key] = elInput.value;
+                    refreshAddButton();
+                };
+            })(spec.key, input));
+            box.appendChild(field(spec.label, input));
+        }
+
+        const add = el('button', 'dash-edit-mini');
+        add.type = 'button';
+        add.textContent = kpisBand ? 'Add item' : 'Add widget';
+        function refreshAddButton() {
+            add.disabled = !recipeReady(variant, recipeParamValues(variant, numeric));
+        }
+        refreshAddButton();
+        add.addEventListener('click', function () { commitRecipe(col, numeric); });
+        box.appendChild(add);
+        inspectorEl.appendChild(box);
     }
 
     function renderColumnList(table) {
@@ -5879,9 +6833,8 @@
                         return;
                     }
                     selectedWidgetIndex = -1;
-                    renderOutline();
+                    paintSelectionChrome();
                     renderInspector();
-                    highlightSelectedWidget();
                 });
                 list.appendChild(row);
             }
@@ -5913,12 +6866,364 @@
         return field('Width', row);
     }
 
+    function decorColumnName(w) {
+        if (Array.isArray(w.y) && w.y[0]) {
+            return w.y[0];
+        }
+        if (w.limits && w.limits.column) {
+            return w.limits.column;
+        }
+        return inspectorColumn || '';
+    }
+
+    function readSigmaSpec(w) {
+        const s = w.sigmaBounds;
+        if (!s) {
+            return null;
+        }
+        return Array.isArray(s) ? (s[0] || null) : s;
+    }
+
+    function writeSigmaSpec(w, spec) {
+        if (!spec) {
+            delete w.sigmaBounds;
+            return;
+        }
+        if (Array.isArray(w.sigmaBounds) && w.sigmaBounds.length > 1) {
+            w.sigmaBounds = [spec].concat(w.sigmaBounds.slice(1));
+        } else {
+            w.sigmaBounds = spec;
+        }
+    }
+
+    function readRefLines(w) {
+        if (!w.referenceLines) {
+            return [];
+        }
+        return Array.isArray(w.referenceLines) ? w.referenceLines.slice() : [w.referenceLines];
+    }
+
+    function writeRefLines(w, lines) {
+        if (!lines.length) {
+            delete w.referenceLines;
+        } else if (lines.length === 1) {
+            w.referenceLines = lines[0];
+        } else {
+            w.referenceLines = lines;
+        }
+    }
+
+    function renderPlotDecor(w) {
+        const col = decorColumnName(w);
+        const c = col ? colExprJs(col) : '';
+        const box = recipeBlock('Overlays');
+
+        if (Array.isArray(w.annotations)) {
+            box.appendChild(el('div', 'dash-inspector-hint',
+                'Markers are a literal event list. Replace them to edit an expression.'));
+            const replace = el('button', 'dash-edit-mini');
+            replace.type = 'button';
+            replace.textContent = 'Replace with expression';
+            replace.addEventListener('click', function () {
+                w.annotations = '';
+                renderInspector();
+                scheduleInspectorApply();
+            });
+            box.appendChild(replace);
+        } else {
+            const expr = document.createElement('textarea');
+            expr.value = typeof w.annotations === 'string' ? w.annotations : '';
+            expr.placeholder = c ? ('crossings(' + c + ', 0)') : 'crossings(col(\'Y\'), 0)';
+            expr.addEventListener('input', function () {
+                const text = expr.value.trim();
+                if (!text) {
+                    delete w.annotations;
+                } else {
+                    w.annotations = expr.value;
+                }
+                scheduleInspectorApply();
+            });
+            box.appendChild(field('Markers', expr));
+
+            const events = recipeVariants('events', true);
+            const pick = document.createElement('select');
+            const none = document.createElement('option');
+            none.value = '';
+            none.textContent = 'Insert event recipe…';
+            pick.appendChild(none);
+            for (let i = 0; i < events.length; i++) {
+                const opt = document.createElement('option');
+                opt.value = events[i].id;
+                opt.textContent = events[i].label;
+                pick.appendChild(opt);
+            }
+            pick.addEventListener('change', function () {
+                if (!pick.value || !c) {
+                    pick.value = '';
+                    return;
+                }
+                const variant = events.filter(function (v) { return v.id === pick.value; })[0];
+                const values = { numeric: true, level: 0, tol: 0, k: 3, step: 1, dir: 'both', value: '' };
+                if (variant && variant.expr) {
+                    expr.value = variant.expr(c, values);
+                    w.annotations = expr.value;
+                    scheduleInspectorApply();
+                }
+                pick.value = '';
+            });
+            box.appendChild(field('From recipe', pick));
+            if (!col) {
+                box.appendChild(el('div', 'dash-inspector-hint',
+                    'Check a Y column before inserting a recipe.'));
+            }
+        }
+
+        const sigma = readSigmaSpec(w);
+        const sigmaOn = document.createElement('input');
+        sigmaOn.type = 'checkbox';
+        sigmaOn.checked = !!sigma;
+        sigmaOn.addEventListener('change', function () {
+            if (!sigmaOn.checked) {
+                writeSigmaSpec(w, null);
+            } else {
+                writeSigmaSpec(w, {
+                    k: 2,
+                    mode: 'control',
+                    column: col || undefined
+                });
+            }
+            renderInspector();
+            scheduleInspectorApply();
+        });
+        box.appendChild(field('σ band', sigmaOn));
+        if (sigma) {
+            const kInp = document.createElement('input');
+            kInp.type = 'number';
+            kInp.value = sigma.k != null ? String(sigma.k) : '2';
+            const modeSel = document.createElement('select');
+            ['control', 'series'].forEach(function (mode) {
+                const opt = document.createElement('option');
+                opt.value = mode;
+                opt.textContent = mode === 'control' ? 'Control (μ±kσ)' : 'Series (y±kσ)';
+                opt.selected = (sigma.mode || 'control') === mode;
+                modeSel.appendChild(opt);
+            });
+            const winInp = document.createElement('input');
+            winInp.type = 'number';
+            winInp.placeholder = 'all samples';
+            winInp.value = sigma.window != null ? String(sigma.window) : '';
+            function applySigma() {
+                const next = Object.assign({}, readSigmaSpec(w) || {});
+                const k = Number(kInp.value);
+                next.k = Number.isFinite(k) ? k : 2;
+                next.mode = modeSel.value === 'series' ? 'series' : 'control';
+                if (col) {
+                    next.column = col;
+                }
+                const win = String(winInp.value || '').trim();
+                if (!win) {
+                    delete next.window;
+                } else {
+                    const n = Number(win);
+                if (Number.isFinite(n) && n >= 2) {
+                    next.window = n;
+                } else {
+                    delete next.window;
+                }
+                }
+                writeSigmaSpec(w, next);
+                scheduleInspectorApply();
+            }
+            kInp.addEventListener('input', applySigma);
+            modeSel.addEventListener('change', applySigma);
+            winInp.addEventListener('input', applySigma);
+            box.appendChild(field('k', kInp));
+            box.appendChild(field('σ mode', modeSel));
+            box.appendChild(field('σ window', winInp));
+        }
+
+        const lines = readRefLines(w);
+        const refHead = el('div', 'dash-inspector-field');
+        refHead.appendChild(el('label', null, 'Reference lines'));
+        box.appendChild(refHead);
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            const row = el('div', 'dash-ref-line');
+            const statSel = document.createElement('select');
+            ['max', 'min', 'mean', 'median', 'value'].forEach(function (stat) {
+                const opt = document.createElement('option');
+                opt.value = stat;
+                opt.textContent = stat === 'value' ? 'Constant' : stat;
+                const current = line.value != null && line.stat == null ? 'value' : (line.stat || 'max');
+                opt.selected = current === stat;
+                statSel.appendChild(opt);
+            });
+            const valInp = document.createElement('input');
+            valInp.type = 'number';
+            valInp.placeholder = 'Y';
+            valInp.value = line.value != null ? String(line.value) : '';
+            valInp.style.display = (line.value != null && line.stat == null) || statSel.value === 'value'
+                ? '' : 'none';
+            const labInp = document.createElement('input');
+            labInp.type = 'text';
+            labInp.placeholder = 'Label';
+            labInp.value = line.label || '';
+            function applyLine() {
+                const next = readRefLines(w);
+                const item = Object.assign({}, next[i] || {});
+                if (statSel.value === 'value') {
+                    delete item.stat;
+                    const n = Number(valInp.value);
+                    if (Number.isFinite(n)) {
+                        item.value = n;
+                    } else {
+                        delete item.value;
+                    }
+                } else {
+                    delete item.value;
+                    item.stat = statSel.value;
+                }
+                if (col) {
+                    item.column = col;
+                }
+                const label = labInp.value.trim();
+                if (label) {
+                    item.label = label;
+                } else {
+                    delete item.label;
+                }
+                next[i] = item;
+                writeRefLines(w, next);
+                valInp.style.display = statSel.value === 'value' ? '' : 'none';
+                scheduleInspectorApply();
+            }
+            statSel.addEventListener('change', applyLine);
+            valInp.addEventListener('input', applyLine);
+            labInp.addEventListener('input', applyLine);
+            const remove = el('button', 'dash-edit-mini');
+            remove.type = 'button';
+            remove.textContent = 'Remove';
+            remove.addEventListener('click', (function (index) {
+                return function () {
+                    const next = readRefLines(w);
+                    next.splice(index, 1);
+                    writeRefLines(w, next);
+                    renderInspector();
+                    scheduleInspectorApply();
+                };
+            })(i));
+            row.appendChild(statSel);
+            row.appendChild(valInp);
+            row.appendChild(labInp);
+            row.appendChild(remove);
+            box.appendChild(row);
+        }
+        const addLine = el('button', 'dash-edit-mini');
+        addLine.type = 'button';
+        addLine.textContent = 'Add reference line';
+        addLine.addEventListener('click', function () {
+            const next = readRefLines(w);
+            const item = { stat: 'mean' };
+            if (col) {
+                item.column = col;
+            }
+            next.push(item);
+            writeRefLines(w, next);
+            renderInspector();
+            scheduleInspectorApply();
+        });
+        box.appendChild(addLine);
+        inspectorEl.appendChild(box);
+    }
+
+    function isRollupTarget(widget) {
+        if (!widget) {
+            return false;
+        }
+        if (widget.type === 'check') {
+            return true;
+        }
+        if (widget.type === 'gate') {
+            return !!(widget.value || widget.limits || widget.timing || widget.when ||
+                (widget.checks && widget.checks.length));
+        }
+        if (widget.type === 'kpis') {
+            return (widget.items || []).some(function (item) { return item && item.type === 'check'; });
+        }
+        return false;
+    }
+
+    function rollupTargetCaption(widget) {
+        return (widget.title || widget.label || widget.id || widget.type);
+    }
+
+    function renderRollupTargetChecks(w) {
+        if (layoutDraft && layoutDraft.widgets) {
+            ensureDraftIds(layoutDraft.widgets);
+        }
+        const selected = {};
+        const current = Array.isArray(w.widgets) ? w.widgets : [];
+        for (let i = 0; i < current.length; i++) {
+            selected[current[i]] = true;
+        }
+        const box = el('div', 'dash-inspector-field');
+        box.appendChild(el('label', null, 'Checks'));
+        const list = layoutDraft && layoutDraft.widgets ? layoutDraft.widgets : [];
+        let any = false;
+        for (let i = 0; i < list.length; i++) {
+            const target = list[i];
+            if (target === w || !isRollupTarget(target)) {
+                continue;
+            }
+            any = true;
+            const row = el('label', 'dash-rollup-target');
+            const boxIn = document.createElement('input');
+            boxIn.type = 'checkbox';
+            boxIn.checked = !!(target.id && selected[target.id]);
+            boxIn.addEventListener('change', function () {
+                if (!target.id) {
+                    ensureDraftIds(layoutDraft.widgets);
+                }
+                const next = [];
+                const seen = {};
+                const nodes = box.querySelectorAll('input[type="checkbox"]');
+                for (let n = 0; n < nodes.length; n++) {
+                    if (!nodes[n].checked) {
+                        continue;
+                    }
+                    const id = nodes[n].getAttribute('data-target-id');
+                    if (id && !seen[id]) {
+                        seen[id] = true;
+                        next.push(id);
+                    }
+                }
+                if (next.length) {
+                    w.widgets = next;
+                } else {
+                    delete w.widgets;
+                }
+                scheduleInspectorApply();
+            });
+            if (target.id) {
+                boxIn.setAttribute('data-target-id', target.id);
+            }
+            row.appendChild(boxIn);
+            row.appendChild(document.createTextNode(' ' + rollupTargetCaption(target)));
+            box.appendChild(row);
+        }
+        if (!any) {
+            box.appendChild(el('div', 'dash-inspector-hint',
+                'Add a check, gate, or KPI band with a check, then select it here.'));
+        }
+        inspectorEl.appendChild(box);
+    }
+
     function renderEditProperties(w) {
         inspectorEl.appendChild(el('div', 'check-detail', w.type + (w.id ? ' · ' + w.id : '')));
         inspectorEl.appendChild(renderWidthRadios(w));
 
         if (w.type === 'plot' || w.type === 'gate' || w.type === 'events' || w.type === 'verdict' ||
-            w.type === 'grid' || w.type === 'kpis') {
+            w.type === 'rollup' || w.type === 'grid' || w.type === 'kpis') {
             const titleInp = document.createElement('input');
             titleInp.value = w.title || '';
             titleInp.addEventListener('input', function () {
@@ -5930,6 +7235,10 @@
                 scheduleInspectorApply();
             });
             inspectorEl.appendChild(field('Title', titleInp));
+        }
+
+        if (w.type === 'rollup') {
+            renderRollupTargetChecks(w);
         }
 
         if (w.type === 'stat' || w.type === 'check' || w.type === 'gate') {
@@ -5962,7 +7271,7 @@
             inspectorEl.appendChild(field('Markdown', ta));
         }
 
-        if (w.type === 'plot' || w.type === 'gate') {
+        if (w.type === 'plot' || w.type === 'gate' || w.type === 'events') {
             const xSel = document.createElement('select');
             const headers = inspectableHeaders(firstTable());
             const defaultOpt = document.createElement('option');
@@ -5990,7 +7299,7 @@
             inspectorEl.appendChild(field('X-axis', xSel));
         }
 
-        if (w.type === 'check' || w.type === 'gate') {
+        if (w.type === 'check' || w.type === 'gate' || w.type === 'plot') {
             const lim = w.limits || {};
             const minInp = document.createElement('input');
             minInp.type = 'number';
@@ -6043,6 +7352,10 @@
             inspectorEl.appendChild(field('Warn max', warnInp));
         }
 
+        if (w.type === 'plot' || w.type === 'gate') {
+            renderPlotDecor(w);
+        }
+
         const details = document.createElement('details');
         details.className = 'dash-advanced-json';
         const sum = document.createElement('summary');
@@ -6082,6 +7395,10 @@
     }
 
     function renderInspector() {
+        if (inspectorPaintTimer) {
+            clearTimeout(inspectorPaintTimer);
+            inspectorPaintTimer = 0;
+        }
         if (!inspectorEl) {
             return;
         }
@@ -6090,23 +7407,45 @@
             inspectorEl.appendChild(el('span', 'check-detail', 'Select a column to add a widget, or click a card.'));
             return;
         }
+        renderSelectionHint();
         const table = firstTable();
         renderColumnList(table);
         const w = selectedDraftWidget();
         if (w) {
             renderEditProperties(w);
             if (w.type === 'kpis' && inspectorColumn) {
-                renderRecipeCategories(inspectorColumn, table);
+                renderAddForm(inspectorColumn, table);
             }
             renderInspectorFooter();
             return;
         }
         if (inspectorColumn) {
-            renderRecipeCategories(inspectorColumn, table);
+            renderAddForm(inspectorColumn, table);
             return;
         }
         inspectorEl.appendChild(el('div', 'dash-inspector-hint',
-            'Select a column to add a widget, or click a card.'));
+            'Select a column above, then a recipe, to add a widget.'));
+    }
+
+    function renderSelectionHint() {
+        const w = selectedDraftWidget();
+        const row = el('div', 'dash-inspector-hint-row');
+        if (w) {
+            row.appendChild(el('div', 'dash-inspector-hint',
+                w.type === 'kpis'
+                    ? 'This KPI band is selected. Column recipes add items to it. Clear the selection to add the next card after this one, or click a gap to choose another slot.'
+                    : 'A card is selected, so this panel edits that card. Clear the selection to add the next card after this one, or click a gap to choose another slot.'));
+            const btn = el('button', 'dash-edit-mini');
+            btn.type = 'button';
+            btn.textContent = 'Clear selection';
+            btn.addEventListener('click', function () { deselectWidget(); });
+            row.appendChild(btn);
+        } else {
+            row.appendChild(el('div', 'dash-inspector-hint',
+                'Pick a column, then a recipe. The next widget inserts ' + insertAnchorPhrase() +
+                '. Click a gap to move that spot. Markdown, Grid, Verdict, Rollup, KPIs, Gate card, and Compare are under Page widgets.'));
+        }
+        inspectorEl.appendChild(row);
     }
 
     function scheduleInspectorApply() {
@@ -6132,27 +7471,114 @@
         return Number.isInteger(n) && n >= 0 ? n : -1;
     }
 
+    let cachedEditorNodes = null;
+
     function editorWidgetNodes() {
-        if (!rootEl) {
-            return [];
+        if (cachedEditorNodes && cachedEditorNodes.length && cachedEditorNodes[0].isConnected) {
+            return cachedEditorNodes;
         }
-        return rootEl.querySelectorAll(
+        cachedEditorNodes = [];
+        if (!rootEl) {
+            return cachedEditorNodes;
+        }
+        const found = rootEl.querySelectorAll(
             '.dash-grid-layout > .dash-widget, .dash-rows-layout > .dash-widget, .dash-columns-layout > .dash-widget'
         );
+        for (let i = 0; i < found.length; i++) {
+            cachedEditorNodes.push(found[i]);
+        }
+        return cachedEditorNodes;
+    }
+
+    function paintSelectionChrome() {
+        if (outlineEl && layoutDraft && outlineEl.children.length === layoutDraft.widgets.length) {
+            const items = outlineEl.children;
+            for (let i = 0; i < items.length; i++) {
+                items[i].classList.toggle('selected', i === selectedWidgetIndex);
+            }
+        } else if (layoutDraft) {
+            renderOutline();
+        }
+        highlightSelectedWidget();
+    }
+
+    function scheduleInspectorPaint() {
+        if (inspectorPaintTimer) {
+            clearTimeout(inspectorPaintTimer);
+        }
+        const index = selectedWidgetIndex;
+        const col = inspectorColumn;
+        inspectorPaintTimer = setTimeout(function () {
+            inspectorPaintTimer = 0;
+            if (selectedWidgetIndex !== index || inspectorColumn !== col) {
+                return;
+            }
+            renderInspector();
+        }, 0);
+    }
+
+    function selectWidget(index) {
+        if (!layoutDraft || index < 0 || index >= layoutDraft.widgets.length) {
+            return;
+        }
+        if (index === selectedWidgetIndex) {
+            return;
+        }
+        selectedWidgetIndex = index;
+        inspectorPending = null;
+        paintSelectionChrome();
+        scheduleInspectorPaint();
     }
 
     function highlightSelectedWidget() {
+        for (let i = 0; i < highlightedNodes.length; i++) {
+            const prev = highlightedNodes[i];
+            if (prev && prev.classList) {
+                prev.classList.remove('is-selected', 'dash-insert-before', 'dash-insert-after');
+            }
+        }
+        highlightedNodes = [];
+        if (!isEditing() || !layoutDraft || !rootEl) {
+            return;
+        }
         const nodes = editorWidgetNodes();
+        if (selectedWidgetIndex >= 0) {
+            for (let i = 0; i < nodes.length; i++) {
+                if (editIndexOf(nodes[i]) === selectedWidgetIndex) {
+                    nodes[i].classList.add('is-selected');
+                    highlightedNodes.push(nodes[i]);
+                }
+            }
+            return;
+        }
+        if (!layoutDraft.widgets.length) {
+            return;
+        }
+        const at = nextInsertIndex();
+        const last = layoutDraft.widgets.length - 1;
         for (let i = 0; i < nodes.length; i++) {
             const idx = editIndexOf(nodes[i]);
-            nodes[i].classList.toggle('is-selected', idx === selectedWidgetIndex);
+            let mark = '';
+            if (at <= 0 && idx === 0) {
+                mark = 'dash-insert-before';
+            } else if (at > last && idx === last) {
+                mark = 'dash-insert-after';
+            } else if (at > 0 && at <= last && idx === at) {
+                mark = 'dash-insert-before';
+            }
+            if (mark) {
+                nodes[i].classList.add(mark);
+                highlightedNodes.push(nodes[i]);
+            }
         }
     }
 
     function decorateEditorWidgets() {
         if (!isEditing() || !rootEl) {
+            highlightedNodes = [];
             return;
         }
+        highlightedNodes = [];
         const nodes = editorWidgetNodes();
         for (let i = 0; i < nodes.length; i++) {
             const node = nodes[i];
@@ -6161,22 +7587,44 @@
                 continue;
             }
             node.classList.add('is-editing');
-            node.classList.toggle('is-selected', idx === selectedWidgetIndex);
+            if (idx === selectedWidgetIndex) {
+                node.classList.add('is-selected');
+                highlightedNodes.push(node);
+            }
+            node.addEventListener('pointerdown', (function (widgetIndex) {
+                return function (ev) {
+                    if (!isEditing()) {
+                        return;
+                    }
+                    const target = ev.target;
+                    if (target && target.closest && target.closest('button, a, input, textarea, select, .dash-edit-handle')) {
+                        return;
+                    }
+                    const chartHit = target && target.closest &&
+                        target.closest('.dash-plot, .dash-grid-host, .uplot, canvas');
+                    if (chartHit) {
+                        ev.stopPropagation();
+                    }
+                    selectWidget(widgetIndex);
+                };
+            })(idx), true);
             node.addEventListener('click', (function (widgetIndex) {
                 return function (ev) {
                     if (!isEditing()) {
                         return;
                     }
-                    if (ev.target && ev.target.closest && ev.target.closest('.dash-edit-handle')) {
+                    const target = ev.target;
+                    if (target && target.closest && target.closest('.dash-edit-handle')) {
                         return;
                     }
-                    selectedWidgetIndex = widgetIndex;
-                    inspectorPending = null;
-                    renderOutline();
-                    renderInspector();
-                    highlightSelectedWidget();
+                    const chartHit = target && target.closest &&
+                        target.closest('.dash-plot, .dash-grid-host, .uplot, canvas');
+                    if (chartHit) {
+                        ev.stopPropagation();
+                    }
+                    selectWidget(widgetIndex);
                 };
-            })(idx));
+            })(idx), true);
             const handle = node.querySelector('.dash-edit-handle');
             if (handle) {
                 handle.addEventListener('dragstart', (function (widgetIndex) {
@@ -6244,7 +7692,7 @@
                     return;
                 }
                 if (ev.target === layout) {
-                    deselectWidget();
+                    deselectWidget({ x: ev.clientX, y: ev.clientY });
                 }
             });
         }
@@ -6255,7 +7703,7 @@
                     return;
                 }
                 if (ev.target === rootEl) {
-                    deselectWidget();
+                    deselectWidget({ x: ev.clientX, y: ev.clientY });
                 }
             });
         }
@@ -6276,37 +7724,22 @@
             return;
         }
         const cards = rootEl.querySelectorAll('.dash-verdict-card');
-        if (!cards.length) {
-            return;
-        }
-        let worst = 'pass';
-        let pass = 0;
-        let warn = 0;
-        let fail = 0;
-        for (let i = 0; i < checkRollup.length; i++) {
-            const st = checkRollup[i].state === 'err' ? 'fail' : checkRollup[i].state;
-            worst = worseCheckState(worst, st);
-            if (checkRollup[i].state === 'pass') {
-                pass++;
-            } else if (checkRollup[i].state === 'warn') {
-                warn++;
-            } else {
-                fail++;
-            }
-        }
-        const label = checkRollup.length
-            ? (worst === 'pass' ? 'PASS' : (worst === 'warn' ? 'WARN' : 'FAIL'))
-            : 'SKIP';
         for (let c = 0; c < cards.length; c++) {
-            const inner = cards[c].querySelector('.dash-verdict');
+            const card = cards[c];
+            const inner = card.querySelector('.dash-verdict');
             if (!inner) {
                 continue;
             }
-            inner.className = 'dash-verdict dash-verdict-' + (checkRollup.length ? worst : 'pass');
-            inner.innerHTML = '';
-            inner.appendChild(el('span', null, 'Verdict: ' + label));
-            inner.appendChild(el('span', 'verdict-counts',
-                pass + ' pass · ' + warn + ' warn · ' + fail + ' fail'));
+            const title = card.getAttribute('data-verdict-title') || 'Verdict';
+            if (card.getAttribute('data-rollup-unconfigured') === '1') {
+                inner.className = 'dash-verdict dash-verdict-pass';
+                inner.textContent = '';
+                inner.appendChild(el('span', null, title + ': SKIP'));
+                inner.appendChild(el('span', 'verdict-counts',
+                    'Select at least one check, gate, or KPI band.'));
+                continue;
+            }
+            paintVerdictInner(inner, title, tallyCheckEntries(entriesForVerdictCard(card)));
         }
     }
 
@@ -6331,20 +7764,15 @@
             enterEdit();
         }
         if (action === 'select' && typeof extra === 'number') {
-            selectedWidgetIndex = extra;
-            inspectorPending = null;
-            renderOutline();
-            renderInspector();
-            highlightSelectedWidget();
+            selectWidget(extra);
         } else if (action === 'deselect') {
             deselectWidget();
         } else if (action === 'inspectColumn' && typeof extra === 'string') {
             selectedWidgetIndex = -1;
             inspectorColumn = extra;
             inspectorPending = null;
-            renderOutline();
+            paintSelectionChrome();
             renderInspector();
-            highlightSelectedWidget();
         } else if (action === 'moveUp') {
             moveSelected(-1);
         } else if (action === 'moveDown') {

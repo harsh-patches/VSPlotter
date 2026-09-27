@@ -263,6 +263,7 @@ Compose JSON widget lists without copy-pasting. Declare `include` on a dashboard
 | Parent owns | `match` / `glob` / `files` / `mode` / `layout` / `columns` / `x` / `params` / `baseline` / `report` / `title`. Included defs contribute **widgets only**. |
 | Fragments | Plain JSON `{ "widgets"?: [...], "include"?: [...] }` — not registered under `__dashboards__`, so they stay out of the Plots tree. Bundled examples: [`media/data/dashboards/fragments/`](../media/data/dashboards/fragments/). |
 | Limits | Cannot combine `include` with `html` or `hook`. Cycles and missing refs are reported as `__dashboards__` parse errors. |
+| Section rollup | A bare `{ "type": "rollup" }` inside an included pack counts that pack's checks (nested includes included). On an HTML shell, `rollup="Title"` on [`<vsp-include>`](dashboard-html-templates.md#vsp-include--mount-json-widget-packs) does the same without editing the fragment. |
 
 See **Show Sample Dashboard → Runs (include pack)** and [Cookbook Recipe J](dashboard-cookbook.md#recipe-j--include-composition).
 

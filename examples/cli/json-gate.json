@@ -22,6 +22,7 @@
     },
     {
       "type": "kpis",
+      "id": "kpis-run",
       "span": 4,
       "items": [
         { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
@@ -32,6 +33,12 @@
       "type": "verdict",
       "span": 4,
       "title": "Overall acceptance"
+    },
+    {
+      "type": "rollup",
+      "span": 4,
+      "title": "Thermal",
+      "widgets": ["gate-temp-peak", "kpis-run"]
     }
   ]
 }

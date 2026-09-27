@@ -502,7 +502,7 @@
         {
           "type": "markdown",
           "span": 4,
-          "text": "# Gate cards (JSON)\nShared limits on a `gate` card, plus a `verdict` and `kpis` band. Sibling of the HTML Gate Card template."
+          "text": "# Gate cards (JSON)\nShared limits on a `gate` card, plus a `verdict`, a thermal `rollup`, and a `kpis` band. Sibling of the HTML Gate Card template."
         },
         {
           "type": "kpis",
@@ -521,6 +521,14 @@
           "minSpan": 3,
           "id": "verdict-run",
           "title": "Overall acceptance"
+        },
+        {
+          "type": "rollup",
+          "span": 4,
+          "minSpan": 3,
+          "id": "rollup-thermal",
+          "title": "Thermal",
+          "widgets": ["gate-temp-peak", "kpis-run"]
         },
         {
           "type": "gate",
