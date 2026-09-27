@@ -12,6 +12,7 @@ import {
     uniqueDashboardName,
     type DashboardDef,
     type DashboardLayout,
+    type DashboardMode,
     type DashboardWidget,
     type CheckWidget,
     type GateWidget,
@@ -64,7 +65,33 @@ export type LayoutDraft = {
     layout?: DashboardLayout;
     x?: string;
     title?: string;
+    /**
+     * Authored `match` regex. `null` or `''` clears a stored pattern.
+     * Omit when the user did not change it.
+     */
+    match?: string | null;
+    mode?: DashboardMode;
 };
+
+export const DASHBOARD_MODES = ['per-file', 'aggregate', 'both', 'sections', 'composite'] as const;
+
+export function isDashboardMode(v: unknown): v is DashboardMode {
+    return typeof v === 'string' && (DASHBOARD_MODES as readonly string[]).includes(v);
+}
+
+/** Undefined when `match` is empty or a valid regular expression. */
+export function invalidMatchReason(match: string): string | undefined {
+    if (!match) {
+        return undefined;
+    }
+    try {
+        new RegExp(match);
+        return undefined;
+    } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        return `match is not a valid regular expression (${detail})`;
+    }
+}
 
 /** First invalid widget, named by index and type. */
 export function invalidWidgetsReason(widgets: unknown): string | undefined {
@@ -134,7 +161,7 @@ export function dashboardEntryUnchanged(
 }
 
 /**
- * Drop layout/title/columns/x that the host filled into the webview payload
+ * Drop layout/title/columns/x/match/mode that the host filled into the webview payload
  * and the user did not change, so Save does not write those defaults into the file.
  */
 export function pruneHostFilledLayoutFields(def: DashboardDef, draft: LayoutDraft): LayoutDraft {
@@ -150,13 +177,79 @@ export function pruneHostFilledLayoutFields(def: DashboardDef, draft: LayoutDraf
     if (typeof draft.x === 'string' && draft.x !== def.x) {
         next.x = draft.x;
     }
-    if (typeof draft.title === 'string' && draft.title !== def.title) {
+    if (typeof draft.title === 'string') {
+        const trimmed = draft.title.trim();
         const filled = def.title || def.name;
-        if (!(def.title === undefined && draft.title === filled)) {
-            next.title = draft.title;
+        const unchanged =
+            trimmed === (def.title || '') ||
+            (def.title === undefined && (trimmed === filled || trimmed === ''));
+        if (!unchanged) {
+            next.title = trimmed;
+        }
+    }
+    if (typeof draft.match === 'string') {
+        const trimmed = draft.match.trim();
+        const prev = def.match ?? '';
+        if (trimmed !== prev) {
+            next.match = trimmed === '' ? null : trimmed;
+        }
+    } else if (draft.match === null && def.match) {
+        next.match = null;
+    }
+    if (draft.mode && isDashboardMode(draft.mode)) {
+        const prev = def.mode || 'per-file';
+        if (draft.mode !== prev) {
+            next.mode = draft.mode;
         }
     }
     return next;
+}
+
+/** Parse a layout-save message. `match` may be `''` to clear the pattern. */
+export function layoutDraftFromMessage(message: {
+    widgets?: unknown;
+    columns?: unknown;
+    layout?: unknown;
+    x?: unknown;
+    title?: unknown;
+    match?: unknown;
+    mode?: unknown;
+}): { draft?: LayoutDraft; error?: string } {
+    const widgetError = invalidWidgetsReason(message.widgets);
+    if (widgetError || !Array.isArray(message.widgets)) {
+        return { error: widgetError || 'widgets are missing' };
+    }
+    const draft: LayoutDraft = { widgets: message.widgets };
+    if (typeof message.columns === 'number' && Number.isFinite(message.columns)) {
+        draft.columns = message.columns;
+    }
+    if (message.layout === 'grid' || message.layout === 'rows' || message.layout === 'columns') {
+        draft.layout = message.layout;
+    }
+    if (typeof message.x === 'string') {
+        draft.x = message.x;
+    }
+    if (typeof message.title === 'string') {
+        draft.title = message.title;
+    }
+    if (message.match !== undefined && message.match !== null) {
+        if (typeof message.match !== 'string') {
+            return { error: 'match must be a string' };
+        }
+        const trimmed = message.match.trim();
+        const reason = invalidMatchReason(trimmed);
+        if (reason) {
+            return { error: reason };
+        }
+        draft.match = trimmed;
+    }
+    if (message.mode !== undefined && message.mode !== null && message.mode !== '') {
+        if (!isDashboardMode(message.mode)) {
+            return { error: `mode "${String(message.mode)}" is not a dashboard mode` };
+        }
+        draft.mode = message.mode;
+    }
+    return { draft };
 }
 
 export type ApplyLayoutDraftResult =
@@ -333,6 +426,15 @@ export function applyLayoutDraftToConfig(
     if (widgetError) {
         return { ok: false, reason: widgetError };
     }
+    if (typeof draft.match === 'string' && draft.match.trim()) {
+        const matchError = invalidMatchReason(draft.match.trim());
+        if (matchError) {
+            return { ok: false, reason: matchError };
+        }
+    }
+    if (draft.mode !== undefined && !isDashboardMode(draft.mode)) {
+        return { ok: false, reason: `mode "${String(draft.mode)}" is not a dashboard mode` };
+    }
     const scopeErr = rollupScopeError(draft.widgets);
     if (scopeErr) {
         return { ok: false, reason: scopeErr };
@@ -351,7 +453,23 @@ export function applyLayoutDraftToConfig(
         entryObj.x = draft.x;
     }
     if (draft.title !== undefined) {
-        entryObj.title = draft.title;
+        const trimmed = draft.title.trim();
+        if (!trimmed) {
+            delete entryObj.title;
+        } else {
+            entryObj.title = trimmed;
+        }
+    }
+    if (draft.match !== undefined) {
+        const trimmed = typeof draft.match === 'string' ? draft.match.trim() : '';
+        if (!trimmed) {
+            delete entryObj.match;
+        } else {
+            entryObj.match = trimmed;
+        }
+    }
+    if (draft.mode !== undefined) {
+        entryObj.mode = draft.mode;
     }
     next[VS_DASHBOARDS_CONFIG_KEY] = dashboards;
     return { ok: true, config: next };
@@ -410,7 +528,10 @@ export function uniqueDashboardConfigName(
     return uniqueDashboardName(preferred, new Set(keys));
 }
 
-/** Multi-file / comparison defs keep their selectors. Single-file starters get a basename match. */
+/**
+ * Multi-file / comparison defs keep their selectors.
+ * A single file with no match/glob/baseline gets a basename match, even if mode is not per-file.
+ */
 export function saveAsPreservesSelectors(def: DashboardDef): boolean {
     if (Array.isArray(def.files) && def.files.length > 1) {
         return true;
@@ -418,7 +539,7 @@ export function saveAsPreservesSelectors(def: DashboardDef): boolean {
     if (def.glob || def.baseline) {
         return true;
     }
-    return !!def.mode && def.mode !== 'per-file';
+    return !!(def.match && def.mode && def.mode !== 'per-file');
 }
 
 /** Strip runtime-only fields. Single-file defs get a basename `match`; multi-file defs keep selectors. */
@@ -446,7 +567,7 @@ export function dashboardDefForSaveAs(def: DashboardDef, filePath: string): Dash
         if (def.glob !== undefined) {
             out.glob = def.glob;
         }
-        if (def.files) {
+        if (def.files && def.files.length > 1) {
             out.files = cloneJson(def.files);
         }
         if (def.baseline) {
@@ -455,6 +576,8 @@ export function dashboardDefForSaveAs(def: DashboardDef, filePath: string): Dash
         if (def.toc !== undefined) {
             out.toc = def.toc;
         }
+    } else if (def.match) {
+        out.match = def.match;
     } else if (filePath) {
         out.match = basenameAnchoredMatch(filePath);
     }

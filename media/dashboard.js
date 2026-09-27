@@ -86,9 +86,12 @@
     const outlineEl = document.getElementById('dash-outline');
     const paletteListEl = document.getElementById('dash-palette-list');
     const inspectorEl = document.getElementById('dash-inspector');
+    const dashSettingsEl = document.getElementById('dash-settings');
 
     let layoutDraft = null;
     let layoutSnapshot = null;
+    /** { title, match, mode } captured when Edit starts and after each successful save. */
+    let layoutMetaSnapshot = null;
     let layoutDirty = false;
     let layoutSaveSeq = 0;
     let exitAfterSave = false;
@@ -519,8 +522,14 @@
                 if (layoutDraft.x !== undefined) {
                     payload.x = layoutDraft.x;
                 }
-                if (layoutDraft.title) {
-                    payload.title = layoutDraft.title;
+                if (layoutDraft.title !== undefined) {
+                    payload.title = layoutDraft.title || payload.name || '';
+                }
+                if (layoutDraft.match !== undefined) {
+                    payload.match = layoutDraft.match || '';
+                }
+                if (layoutDraft.mode) {
+                    payload.mode = layoutDraft.mode;
                 }
             }
             paramValues = Object.assign({}, (payload && payload.paramValues) || {});
@@ -565,18 +574,29 @@
                 payload.name = m.name;
             }
             if (typeof m.title === 'string' && payload) {
-                payload.title = m.title;
+                payload.title = m.title || payload.name || '';
                 if (layoutDraft) {
-                    layoutDraft.title = m.title;
+                    layoutDraft.title = payload.title;
                 }
                 if (titleEl) {
-                    titleEl.textContent = m.title;
+                    titleEl.textContent = payload.title || payload.name || 'Dashboard';
                 }
+            }
+            if (typeof m.match === 'string' && layoutDraft && payload) {
+                layoutDraft.match = m.match;
+                payload.match = m.match;
+            }
+            if (typeof m.mode === 'string' && layoutDraft && payload) {
+                layoutDraft.mode = m.mode;
+                payload.mode = m.mode;
             }
             const savedWidgets = Array.isArray(m.widgets)
                 ? m.widgets
                 : (layoutDraft ? layoutDraft.widgets : []);
             layoutSnapshot = cloneWidgets(savedWidgets);
+            if (layoutDraft) {
+                layoutMetaSnapshot = captureLayoutMeta(layoutDraft);
+            }
             layoutDirty = layoutDraft
                 ? layoutApi().layoutStillDirty(layoutDraft.widgets, layoutSnapshot)
                 : false;
@@ -5499,11 +5519,28 @@
         }
     }
 
+    function captureLayoutMeta(src) {
+        return {
+            title: ((src && src.title) || '').trim(),
+            match: ((src && src.match) || '').trim(),
+            mode: (src && src.mode) || 'per-file'
+        };
+    }
+
+    function layoutMetaDirty() {
+        if (!layoutDraft || !layoutMetaSnapshot) {
+            return false;
+        }
+        return JSON.stringify(captureLayoutMeta(layoutDraft)) !== JSON.stringify(layoutMetaSnapshot);
+    }
+
     function markLayoutDirty() {
         const wasDirty = layoutDirty;
-        layoutDirty = true;
-        if (!wasDirty && vscode) {
-            vscode.postMessage({ command: 'dashboardEditDirty', dirty: true });
+        const widgetsDirty = !!(layoutDraft && layoutSnapshot &&
+            layoutApi().layoutStillDirty(layoutDraft.widgets, layoutSnapshot));
+        layoutDirty = widgetsDirty || layoutMetaDirty();
+        if (wasDirty !== layoutDirty && vscode) {
+            vscode.postMessage({ command: 'dashboardEditDirty', dirty: layoutDirty });
         }
         updateEditorStatus();
     }
@@ -5570,10 +5607,118 @@
         if (editing) {
             renderOutline();
             renderPalette();
+            renderDashboardSettings();
             if (!inspectorTextFocused()) {
                 renderInspector();
             }
+        } else if (dashSettingsEl) {
+            dashSettingsEl.innerHTML = '';
         }
+    }
+
+    const DASHBOARD_MODE_HINTS = {
+        'per-file': 'One file at a time, with a file switcher.',
+        'aggregate': 'Overlay plots and a one-row-per-file summary.',
+        'both': 'Aggregate section, then the per-file view.',
+        'sections': 'Every matched file stacked on one pane.',
+        'composite': 'One pane. Widgets bind to a file with source.'
+    };
+
+    function matchPatternError(pattern) {
+        if (!pattern) {
+            return '';
+        }
+        try {
+            new RegExp(pattern);
+            return '';
+        } catch (err) {
+            return (err && err.message) || 'Invalid regular expression';
+        }
+    }
+
+    function matchFieldHint(patternError) {
+        if (patternError) {
+            return patternError;
+        }
+        if (payload && payload.matchIgnoredBecause === 'files') {
+            return 'Explicit files are used instead of match.';
+        }
+        if (payload && payload.matchIgnoredBecause === 'glob') {
+            return 'A glob is used instead of match.';
+        }
+        return 'Regular expression tested against workspace file paths (/ separators). Save reloads files when match is the selector.';
+    }
+
+    function renderDashboardSettings() {
+        if (!dashSettingsEl) {
+            return;
+        }
+        if (!layoutDraft) {
+            dashSettingsEl.innerHTML = '';
+            return;
+        }
+        if (dashSettingsEl.contains(document.activeElement)) {
+            return;
+        }
+        dashSettingsEl.innerHTML = '';
+        dashSettingsEl.appendChild(el('h3', null, 'Dashboard'));
+
+        const titleInp = document.createElement('input');
+        titleInp.type = 'text';
+        titleInp.value = layoutDraft.title || '';
+        titleInp.addEventListener('input', function () {
+            layoutDraft.title = titleInp.value;
+            payload.title = titleInp.value || payload.name || '';
+            if (titleEl) {
+                titleEl.textContent = payload.title || payload.name || 'Dashboard';
+            }
+            markLayoutDirty();
+        });
+        dashSettingsEl.appendChild(field('Title', titleInp));
+
+        const modeSel = document.createElement('select');
+        Object.keys(DASHBOARD_MODE_HINTS).forEach(function (value) {
+            const opt = document.createElement('option');
+            opt.value = value;
+            opt.textContent = value;
+            modeSel.appendChild(opt);
+        });
+        modeSel.value = DASHBOARD_MODE_HINTS[layoutDraft.mode] ? layoutDraft.mode : 'per-file';
+        const modeHint = el('div', 'dash-inspector-hint');
+        modeSel.addEventListener('change', function () {
+            layoutDraft.mode = modeSel.value;
+            payload.mode = modeSel.value;
+            modeHint.textContent = DASHBOARD_MODE_HINTS[modeSel.value] || '';
+            markLayoutDirty();
+            editWidgetSnapshots = null;
+            scheduleRenderDashboard(true);
+        });
+        dashSettingsEl.appendChild(field('Mode', modeSel));
+        modeHint.textContent = DASHBOARD_MODE_HINTS[modeSel.value] || '';
+        dashSettingsEl.appendChild(modeHint);
+
+        const matchInp = document.createElement('input');
+        matchInp.type = 'text';
+        matchInp.className = 'dash-match-input';
+        matchInp.spellcheck = false;
+        matchInp.placeholder = '.*run_.*\\.csv$';
+        matchInp.value = layoutDraft.match || '';
+        const matchHint = el('div', 'dash-inspector-hint');
+        function syncMatchHint() {
+            const err = matchPatternError(matchInp.value.trim());
+            matchHint.textContent = matchFieldHint(err);
+            matchHint.classList.toggle('dash-field-error', !!err);
+            matchInp.setAttribute('aria-invalid', err ? 'true' : 'false');
+        }
+        matchInp.addEventListener('input', function () {
+            layoutDraft.match = matchInp.value;
+            payload.match = matchInp.value;
+            syncMatchHint();
+            markLayoutDirty();
+        });
+        dashSettingsEl.appendChild(field('Match', matchInp));
+        dashSettingsEl.appendChild(matchHint);
+        syncMatchHint();
     }
 
     function enterEdit() {
@@ -5585,9 +5730,12 @@
             columns: payload.columns,
             layout: payload.layout,
             x: payload.x,
-            title: payload.title
+            title: payload.title || '',
+            match: payload.match || '',
+            mode: payload.mode || 'per-file'
         };
         layoutSnapshot = cloneWidgets(layoutDraft.widgets);
+        layoutMetaSnapshot = captureLayoutMeta(layoutDraft);
         layoutDirty = false;
         selectedWidgetIndex = layoutDraft.widgets.length ? 0 : -1;
         editWidgetSnapshots = null;
@@ -5600,13 +5748,26 @@
     }
 
     function restoreLayoutSnapshot() {
-        if (!layoutSnapshot || !payload) {
+        if (!payload) {
             return;
         }
-        const widgets = cloneWidgets(layoutSnapshot);
-        payload.widgets = widgets;
-        if (layoutDraft) {
-            layoutDraft.widgets = widgets;
+        if (layoutSnapshot) {
+            const widgets = cloneWidgets(layoutSnapshot);
+            payload.widgets = widgets;
+            if (layoutDraft) {
+                layoutDraft.widgets = widgets;
+            }
+        }
+        if (layoutMetaSnapshot && layoutDraft) {
+            layoutDraft.title = layoutMetaSnapshot.title;
+            layoutDraft.match = layoutMetaSnapshot.match;
+            layoutDraft.mode = layoutMetaSnapshot.mode;
+            payload.title = layoutMetaSnapshot.title || payload.name || '';
+            payload.match = layoutMetaSnapshot.match;
+            payload.mode = layoutMetaSnapshot.mode;
+            if (titleEl) {
+                titleEl.textContent = payload.title || payload.name || 'Dashboard';
+            }
         }
     }
 
@@ -5620,6 +5781,7 @@
         }
         layoutDraft = null;
         layoutSnapshot = null;
+        layoutMetaSnapshot = null;
         editWidgetSnapshots = null;
         layoutDirty = false;
         selectedWidgetIndex = -1;
@@ -5648,12 +5810,24 @@
             return;
         }
         const ephemeral = !!(payload.editor && payload.editor.ephemeral);
+        const matchNow = (layoutDraft.match || '').trim();
+        const matchErr = matchPatternError(matchNow);
+        if (matchErr) {
+            if (infoEl) {
+                infoEl.textContent = 'Match: ' + matchErr;
+            }
+            return;
+        }
+        layoutDraft.match = matchNow;
+        payload.match = matchNow;
         const saveSeq = ++layoutSaveSeq;
         const cols = layoutApi().effectiveDashboardColumns(
             layoutDraft.columns != null ? layoutDraft.columns : (payload && payload.columns)
         );
         layoutDraft.widgets = layoutApi().clampWidgetSpans(layoutDraft.widgets, cols);
         payload.widgets = layoutDraft.widgets;
+        const titleNow = (layoutDraft.title || '').trim();
+        const titleEdited = titleNow !== '' && titleNow !== (payload.name || '');
         vscode.postMessage({
             command: ephemeral ? 'saveDashboardLayoutAs' : 'saveDashboardLayout',
             name: payload.name,
@@ -5663,7 +5837,9 @@
             layout: layoutDraft.layout,
             x: layoutDraft.x,
             title: layoutDraft.title,
-            titleEdited: false,
+            titleEdited: titleEdited,
+            match: layoutDraft.match || '',
+            mode: layoutDraft.mode || 'per-file',
             saveSeq: saveSeq
         });
     }

@@ -317,7 +317,11 @@
         }
         #dash-outline li.selected { background: rgba(79,193,255,0.16); }
         #dash-outline li .ol-type { color: #888; font-size: 10px; text-transform: uppercase; }
-        #dash-palette-list, #dash-inspector { font-size: 12px; }
+        #dash-palette-list, #dash-inspector, #dash-settings { font-size: 12px; }
+        #dash-settings { margin-bottom: 4px; }
+        #dash-settings:empty { display: none; }
+        #dash-settings:not(:empty) + h3 { margin-top: 12px; }
+        .dash-field-error { color: var(--vscode-errorForeground, #f48771); }
         .dash-palette-item, .dash-edit-mini {
             display: inline-flex;
             align-items: center;
@@ -346,6 +350,7 @@
             font-family: inherit;
         }
         .dash-inspector-field textarea { min-height: 52px; font-family: Consolas, Monaco, monospace; }
+        .dash-inspector-field input.dash-match-input { font-family: Consolas, Monaco, monospace; font-size: 11px; }
         .dash-col-list { display: flex; flex-direction: column; gap: 1px; margin: 4px 0 8px; }
         .dash-col-row {
             display: flex;
@@ -645,6 +650,7 @@
         <div id="dashboard-root"></div>
         <div id="dash-editor-right" data-ide-only="true">
             <div class="dash-editor-pane">
+                <div id="dash-settings"></div>
                 <h3>Widget inspector</h3>
                 <div id="dash-inspector"><span class="check-detail">Pick a column, then a recipe, to add a widget. Clear the selection before adding another card.</span></div>
             </div>

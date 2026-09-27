@@ -125,9 +125,8 @@ import {
     workspaceHasDashboardEntry,
     inferColumnKinds,
     insertDashboardConfigEntry,
-    invalidWidgetsReason,
-    type GenericDashboardKind,
-    type LayoutDraft
+    layoutDraftFromMessage,
+    type GenericDashboardKind
 } from './dashboardEditor';
 import {
     collectOpenSavedPlotPicks,
@@ -2291,6 +2290,10 @@ export async function activate(context: vscode.ExtensionContext) {
             name: def.name,
             title: def.title || def.name,
             mode: def.mode || 'per-file',
+            match: typeof def.match === 'string' ? def.match : '',
+            matchIgnoredBecause: def.ephemeral
+                ? ''
+                : (def.files && def.files.length ? 'files' : (def.glob ? 'glob' : '')),
             layout: def.layout || 'grid',
             columns: def.columns,
             x: def.x,
@@ -2435,7 +2438,8 @@ export async function activate(context: vscode.ExtensionContext) {
 
         const userSettings = new UserSettings();
         const baselineFile = resolveBaselineFile(liveDef.baseline, files);
-        const allowedRpcFiles = baselineFile ? [...files, baselineFile] : files.slice();
+        let panelFiles = files.slice();
+        let allowedRpcFiles = baselineFile ? [...panelFiles, baselineFile] : panelFiles.slice();
 
         // Size gate before any parse — same refuse/opt-in idea as oversized grids.
         const gate = await promptDashboardFullEvalGate(userSettings, {
@@ -2491,7 +2495,7 @@ export async function activate(context: vscode.ExtensionContext) {
         const postPayload = (sessionParams?: Record<string, number | string>) => {
             panel.webview.postMessage({
                 command: 'createDashboard',
-                data: buildDashboardPayload(liveDef, files, baseDir, {
+                data: buildDashboardPayload(liveDef, panelFiles, baseDir, {
                     ...panelOptions,
                     paramValues: sessionParams || panelOptions?.paramValues,
                     serializeHeavyWidgets: loadMode.serializeHeavy,
@@ -2517,7 +2521,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
         const entry: RegisteredDashboard = {
             panel,
-            files,
+            files: panelFiles.slice(),
             def: { name: liveDef.name, title: liveDef.title, mode: liveDef.mode },
             reload: postPayload
         };
@@ -2551,6 +2555,58 @@ export async function activate(context: vscode.ExtensionContext) {
         });
 
         let estimateResolver: ((n: number) => void) | undefined;
+
+        /** After a saved match change, reopen workspace files when match is the selector. */
+        async function reloadFilesForSavedMatch(matchBefore: string | undefined, snapshot: string): Promise<void> {
+            let saved: { match?: unknown; files?: unknown; glob?: unknown };
+            try {
+                saved = JSON.parse(snapshot) as { match?: unknown; files?: unknown; glob?: unknown };
+            } catch {
+                return;
+            }
+            const match = typeof saved.match === 'string' ? saved.match : '';
+            if (match === (matchBefore || '')) {
+                return;
+            }
+            const explicitFiles = Array.isArray(saved.files) && saved.files.length > 0;
+            if (explicitFiles || typeof saved.glob === 'string') {
+                return;
+            }
+            if (!match) {
+                vscode.window.showWarningMessage(
+                    'Match was cleared. This dashboard is still showing the files it opened with.'
+                );
+                return;
+            }
+            const nextFiles = await resolveDashboardFiles({
+                ...liveDef,
+                match,
+                files: undefined,
+                glob: undefined
+            });
+            if (!nextFiles.length) {
+                vscode.window.showWarningMessage(
+                    'Saved match did not find any workspace files. This dashboard is still showing the files it opened with.'
+                );
+                return;
+            }
+            const norm = (list: string[]) => list.map(f => normalizePanelFilePath(f)).sort().join('\n');
+            if (norm(panelFiles) === norm(nextFiles)) {
+                return;
+            }
+            panelFiles = nextFiles;
+            const baseline = resolveBaselineFile(liveDef.baseline, panelFiles);
+            allowedRpcFiles = baseline ? [...panelFiles, baseline] : panelFiles.slice();
+            entry.files = panelFiles.slice();
+            getDashboardParseCache(panel).clear();
+            dashboardColumnPlans.set(parseCache, buildDashboardColumnPlan(liveDef, allowedRpcFiles));
+            warmDashboardParseCache(panel, allowedRpcFiles);
+            postPayload();
+            vscode.window.setStatusBarMessage(
+                `Dashboard match updated · ${nextFiles.length} file${nextFiles.length === 1 ? '' : 's'}`,
+                4000
+            );
+        }
 
         panel.webview.onDidReceiveMessage(async message => {
             if (message.command === 'initComplete') {
@@ -2648,6 +2704,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
             if (message.command === 'saveDashboardLayout') {
+                const matchBefore = liveDef.match;
                 const snapshot = await saveDashboardLayoutDraft(liveDef, message, files, (next) => {
                     liveDef = next;
                     if (entry.def) {
@@ -2661,7 +2718,9 @@ export async function activate(context: vscode.ExtensionContext) {
                         command: 'dashboardLayoutSaved',
                         ok: true,
                         name: next.name,
-                        title: next.title,
+                        title: next.title || next.name,
+                        match: next.match || '',
+                        mode: next.mode || 'per-file',
                         saveSeq: message.saveSeq,
                         widgets: next.widgets,
                         ephemeral: false
@@ -2669,10 +2728,12 @@ export async function activate(context: vscode.ExtensionContext) {
                 }, entry.openedConfigEntryJson);
                 if (snapshot !== undefined) {
                     entry.openedConfigEntryJson = snapshot;
+                    await reloadFilesForSavedMatch(matchBefore, snapshot);
                 }
                 return;
             }
             if (message.command === 'saveDashboardLayoutAs') {
+                const matchBefore = liveDef.match;
                 const snapshot = await saveDashboardLayoutAs(liveDef, message, files, (next) => {
                     liveDef = next;
                     if (entry.def) {
@@ -2686,7 +2747,9 @@ export async function activate(context: vscode.ExtensionContext) {
                         command: 'dashboardLayoutSaved',
                         ok: true,
                         name: next.name,
-                        title: next.title,
+                        title: next.title || next.name,
+                        match: next.match || '',
+                        mode: next.mode || 'per-file',
                         saveSeq: message.saveSeq,
                         widgets: next.widgets,
                         ephemeral: false
@@ -2694,6 +2757,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 });
                 if (snapshot !== undefined) {
                     entry.openedConfigEntryJson = snapshot;
+                    await reloadFilesForSavedMatch(matchBefore, snapshot);
                 }
                 return;
             }
@@ -2812,33 +2876,6 @@ export async function activate(context: vscode.ExtensionContext) {
         }
     }
 
-    function layoutDraftFromMessage(message: {
-        widgets?: unknown;
-        columns?: unknown;
-        layout?: unknown;
-        x?: unknown;
-        title?: unknown;
-    }): { draft?: LayoutDraft; error?: string } {
-        const widgetError = invalidWidgetsReason(message.widgets);
-        if (widgetError || !Array.isArray(message.widgets)) {
-            return { error: widgetError || 'widgets are missing' };
-        }
-        const draft: LayoutDraft = { widgets: message.widgets };
-        if (typeof message.columns === 'number' && Number.isFinite(message.columns)) {
-            draft.columns = message.columns;
-        }
-        if (message.layout === 'grid' || message.layout === 'rows' || message.layout === 'columns') {
-            draft.layout = message.layout;
-        }
-        if (typeof message.x === 'string') {
-            draft.x = message.x;
-        }
-        if (typeof message.title === 'string') {
-            draft.title = message.title;
-        }
-        return { draft };
-    }
-
     async function saveDashboardLayoutDraft(
         def: DashboardDef,
         message: {
@@ -2848,6 +2885,8 @@ export async function activate(context: vscode.ExtensionContext) {
             layout?: unknown;
             x?: unknown;
             title?: unknown;
+            match?: unknown;
+            mode?: unknown;
             saveSeq?: unknown;
         },
         files: string[],
@@ -2892,6 +2931,10 @@ export async function activate(context: vscode.ExtensionContext) {
         const savedWidgets = (
             (result.config[VS_DASHBOARDS_CONFIG_KEY] as Record<string, { widgets?: DashboardDef['widgets'] }>)[name]
         ).widgets || draft.widgets;
+        const savedTitle = draft.title !== undefined ? (draft.title.trim() || undefined) : def.title;
+        const savedMatch = draft.match === null || draft.match === ''
+            ? undefined
+            : (draft.match !== undefined ? draft.match : def.match);
         onSaved({
             ...def,
             name,
@@ -2899,7 +2942,9 @@ export async function activate(context: vscode.ExtensionContext) {
             columns: draft.columns ?? def.columns,
             layout: draft.layout ?? def.layout,
             x: draft.x ?? def.x,
-            title: draft.title ?? def.title,
+            title: savedTitle,
+            match: savedMatch,
+            mode: draft.mode ?? def.mode,
             ephemeral: false
         });
         vscode.window.setStatusBarMessage(`Saved layout for dashboard "${name}"`, 4000);
@@ -2917,6 +2962,8 @@ export async function activate(context: vscode.ExtensionContext) {
             x?: unknown;
             title?: unknown;
             titleEdited?: unknown;
+            match?: unknown;
+            mode?: unknown;
             def?: unknown;
             saveSeq?: unknown;
         },
@@ -2983,6 +3030,7 @@ export async function activate(context: vscode.ExtensionContext) {
         const chosenTitle = titleEdited
             ? ((typeof message.title === 'string' && message.title.trim()) || name)
             : name;
+        const draftedMatch = typeof draft.match === 'string' ? draft.match.trim() : undefined;
         const persistable = dashboardDefForSaveAs(
             {
                 ...def,
@@ -2991,7 +3039,9 @@ export async function activate(context: vscode.ExtensionContext) {
                 widgets: draft.widgets,
                 columns: draft.columns ?? def.columns,
                 layout: draft.layout ?? def.layout,
-                x: draft.x ?? def.x
+                x: draft.x ?? def.x,
+                mode: draft.mode ?? def.mode,
+                match: draftedMatch === undefined ? def.match : (draftedMatch || undefined)
             },
             filePath || (def.files && def.files[0]) || name
         );
@@ -3003,7 +3053,7 @@ export async function activate(context: vscode.ExtensionContext) {
             return undefined;
         }
         await writeWorkspaceVsplotterConfigAndReload(configPath, inserted.config);
-        onSaved({ ...persistable, name, title: chosenTitle, ephemeral: false, files: files.slice() });
+        onSaved({ ...persistable, name, title: chosenTitle, ephemeral: false });
         vscode.window.setStatusBarMessage(`Saved dashboard "${name}"`, 4000);
         return dashboardConfigEntryJson(inserted.config, name);
     }

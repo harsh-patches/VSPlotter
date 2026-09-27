@@ -21,6 +21,9 @@ import {
     insertDashboardConfigEntry,
     layoutSaveBlockedReason,
     markSampleJsonDashboardEphemeral,
+    invalidMatchReason,
+    isDashboardMode,
+    layoutDraftFromMessage,
     pruneHostFilledLayoutFields,
     reorderWidgets,
     saveAsPreservesSelectors,
@@ -171,6 +174,140 @@ suite('dashboardEditor helpers', () => {
             assert.strictEqual(entry.widgets[0].span, 2);
             assert.strictEqual(entry.layout, undefined);
         }
+    });
+
+    test('layout draft keeps title, match, and mode when the user edits them', () => {
+        const bare: DashboardDef = { name: 'Runs', widgets: [{ type: 'markdown', text: 'old' }] };
+        const filled = pruneHostFilledLayoutFields(bare, {
+            widgets: bare.widgets || [],
+            title: 'Runs',
+            match: '',
+            mode: 'per-file',
+            layout: 'grid'
+        });
+        assert.strictEqual(filled.title, undefined);
+        assert.strictEqual(filled.match, undefined);
+        assert.strictEqual(filled.mode, undefined);
+
+        const edited = pruneHostFilledLayoutFields(
+            { name: 'Runs', title: 'Old', match: 'run_.*\\.csv$', mode: 'per-file', widgets: [] },
+            {
+                widgets: [],
+                title: 'New title',
+                match: '.*telemetry\\.csv$',
+                mode: 'sections'
+            }
+        );
+        assert.strictEqual(edited.title, 'New title');
+        assert.strictEqual(edited.match, '.*telemetry\\.csv$');
+        assert.strictEqual(edited.mode, 'sections');
+
+        const cleared = pruneHostFilledLayoutFields(
+            { name: 'Runs', title: 'Old', match: 'run_.*\\.csv$', mode: 'aggregate', widgets: [] },
+            { widgets: [], title: '   ', match: '', mode: 'per-file' }
+        );
+        assert.strictEqual(cleared.title, '');
+        assert.strictEqual(cleared.match, null);
+        assert.strictEqual(cleared.mode, 'per-file');
+
+        const parsed = layoutDraftFromMessage({
+            widgets: [{ type: 'markdown', text: 'hi' }],
+            title: 'Gate',
+            match: '  .*\\.csv$  ',
+            mode: 'composite'
+        });
+        assert.ok(parsed.draft);
+        assert.strictEqual(parsed.draft && parsed.draft.match, '.*\\.csv$');
+        assert.strictEqual(parsed.draft && parsed.draft.mode, 'composite');
+        assert.ok(isDashboardMode('both'));
+        assert.ok(!isDashboardMode('overlay'));
+        const bad = layoutDraftFromMessage({
+            widgets: [{ type: 'markdown', text: 'hi' }],
+            match: '(',
+            mode: 'nope'
+        });
+        assert.ok(!bad.draft);
+        assert.match(bad.error || '', /regular expression/);
+        assert.match(invalidMatchReason('(') || '', /regular expression/);
+
+        const config = {
+            [VS_DASHBOARDS_CONFIG_KEY]: {
+                Runs: {
+                    title: 'Old',
+                    match: 'run_.*\\.csv$',
+                    mode: 'per-file',
+                    widgets: [{ type: 'markdown', text: 'old' }]
+                }
+            }
+        };
+        const saved = applyLayoutDraftToConfig(config, 'Runs', {
+            widgets: [{ type: 'markdown', text: 'old' }],
+            title: 'New title',
+            match: '.*telemetry\\.csv$',
+            mode: 'aggregate'
+        });
+        assert.ok(saved.ok);
+        if (saved.ok) {
+            const entry = (saved.config[VS_DASHBOARDS_CONFIG_KEY] as Record<string, {
+                title?: string;
+                match?: string;
+                mode?: string;
+            }>).Runs;
+            assert.strictEqual(entry.title, 'New title');
+            assert.strictEqual(entry.match, '.*telemetry\\.csv$');
+            assert.strictEqual(entry.mode, 'aggregate');
+        }
+        const removed = applyLayoutDraftToConfig(config, 'Runs', {
+            widgets: [{ type: 'markdown', text: 'old' }],
+            title: '',
+            match: null
+        });
+        assert.ok(removed.ok);
+        if (removed.ok) {
+            const entry = (removed.config[VS_DASHBOARDS_CONFIG_KEY] as Record<string, Record<string, unknown>>).Runs;
+            assert.strictEqual(entry.title, undefined);
+            assert.strictEqual(entry.match, undefined);
+            assert.strictEqual(entry.mode, 'per-file');
+        }
+        const invalid = applyLayoutDraftToConfig(config, 'Runs', {
+            widgets: [{ type: 'markdown', text: 'old' }],
+            match: '('
+        });
+        assert.ok(!invalid.ok);
+
+        const starter = dashboardDefForSaveAs({
+            name: 'Quick',
+            ephemeral: true,
+            mode: 'sections',
+            files: ['/data/run_001.csv'],
+            widgets: [{ type: 'markdown', text: 'hi' }]
+        }, '/data/run_001.csv');
+        assert.strictEqual(saveAsPreservesSelectors({
+            name: 'Quick',
+            mode: 'sections',
+            files: ['/data/run_001.csv'],
+            widgets: []
+        }), false);
+        assert.strictEqual(starter.mode, 'sections');
+        assert.strictEqual(starter.match, basenameAnchoredMatch('/data/run_001.csv'));
+        assert.strictEqual(starter.files, undefined);
+
+        const custom = dashboardDefForSaveAs({
+            name: 'Quick',
+            mode: 'per-file',
+            match: '.*telemetry\\.csv$',
+            files: ['/tmp/telemetry.csv'],
+            widgets: [{ type: 'markdown', text: 'hi' }]
+        }, '/tmp/telemetry.csv');
+        assert.strictEqual(custom.match, '.*telemetry\\.csv$');
+        assert.strictEqual(custom.files, undefined);
+
+        assert.strictEqual(saveAsPreservesSelectors({
+            name: 'Runs',
+            mode: 'sections',
+            match: '.*runs/run_.*\\.csv$',
+            widgets: []
+        }), true);
     });
 
     test('dashboardEditorFlags: JSON on, include/html off', () => {

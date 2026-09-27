@@ -271,6 +271,8 @@ For an **HTML shell** that mounts those same JSON packs with pretty section chro
 
 ### Folder modes (`mode`)
 
+In **Edit layout**, the inspector’s **Dashboard** section sets `title`, `match`, and `mode`. Mode re-renders the open panel. Match is saved with the layout and, when it is the file selector, reloads workspace files. Explicit `files` or `glob` still win over `match`.
+
 | Mode | Behavior |
 |---|---|
 | **`per-file`** (default) | One section at a time with a **File** switcher in the toolbar. Switcher labels use the shortest unique path suffix; hover the select for the full path. HTML templates shine here. |
