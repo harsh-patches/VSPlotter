@@ -6,6 +6,9 @@
  * an initial min/max plus a passthrough range function. Double-click restores
  * the pair. One-sided ranges stay on uPlot's soft/hard path.
  *
+ * An X home replaces uPlot's double-click (that would expand X to the full
+ * series). A home that is only on Y still runs that reset, then puts Y back.
+ *
  * Y-axis drag stays off (uPlot default). Enum domains that are also a complete
  * pair zoom the same way and reset to the full category span.
  *
@@ -91,12 +94,16 @@
                     restore();
                     return null;
                 }
-                let ret;
+                // Y-only (or other non-X) homes must not swallow the click.
+                // uPlot's handler resets X; a prior factory (decimated viewport)
+                // does the same. Restore non-X homes afterwards.
                 if (prevListener) {
-                    ret = prevListener(ev);
+                    prevListener(ev);
+                } else if (typeof handler === 'function') {
+                    handler(ev);
                 }
                 restore();
-                return ret == null ? null : ret;
+                return null;
             };
         };
         return homes;

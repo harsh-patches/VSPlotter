@@ -22,6 +22,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **Sections `compare`**: JSON `compare` widgets render once above the stacked file sections. They stay in the aggregate half of `both`, and stay omitted in `per-file` and `composite`.
 
 ### Fixed
+- **Y-only axis home**: Double-click resets the X zoom again when the home window is only on Y (`range` / `rangeFrom` on `numeric`, such as Temp while State = RUN), then restores that Y window.
 - **Narrow dashboard plots**: A plot whose card is narrower than 200px keeps that width instead of stretching to the window.
 - **Dashboard tab icon**: Dashboard panels use the dashboard icon.
 
