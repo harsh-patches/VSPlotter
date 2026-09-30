@@ -33,6 +33,21 @@ const layoutJs = requireLayout(path.join(__dirname, '..', 'media', 'dashboard-la
     ): T;
     clampWidgetSpans<T>(widgets: T[], columns?: number): T[];
     gateKickerLabel(g: GateWidget): string;
+    checkEditsLimits(widget: {
+        type?: string;
+        limits?: unknown;
+        timing?: unknown;
+        when?: unknown;
+        value?: unknown;
+    }): boolean;
+    COMPARE_OP_CHOICES: string[];
+    compareOpLabel(op: string | undefined): string;
+    compareCheckValue(
+        columnExpr: string,
+        literalJs: string,
+        op: string | undefined,
+        latest: boolean
+    ): { value: string; detail: string };
     effectiveDashboardColumns(columns?: number): number;
 };
 
@@ -45,6 +60,32 @@ export const setWidgetSpan = layoutJs.setWidgetSpan;
 
 export function gateKickerLabel(g: GateWidget): string {
     return layoutJs.gateKickerLabel(g);
+}
+
+/** True when Edit layout should show Min / Max / Warn on this check. */
+export function checkEditsLimits(widget: {
+    type?: string;
+    limits?: unknown;
+    timing?: unknown;
+    when?: unknown;
+    value?: unknown;
+}): boolean {
+    return layoutJs.checkEditsLimits(widget);
+}
+
+/** Equals / Latest equals: UI operator, or `==` when the value is not one of the six. */
+export function compareOpLabel(op: string | undefined): string {
+    return layoutJs.compareOpLabel(op);
+}
+
+/** Expression body for an Equals or Latest equals check. */
+export function compareCheckValue(
+    columnExpr: string,
+    literalJs: string,
+    op: string | undefined,
+    latest: boolean
+): { value: string; detail: string } {
+    return layoutJs.compareCheckValue(columnExpr, literalJs, op, latest);
 }
 
 export function clampWidgetSpans<T>(widgets: T[], columns?: number): T[] {

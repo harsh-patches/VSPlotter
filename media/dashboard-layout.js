@@ -131,6 +131,68 @@
         return 'Gate';
     }
 
+    /** UI operators for Equals and Latest equals. == / != compile to === / !==. */
+    const COMPARE_OP_CHOICES = ['==', '!=', '>', '<', '<=', '>='];
+    const COMPARE_JS_OP = {
+        '==': '===',
+        '!=': '!==',
+        '>': '>',
+        '<': '<',
+        '<=': '<=',
+        '>=': '>='
+    };
+
+    function compareJsOp(op) {
+        return COMPARE_JS_OP[op] || '===';
+    }
+
+    function compareOpLabel(op) {
+        return Object.prototype.hasOwnProperty.call(COMPARE_JS_OP, op) ? op : '==';
+    }
+
+    /**
+     * Equals / Latest equals expression.
+     * `columnExpr` is a col('…') call. `literalJs` is a JS literal.
+     * Every-sample checks pass only when every row matches and the table is non-empty.
+     */
+    function compareCheckValue(columnExpr, literalJs, op, latest) {
+        const jsOp = compareJsOp(op);
+        if (latest) {
+            const sample = columnExpr + '[data.rowCount - 1]';
+            return {
+                value: sample + ' ' + jsOp + ' ' + literalJs,
+                detail: sample
+            };
+        }
+        const matched = 'countWhere(' + columnExpr + ', v => v ' + jsOp + ' ' + literalJs + ')';
+        return {
+            value: 'data.rowCount > 0 && ' + matched + ' === data.rowCount',
+            detail: matched + " + '/' + data.rowCount"
+        };
+    }
+
+    /**
+     * Inspector Min / Max / Warn fields for a check.
+     * Shown when the gate is limits, or when `limits` is already set.
+     * Hidden for expression, timing, and when checks so a bound cannot replace the recipe.
+     */
+    function checkEditsLimits(widget) {
+        if (!widget || widget.type !== 'check') {
+            return false;
+        }
+        const limits = widget.limits;
+        if (limits && typeof limits === 'object') {
+            return true;
+        }
+        if (widget.when || widget.timing) {
+            return false;
+        }
+        if (typeof widget.value === 'string' && widget.value.length > 0) {
+            return false;
+        }
+        return true;
+    }
+
     function widgetsJson(widgets) {
         return JSON.stringify(widgets || []);
     }
@@ -151,6 +213,10 @@
         setWidgetSpan: setWidgetSpan,
         clampWidgetSpans: clampWidgetSpans,
         gateKickerLabel: gateKickerLabel,
+        checkEditsLimits: checkEditsLimits,
+        COMPARE_OP_CHOICES: COMPARE_OP_CHOICES,
+        compareOpLabel: compareOpLabel,
+        compareCheckValue: compareCheckValue,
         layoutStillDirty: layoutStillDirty
     };
 });

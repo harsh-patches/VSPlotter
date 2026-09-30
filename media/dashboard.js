@@ -6682,6 +6682,15 @@
         return "'" + String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
     }
 
+    function compareOpParam() {
+        return {
+            key: 'op',
+            label: 'Operator',
+            select: layoutApi().COMPARE_OP_CHOICES,
+            default: '=='
+        };
+    }
+
     function eqLit(raw, numeric) {
         const text = raw == null ? '' : String(raw).trim();
         if (numeric && text && Number.isFinite(Number(text))) {
@@ -6968,7 +6977,17 @@
                     ],
                     ready: limitsBandReady },
                 { id: 'equals', label: 'Equals',
-                    params: [{ key: 'value', label: 'Value', text: true, placeholder: 'PASS' }] },
+                    note: 'Every sample must match. == and != are exact. >, <, <=, and >= compare numbers, or text in dictionary order.',
+                    params: [
+                        compareOpParam(),
+                        { key: 'value', label: 'Value', text: true, placeholder: 'PASS' }
+                    ] },
+                { id: 'latestEq', label: 'Latest equals',
+                    note: 'The last sample must match. == and != are exact. >, <, <=, and >= compare numbers, or text in dictionary order.',
+                    params: [
+                        compareOpParam(),
+                        { key: 'value', label: 'Value', text: true, placeholder: 'COOLDOWN' }
+                    ] },
                 { id: 'enter', label: 'Enter value within',
                     params: [
                         { key: 'enter', label: 'Enter value', text: true },
@@ -7008,6 +7027,25 @@
                 { id: 'mono', label: 'Monotonic', numeric: true,
                     params: [{ key: 'dir', label: 'Direction',
                         select: ['nondecreasing', 'increasing', 'nonincreasing', 'decreasing'] }] },
+                { id: 'step', label: 'Uniform step', numeric: true,
+                    params: [
+                        { key: 'dir', label: 'Direction', select: ['increasing', 'decreasing'] },
+                        { key: 'step', label: 'Step', placeholder: '1', default: '1' },
+                        { key: 'tol', label: 'Tolerance (optional)', optional: true },
+                        { key: 'modulus', label: 'Wrap modulus (optional)', optional: true, placeholder: '65536' }
+                    ],
+                    ready: function (v) {
+                        if (!(v.step > 0)) {
+                            return false;
+                        }
+                        if (Number.isFinite(v.tol) && v.tol < 0) {
+                            return false;
+                        }
+                        if (Number.isFinite(v.modulus) && v.modulus <= 0) {
+                            return false;
+                        }
+                        return true;
+                    } },
                 { id: 'percentile', label: 'Percentile ≤ max', numeric: true,
                     params: [
                         { key: 'p', label: 'Percent (0–100)', placeholder: '95', default: '95' },
@@ -7315,13 +7353,17 @@
                     timing: timing
                 };
             }
-            if (variant.id === 'equals') {
+            if (variant.id === 'equals' || variant.id === 'latestEq') {
                 const token = recipeScalar(values.value, numeric);
+                const lit = eqLit(values.value, numeric);
+                const latest = variant.id === 'latestEq';
+                const opLabel = layoutApi().compareOpLabel(values.op);
+                const expr = layoutApi().compareCheckValue(c, lit, values.op, latest);
                 return {
                     type: 'check',
-                    label: col + ' = ' + token,
-                    value: c + '[data.rowCount - 1] === ' + eqLit(values.value, numeric),
-                    detail: c + '[data.rowCount - 1]'
+                    label: col + (latest ? ' latest ' : ' all ') + opLabel + ' ' + token,
+                    value: expr.value,
+                    detail: expr.detail
                 };
             }
             if (variant.id === 'sequence') {
@@ -7359,6 +7401,23 @@
                     label: col + ' is ' + values.dir,
                     value: 'isMonotonic(' + c + opt + ')',
                     detail: 'monotonicViolations(' + c + opt + ").length + ' breaks'"
+                };
+            }
+            if (variant.id === 'step') {
+                const signed = values.dir === 'decreasing' ? -values.step : values.step;
+                const optParts = [];
+                if (Number.isFinite(values.tol)) {
+                    optParts.push('tol: ' + values.tol);
+                }
+                if (Number.isFinite(values.modulus)) {
+                    optParts.push('modulus: ' + values.modulus);
+                }
+                const opt = optParts.length ? ', { ' + optParts.join(', ') + ' }' : '';
+                return {
+                    type: 'check',
+                    label: col + ' ' + values.dir + ' by ' + values.step,
+                    value: 'uniformStep(' + c + ', ' + signed + opt + ')',
+                    detail: 'stepViolations(' + c + ', ' + signed + opt + ").length + ' bad steps'"
                 };
             }
             if (variant.id === 'percentile') {
@@ -8607,7 +8666,7 @@
             renderAxisWindow(w);
         }
 
-        if (w.type === 'check' || w.type === 'gate' || w.type === 'plot') {
+        if (w.type === 'gate' || w.type === 'plot' || layoutApi().checkEditsLimits(w)) {
             const lim = w.limits || {};
             const minInp = document.createElement('input');
             minInp.type = 'number';

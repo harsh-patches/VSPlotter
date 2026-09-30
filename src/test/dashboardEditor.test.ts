@@ -13,6 +13,9 @@ import {
     ensureWidgetIds,
     dashboardConfigEntryJson,
     dashboardEntryUnchanged,
+    checkEditsLimits,
+    compareCheckValue,
+    compareOpLabel,
     gateKickerLabel,
     gateToCheckWidgets,
     gateToPlotWidget,
@@ -535,6 +538,82 @@ suite('dashboardEditor helpers', () => {
             type: 'gate',
             checks: [{ type: 'check', label: 'extra', value: 'true' }]
         }), 'Gate');
+        assert.strictEqual(checkEditsLimits({
+            type: 'check', limits: { column: 'Temp', max: 125 }
+        }), true);
+        assert.strictEqual(checkEditsLimits({ type: 'check' }), true);
+        assert.strictEqual(checkEditsLimits({
+            type: 'check',
+            value: "data.rowCount > 0 && countWhere(col('State'), v => v === 'PASS') === data.rowCount"
+        }), false);
+        assert.strictEqual(checkEditsLimits({
+            type: 'check',
+            value: "col('State')[data.rowCount - 1] === 'COOLDOWN'"
+        }), false);
+        assert.strictEqual(checkEditsLimits({
+            type: 'check',
+            value: "crossings(col('Temp'), 100).length <= 3"
+        }), false);
+        assert.strictEqual(checkEditsLimits({
+            type: 'check',
+            timing: { column: 'State', enter: 'RUN', within: 50 }
+        }), false);
+        assert.strictEqual(checkEditsLimits({
+            type: 'check',
+            when: { window: { column: 'State', equals: 'RUN' }, measure: { column: 'Temp', agg: 'max', max: 125 } }
+        }), false);
+        assert.strictEqual(checkEditsLimits({
+            type: 'check', value: 'true', limits: { column: 'Temp', max: 1 }
+        }), true);
+        assert.strictEqual(checkEditsLimits({ type: 'plot' }), false);
+        assert.strictEqual(compareOpLabel('>='), '>=');
+        assert.strictEqual(compareOpLabel('nope'), '==');
+        assert.deepStrictEqual(
+            compareCheckValue("col('State')", "'PASS'", '==', false),
+            {
+                value: "data.rowCount > 0 && countWhere(col('State'), v => v === 'PASS') === data.rowCount",
+                detail: "countWhere(col('State'), v => v === 'PASS') + '/' + data.rowCount"
+            }
+        );
+        assert.deepStrictEqual(
+            compareCheckValue("col('State')", "'FAIL'", '!=', false),
+            {
+                value: "data.rowCount > 0 && countWhere(col('State'), v => v !== 'FAIL') === data.rowCount",
+                detail: "countWhere(col('State'), v => v !== 'FAIL') + '/' + data.rowCount"
+            }
+        );
+        assert.deepStrictEqual(
+            compareCheckValue("col('Temp')", '100', '>', true),
+            {
+                value: "col('Temp')[data.rowCount - 1] > 100",
+                detail: "col('Temp')[data.rowCount - 1]"
+            }
+        );
+        assert.deepStrictEqual(
+            compareCheckValue("col('Temp')", '0', '<', false),
+            {
+                value: "data.rowCount > 0 && countWhere(col('Temp'), v => v < 0) === data.rowCount",
+                detail: "countWhere(col('Temp'), v => v < 0) + '/' + data.rowCount"
+            }
+        );
+        assert.deepStrictEqual(
+            compareCheckValue("col('Temp')", '1', '<=', true),
+            {
+                value: "col('Temp')[data.rowCount - 1] <= 1",
+                detail: "col('Temp')[data.rowCount - 1]"
+            }
+        );
+        assert.deepStrictEqual(
+            compareCheckValue("col('Temp')", '2', '>=', false),
+            {
+                value: "data.rowCount > 0 && countWhere(col('Temp'), v => v >= 2) === data.rowCount",
+                detail: "countWhere(col('Temp'), v => v >= 2) + '/' + data.rowCount"
+            }
+        );
+        assert.deepStrictEqual(
+            compareCheckValue("col('State')", "'PASS'", "'); alert(1); //", false),
+            compareCheckValue("col('State')", "'PASS'", '==', false)
+        );
         const flat = collectCheckWidgets([
             gate,
             {
