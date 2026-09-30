@@ -8581,6 +8581,57 @@
             'Colors the delta when a baseline is set, otherwise the value. One spec applies to every column. Clear a field to remove that bound.'));
     }
 
+    function renderCompareCheckFields(w, labelInp) {
+        const parsed = layoutApi().parseCompareCheck(w.value);
+        if (!parsed) {
+            return;
+        }
+        const opSel = document.createElement('select');
+        const choices = layoutApi().COMPARE_OP_CHOICES;
+        for (let i = 0; i < choices.length; i++) {
+            const opt = document.createElement('option');
+            opt.value = choices[i];
+            opt.textContent = choices[i];
+            opt.selected = choices[i] === parsed.op;
+            opSel.appendChild(opt);
+        }
+        const valInp = document.createElement('input');
+        valInp.type = 'text';
+        valInp.spellcheck = false;
+        valInp.value = parsed.literal;
+        function applyCompare() {
+            const op = layoutApi().compareOpLabel(opSel.value);
+            const raw = valInp.value;
+            const text = String(raw == null ? '' : raw).trim();
+            const textIsNumber = text !== '' && Number.isFinite(Number(text));
+            const asNumber = isNumericHeader(firstTable(), parsed.column) ||
+                (parsed.numericLiteral && textIsNumber);
+            const lit = eqLit(text, asNumber);
+            const token = recipeScalar(text, asNumber);
+            const expr = layoutApi().compareCheckValue(
+                colExprJs(parsed.column), lit, op, parsed.latest
+            );
+            if (layoutApi().compareCheckLabelTracks(
+                w.label, parsed.column, parsed.op, parsed.literal, parsed.latest
+            )) {
+                w.label = layoutApi().compareCheckLabel(parsed.column, op, token, parsed.latest);
+                if (labelInp) {
+                    labelInp.value = w.label;
+                }
+            }
+            w.value = expr.value;
+            w.detail = expr.detail;
+            parsed.op = op;
+            parsed.literal = token == null ? '' : String(token);
+            parsed.numericLiteral = asNumber && textIsNumber;
+            scheduleInspectorApply();
+        }
+        opSel.addEventListener('change', applyCompare);
+        valInp.addEventListener('input', applyCompare);
+        inspectorEl.appendChild(field('Operator', opSel));
+        inspectorEl.appendChild(field('Value', valInp));
+    }
+
     function renderEditProperties(w) {
         inspectorEl.appendChild(el('div', 'check-detail', w.type + (w.id ? ' · ' + w.id : '')));
         inspectorEl.appendChild(renderWidthRadios(w));
@@ -8604,14 +8655,19 @@
             renderRollupTargetChecks(w);
         }
 
+        let labelInp = null;
         if (w.type === 'stat' || w.type === 'check' || w.type === 'gate') {
-            const labelInp = document.createElement('input');
+            labelInp = document.createElement('input');
             labelInp.value = w.label || (w.type === 'gate' ? (w.title || '') : '');
             labelInp.addEventListener('input', function () {
                 w.label = labelInp.value;
                 scheduleInspectorApply();
             });
             inspectorEl.appendChild(field(w.type === 'gate' ? 'Check label' : 'Label', labelInp));
+        }
+
+        if (w.type === 'check') {
+            renderCompareCheckFields(w, labelInp);
         }
 
         if (w.type === 'gate') {

@@ -171,6 +171,84 @@
         };
     }
 
+    const UI_OP_FROM_JS = {
+        '===': '==',
+        '!==': '!=',
+        '>': '>',
+        '<': '<',
+        '<=': '<=',
+        '>=': '>='
+    };
+
+    function unescapeJsSingleQuoted(body) {
+        return String(body).replace(/\\'/g, "'").replace(/\\\\/g, '\\');
+    }
+
+    function parseCompareLiteral(literalJs) {
+        const text = String(literalJs);
+        const quoted = text.match(/^'((?:\\'|[^'])*)'$/);
+        if (quoted) {
+            return { text: unescapeJsSingleQuoted(quoted[1]), numericLiteral: false };
+        }
+        return { text: text, numericLiteral: true };
+    }
+
+    /**
+     * Recover column, UI operator, literal, and latest-vs-every from a recipe expression.
+     * Returns null when the expression was not built by Equals / Latest equals.
+     */
+    function parseCompareCheck(expr) {
+        if (typeof expr !== 'string' || !expr) {
+            return null;
+        }
+        const op = '(===|!==|>=|<=|>|<)';
+        const col = "col\\('((?:\\\\.|[^'])*)'\\)";
+        const latestRe = new RegExp('^' + col + '\\[data\\.rowCount - 1\\] ' + op + ' (.*)$');
+        const allRe = new RegExp(
+            '^data\\.rowCount > 0 && countWhere\\(' + col + ', v => v ' + op + ' (.*)\\) === data\\.rowCount$'
+        );
+        let match = expr.match(latestRe);
+        if (match) {
+            const literal = parseCompareLiteral(match[3]);
+            return {
+                column: unescapeJsSingleQuoted(match[1]),
+                op: UI_OP_FROM_JS[match[2]] || '==',
+                literal: literal.text,
+                numericLiteral: literal.numericLiteral,
+                latest: true
+            };
+        }
+        match = expr.match(allRe);
+        if (match) {
+            const literal = parseCompareLiteral(match[3]);
+            return {
+                column: unescapeJsSingleQuoted(match[1]),
+                op: UI_OP_FROM_JS[match[2]] || '==',
+                literal: literal.text,
+                numericLiteral: literal.numericLiteral,
+                latest: false
+            };
+        }
+        return null;
+    }
+
+    function compareCheckLabel(column, op, token, latest) {
+        return String(column) + (latest ? ' latest ' : ' all ') + compareOpLabel(op) + ' ' + token;
+    }
+
+    /** True when the label is still the recipe text, including the older `all =` / `latest =` form. */
+    function compareCheckLabelTracks(label, column, op, token, latest) {
+        const text = label == null ? '' : String(label);
+        if (text === compareCheckLabel(column, op, token, latest)) {
+            return true;
+        }
+        if (compareOpLabel(op) === '==') {
+            const legacy = String(column) + (latest ? ' latest = ' : ' all = ') + token;
+            return text === legacy;
+        }
+        return false;
+    }
+
     /**
      * Inspector Min / Max / Warn fields for a check.
      * Shown when the gate is limits, or when `limits` is already set.
@@ -217,6 +295,9 @@
         COMPARE_OP_CHOICES: COMPARE_OP_CHOICES,
         compareOpLabel: compareOpLabel,
         compareCheckValue: compareCheckValue,
+        parseCompareCheck: parseCompareCheck,
+        compareCheckLabel: compareCheckLabel,
+        compareCheckLabelTracks: compareCheckLabelTracks,
         layoutStillDirty: layoutStillDirty
     };
 });

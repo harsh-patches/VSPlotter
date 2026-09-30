@@ -14,8 +14,11 @@ import {
     dashboardConfigEntryJson,
     dashboardEntryUnchanged,
     checkEditsLimits,
+    compareCheckLabel,
+    compareCheckLabelTracks,
     compareCheckValue,
     compareOpLabel,
+    parseCompareCheck,
     gateKickerLabel,
     gateToCheckWidgets,
     gateToPlotWidget,
@@ -614,6 +617,23 @@ suite('dashboardEditor helpers', () => {
             compareCheckValue("col('State')", "'PASS'", "'); alert(1); //", false),
             compareCheckValue("col('State')", "'PASS'", '==', false)
         );
+        assert.deepStrictEqual(
+            parseCompareCheck(compareCheckValue("col('State')", "'PASS'", '!=', false).value),
+            { column: 'State', op: '!=', literal: 'PASS', numericLiteral: false, latest: false }
+        );
+        assert.deepStrictEqual(
+            parseCompareCheck(compareCheckValue("col('Temp')", '3', '>=', true).value),
+            { column: 'Temp', op: '>=', literal: '3', numericLiteral: true, latest: true }
+        );
+        assert.deepStrictEqual(
+            parseCompareCheck(compareCheckValue("col('a\\'b')", "'x'", '==', true).value),
+            { column: "a'b", op: '==', literal: 'x', numericLiteral: false, latest: true }
+        );
+        assert.strictEqual(parseCompareCheck("max(col('Temp')) <= 1"), null);
+        assert.strictEqual(compareCheckLabel('Temp', '>', 100, true), 'Temp latest > 100');
+        assert.strictEqual(compareCheckLabelTracks('State all = PASS', 'State', '==', 'PASS', false), true);
+        assert.strictEqual(compareCheckLabelTracks('State all == PASS', 'State', '==', 'PASS', false), true);
+        assert.strictEqual(compareCheckLabelTracks('Custom', 'State', '==', 'PASS', false), false);
         const flat = collectCheckWidgets([
             gate,
             {

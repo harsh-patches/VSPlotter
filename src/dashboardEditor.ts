@@ -48,6 +48,21 @@ const layoutJs = requireLayout(path.join(__dirname, '..', 'media', 'dashboard-la
         op: string | undefined,
         latest: boolean
     ): { value: string; detail: string };
+    parseCompareCheck(expr: string | undefined): {
+        column: string;
+        op: string;
+        literal: string;
+        numericLiteral: boolean;
+        latest: boolean;
+    } | null;
+    compareCheckLabel(column: string, op: string | undefined, token: string | number, latest: boolean): string;
+    compareCheckLabelTracks(
+        label: string | undefined,
+        column: string,
+        op: string | undefined,
+        token: string | number,
+        latest: boolean
+    ): boolean;
     effectiveDashboardColumns(columns?: number): number;
 };
 
@@ -86,6 +101,36 @@ export function compareCheckValue(
     latest: boolean
 ): { value: string; detail: string } {
     return layoutJs.compareCheckValue(columnExpr, literalJs, op, latest);
+}
+
+/** Column, operator, and literal from an Equals / Latest equals expression. */
+export function parseCompareCheck(expr: string | undefined): {
+    column: string;
+    op: string;
+    literal: string;
+    numericLiteral: boolean;
+    latest: boolean;
+} | null {
+    return layoutJs.parseCompareCheck(expr);
+}
+
+export function compareCheckLabel(
+    column: string,
+    op: string | undefined,
+    token: string | number,
+    latest: boolean
+): string {
+    return layoutJs.compareCheckLabel(column, op, token, latest);
+}
+
+export function compareCheckLabelTracks(
+    label: string | undefined,
+    column: string,
+    op: string | undefined,
+    token: string | number,
+    latest: boolean
+): boolean {
+    return layoutJs.compareCheckLabelTracks(label, column, op, token, latest);
 }
 
 export function clampWidgetSpans<T>(widgets: T[], columns?: number): T[] {
