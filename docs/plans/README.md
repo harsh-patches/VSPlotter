@@ -1,6 +1,12 @@
 # Implementation plans
 
-Handoff specs that shipped in **1.10.8**. Kept for diagnosis notes; do not re-implement.
+Handoff specs that shipped in **1.10.8** / **1.10.9** (kept for diagnosis notes; do not re-implement).
+
+## Shipped in 1.10.9
+
+| Plan | Status | Outcome |
+|---|---|---|
+| [plan-dashboard-editor.md](plan-dashboard-editor.md) | **done** (1.10.9) | JSON **Edit layout** (ephemeral draft, Save / Save as / Discard; inspector **title** / **match** / **mode**) + **Open Dashboard** on a CSV with generic starters; **`gate` / `verdict` / `rollup` / `kpis`**. The plan text still says Save / Cancel and “match is out of inspector v1” — that is the original spec, not the shipped editor. |
 
 ## Shipped in 1.10.8
 
@@ -17,7 +23,7 @@ Handoff specs that shipped in **1.10.8**. Kept for diagnosis notes; do not re-im
 ## Conventions (for later work)
 
 - **Commits**: short imperative subjects, one commit per logical change, varied leading verbs. See [AGENTS.md](../../AGENTS.md#commit-messages).
-- **Versioning**: run the release check in [AGENTS.md](../../AGENTS.md#versioning) *before* editing `CHANGELOG.md`. `## [1.10.8]` is the in-progress release until `v1.10.8` is tagged — merge new bullets into that section; do not bump again and do not add a second heading.
+- **Versioning**: run the release check in [AGENTS.md](../../AGENTS.md#versioning) *before* editing `CHANGELOG.md`. If `package.json` already has a matching `vX.Y.Z` tag, open a new `## [x.y.z]` section and bump; otherwise merge into the existing top heading.
 - **Build / lint / test**: `npm run compile`, `npm run lint`, `xvfb-run -a npm run test`. See [AGENTS.md](../../AGENTS.md#key-commands).
 - **GUI evidence**: screenshot path and naming are in [agent-gui-regression.md](../agent-gui-regression.md).
 - **CLI parity**: the CLI renders the *same* `media/` files as the IDE. Any new `media/*.js` must be added to the copy list in the relevant `src/cli/emit*.ts`, or offline HTML breaks with a 404 and a silent feature regression.

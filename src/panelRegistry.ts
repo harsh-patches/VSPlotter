@@ -68,6 +68,12 @@ export type RegisteredDashboard = {
     pendingExportFormat?: 'interactive' | 'static';
     /** Ask the webview for an interactive-export size estimate (command-palette path). */
     requestExportEstimate?: () => Promise<number>;
+    /** Webview Edit layout draft is dirty (toast on tab close). */
+    layoutDirty?: boolean;
+    /** JSON of `__dashboards__[name]` when the panel opened (stale-save guard). */
+    openedConfigEntryJson?: string;
+    /** Test hook: resolves `vsplotter.dashboardEditorAction('probeInspector')`. */
+    inspectorProbeWait?: (result: unknown) => void;
 };
 
 /**

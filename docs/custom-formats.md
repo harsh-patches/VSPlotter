@@ -81,7 +81,7 @@ Each entry describes **either** a subprocess converter (`command` + `args`) **or
 | Field | Required | Meaning |
 |---|---|---|
 | `extensions` | yes | Extensions claimed (e.g. `[".parquet"]`). Leading dot required; case-insensitive. |
-| `command` | with `args` | Executable spawned with **no shell**. Bare `python` tries `python3` then `python`. Bare `node` falls back to VS Code's own Node runtime when `node` is not on the extension host's `PATH`. Mutually exclusive with `module`. |
+| `command` | with `args` | Executable spawned with **no shell**. Bare `python` tries `python3` then `python`. Bare `node` falls back to VS Code's own Node runtime when `node` is not on the extension host's `PATH` (`ELECTRON_RUN_AS_NODE=1`). That fallback is IDE-only; running the CLI itself via the editor binary is documented in [CLI — without a system Node install](cli.md#without-a-system-node-install). Mutually exclusive with `module`. |
 | `args` | with `command` | Argument list after variable substitution. Must not be set on module handlers. |
 | `module` | instead of `command` | Path template to an in-process JS converter. Mutually exclusive with `command`/`args`. |
 | `output` | yes | Path template for the converted file |

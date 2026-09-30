@@ -61,10 +61,12 @@ const DASH_MEDIA_ROOT = [
     'dashboard-print.css',
     'dashboard-print-dark.css',
     'dashboard.js',
+    'dashboard-layout.js',
     'dashboard-analysis.js',
     'dashboard-hook-realm.js',
     'plot-decor.js',
     'plot-axis-format.js',
+    'plot-scale-range.js',
     'export-uplot.js',
     'cli-webview-boot.js',
     'cli-dashboard-provider.js'

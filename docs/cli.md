@@ -34,6 +34,35 @@ printf '%s\n' '#!/usr/bin/env bash' \
   > ~/bin/vsplotter && chmod +x ~/bin/vsplotter
 ```
 
+### Without a system Node install
+
+The CLI is plain Node (`out/cli.js`). If Node is not on `PATH`, VS Code or Cursor’s Electron binary can run that same file. `ELECTRON_RUN_AS_NODE=1` makes Electron behave as Node. This does **not** replace Node for `npm` / `npx`, and the bundled runtime must still be **Node 18+**:
+
+```bash
+ELECTRON_RUN_AS_NODE=1 "/Applications/Visual Studio Code.app/Contents/MacOS/Electron" -p "process.version"
+```
+
+Point the binary at the extension’s `out/cli.js` (same locations as above):
+
+```bash
+# macOS — use the binary inside the app. A `code` shell wrapper may drop the env var.
+ELECTRON_RUN_AS_NODE=1 "/Applications/Visual Studio Code.app/Contents/MacOS/Electron" \
+  ~/.vscode/extensions/rafaelarvelo.vsplotter-*/out/cli.js doctor
+
+ELECTRON_RUN_AS_NODE=1 "/Applications/Cursor.app/Contents/MacOS/Cursor" \
+  ~/.cursor/extensions/rafaelarvelo.vsplotter-*/out/cli.js doctor
+
+# Linux — `code` / `cursor` on PATH is usually the Electron binary
+ELECTRON_RUN_AS_NODE=1 code ~/.vscode/extensions/rafaelarvelo.vsplotter-*/out/cli.js doctor
+ELECTRON_RUN_AS_NODE=1 cursor ~/.cursor/extensions/rafaelarvelo.vsplotter-*/out/cli.js doctor
+
+# Windows (cmd)
+set ELECTRON_RUN_AS_NODE=1
+"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe" %USERPROFILE%\.vscode\extensions\rafaelarvelo.vsplotter-*\out\cli.js doctor
+```
+
+Inside the extension, custom-format handlers with `"command": "node"` already fall back to that runtime when the extension host has no `node` on `PATH`. See [Custom formats](custom-formats.md).
+
 ### Root discovery order
 
 The CLI resolves its install root (directory with `media/chart.html` + `package.json`) in this order:
@@ -78,11 +107,11 @@ For a local dry-run before publish: `npm run compile && npm pack`, then `npm ins
 | `serve` | Host an emitted folder over HTTP; sidecar grids can **Plot Selected** |
 | `dash` | Folder with `index.html` + dashboard runtime + embedded CSV tables |
 | `plot` / `grid` / `dash --pdf` | Same emit, then Print → PDF via system Chrome/Chromium/Edge |
-| `dash --check` | Exit code + PASS/WARN/FAIL for `when` / `timing` / `limits` / `expr` gates (HTML `<vsp-check>` **and** JSON `check` widgets; no browser required) |
+| `dash --check` | Exit code + PASS/WARN/FAIL for `when` / `timing` / `limits` / `expr` gates (HTML `<vsp-check>` **and** JSON `check` / nested `gate` / `kpis` checks; no browser required). Page `verdict` and `rollup` cards do not change the exit code |
 | `list` | Discover dashboards, format converters, and HTML templates |
 | `doctor` | Diagnose install root, Node, Chrome (PDF), catalogs, and formats |
 
-Open `index.html` in a browser (`file://` or any static file server). CLI **plots** hide IDE-only toolbar actions (Settings / Refresh / Live); **Copy** writes a PNG via the browser clipboard (needs a [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Secure_Contexts) — `http://127.0.0.1` from `vsplotter serve` is reliable; some browsers block image writes on `file://`) and **Save as PNG** downloads in the browser. **Copy data (CSV)** / **Save data as CSV** use `writeText` / download `${basename}-export.csv` the same way (offline export can only include points embedded in the page — use `--max-points 0` if you need every sample). CLI **dashboards** hide the IDE toolbar. CLI **grids** support in-browser Plot with enum/string axis labels (same path as `plot-standalone` — opens a popup window; allow popups for the site if the browser blocks it) and the same CSV copy/download as the IDE grid (filter + sort + displayed columns). **Sidecar** (large-CSV) grids need `vsplotter serve <dir>` for Plot Selected — a static server such as `npx serve` can scroll chunks but has no plot host.
+Open `index.html` in a browser (`file://` or any static file server). CLI **plots** hide IDE-only toolbar actions (Settings / Refresh / Live). On a narrow window the remaining buttons collapse to icons and stay on one row. **Copy** writes a PNG via the browser clipboard (needs a [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Secure_Contexts) — `http://127.0.0.1` from `vsplotter serve` is reliable; some browsers block image writes on `file://`) and **Save as PNG** downloads in the browser. **Copy data (CSV)** / **Save data as CSV** use `writeText` / download `${basename}-export.csv` the same way (offline export can only include points embedded in the page — use `--max-points 0` if you need every sample). CLI **dashboards** hide the IDE toolbar. CLI **grids** support in-browser Plot with enum/string axis labels (same path as `plot-standalone` — opens a popup window; allow popups for the site if the browser blocks it) and the same CSV copy/download as the IDE grid (filter + sort + displayed columns). **Sidecar** (large-CSV) grids need `vsplotter serve <dir>` for Plot Selected — a static server such as `npx serve` can scroll chunks but has no plot host.
 
 ## Commands
 
@@ -272,6 +301,7 @@ vsplotter dash examples/cli/ci-gates.json --name "CI Gate FAIL" --check --json
 vsplotter dash "CI Gate WARN" --settings examples/cli/ci-gates.json --check --allow-warn --json
 vsplotter dash examples/cli/ci-gate-expr.json --check --json
 vsplotter dash examples/cli/ci-gate-when.json --check --json
+vsplotter dash examples/cli/json-gate.json --check --json
 
 # Discover what the CLI can open (names are shell-quoted for copy-paste into `dash`)
 vsplotter list dashboards

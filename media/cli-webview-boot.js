@@ -107,10 +107,12 @@
                 'html.vsp-pdf-theme-dark .widget-title,html.vsp-pdf-theme-dark .stat-label,' +
                 'html.vsp-pdf-theme-dark .check-label,html.vsp-pdf-theme-dark .check-detail,' +
                 'html.vsp-pdf-theme-dark .lead,html.vsp-pdf-theme-dark .recipe-note,' +
+                'html.vsp-pdf-theme-dark .dash-gate-note,' +
                 'html.vsp-pdf-theme-dark .gate-hero .sub,html.vsp-pdf-theme-dark .export-meta{' +
                 'color:#dddddd!important;}' +
                 'html.vsp-pdf-theme-dark .stat-value,html.vsp-pdf-theme-dark .section-heading,' +
-                'html.vsp-pdf-theme-dark .recipe-kicker,html.vsp-pdf-theme-dark .gate-hero .eyebrow{' +
+                'html.vsp-pdf-theme-dark .recipe-kicker,html.vsp-pdf-theme-dark .dash-gate-kicker,' +
+                'html.vsp-pdf-theme-dark .gate-hero .eyebrow{' +
                 'color:#4fc1ff!important;}' +
                 '#dashboard-toolbar,#dashboard-fileinfo,#params-bar,.export-toolbar,' +
                 '.widget-actions,.report-toc,.back-top{display:none!important;}' +
@@ -144,6 +146,7 @@
                 'html.vsp-pdf-theme-light .widget-title,html.vsp-pdf-theme-light .stat-label,' +
                 'html.vsp-pdf-theme-light .check-label,html.vsp-pdf-theme-light .check-detail,' +
                 'html.vsp-pdf-theme-light .lead,html.vsp-pdf-theme-light .recipe-note,' +
+                'html.vsp-pdf-theme-light .dash-gate-note,' +
                 'html.vsp-pdf-theme-light .gate-hero .sub,html.vsp-pdf-theme-light .export-meta,' +
                 'html.vsp-pdf-theme-light .uplot .uplot-title,' +
                 'html.vsp-pdf-theme-light .uplot .uplot-legend,' +
@@ -151,7 +154,8 @@
                 'html.vsp-pdf-theme-light .uplot .uplot-legend td{' +
                 'color:#333333!important;}' +
                 'html.vsp-pdf-theme-light .stat-value,html.vsp-pdf-theme-light .section-heading,' +
-                'html.vsp-pdf-theme-light .recipe-kicker,html.vsp-pdf-theme-light .gate-hero .eyebrow{' +
+                'html.vsp-pdf-theme-light .recipe-kicker,html.vsp-pdf-theme-light .dash-gate-kicker,' +
+                'html.vsp-pdf-theme-light .gate-hero .eyebrow{' +
                 'color:#0a5a8a!important;}' +
                 '#dashboard-toolbar,#dashboard-fileinfo,#params-bar,.export-toolbar,' +
                 '.widget-actions,.report-toc,.back-top{display:none!important;}' +

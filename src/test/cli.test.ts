@@ -821,6 +821,29 @@ suite('VSPlotter CLI', () => {
         assert.strictEqual(parsed[3].when, undefined);
     });
 
+    test('parseJsonChecks flattens gate and kpis nested checks', () => {
+        const parsed = parseJsonChecks([
+            {
+                type: 'gate',
+                title: 'Peak temp',
+                y: ['Temp'],
+                limits: { column: 'Temp', max: 125 },
+                checks: [{ type: 'check', label: 'extra', value: 'true' }]
+            } as never,
+            {
+                type: 'kpis',
+                items: [
+                    { type: 'stat', label: 'x', value: '1' },
+                    { type: 'check', label: 'kpi', limits: { column: 'Pressure', max: 3 } }
+                ]
+            } as never
+        ]);
+        assert.ok(parsed.length >= 3);
+        assert.ok(parsed.some(c => c.limits && c.limits.column === 'Temp'));
+        assert.ok(parsed.some(c => c.label === 'extra'));
+        assert.ok(parsed.some(c => c.label === 'kpi'));
+    });
+
     test('parseVspChecks keeps expr with > inside quotes', async () => {
         const html = `
           <vsp-check label="Has crossings"
@@ -1186,6 +1209,11 @@ suite('VSPlotter CLI', () => {
         assert.ok(
             fs.existsSync(path.join(outDir, 'plot-axis-format.js')),
             'plot-axis-format.js is copied into the output dir'
+        );
+        assert.ok(html.includes('plot-scale-range.js'), 'emitted HTML references plot-scale-range.js');
+        assert.ok(
+            fs.existsSync(path.join(outDir, 'plot-scale-range.js')),
+            'plot-scale-range.js is copied into the output dir'
         );
         assert.ok(html.includes('csv-export.js'), 'emitted HTML references csv-export.js');
         assert.ok(

@@ -50,6 +50,10 @@
             if (axisApi && typeof axisApi.applyNumericAxisFormatters === 'function') {
                 axisApi.applyNumericAxisFormatters(opts);
             }
+            const scaleApi = typeof window !== 'undefined' ? window.VSPlotterScaleRange : null;
+            if (scaleApi && typeof scaleApi.installZoomableHomeRanges === 'function') {
+                scaleApi.installZoomableHomeRanges(opts);
+            }
             let chart = null;
             try {
                 // eslint-disable-next-line no-undef

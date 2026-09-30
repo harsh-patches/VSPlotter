@@ -42,6 +42,7 @@ const GRID_MEDIA_ROOT = [
     'computed-column-editor.js',
     'computed-column-presets.js',
     'plot-axis-format.js',
+    'plot-scale-range.js',
     'plot-standalone.js',
     'cli-webview-boot.js',
     'csv-export.js'

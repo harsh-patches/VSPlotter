@@ -5934,6 +5934,38 @@ suite('VSPlotter Test Suite', () => {
                 folderMenus.length >= 1,
                 'expected view/item/context Open Dashboard for folder / workspace-folder'
             );
+
+            const explorerMenus = (pkg.contributes?.menus?.['explorer/context'] || []) as Array<{
+                command?: string;
+                when?: string;
+            }>;
+            const fileOpen = explorerMenus.filter(
+                m =>
+                    m.command === 'vsplotter.openDashboard' &&
+                    typeof m.when === 'string' &&
+                    m.when.includes('resourceExtname == .csv')
+            );
+            assert.ok(fileOpen.length >= 1, 'expected explorer Open Dashboard on data files');
+            const editorMenus = (pkg.contributes?.menus?.['editor/title/context'] || []) as Array<{
+                command?: string;
+                when?: string;
+            }>;
+            assert.ok(
+                editorMenus.some(
+                    m =>
+                        m.command === 'vsplotter.openDashboard' &&
+                        typeof m.when === 'string' &&
+                        m.when.includes('resourceExtname == .csv')
+                ),
+                'expected editor title Open Dashboard on data files'
+            );
+            const fileTreeOpen = menus.filter(
+                m =>
+                    m.command === 'vsplotter.openDashboard' &&
+                    typeof m.when === 'string' &&
+                    m.when.includes('viewItem == file')
+            );
+            assert.ok(fileTreeOpen.length >= 1, 'expected Plots tree Open Dashboard on files');
         });
 
         test('attachFileExplorerDashboards nests by default; fileExplorer false opts out', async () => {

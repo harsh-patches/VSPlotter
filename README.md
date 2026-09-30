@@ -15,7 +15,7 @@ VSPlotter is a lightweight, high-performance plotting extension for Visual Studi
 - ✅ Automatic row numbering for default x-axis
 - ✅ Automatic handling of non-numeric data with enum labels; optional **`vsplotter.enumLegendShowIndex`** for `LABEL (index)` in the live legend
 - ✅ Saved plot settings to easily recreate plots for multiple files
-- ✅ Auto-plot configuration with JSON import/export; **Save grid view to auto-plot config** from an open grid
+- ✅ Auto-plot configuration with JSON import/export; **Save to workspace** on a chart (or **Save grid view** on a grid) writes **one** basename-anchored entry to `.vscode/vsplotter.json` without dumping the rest of the session. **Open Saved Plot** on a CSV matches that basename (same places as **Open Dashboard**)
 - ✅ File Explorer integration with automatic file discovery
 - ✅ **Chart decorations**: Limit corridors, μ±kσ bands, reference lines, and annotation markers from chart **Settings → Decorations**, saved `PlotSettings.decor`, or a **file-pattern** auto-plot entry
 - ✅ **Chart Export**: Copy charts to clipboard or save as PNG; **Copy / Save visible data as CSV** (current zoom window)
@@ -47,7 +47,7 @@ Try **VSPlotter: Show Sample Dashboard** or **VSPlotter: Show Sample Plot** for 
 - `VSPlotter: Create Plot from file`: Creates a plot from the selected data file
 - `VSPlotter: Create Grid Table from file`: Creates a grid table from the selected data file
 - `VSPlotter: Overlay Plot from Multiple Files`: Select multiple files and overlay their data on a single chart for comparison
-- `VSPlotter: Open Dashboard`: Open a dashboard defined under `__dashboards__` in `.vscode/vsplotter.json` (also listed under **Dashboards** in the Plots tree, nested under matching **File Explorer** files when the dashboard is single-file — `"fileExplorer": false` opts out, `"fileExplorer": true` forces nesting even for composite/`source` dashboards — on the Plots view title bar, and on folder right-click in the VS Code Explorer or a folder node in the Plots **File Explorer** tree — both scope `match`/`glob`/`files` to that folder)
+- `VSPlotter: Open Dashboard`: Open a dashboard defined under `__dashboards__` in `.vscode/vsplotter.json` (also listed under **Dashboards** in the Plots tree, nested under matching **File Explorer** files when the dashboard is single-file — `"fileExplorer": false` opts out, `"fileExplorer": true` forces nesting even for composite/`source` dashboards — on the Plots view title bar, on a data-file right-click in the VS Code Explorer / editor title / Plots **File Explorer** file node — matching registered defs plus ephemeral **Quick stats** / **Numeric overview** / **Categories** starters — and on folder right-click in the VS Code Explorer or a folder node in the Plots **File Explorer** tree — both folder actions scope `match`/`glob`/`files` to that folder)
 - `VSPlotter: Open as Dashboard`: Open an HTML dashboard template from the Explorer or editor (right-click a `.html` file). Uses registered `__dashboards__` config when the path matches, otherwise an embedded manifest or CSV picker
 - `VSPlotter: New Dashboard from Template`: Scaffold a new HTML dashboard from bundled starters (Blank, Gate Card, Parameterized Rolling Checks, Run Report, Split Run, Finance, Feature Showcase) or workspace `__templates__` entries; registers it under `__dashboards__` (also available as **+** on the Dashboards tree section)
 - `VSPlotter: Clean Converted Outputs`: Delete CSV/JSON files produced by custom format converters (paths recorded from `__formats__` / `formatHandlers`)
@@ -133,7 +133,7 @@ Very large inputs used to crash both the IDE and the CLI. See
 
 ## CLI
 
-Generate offline HTML plots, grids, and dashboards from the terminal (same TypeScript parsers/builders as the extension). Requires **Node.js 18+**; VS Code is optional.
+Generate offline HTML plots, grids, and dashboards from the terminal (same TypeScript parsers/builders as the extension). Requires **Node.js 18+**; VS Code is optional. If Node is not installed, the editor’s Electron binary can run `out/cli.js` with `ELECTRON_RUN_AS_NODE=1` — see [CLI — without a system Node install](docs/cli.md#without-a-system-node-install).
 
 ### Install from npm
 
@@ -201,7 +201,7 @@ After `npm link` (or a global/`npx` install / VSIX), the `vsplotter` command is 
 5. Click `OK` to create the plot.
  - Hover over the graph to see point values.
  - Click, hold, and drag to zoom.
- - Double click to reset zoom.
+ - Double click to reset zoom. A custom axis range (**Settings → Scales**, or `opts.scales` `range` / `rangeFrom`) is the home window: drag-zoom still works, and double-click returns to that range instead of the full data extent.
 
 ![Create Plot from file](media/gifs/create-plot.gif)
 
@@ -214,8 +214,8 @@ After `npm link` (or a global/`npx` install / VSIX), the `vsplotter` command is 
 3. Select your desired X-Axis in the dropdown menu (default is the row number).
 4. Select one or more Y-axis columns by clicking column headers or the **name labels** next to the sidebar visibility checkboxes (click again to deselect). **Shift+click** a second header or label to add every **visible** column between that column and the previous non-Shift click to the selection (order follows the grid’s displayed columns).
 5. Optional: right-click the grid and use the context menu — **Hide Selected Columns** hides the current selection; **Hide Other Columns** hides everything that is *not* selected so only those columns remain visible (restore columns with the sidebar checkboxes or **Show / Hide All**).
-6. Optional: click **Save grid view to auto-plot config** in the sidebar to persist the current column visibility, filters, and column customizations into `.vscode/vsplotter.json` under that file’s pattern. Those presets appear in the Plots tree; they auto-apply the next time you open matching files only if **`vsplotter.gridAutoApplyFilePatternPresets`** is enabled (default off — click the preset to apply).
-7. Click the `Plot Selected` button to generate the plot.
+6. Optional: click **Save grid view** (`codicon-save-all`) in the sidebar to persist the current column visibility, filters, and column customizations as **one** entry in `.vscode/vsplotter.json` under a basename-anchored pattern (`sampledata\\.csv$`). That does **not** dump other session plots. Presets appear in the Plots tree; they auto-apply the next time you open matching files only if **`vsplotter.gridAutoApplyFilePatternPresets`** is enabled (default off — click the preset to apply).
+7. Click the `Plot Selected` button to generate the plot. On the chart, **Save to workspace** stores that plot (especially plot-from-grid) as a single named entry so it nests under the file after reload.
 
 ![Create Plot from grid table](media/gifs/create-grid.gif)
 
@@ -264,12 +264,16 @@ Each unique X and Y-Axis combination is saved under the `Saved Plot Settings` se
 
 > Selecting Saved Plots
 
-Each time a plot is created, it is saved under both `File Explorer` and `Saved Plots` section of the `VSPlotter Plots` Tree View in the **VSPlotter** activity-bar sidebar.  
+Each time a plot is created, it is listed under both `File Explorer` and `Saved Plots` in the **VSPlotter Plots** tree for this session. Reloading the window drops those session nodes unless you persist them.
 
-  - Click on the ✚ symbol to create a new plot from the same file
-  - Click on the 🗂️ symbol to open the file in a Grid Table.
-  - Click on the 📈 symbol to restore a previously created plot.
-  - Click on the 🗑️ symbol to delete a saved plot.
+  - Click **Save to workspace** on the chart toolbar (or right-click a plot → **Save Plot to Workspace**) to write **one** named entry to `.vscode/vsplotter.json` under a basename-anchored match (`(?:^|[\\/])run_001\\.csv$`). The same JSON is removed from any other pattern that matches the file. Reserved sections (`__dashboards__`, `__formats__`, …) stay intact.
+  - Right-click a CSV/JSON/TSV (Explorer, editor title, or Plots file node) → **Open Saved Plot**. The picker lists plots and grids for that **basename** (tree + workspace config). Global `""` recipes are included only when their columns exist on the file. Another folder with the same basename shows that folder. Then **Create Plot** / **Create Grid**. Overlay recipes are skipped.
+  - Click the ✚ symbol to create a new plot from the same file
+  - Click the 🗂️ symbol to open the file in a Grid Table.
+  - Click a nested plot to restore it.
+  - Click the 🗑️ symbol to delete a saved plot.
+
+**Save Auto-Plot Configuration** still exports the full in-memory bag (session plots, overlays, dashboards). Prefer **Save to workspace** when you only want the plot or grid you just created.
 
 ![Select Saved Plot](media/gifs/saved-plots.gif)
 
@@ -284,7 +288,7 @@ VSPlotter now supports auto-plot configurations that can be saved and loaded fro
 3. Export configurations to share with team members
 4. Import configurations from other projects
 5. **Multi-file overlays**: use the reserved top-level key `"__overlays__"` with an array of plot objects that include `"overlayFiles"` (two or more absolute paths), plus `"x"`, `"y"`, and optional `"opts"`. On load, entries appear under **Saved Plots → Overlays** and **Saved Plot Settings → Overlays** (templates without concrete paths).
-6. **Grid presets**: grid entries in the same JSON file can set `userOptions` (filters, visible columns, **`columnTypes`**, etc.). Use `""` for **Saved Grid Settings** tree presets (click to apply — same as Saved Plot Settings; they are **not** auto-merged into every open). Use a regex file path for per-pattern presets: by default they also apply **only when clicked**; set **`vsplotter.gridAutoApplyFilePatternPresets`** to `true` to merge matching patterns when you open a file (workspace `vsplotter.gridUserOptions` → file pattern → explicit saved grid entry). From an open grid, customize columns/filters in the UI and click the sidebar **Save grid view to auto-plot config** icon (`codicon-save-all`); you’ll be prompted for a name, then the view is written into `.vscode/vsplotter.json` under that file’s pattern (updates in place on later saves; no manual JSON merging). The existing **Save settings to file** icon still exports a standalone JSON file.
+6. **Grid presets**: grid entries in the same JSON file can set `userOptions` (filters, visible columns, **`columnTypes`**, etc.). Use `""` for **Saved Grid Settings** tree presets (click to apply — same as Saved Plot Settings; they are **not** auto-merged into every open). Use a regex file path for per-pattern presets: by default they also apply **only when clicked**; set **`vsplotter.gridAutoApplyFilePatternPresets`** to `true` to merge matching patterns when you open a file (workspace `vsplotter.gridUserOptions` → file pattern → explicit saved grid entry). From an open grid, customize columns/filters in the UI and click the sidebar **Save grid view** icon (`codicon-save-all`); you’ll be prompted for a name, then the view is written into `.vscode/vsplotter.json` under a **basename-anchored** key (`sampledata\\.csv$`). Later saves replace that entry in place and do not dump other session plots. The existing **Save settings to file** icon still exports a standalone JSON file.
 
 ### Grid column types
 
@@ -330,7 +334,7 @@ You can also configure groups interactively via `Edit Plot Settings` → `Subplo
 
 ## Dashboards
 
-Dashboards compose plots and grids into one panel over **one or many** files. Open from the **VSPlotter** activity-bar **Dashboards** tree, a dashboard nested under a matching **File Explorer** file (binds to that file only), **VSPlotter: Open Dashboard** (`Ctrl+Alt+B`), folder right-click in the VS Code Explorer or on a folder in the Plots **File Explorer** tree (scopes sources to that folder), **Open as Dashboard** on an HTML file, or **VSPlotter: Show Sample Dashboard**. Single-file dashboards (no widget `source`, no `baseline`, not `composite`) nest under matching File Explorer files; `"fileExplorer": false` keeps them catalog-only, and `"fileExplorer": true` forces nesting even when the dashboard is multi-file. Multi-file `sections` dashboards show a table of contents by default (`"toc": false` opts out). The Plots tree starts **collapsed** on first load. **Refresh Explorer** also recursively collapses every Plots-tree node (including nested File Explorer folders) unless **`vsplotter.collapseExplorerOnRefresh`** is false. To verify auto-reload, choose **Live Refresh Dashboard**: VSPlotter copies a writable `vsplotter-live-refresh-demo.csv` into your workspace, opens it beside the dashboard, and refreshes the dashboard whenever you edit and save that CSV. Scaffold with **New Dashboard from Template** (tree **+**). Right-click a dashboard leaf for **Edit Dashboard Settings** (HTML template or JSON entry), **Duplicate**, or **Delete**.
+Dashboards compose plots and grids into one panel over **one or many** files. Open from the **VSPlotter** activity-bar **Dashboards** tree, a dashboard nested under a matching **File Explorer** file (binds to that file only), **VSPlotter: Open Dashboard** (`Ctrl+Alt+B`), right-click a CSV/JSON/TSV (Explorer, editor title, or Plots file node) for matching defs plus **Quick stats** / **Numeric overview** / **Categories**, or **Open Saved Plot** on the same file for basename-matched plot/grid presets plus **Create Plot** / **Create Grid**. Folder right-click in the VS Code Explorer or on a folder in the Plots **File Explorer** tree scopes dashboard sources to that folder. **Open as Dashboard** on an HTML file, or **VSPlotter: Show Sample Dashboard**. JSON dashboards (no `html` / `hook` / `include`) can **Edit layout** in the panel: left toolbox, canvas, right inspector (dashboard title, columns, match, and mode, then column-first widget fields; check recipes include limits, equals and latest (`==`, `!=`, `>`, `<`, `<=`, `>=`), timing, crossing count, monotonic, uniform step, percentile, and during-window); drag or Alt+↑/↓ to reorder cards, and drag inside a KPI band to reorder its items (**Remove** drops one); **Save** updates a workspace `__dashboards__` entry, **Save as** registers a new one (samples and CSV starters), **Discard** reverts the draft. Closing a dirty tab discards the draft. How-to and screenshots: [`docs/dashboard-json-widgets.md`](docs/dashboard-json-widgets.md#edit-layout-json). Single-file dashboards (no widget `source`, no `baseline`, not `composite`) nest under matching File Explorer files; `"fileExplorer": false` keeps them catalog-only, and `"fileExplorer": true` forces nesting even when the dashboard is multi-file. Multi-file `sections` dashboards show a table of contents by default (`"toc": false` opts out). The Plots tree starts **collapsed** on first load. **Refresh Explorer** also recursively collapses every Plots-tree node (including nested File Explorer folders) unless **`vsplotter.collapseExplorerOnRefresh`** is false. To verify auto-reload, choose **Live Refresh Dashboard**: VSPlotter copies a writable `vsplotter-live-refresh-demo.csv` into your workspace, opens it beside the dashboard, and refreshes the dashboard whenever you edit and save that CSV. Scaffold with **New Dashboard from Template** (tree **+**). Right-click a dashboard leaf for **Edit Dashboard Settings** (HTML template or JSON entry), **Duplicate**, or **Delete**.
 
 Define entries under **`__dashboards__`** in `.vscode/vsplotter.json` (JSON widgets, `include` composition, `html` template, and/or `hook`). Modes: `per-file`, `aggregate`, `both`, `sections`, `composite`. Toolbar **Export** / **VSPlotter: Export Dashboard** / **`vsplotter.exportDashboardTo`** save size-aware interactive or static HTML; **Refresh** and **Live** follow `vsplotter.liveRefresh.*`. Settings **`vsplotter.dashboard.maxTableRows`** / **`maxPlotPoints`** cap table and plot size; **`maxFullEvalFileMb`** / **`oversizeOpen`** gate oversized IDE opens. In Restricted Mode, expressions/hooks are disabled and HTML scripts/handlers are stripped.
 
@@ -352,7 +356,7 @@ Minimal JSON example:
 }
 ```
 
-Authoring docs: hub [`docs/html-dashboards.md`](docs/html-dashboards.md) · [cookbook](docs/dashboard-cookbook.md) (includes **Market Comparison**, Recipe J **include**) · [configuration](docs/dashboard-configuration.md) · [HTML](docs/dashboard-html-templates.md) · [JSON](docs/dashboard-json-widgets.md) (`compare` / `baseline` / `include`) · [hooks](docs/dashboard-js-hooks.md) (curated stdlib + full `api`/`ui`) · [expressions](docs/dashboard-expressions.md) · [analysis API](docs/dashboard-analysis-api.md). Index: [`docs/README.md`](docs/README.md).
+Authoring docs: hub [`docs/html-dashboards.md`](docs/html-dashboards.md) · [cookbook](docs/dashboard-cookbook.md) (includes **Market Comparison**, Recipe J **include**, Recipe B JSON `gate`) · [configuration](docs/dashboard-configuration.md) · [HTML](docs/dashboard-html-templates.md) · [JSON](docs/dashboard-json-widgets.md) (`compare` / `baseline` / `include` / `gate` / `verdict` / `rollup` / `kpis` / Edit layout) · [hooks](docs/dashboard-js-hooks.md) (curated stdlib + full `api`/`ui`) · [expressions](docs/dashboard-expressions.md) · [analysis API](docs/dashboard-analysis-api.md). Index: [`docs/README.md`](docs/README.md).
 
 ## Custom file formats
 
@@ -373,7 +377,7 @@ Optional host tools for example converters: Python + `h5py` / `numpy` for the HD
 Charts can be exported directly from the plot panel:
 
 1. Open any plot (from a file, saved plot, or overlay).
-2. Use the toolbar buttons at the top of the chart panel:
+2. Use the toolbar buttons at the top of the chart panel. On a narrow panel the bar stays a single row: labels collapse to icons (hover for the name) and the file path ellipsizes, so the chart keeps the height. A very narrow panel scrolls that bar sideways.
    - **Copy to Clipboard** – Copies the chart as a PNG image to the system clipboard.
    - **Save as PNG** – Opens a file dialog to save the chart as a `.png` file.
    - **Copy data (CSV)** – Copies the plotted series as CSV. Rows are limited to the current x-axis zoom window (the full series when unzoomed). In the IDE, export always uses the **source series** held by the host — not the decimated draw buffer — so a zoomed large plot still copies every sample in the window. Copy is meant for glanceable slices: it confirms above 50k rows and refuses above 200k (use **Save** for those).
@@ -399,7 +403,7 @@ From any chart panel, click **Settings** (gear icon) in the toolbar to open a mo
 - **Layout** – Title, width/height (leave empty for automatic sizing). Subplot layout and optional **subplot groups** (each group row has **Select all** / **Unselect all**) apply to **single-file** plots and to **multi-file overlays** when you have **two or more Y columns** (each subplot stacks the same metrics across overlay files; groups use the same rules as single-file plots). On overlays, the default title (`Overlay: … vs …`, or `Overlay: …` when X is the built-in `<Row>` column) is recomputed when you change X or Y only if the title was still that default for the *previous* columns; a customized title is kept.
 - **Series** – Per–Y-series line options (label, stroke, fill, width, visibility, gaps, points).
 - **Axes** – Labels, axis **side** (dropdown: top/right/bottom/left → uPlot 0–3), scale key, stroke, grid; optional **Precision (sig figs)** on Y axes (1–12; empty = auto). Combined numeric Ys share one left axis and one precision — add a second Y axis with its own scale key for different precisions. Add extra axes if needed.
-- **Scales** – Time/auto flags, direction, numeric min/max range; add custom scale keys.
+- **Scales** – Time/auto flags, direction, numeric min/max home window, and **From data** (`rangeFrom`: min/max of a column, optionally where another column matches). Drag-zoom still works; double-click returns to that window. The same **Axis window** fields are on a dashboard plot or gate card in **Edit layout**. Add custom scale keys.
 - **Decorations** – Limit corridors, μ±kσ bands, reference lines, and annotation markers (see [Chart decorations](#chart-decorations)).
 - **Legend / Cursor** – Legend and cursor visibility options.
 - **Advanced** – Full `opts` object as JSON (functions and hooks cannot be round-tripped from the webview).

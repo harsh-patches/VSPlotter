@@ -265,6 +265,8 @@ Fixture quick reference:
 | E5 save auto-plot config | tree with presets | `executeCommand('vsplotter.saveConfigToFile', target)` (pass path to avoid save dialog) | valid JSON written | — | dialog hang / invalid JSON |
 | E6 explorer dashboard nest | `__dashboards__` with `files`/`match`/`glob` hitting explorer CSVs | after reload, expand a matching file in File Explorer | dashboard leaves under the file (catalog still under Dashboards); `"fileExplorer": false` stays catalog-only | `06c-explorer-dashboard-nest` | no nested leaves / duplicate ids |
 | E7 folder Open Dashboard | Plots **File Explorer** `runs/` folder | `openDashboard(folderItem)`; pick a **runs-only** def (`Runs (HTML report)`), not Feature Showcase | dashboard opens; Sources are `runs/*`; no `source not found` | `06d-explorer-folder-open-dashboard` | `source not found: process.csv` / sampledata (wrong def for folder filter) |
+| E8 Save to workspace | `sampledata.csv` chart | stub `showInputBox`; `savePlotToWorkspace` on the session plot | `.vscode/vsplotter.json` gains `sampledata\\.csv$` with **one** plot; `__dashboards__` unchanged | `27-save-plot-workspace` | full auto-plot dump / dashboards dropped |
+| E9 Open Saved Plot | same CSV after E8 | stub `showQuickPick` to the named plot; `openSavedPlot(uri)` | chart opens; picker also lists Create Plot/Grid | `28-open-saved-plot` | hang / empty pick / overlay-only |
 
 > `saveConfigToFile`/`loadConfigFromFile` open native file dialogs when no path arg is given.
 > Seed/read `.vscode/vsplotter.json` directly and call
@@ -321,6 +323,11 @@ writing config, call `plotTreeDataProvider.reloadAutoPlotConfigs(vscode)` and `a
 | D10 widgets: stat/check/events/plot/grid | any Runs def | open | each widget renders; checks show PASS/WARN/FAIL | `dash-widgets` | `err: …` in widget |
 | D11 plot subplot layouts | sampledata JSON widgets with `subplots` horizontal/grid/vertical + `subplotGroups` | open / export | panels arranged side-by-side / grid / stacked (not always vertical); export HTML has `dash-subplots-*` wrappers | `08d-dashboard-subplot-layouts` | all plots stacked full-width |
 | D11b grid cellClassRules + columnFilters | sampledata grid widget with string `cellClassRules` on `X` and `columnFilters` (`X < 12`) | open / export | colored cells in live AG Grid; static export has `class="cell-info"` etc., ~30 filtered rows (not full 111), embedded styles; interactive payload carries `columnClassRules` + `styles` | `08h-dashboard-grid-cell-class-rules` (live), `08k-dashboard-grid-cell-class-rules-export` (static export webview preview) | unstyled cells / export missing classes / export keeps all rows (filters ignored) |
+| D17 Edit layout | JSON **Signal Summary** | `exportDashboardTo` then `vsplotter.dashboardEditorAction` `enter` / `moveDown` / `deselect` / `inspectColumn` / `select` | split toolbox/canvas/inspector; dashboard title, columns, mode, and match fields; column recipes; width radios; gripper handles | `08l-dashboard-edit-reorder-buttons`, `08m-dashboard-edit-drag`, `08n-dashboard-edit-outline`, `08o-dashboard-edit-palette`, `08p-dashboard-edit-inspector` | Edit hidden / blank rails |
+| D18 Open Dashboard from CSV | `openDashboard` on `sampledata.csv`, pick **Quick stats** | matching defs + generic starters | KPI band + grid for that file | `06e-explorer-file-open-dashboard`, `08q-dashboard-generic-stats` | empty pick / nested under every explorer file |
+| D19 JSON composites | **Gate cards (JSON)** | `exportDashboardTo` | `.dash-gate-card` / `.dash-verdict` / `.dash-kpis` / `.dash-rollup-card` in export HTML | `08r-dashboard-json-gate-card`, `08s-dashboard-verdict-widget`, `08t-dashboard-kpis-band` | missing card chrome |
+| D19c KPI items | **Gate cards (JSON)** in Edit layout | `dashboardEditorAction` `enter` / `probeKpiItems` | each item has a gripper; inspector has **Remove** per item | `08v-dashboard-kpis-edit` | grippers missing / no Remove |
+| D19b section rollup | **Runs (HTML include shell)** | `exportDashboardTo` | KPI `<vsp-include rollup="Thermal">` card; charts section has no rollup | `08j-dashboard-html-include-shell`, `08u-dashboard-section-rollup` | Thermal card missing / charts section also rolled up |
 | D11 declarative limits | plot+check `limits-*` | open | green/red corridor + PASS/FAIL badge | `dash-limits` | no corridor |
 | D12 api.load custom format | Format Demo (`run.parquet` / `run.vspexample`) | open dashboard | widgets over converted custom-format data | `dash-format` | load error |
 | D13 export | open dashboard | `executeCommand('vsplotter.exportDashboard')`; accept format pick (interactive/static), then for multi-file race+accept current/all | self-contained `.html` written | — | no file / hang |
@@ -502,7 +509,7 @@ evidence link.
 `exportDashboard`, `openHtmlAsDashboard`, `newDashboardFromTemplate`, `deleteDashboard`,
 `duplicateDashboard`, `cleanConvertedOutputs`, `createChart`, `refreshPlot`, `createNewChart`,
 `createNewGrid`, `deleteItem`, `createAGGrid`, `refreshExplorer`, `saveConfigToFile`,
-`loadConfigFromFile`, `openSettings`, `cancelRefresh`, `openAllSavedPlots`, `copyFilePath`,
+`loadConfigFromFile`, `openSettings`, `cancelRefresh`, `openAllSavedPlots`, `openSavedPlot`, `savePlotToWorkspace`, `copyFilePath`,
 `copyJSONSettings`, `editPlotSettings`, `duplicatePlotSettings`, `overlayPlot`,
 `openOverlayPlot`, `plotFromGrid`, `setSubplotLayout` (+ `.horizontal` / `.vertical` /
 `.grid` / `.none` / `.default`). All are under the `vsplotter.` namespace.

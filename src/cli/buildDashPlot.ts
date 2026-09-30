@@ -3,11 +3,8 @@
  * so offline `vsplotter dash` honors subplots, subplotGroups, and datetime X columns.
  */
 import * as path from 'path';
-import {
-    resolveMatchedSource,
-    type DashboardDef,
-    type PlotWidget
-} from '../dashboard';
+import { collectPlotWidgets } from '../dashboardEditor';
+import { resolveMatchedSource, type DashboardDef, type DashboardWidget } from '../dashboard';
 import { clonePlotFileData } from '../dashboardParseCache';
 import {
     applyPlotPointBudget,
@@ -58,6 +55,7 @@ export type CliDashPlotPayload = {
     downsampled: boolean;
     totalPoints: number;
     drawnPoints?: number;
+    rangeWarnings?: string[];
 };
 
 /** Wire format: fingerprint → serialized plot (same shape as IDE dashboard RPC). */
@@ -176,7 +174,8 @@ export function serializeDashPlotInfo(
         datetimeTimezone: info.datetimeTimezone,
         downsampled: ds.downsampled,
         totalPoints: ds.totalPoints,
-        drawnPoints: ds.drawnPoints
+        drawnPoints: ds.drawnPoints,
+        rangeWarnings: info.rangeWarnings
     };
 }
 
@@ -334,17 +333,7 @@ function collectJsonPlotWidgets(widgets: unknown[] | undefined): PlotWidgetLike[
     if (!widgets || !widgets.length) {
         return [];
     }
-    const out: PlotWidgetLike[] = [];
-    for (const w of widgets) {
-        if (!w || typeof w !== 'object') {
-            continue;
-        }
-        const tw = w as PlotWidget;
-        if (tw.type === 'plot') {
-            out.push(tw as PlotWidgetLike);
-        }
-    }
-    return out;
+    return collectPlotWidgets(widgets as DashboardWidget[]).map(tw => tw as PlotWidgetLike);
 }
 
 /**

@@ -101,6 +101,8 @@ import {
     buildShowSampleDashboardPicks,
     createDashboardParseProgressReporter,
     shouldUseDashboardParseProgress,
+    listDashboardExplorerMatches,
+    shouldShowDashboardInFileExplorer,
 } from './dashboard';
 import {
     DashboardParseCache,
@@ -108,6 +110,32 @@ import {
     clonePlotFileData,
 } from './dashboardParseCache';
 import { buildDashboardColumnPlan } from './dashboardParseColumns';
+import {
+    applyLayoutDraftToConfig,
+    buildGenericDashboardDef,
+    dashboardConfigEntryJson,
+    dashboardDefForSaveAs,
+    dashboardEditorFlags,
+    dashboardEntryUnchanged,
+    genericDashboardPickLabel,
+    layoutSaveBlockedReason,
+    markSampleJsonDashboardEphemeral,
+    pruneHostFilledLayoutFields,
+    shouldSaveLayoutAs,
+    workspaceHasDashboardEntry,
+    inferColumnKinds,
+    insertDashboardConfigEntry,
+    layoutDraftFromMessage,
+    type GenericDashboardKind
+} from './dashboardEditor';
+import {
+    collectOpenSavedPlotPicks,
+    gridSettingsFromPlain,
+    plotSettingsWithTitle,
+    upsertWorkspaceAutoPlotEntry,
+    type OpenSavedPlotPick,
+    type TreeSavedEntry
+} from './workspacePersist';
 import { plotFileDataToCliPayload } from './cli/cliTables';
 import { isStringCapError } from './cli/serialize';
 import {
@@ -1885,7 +1913,8 @@ export async function activate(context: vscode.ExtensionContext) {
             datetimeTimezone: info.datetimeTimezone,
             downsampled: ds.downsampled,
             totalPoints: ds.totalPoints,
-            drawnPoints: ds.drawnPoints
+            drawnPoints: ds.drawnPoints,
+            rangeWarnings: info.rangeWarnings
         };
     }
 
@@ -2262,6 +2291,10 @@ export async function activate(context: vscode.ExtensionContext) {
             name: def.name,
             title: def.title || def.name,
             mode: def.mode || 'per-file',
+            match: typeof def.match === 'string' ? def.match : '',
+            matchIgnoredBecause: def.ephemeral
+                ? ''
+                : (def.files && def.files.length ? 'files' : (def.glob ? 'glob' : '')),
             layout: def.layout || 'grid',
             columns: def.columns,
             x: def.x,
@@ -2285,7 +2318,8 @@ export async function activate(context: vscode.ExtensionContext) {
             toc: def.toc,
             serializeHeavyWidgets: !!options?.serializeHeavyWidgets,
             previewRows: options?.previewRows,
-            previewNote: options?.previewNote
+            previewNote: options?.previewNote,
+            editor: dashboardEditorFlags(def)
         };
     }
 
@@ -2384,10 +2418,11 @@ export async function activate(context: vscode.ExtensionContext) {
             htmlIncludes?: Record<string, unknown[]>;
         }
     ): Promise<RegisteredDashboard | undefined> {
+        let liveDef = def;
         let panelOptions = { ...options };
         let htmlBody = options?.htmlBody;
-        if (htmlBody === undefined && def.html) {
-            htmlBody = readDashboardHtmlTemplate(def.html, baseDir)?.body;
+        if (htmlBody === undefined && liveDef.html) {
+            htmlBody = readDashboardHtmlTemplate(liveDef.html, baseDir)?.body;
         }
         if (htmlBody && /<vsp-include\b/i.test(htmlBody)) {
             const resolved = resolveHtmlBodyIncludes(htmlBody, baseDir, options?.includeCatalog);
@@ -2403,8 +2438,9 @@ export async function activate(context: vscode.ExtensionContext) {
         }
 
         const userSettings = new UserSettings();
-        const baselineFile = resolveBaselineFile(def.baseline, files);
-        const allowedRpcFiles = baselineFile ? [...files, baselineFile] : files.slice();
+        const baselineFile = resolveBaselineFile(liveDef.baseline, files);
+        let panelFiles = files.slice();
+        let allowedRpcFiles = baselineFile ? [...panelFiles, baselineFile] : panelFiles.slice();
 
         // Size gate before any parse — same refuse/opt-in idea as oversized grids.
         const gate = await promptDashboardFullEvalGate(userSettings, {
@@ -2441,7 +2477,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
         const panel = vscode.window.createWebviewPanel(
             'vsplotterDashboard',
-            def.title || def.name,
+            liveDef.title || liveDef.name,
             vscode.ViewColumn.One,
             {
                 enableScripts: true,
@@ -2450,8 +2486,8 @@ export async function activate(context: vscode.ExtensionContext) {
             }
         );
         panel.iconPath = {
-            light: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-graph-light.svg')),
-            dark: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-graph-dark.svg'))
+            light: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-dashboard-light.svg')),
+            dark: vscode.Uri.file(path.join(context.extensionPath, 'media', 'lib', 'icon-dashboard-dark.svg'))
         };
         const mediaUri = panel.webview
             .asWebviewUri(vscode.Uri.file(path.join(context.extensionPath, 'media')))
@@ -2460,7 +2496,7 @@ export async function activate(context: vscode.ExtensionContext) {
         const postPayload = (sessionParams?: Record<string, number | string>) => {
             panel.webview.postMessage({
                 command: 'createDashboard',
-                data: buildDashboardPayload(def, files, baseDir, {
+                data: buildDashboardPayload(liveDef, panelFiles, baseDir, {
                     ...panelOptions,
                     paramValues: sessionParams || panelOptions?.paramValues,
                     serializeHeavyWidgets: loadMode.serializeHeavy,
@@ -2475,7 +2511,7 @@ export async function activate(context: vscode.ExtensionContext) {
         // Column projection plan for plot-heavy JSON dashboards (full parse when needed).
         const parseCache = getDashboardParseCache(panel);
         setDashboardLoadMode(panel, parseCache, loadMode);
-        dashboardColumnPlans.set(parseCache, buildDashboardColumnPlan(def, allowedRpcFiles));
+        dashboardColumnPlans.set(parseCache, buildDashboardColumnPlan(liveDef, allowedRpcFiles));
 
         if (loadMode.previewNote) {
             vscode.window.setStatusBarMessage(loadMode.previewNote, 8000);
@@ -2486,16 +2522,30 @@ export async function activate(context: vscode.ExtensionContext) {
 
         const entry: RegisteredDashboard = {
             panel,
-            files,
-            def: { name: def.name, title: def.title, mode: def.mode },
+            files: panelFiles.slice(),
+            def: { name: liveDef.name, title: liveDef.title, mode: liveDef.mode },
             reload: postPayload
         };
+        if (!liveDef.ephemeral) {
+            const configPath = getWorkspaceVsplotterConfigPath();
+            if (configPath) {
+                try {
+                    const openedConfig = await readWorkspaceVsplotterConfig(configPath);
+                    entry.openedConfigEntryJson = dashboardConfigEntryJson(openedConfig, liveDef.name);
+                } catch {
+                    entry.openedConfigEntryJson = undefined;
+                }
+            }
+        }
         panelRegistry.registerDashboard(entry);
         lastActiveDashboardEntry = entry;
         liveRefreshService.onConfigurationOrPanelsChanged();
         panel.onDidDispose(() => {
             if (lastActiveDashboardEntry === entry) {
                 lastActiveDashboardEntry = undefined;
+            }
+            if (entry.layoutDirty) {
+                vscode.window.showInformationMessage('Dashboard layout changes were discarded');
             }
             liveRefreshService.onConfigurationOrPanelsChanged();
         });
@@ -2506,6 +2556,117 @@ export async function activate(context: vscode.ExtensionContext) {
         });
 
         let estimateResolver: ((n: number) => void) | undefined;
+
+        /** After a saved match change, reopen workspace files when match is the selector. */
+        async function reloadFilesForSavedMatch(matchBefore: string | undefined, snapshot: string): Promise<void> {
+            let saved: { match?: unknown; files?: unknown; glob?: unknown };
+            try {
+                saved = JSON.parse(snapshot) as { match?: unknown; files?: unknown; glob?: unknown };
+            } catch {
+                return;
+            }
+            const match = typeof saved.match === 'string' ? saved.match : '';
+            if (match === (matchBefore || '')) {
+                return;
+            }
+            const explicitFiles = Array.isArray(saved.files) && saved.files.length > 0;
+            if (explicitFiles || typeof saved.glob === 'string') {
+                return;
+            }
+            if (!match) {
+                vscode.window.showWarningMessage(
+                    'Match was cleared. This dashboard is still showing the files it opened with.'
+                );
+                return;
+            }
+            const nextFiles = await resolveDashboardFiles({
+                ...liveDef,
+                match,
+                files: undefined,
+                glob: undefined
+            });
+            if (!nextFiles.length) {
+                vscode.window.showWarningMessage(
+                    'Saved match did not find any workspace files. This dashboard is still showing the files it opened with.'
+                );
+                return;
+            }
+            const norm = (list: string[]) => list.map(f => normalizePanelFilePath(f)).sort().join('\n');
+            if (norm(panelFiles) === norm(nextFiles)) {
+                return;
+            }
+            panelFiles = nextFiles;
+            const baseline = resolveBaselineFile(liveDef.baseline, panelFiles);
+            allowedRpcFiles = baseline ? [...panelFiles, baseline] : panelFiles.slice();
+            entry.files = panelFiles.slice();
+            getDashboardParseCache(panel).clear();
+            dashboardColumnPlans.set(parseCache, buildDashboardColumnPlan(liveDef, allowedRpcFiles));
+            warmDashboardParseCache(panel, allowedRpcFiles);
+            postPayload();
+            vscode.window.setStatusBarMessage(
+                `Dashboard match updated · ${nextFiles.length} file${nextFiles.length === 1 ? '' : 's'}`,
+                4000
+            );
+        }
+
+        /**
+         * Re-read the workspace dashboard definition (widgets, HTML, hook) so Refresh
+         * picks up Edit Dashboard Settings and hand-edited JSON. Ephemeral samples
+         * stay as opened. An unsaved Edit-layout draft still wins in the webview.
+         */
+        async function refreshLiveDefFromWorkspace(): Promise<void> {
+            if (liveDef.ephemeral) {
+                return;
+            }
+            const name = liveDef.name;
+            try {
+                await plotTreeDataProvider.reloadAutoPlotConfigs(vscode);
+            } catch (err) {
+                console.warn('Dashboard refresh: could not reload workspace config', err);
+            }
+            const fresh = plotTreeDataProvider.getDashboards().find(d => d.name === name);
+            if (!fresh) {
+                return;
+            }
+            const resolved = resolveHtmlDashboardDef(fresh, baseDir);
+            liveDef = JSON.parse(JSON.stringify(resolved.def)) as DashboardDef;
+            const nextOpts: typeof panelOptions = { ...panelOptions };
+            delete nextOpts.hookBody;
+            delete nextOpts.htmlBody;
+            delete nextOpts.htmlIncludes;
+            let body = resolved.htmlBody;
+            if (body === undefined && liveDef.html) {
+                body = readDashboardHtmlTemplate(liveDef.html, baseDir)?.body;
+            }
+            if (body !== undefined) {
+                if (/<vsp-include\b/i.test(body)) {
+                    const inc = resolveHtmlBodyIncludes(body, baseDir, nextOpts.includeCatalog);
+                    if (!inc.error) {
+                        nextOpts.htmlBody = inc.htmlBody;
+                        nextOpts.htmlIncludes = inc.htmlIncludes;
+                    }
+                } else {
+                    nextOpts.htmlBody = body;
+                }
+            }
+            panelOptions = nextOpts;
+            if (entry.def) {
+                entry.def.name = liveDef.name;
+                entry.def.title = liveDef.title;
+                entry.def.mode = liveDef.mode;
+            }
+            panel.title = liveDef.title || liveDef.name;
+            dashboardColumnPlans.set(parseCache, buildDashboardColumnPlan(liveDef, allowedRpcFiles));
+            const configPath = getWorkspaceVsplotterConfigPath();
+            if (configPath) {
+                try {
+                    const openedConfig = await readWorkspaceVsplotterConfig(configPath);
+                    entry.openedConfigEntryJson = dashboardConfigEntryJson(openedConfig, liveDef.name);
+                } catch {
+                    entry.openedConfigEntryJson = undefined;
+                }
+            }
+        }
 
         panel.webview.onDidReceiveMessage(async message => {
             if (message.command === 'initComplete') {
@@ -2576,7 +2737,88 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
             if (message.command === 'saveDashboardParams') {
-                await saveDashboardParamValues(def, message.params);
+                await saveDashboardParamValues(liveDef, message.params);
+                return;
+            }
+            if (message.command === 'dashboardEditDirty') {
+                entry.layoutDirty = message.dirty === true;
+                return;
+            }
+            if (message.command === 'confirmDiscardLayout') {
+                const choice = await vscode.window.showWarningMessage(
+                    'This dashboard has unsaved layout changes.',
+                    { modal: true },
+                    'Save',
+                    'Discard'
+                );
+                panel.webview.postMessage({
+                    command: 'confirmDiscardLayoutResult',
+                    choice: choice === 'Save' ? 'save' : choice === 'Discard' ? 'discard' : 'cancel'
+                });
+                return;
+            }
+            if (message.command === 'inspectorProbeResult') {
+                const wait = entry.inspectorProbeWait;
+                entry.inspectorProbeWait = undefined;
+                wait?.(message);
+                return;
+            }
+            if (message.command === 'saveDashboardLayout') {
+                const matchBefore = liveDef.match;
+                const snapshot = await saveDashboardLayoutDraft(liveDef, message, files, (next) => {
+                    liveDef = next;
+                    if (entry.def) {
+                        entry.def.name = next.name;
+                        entry.def.title = next.title;
+                        entry.def.mode = next.mode;
+                    }
+                    panel.title = next.title || next.name;
+                    dashboardColumnPlans.set(parseCache, buildDashboardColumnPlan(liveDef, allowedRpcFiles));
+                    panel.webview.postMessage({
+                        command: 'dashboardLayoutSaved',
+                        ok: true,
+                        name: next.name,
+                        title: next.title || next.name,
+                        match: next.match || '',
+                        mode: next.mode || 'per-file',
+                        saveSeq: message.saveSeq,
+                        widgets: next.widgets,
+                        ephemeral: false
+                    });
+                }, entry.openedConfigEntryJson);
+                if (snapshot !== undefined) {
+                    entry.openedConfigEntryJson = snapshot;
+                    await reloadFilesForSavedMatch(matchBefore, snapshot);
+                }
+                return;
+            }
+            if (message.command === 'saveDashboardLayoutAs') {
+                const matchBefore = liveDef.match;
+                const snapshot = await saveDashboardLayoutAs(liveDef, message, files, (next) => {
+                    liveDef = next;
+                    if (entry.def) {
+                        entry.def.name = next.name;
+                        entry.def.title = next.title;
+                        entry.def.mode = next.mode;
+                    }
+                    panel.title = next.title || next.name;
+                    dashboardColumnPlans.set(parseCache, buildDashboardColumnPlan(liveDef, allowedRpcFiles));
+                    panel.webview.postMessage({
+                        command: 'dashboardLayoutSaved',
+                        ok: true,
+                        name: next.name,
+                        title: next.title || next.name,
+                        match: next.match || '',
+                        mode: next.mode || 'per-file',
+                        saveSeq: message.saveSeq,
+                        widgets: next.widgets,
+                        ephemeral: false
+                    });
+                });
+                if (snapshot !== undefined) {
+                    entry.openedConfigEntryJson = snapshot;
+                    await reloadFilesForSavedMatch(matchBefore, snapshot);
+                }
                 return;
             }
             if (message.command === 'setDashboardLiveRefresh') {
@@ -2586,6 +2828,7 @@ export async function activate(context: vscode.ExtensionContext) {
             }
             if (message.command === 'reloadDashboard') {
                 // Preserve in-session param values across Refresh (webview also merges).
+                await refreshLiveDefFromWorkspace();
                 getDashboardParseCache(panel).clear();
                 warmDashboardParseCache(panel, allowedRpcFiles);
                 const session =
@@ -2692,6 +2935,188 @@ export async function activate(context: vscode.ExtensionContext) {
         } else {
             vscode.window.showInformationMessage('Save params: no matching parameter values changed.');
         }
+    }
+
+    async function saveDashboardLayoutDraft(
+        def: DashboardDef,
+        message: {
+            name?: string;
+            widgets?: unknown;
+            columns?: unknown;
+            layout?: unknown;
+            x?: unknown;
+            title?: unknown;
+            match?: unknown;
+            mode?: unknown;
+            saveSeq?: unknown;
+        },
+        files: string[],
+        onSaved: (next: DashboardDef) => void,
+        openedConfigEntryJson?: string
+    ): Promise<string | undefined> {
+        const blocked = layoutSaveBlockedReason(def);
+        if (blocked) {
+            vscode.window.showWarningMessage(`Save layout: ${blocked}`);
+            return undefined;
+        }
+        const configPath = getWorkspaceVsplotterConfigPath();
+        const config = configPath ? await readWorkspaceVsplotterConfig(configPath) : {};
+        if (shouldSaveLayoutAs(def, config)) {
+            return saveDashboardLayoutAs(def, message, files, onSaved);
+        }
+        const parsed = layoutDraftFromMessage(message);
+        if (!parsed.draft) {
+            vscode.window.showWarningMessage(`Save layout: ${parsed.error || 'widgets are invalid.'}`);
+            return undefined;
+        }
+        if (!configPath) {
+            vscode.window.showWarningMessage(
+                'Save layout requires an open workspace with `.vscode/vsplotter.json`.'
+            );
+            return undefined;
+        }
+        const name = def.name;
+        if (!dashboardEntryUnchanged(openedConfigEntryJson, config, name)) {
+            vscode.window.showWarningMessage(
+                'Save layout: .vscode/vsplotter.json changed since this dashboard was opened. Reload it before saving.'
+            );
+            return undefined;
+        }
+        const draft = pruneHostFilledLayoutFields(def, parsed.draft);
+        const result = applyLayoutDraftToConfig(config, name, draft);
+        if (!result.ok) {
+            vscode.window.showWarningMessage(`Save layout: ${result.reason}`);
+            return undefined;
+        }
+        await writeWorkspaceVsplotterConfigAndReload(configPath, result.config);
+        const savedWidgets = (
+            (result.config[VS_DASHBOARDS_CONFIG_KEY] as Record<string, { widgets?: DashboardDef['widgets'] }>)[name]
+        ).widgets || draft.widgets;
+        const savedTitle = draft.title !== undefined ? (draft.title.trim() || undefined) : def.title;
+        const savedMatch = draft.match === null || draft.match === ''
+            ? undefined
+            : (draft.match !== undefined ? draft.match : def.match);
+        onSaved({
+            ...def,
+            name,
+            widgets: savedWidgets,
+            columns: draft.columns ?? def.columns,
+            layout: draft.layout ?? def.layout,
+            x: draft.x ?? def.x,
+            title: savedTitle,
+            match: savedMatch,
+            mode: draft.mode ?? def.mode,
+            ephemeral: false
+        });
+        vscode.window.setStatusBarMessage(`Saved layout for dashboard "${name}"`, 4000);
+        return dashboardConfigEntryJson(result.config, name);
+    }
+
+    async function saveDashboardLayoutAs(
+        def: DashboardDef,
+        message: {
+            suggestedName?: string;
+            name?: string;
+            widgets?: unknown;
+            columns?: unknown;
+            layout?: unknown;
+            x?: unknown;
+            title?: unknown;
+            titleEdited?: unknown;
+            match?: unknown;
+            mode?: unknown;
+            def?: unknown;
+            saveSeq?: unknown;
+        },
+        files: string[],
+        onSaved: (next: DashboardDef) => void
+    ): Promise<string | undefined> {
+        const blocked = layoutSaveBlockedReason(def);
+        if (blocked) {
+            vscode.window.showWarningMessage(`Save as: ${blocked}`);
+            return undefined;
+        }
+        const configPath = getWorkspaceVsplotterConfigPath();
+        if (!configPath) {
+            vscode.window.showWarningMessage(
+                'Save as requires an open workspace with `.vscode/vsplotter.json`.'
+            );
+            return undefined;
+        }
+        const parsed = layoutDraftFromMessage(
+            Array.isArray(message.widgets) ? message : { ...message, widgets: def.widgets }
+        );
+        if (!parsed.draft) {
+            vscode.window.showWarningMessage(`Save as: ${parsed.error || 'widgets are invalid.'}`);
+            return undefined;
+        }
+        const draft = parsed.draft;
+        const filePath = files[0] || '';
+        const suggested =
+            (typeof message.suggestedName === 'string' && message.suggestedName.trim()) ||
+            def.name ||
+            (filePath ? `Quick stats · ${path.basename(filePath)}` : 'Dashboard');
+        const existing = await readWorkspaceVsplotterConfig(configPath);
+        const nameInput = await vscode.window.showInputBox({
+            prompt: 'Workspace dashboard name',
+            value: suggested,
+            ignoreFocusOut: true,
+            validateInput: (value) => {
+                const trimmed = value.trim();
+                if (!trimmed) {
+                    return 'Dashboard name is required';
+                }
+                if (workspaceHasDashboardEntry(existing, trimmed)) {
+                    return `A dashboard named "${trimmed}" already exists`;
+                }
+                return undefined;
+            }
+        });
+        if (nameInput === undefined) {
+            return undefined;
+        }
+        const name = nameInput.trim();
+        if (!name) {
+            vscode.window.showWarningMessage('Save as: dashboard name is required.');
+            return undefined;
+        }
+        const config = await readWorkspaceVsplotterConfig(configPath);
+        if (workspaceHasDashboardEntry(config, name)) {
+            vscode.window.showWarningMessage(
+                `Save as: a dashboard named "${name}" already exists.`
+            );
+            return undefined;
+        }
+        const titleEdited = message.titleEdited === true;
+        const chosenTitle = titleEdited
+            ? ((typeof message.title === 'string' && message.title.trim()) || name)
+            : name;
+        const draftedMatch = typeof draft.match === 'string' ? draft.match.trim() : undefined;
+        const persistable = dashboardDefForSaveAs(
+            {
+                ...def,
+                name,
+                title: chosenTitle,
+                widgets: draft.widgets,
+                columns: draft.columns ?? def.columns,
+                layout: draft.layout ?? def.layout,
+                x: draft.x ?? def.x,
+                mode: draft.mode ?? def.mode,
+                match: draftedMatch === undefined ? def.match : (draftedMatch || undefined)
+            },
+            filePath || (def.files && def.files[0]) || name
+        );
+        persistable.name = name;
+        persistable.title = chosenTitle;
+        const inserted = insertDashboardConfigEntry(config, name, persistable);
+        if (!inserted.ok) {
+            vscode.window.showWarningMessage(`Save as: ${inserted.reason}`);
+            return undefined;
+        }
+        await writeWorkspaceVsplotterConfigAndReload(configPath, inserted.config);
+        onSaved({ ...persistable, name, title: chosenTitle, ephemeral: false });
+        vscode.window.setStatusBarMessage(`Saved dashboard "${name}"`, 4000);
+        return dashboardConfigEntryJson(inserted.config, name);
     }
 
     async function promptAndExportDashboard(
@@ -2823,12 +3248,13 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
             const mediaRoot = path.join(context.extensionPath, 'media');
-            const [uPlotJs, uPlotCss, runtimeJs, decorJs, axisFormatJs, printCss] = await Promise.all([
+            const [uPlotJs, uPlotCss, runtimeJs, decorJs, axisFormatJs, scaleRangeJs, printCss] = await Promise.all([
                 fs.promises.readFile(path.join(mediaRoot, 'lib', 'uPlot.iife.min.js'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, 'lib', 'uPlot.min.css'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, 'export-runtime.js'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, 'plot-decor.js'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, 'plot-axis-format.js'), 'utf8'),
+                fs.promises.readFile(path.join(mediaRoot, 'plot-scale-range.js'), 'utf8'),
                 fs.promises.readFile(path.join(mediaRoot, DASHBOARD_PRINT_CSS_FILENAME), 'utf8')
             ]);
             const manifestDef = message.manifest?.def as any;
@@ -2873,6 +3299,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 runtimeJs,
                 decorJs,
                 axisFormatJs,
+                scaleRangeJs,
                 printCss,
                 metaLine: message.metaLine,
                 reportMetaHtml,
@@ -3237,17 +3664,149 @@ export async function activate(context: vscode.ExtensionContext) {
         return pick?.def;
     }
 
+    function isFilesystemFile(filePath: string): boolean {
+        try {
+            return fs.statSync(filePath).isFile();
+        } catch {
+            return false;
+        }
+    }
+
+    function isFilesystemDir(filePath: string): boolean {
+        try {
+            return fs.statSync(filePath).isDirectory();
+        } catch {
+            return false;
+        }
+    }
+
+    async function dashboardsMatchingFile(defs: DashboardDef[], filePath: string): Promise<DashboardDef[]> {
+        const out: DashboardDef[] = [];
+        const abs = path.resolve(filePath);
+        for (const d of defs) {
+            if (!shouldShowDashboardInFileExplorer(d)) {
+                continue;
+            }
+            const hits = listDashboardExplorerMatches(d, [abs], context.extensionPath);
+            if (hits.length > 0) {
+                out.push(d);
+                continue;
+            }
+            if (d.glob) {
+                try {
+                    const uris = await vscode.workspace.findFiles(d.glob);
+                    if (uris.some(u => path.resolve(u.fsPath) === abs)) {
+                        out.push(d);
+                    }
+                } catch {
+                    // invalid glob
+                }
+            }
+        }
+        return out;
+    }
+
+    async function sniffGenericColumnKinds(filePath: string): Promise<{
+        headers: string[];
+        numericColumns: string[];
+        categoricalColumns: string[];
+    }> {
+        const headers = await parseCSVHeadersOnly(filePath);
+        try {
+            const peeked = await parseFile(filePath, {
+                maxRows: 40,
+                convertNumericColumns: true,
+                allowPrompt: false
+            });
+            return {
+                headers: peeked.headers || headers,
+                ...inferColumnKinds({
+                    headers: peeked.headers || headers,
+                    rows: peeked.rowData || [],
+                    columnTypes: peeked.columnTypes
+                })
+            };
+        } catch {
+            return {
+                headers,
+                ...inferColumnKinds({ headers, rows: [] })
+            };
+        }
+    }
+
+    async function openDashboardForDataFile(filePath: string, defs: DashboardDef[]): Promise<void> {
+        const abs = path.resolve(filePath);
+        const matching = await dashboardsMatchingFile(defs, abs);
+        const sniffed = await sniffGenericColumnKinds(abs);
+        type FileDashPick = vscode.QuickPickItem & {
+            def?: DashboardDef;
+            genericKind?: GenericDashboardKind;
+        };
+        const items: FileDashPick[] = [];
+        for (const d of matching) {
+            items.push({
+                label: d.title || d.name,
+                description: `${d.mode || 'per-file'}${d.html ? ' · html' : ''}${d.hook ? ' · hook' : ''}`,
+                def: d
+            });
+        }
+        if (matching.length && sniffed.headers.length) {
+            items.push({ label: 'Starters for this file', kind: vscode.QuickPickItemKind.Separator });
+        }
+        items.push({
+            label: genericDashboardPickLabel('stats'),
+            description: 'Peak / min / mean KPIs + grid',
+            genericKind: 'stats'
+        });
+        items.push({
+            label: genericDashboardPickLabel('numeric'),
+            description: 'KPIs, plot, grid',
+            genericKind: 'numeric'
+        });
+        if (sniffed.categoricalColumns.length > 0) {
+            items.push({
+                label: genericDashboardPickLabel('categories'),
+                description: `Transitions of ${sniffed.categoricalColumns[0]}`,
+                genericKind: 'categories'
+            });
+        }
+        const pick = await vscode.window.showQuickPick(items, {
+            placeHolder: `Open dashboard for ${path.basename(abs)}`
+        });
+        if (!pick) {
+            return;
+        }
+        const baseDir = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || context.extensionPath;
+        if (pick.def) {
+            let def = pick.def;
+            const resolved = resolveHtmlDashboardDef(def, baseDir);
+            def = resolved.def;
+            if (def.hook) {
+                const absHook = resolveDashboardAssetPath(def.hook, dashboardAssetRoots(baseDir));
+                if (absHook) {
+                    def = { ...def, hook: absHook };
+                }
+            }
+            await openDashboardPanel(def, [abs], baseDir, { htmlBody: resolved.htmlBody });
+            return;
+        }
+        if (pick.genericKind) {
+            const generic = buildGenericDashboardDef({
+                kind: pick.genericKind,
+                filePath: abs,
+                headers: sniffed.headers,
+                numericColumns: sniffed.numericColumns,
+                categoricalColumns: sniffed.categoricalColumns
+            });
+            await openDashboardPanel(generic, [abs], baseDir);
+        }
+    }
+
     context.subscriptions.push(
         vscode.commands.registerCommand(
             'vsplotter.openDashboard',
             async (arg?: vscode.Uri | PlotTreeItem | string, sourceFileArg?: string) => {
             const defs = plotTreeDataProvider.getDashboards();
-            if (defs.length === 0) {
-                vscode.window.showInformationMessage(
-                    'No dashboards defined. Add a "__dashboards__" section to .vscode/vsplotter.json (or run "Show Sample Dashboard").'
-                );
-                return;
-            }
 
             let def: DashboardDef | undefined;
             let boundFile: string | undefined;
@@ -3266,8 +3825,22 @@ export async function activate(context: vscode.ExtensionContext) {
                     boundFile = path.resolve(treeItem.dashboardSourceFile);
                 }
             } else {
-                // Explorer folder Uri, or Plots tree folder / workspace-folder node.
+                const maybePath = getFilePath(arg as vscode.Uri | PlotTreeItem | undefined);
+                if (maybePath && isFilesystemFile(maybePath)) {
+                    await openDashboardForDataFile(maybePath, defs);
+                    return;
+                }
                 folderFilter = folderFilterFromOpenDashboardArg(arg);
+                if (folderFilter && !isFilesystemDir(folderFilter)) {
+                    folderFilter = undefined;
+                }
+            }
+
+            if (defs.length === 0) {
+                vscode.window.showInformationMessage(
+                    'No dashboards defined. Add a "__dashboards__" section to .vscode/vsplotter.json (or run "Show Sample Dashboard").'
+                );
+                return;
             }
 
             if (!def) {
@@ -3306,6 +3879,46 @@ export async function activate(context: vscode.ExtensionContext) {
             }
             await openDashboardPanel(def, files, baseDir, { htmlBody: resolved.htmlBody });
         })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand(
+            'vsplotter.dashboardEditorAction',
+            async (action?: string, extra?: unknown) => {
+                const entry =
+                    lastActiveDashboardEntry ??
+                    panelRegistry.getDashboards().find(d => d.panel.active) ??
+                    panelRegistry.getDashboards()[0];
+                if (!entry) {
+                    vscode.window.showWarningMessage('No open dashboard to edit.');
+                    return;
+                }
+                entry.panel.reveal(undefined, true);
+                if (action === 'probeInspector' || action === 'probeKpiItems') {
+                    return await new Promise(resolve => {
+                        const timer = setTimeout(() => {
+                            entry.inspectorProbeWait = undefined;
+                            resolve(undefined);
+                        }, 8000);
+                        entry.inspectorProbeWait = (result: unknown) => {
+                            clearTimeout(timer);
+                            resolve(result);
+                        };
+                        entry.panel.webview.postMessage({
+                            command: 'dashboardEditorAction',
+                            action,
+                            extra
+                        });
+                    });
+                }
+                entry.panel.webview.postMessage({
+                    command: 'dashboardEditorAction',
+                    action: action || 'toggle',
+                    extra
+                });
+                return undefined;
+            }
+        )
     );
 
     context.subscriptions.push(
@@ -3585,6 +4198,201 @@ export async function activate(context: vscode.ExtensionContext) {
             await writeWorkspaceVsplotterConfig(configPath, config);
             await plotTreeDataProvider.reloadAutoPlotConfigs();
         });
+    }
+
+    type PersistAutoPlotResult =
+        | { ok: true }
+        | { ok: false; error?: string; cancelled?: boolean };
+
+    function collectTreeSavedForBasename(filePath: string): TreeSavedEntry[] {
+        const base = path.basename(filePath);
+        const out: TreeSavedEntry[] = [];
+        const seen = new Set<string>();
+        const add = (
+            kind: 'plot' | 'grid',
+            settings: PlotSettings | GridSettings,
+            title: string,
+            itemPath: string
+        ): void => {
+            if (seen.has(settings.json)) {
+                return;
+            }
+            seen.add(settings.json);
+            out.push({
+                kind,
+                title,
+                filePath: itemPath,
+                settings: settings.toJSON() as Record<string, unknown>
+            });
+        };
+        for (const fileNode of plotTreeDataProvider.savedPlotsRoot.children) {
+            if (!fileNode.filename || path.basename(fileNode.filename) !== base) {
+                continue;
+            }
+            for (const child of fileNode.children) {
+                if (child.settings && 'x' in child.settings && 'y' in child.settings) {
+                    const ps = child.settings as PlotSettings;
+                    if (!PlotSettings.isOverlay(ps)) {
+                        add('plot', ps, ps.title, fileNode.filename);
+                    }
+                }
+            }
+        }
+        for (const [fp, fileItem] of plotTreeDataProvider.fileExplorerRoot.getFileItemMap()) {
+            if (path.basename(fp) !== base) {
+                continue;
+            }
+            for (const child of fileItem.children) {
+                if (child.settings && GridSettings.isValid(child.settings)) {
+                    const gs = child.settings as GridSettings;
+                    add('grid', gs, gs.title || 'Grid', fp);
+                } else if (child.settings && 'x' in child.settings && 'y' in child.settings) {
+                    const ps = child.settings as PlotSettings;
+                    if (!PlotSettings.isOverlay(ps)) {
+                        add('plot', ps, ps.title, fp);
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    async function persistAutoPlotEntryToWorkspace(options: {
+        filePath: string;
+        kind: 'plot' | 'grid';
+        next: Record<string, unknown>;
+        previous?: Record<string, unknown>;
+        displayName: string;
+    }): Promise<PersistAutoPlotResult> {
+        const workspaceConfigPath = getWorkspaceVsplotterConfigPath();
+        const nextConfigFrom = (raw: Record<string, unknown>): Record<string, unknown> =>
+            upsertWorkspaceAutoPlotEntry(raw, options.filePath, options.next, {
+                kind: options.kind,
+                previous: options.previous
+            });
+
+        const dropSessionNodes = (): void => {
+            if (options.kind === 'plot') {
+                const drop = (plain?: Record<string, unknown>) => {
+                    if (!plain || !PlotSettings.isValid(plain)) {
+                        return;
+                    }
+                    plotTreeDataProvider.removePlotNodesForFile(
+                        options.filePath,
+                        PlotSettings.fromJSON(plain as Parameters<typeof PlotSettings.fromJSON>[0])
+                    );
+                };
+                drop(options.previous);
+                drop(options.next);
+            } else {
+                const drop = (plain?: Record<string, unknown>) => {
+                    if (!plain || !GridSettings.isValid(plain)) {
+                        return;
+                    }
+                    plotTreeDataProvider.removeGridNodesForFile(
+                        options.filePath,
+                        gridSettingsFromPlain(plain)
+                    );
+                };
+                drop(options.previous);
+                drop(options.next);
+            }
+        };
+
+        if (workspaceConfigPath) {
+            const config = await readWorkspaceVsplotterConfig(workspaceConfigPath);
+            const nextConfig = nextConfigFrom(config);
+            await plotTreeDataProvider.withConfigWatcherSuppressed(async () => {
+                await writeWorkspaceVsplotterConfig(workspaceConfigPath, nextConfig);
+                dropSessionNodes();
+                await plotTreeDataProvider.reloadAutoPlotConfigs();
+            });
+            vscode.window.setStatusBarMessage(
+                `${options.kind === 'grid' ? 'Grid view' : 'Plot'} "${options.displayName}" saved to workspace`,
+                3000
+            );
+            return { ok: true };
+        }
+
+        const uri = await vscode.window.showSaveDialog({
+            defaultUri: vscode.Uri.file('vsplotter.json'),
+            filters: {
+                'JSON Files': ['json'],
+                'All Files': ['*']
+            },
+            saveLabel: 'Save plot/grid to vsplotter.json'
+        });
+        if (!uri) {
+            return { ok: false, cancelled: true };
+        }
+        let existing: Record<string, unknown> = {};
+        try {
+            const text = fs.readFileSync(uri.fsPath, 'utf8');
+            const parsed = JSON.parse(text);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                existing = parsed as Record<string, unknown>;
+            }
+        } catch {
+            // new file
+        }
+        const nextConfig = nextConfigFrom(existing);
+        const json = JSON.stringify(nextConfig, null, 2) + '\n';
+        try {
+            fs.mkdirSync(path.dirname(uri.fsPath), { recursive: true });
+        } catch {
+            // directory may already exist
+        }
+        await vscode.workspace.fs.writeFile(uri, Buffer.from(json, 'utf8'));
+        vscode.window.showInformationMessage(
+            `Saved to ${uri.fsPath} (no workspace folder for auto-reload)`
+        );
+        return { ok: true };
+    }
+
+    async function persistPlotSettingsToWorkspace(options: {
+        filePath: string;
+        settings: PlotSettings;
+        dataSource?: 'file' | 'grid';
+    }): Promise<PersistAutoPlotResult & { settings?: PlotSettings }> {
+        if (!options.filePath) {
+            return { ok: false, error: 'No file associated with this plot' };
+        }
+        if (PlotSettings.isOverlay(options.settings) || PlotSettings.isOverlayTemplate(options.settings)) {
+            vscode.window.showWarningMessage(
+                'Overlay plots are saved under "__overlays__", not as a per-file workspace entry.'
+            );
+            return { ok: false, error: 'Overlay plots cannot be saved as a per-file workspace entry' };
+        }
+        const base =
+            options.dataSource === 'grid'
+                ? plotSettingsStripPlotComputed(options.settings)
+                : options.settings;
+        const defaultTitle = (base.title || path.basename(options.filePath)).trim();
+        const titleInput = await vscode.window.showInputBox({
+            prompt: 'Name for this plot in .vscode/vsplotter.json',
+            value: defaultTitle,
+            placeHolder: 'e.g. Temp vs Time',
+            validateInput: (v) => (v.trim().length === 0 ? 'Name cannot be empty' : undefined)
+        });
+        if (titleInput === undefined) {
+            return { ok: false, cancelled: true };
+        }
+        const nextPlain = plotSettingsWithTitle(
+            base.toJSON() as Record<string, unknown>,
+            titleInput.trim()
+        );
+        const next = PlotSettings.fromJSON(nextPlain as Parameters<typeof PlotSettings.fromJSON>[0]);
+        const result = await persistAutoPlotEntryToWorkspace({
+            filePath: options.filePath,
+            kind: 'plot',
+            next: next.toJSON() as Record<string, unknown>,
+            previous: options.settings.toJSON() as Record<string, unknown>,
+            displayName: titleInput.trim()
+        });
+        if (!result.ok) {
+            return result;
+        }
+        return { ok: true, settings: next };
     }
 
     /**
@@ -4062,6 +4870,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
             const resolved = resolveHtmlDashboardDef(def, baseDir);
+            resolved.def = markSampleJsonDashboardEphemeral(resolved.def);
             let files: string[];
             if (def.name === LIVE_REFRESH_SAMPLE_NAME) {
                 const folders = vscode.workspace.workspaceFolders;
@@ -4601,6 +5410,54 @@ export async function activate(context: vscode.ExtensionContext) {
                             workspaceEnabled: userSettings.liveRefreshEnabled,
                             panelEnabled: state.liveRefreshEnabled
                         });
+                    }
+                    break;
+                }
+                case 'savePlotToWorkspace': {
+                    try {
+                        if (!state.filePath) {
+                            panel.webview.postMessage({
+                                command: 'savePlotToWorkspaceResult',
+                                ok: false,
+                                error: 'No file associated with this plot'
+                            });
+                            vscode.window.showWarningMessage(
+                                'Cannot save this plot to the workspace: no data file is associated with the chart.'
+                            );
+                            break;
+                        }
+                        if (!state.plotInfo?.settings) {
+                            panel.webview.postMessage({
+                                command: 'savePlotToWorkspaceResult',
+                                ok: false,
+                                error: 'Plot not loaded yet'
+                            });
+                            break;
+                        }
+                        const result = await persistPlotSettingsToWorkspace({
+                            filePath: state.filePath,
+                            settings: state.plotInfo.settings,
+                            dataSource: state.dataSource
+                        });
+                        if (result.ok && result.settings && state.plotInfo) {
+                            state.plotInfo = { ...state.plotInfo, settings: result.settings };
+                            panel.title = result.settings.title;
+                        }
+                        panel.webview.postMessage({
+                            command: 'savePlotToWorkspaceResult',
+                            ok: result.ok,
+                            settings: result.ok && result.settings ? result.settings.toJSON() : undefined,
+                            cancelled: !result.ok && 'cancelled' in result ? result.cancelled : undefined,
+                            error: result.ok ? undefined : result.error
+                        });
+                    } catch (error) {
+                        const errorMessage = error instanceof Error ? error.message : String(error);
+                        panel.webview.postMessage({
+                            command: 'savePlotToWorkspaceResult',
+                            ok: false,
+                            error: errorMessage
+                        });
+                        vscode.window.showErrorMessage(`Error saving plot to workspace: ${errorMessage}`);
                     }
                     break;
                 }
@@ -5704,68 +6561,36 @@ export async function activate(context: vscode.ExtensionContext) {
                                 try {
                                     const prevRaw = JSON.parse(sourceGridSettingsJson);
                                     if (GridSettings.isValid(prevRaw)) {
-                                        previous = new GridSettings(
-                                            prevRaw.gridOptions,
-                                            prevRaw.userOptions,
-                                            prevRaw.title
-                                        );
+                                        previous = gridSettingsFromPlain(prevRaw);
                                     }
                                 } catch {
                                     // ignore malformed snapshot
                                 }
                             }
 
-                            plotTreeDataProvider.upsertGridInAutoPlotConfigs(filePath, next, previous);
-                            sourceGridSettingsJson = next.json;
-
-                            const merged = assembleMergedAutoPlotConfig(plotTreeDataProvider);
-                            const workspaceConfigPath = getWorkspaceVsplotterConfigPath();
-
-                            if (workspaceConfigPath) {
-                                await writeWorkspaceVsplotterConfigAndReload(workspaceConfigPath, merged);
-                                vscode.window.setStatusBarMessage(
-                                    `Grid view "${titleInput.trim()}" saved to auto-plot config`,
-                                    3000
-                                );
+                            const persistResult = await persistAutoPlotEntryToWorkspace({
+                                filePath,
+                                kind: 'grid',
+                                next: next.toJSON() as Record<string, unknown>,
+                                previous: previous
+                                    ? (previous.toJSON() as Record<string, unknown>)
+                                    : undefined,
+                                displayName: titleInput.trim()
+                            });
+                            if (persistResult.ok) {
+                                sourceGridSettingsJson = next.json;
                                 panel.webview.postMessage({
                                     command: 'gridSettingsSaveResult',
                                     ok: true
                                 });
                             } else {
-                                // No workspace folder — fall back to Save dialog
-                                const uri = await vscode.window.showSaveDialog({
-                                    defaultUri: vscode.Uri.file('vsplotter.json'),
-                                    filters: {
-                                        'JSON Files': ['json'],
-                                        'All Files': ['*']
-                                    },
-                                    saveLabel: 'Save Auto-Plot Configuration'
+                                panel.webview.postMessage({
+                                    command: 'gridSettingsSaveResult',
+                                    ok: false,
+                                    error: persistResult.cancelled
+                                        ? 'Save cancelled'
+                                        : persistResult.error || 'Save failed'
                                 });
-                                if (uri) {
-                                    const configJson = JSON.stringify(merged, null, 2) + '\n';
-                                    try {
-                                        fs.mkdirSync(path.dirname(uri.fsPath), { recursive: true });
-                                    } catch {
-                                        // directory may already exist
-                                    }
-                                    await vscode.workspace.fs.writeFile(
-                                        uri,
-                                        new TextEncoder().encode(configJson)
-                                    );
-                                    vscode.window.showInformationMessage(
-                                        `Grid view saved to ${uri.fsPath} (no workspace folder for auto-reload)`
-                                    );
-                                    panel.webview.postMessage({
-                                        command: 'gridSettingsSaveResult',
-                                        ok: true
-                                    });
-                                } else {
-                                    panel.webview.postMessage({
-                                        command: 'gridSettingsSaveResult',
-                                        ok: false,
-                                        error: 'Save cancelled'
-                                    });
-                                }
                             }
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
@@ -6295,6 +7120,150 @@ export async function activate(context: vscode.ExtensionContext) {
                 vscode.window.showErrorMessage(`Error opening saved plots: ${errorMessage}`);
             }
         })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand(
+            'vsplotter.savePlotToWorkspace',
+            async (arg?: PlotTreeItem | vscode.Uri | string) => {
+                try {
+                    if (arg && (arg as PlotTreeItem).settings && 'x' in ((arg as PlotTreeItem).settings as object)) {
+                        const item = arg as PlotTreeItem;
+                        const settings = item.settings as PlotSettings;
+                        const filePath = item.filename || '';
+                        if (!filePath) {
+                            vscode.window.showWarningMessage(
+                                'Save this plot from an open chart (or a plot nested under a file) so it can be anchored to a basename.'
+                            );
+                            return;
+                        }
+                        await persistPlotSettingsToWorkspace({ filePath, settings });
+                        return;
+                    }
+                    const entry = lastActiveChartEntry;
+                    if (entry?.state.plotInfo?.settings && entry.state.filePath) {
+                        const result = await persistPlotSettingsToWorkspace({
+                            filePath: entry.state.filePath,
+                            settings: entry.state.plotInfo.settings,
+                            dataSource: entry.state.dataSource
+                        });
+                        if (result.ok && result.settings && entry.state.plotInfo) {
+                            entry.state.plotInfo = { ...entry.state.plotInfo, settings: result.settings };
+                            entry.panel.title = result.settings.title;
+                            entry.panel.webview.postMessage({
+                                command: 'savePlotToWorkspaceResult',
+                                ok: true,
+                                settings: result.settings.toJSON()
+                            });
+                        }
+                        return;
+                    }
+                    vscode.window.showWarningMessage(
+                        'Open a plot first, then use Save to workspace from the chart toolbar or a plot in the Plots tree.'
+                    );
+                } catch (error) {
+                    const errorMessage = error instanceof Error ? error.message : String(error);
+                    vscode.window.showErrorMessage(`Error saving plot to workspace: ${errorMessage}`);
+                }
+            }
+        )
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand(
+            'vsplotter.openSavedPlot',
+            async (arg?: vscode.Uri | PlotTreeItem | string) => {
+                try {
+                    let filePath = getFilePath(arg);
+                    if (filePath.length < 1) {
+                        const activeUri = getActiveFile(vscode);
+                        if (activeUri) {
+                            filePath = activeUri.fsPath;
+                        }
+                    }
+                    if (filePath.length < 1 || !isFilesystemFile(filePath)) {
+                        const uri = await showFileQuickPick();
+                        if (!uri) {
+                            return;
+                        }
+                        filePath = uri.fsPath;
+                    }
+                    const abs = path.resolve(filePath);
+                    let headers: string[] = [];
+                    try {
+                        headers = await parseCSVHeadersOnly(abs);
+                    } catch {
+                        headers = [];
+                    }
+                    const configPath = getWorkspaceVsplotterConfigPath();
+                    const config = configPath ? await readWorkspaceVsplotterConfig(configPath) : {};
+                    const picks = collectOpenSavedPlotPicks({
+                        filePath: abs,
+                        headers,
+                        treeItems: collectTreeSavedForBasename(abs),
+                        config,
+                        plotAppliesTo: (plain, hdrs) => {
+                            try {
+                                const ps = PlotSettings.fromJSON(
+                                    plain as Parameters<typeof PlotSettings.fromJSON>[0]
+                                );
+                                return ps.appliesTo({ headers: hdrs, rowData: [] });
+                            } catch {
+                                return false;
+                            }
+                        },
+                        canonicalKey: (plain, kind) => {
+                            if (kind === 'grid') {
+                                return gridSettingsFromPlain(plain).json;
+                            }
+                            return PlotSettings.fromJSON(
+                                plain as Parameters<typeof PlotSettings.fromJSON>[0]
+                            ).json;
+                        }
+                    });
+                    type FilePlotPick = vscode.QuickPickItem & { pick?: OpenSavedPlotPick };
+                    const items: FilePlotPick[] = picks.map(p => {
+                        if (p.kind === 'separator') {
+                            return { label: p.label, kind: vscode.QuickPickItemKind.Separator };
+                        }
+                        return {
+                            label: p.label,
+                            description: p.description,
+                            detail: p.detail,
+                            pick: p
+                        };
+                    });
+                    const selected = await vscode.window.showQuickPick(items, {
+                        placeHolder: `Open saved plot for ${path.basename(abs)}`
+                    });
+                    if (!selected?.pick) {
+                        return;
+                    }
+                    const pick = selected.pick;
+                    if (pick.kind === 'createPlot') {
+                        await createChart(vscode.Uri.file(abs));
+                        return;
+                    }
+                    if (pick.kind === 'createGrid') {
+                        await createAGGrid(vscode.Uri.file(abs));
+                        return;
+                    }
+                    if (pick.kind === 'grid' && pick.settings) {
+                        await createAGGrid(vscode.Uri.file(abs), gridSettingsFromPlain(pick.settings));
+                        return;
+                    }
+                    if (pick.kind === 'plot' && pick.settings) {
+                        const ps = PlotSettings.fromJSON(
+                            pick.settings as Parameters<typeof PlotSettings.fromJSON>[0]
+                        );
+                        await createChart(vscode.Uri.file(abs), ps);
+                    }
+                } catch (error) {
+                    const errorMessage = error instanceof Error ? error.message : String(error);
+                    vscode.window.showErrorMessage(`Error opening saved plot: ${errorMessage}`);
+                }
+            }
+        )
     );
 
     context.subscriptions.push(

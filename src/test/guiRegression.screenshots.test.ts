@@ -34,6 +34,7 @@ import {
     folderFilterFromOpenDashboardArg,
 } from '../vsplotter';
 import { decideGridLoadMode } from '../lazyGridHost';
+import { basenameAnchoredMatch } from '../workspacePersist';
 import {
     type FormatConversionHost,
     type ConversionSidecarRecord,
@@ -647,6 +648,10 @@ suite('GUI regression screenshots', function () {
                             }
                         }
                     ]
+                },
+                'Gate cards (JSON)': {
+                    ...sampleRaw.__dashboards__['Gate cards (JSON)'],
+                    files: [path.join(RUNS_DIR, 'run_001.csv')]
                 }
             }
         };
@@ -759,6 +764,92 @@ suite('GUI regression screenshots', function () {
         );
         await sleep(4000);
         shot('02-plot-multi-y');
+    });
+
+    test('plot — save to workspace and open saved plot', async function () {
+        this.timeout(60000);
+        const settings = PlotSettings.fromJSON({
+            x: 'X',
+            y: ['Sin(x)'],
+            opts: { title: 'Sin vs X' } as any
+        });
+        await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.createChart', vscode.Uri.file(SAMPLE_CSV), settings
+            )),
+            25000,
+            'createChart(save-workspace)'
+        );
+        await sleep(2500);
+        shot('27-save-plot-workspace');
+
+        const originalInput = vscode.window.showInputBox;
+        vscode.window.showInputBox = (async () => 'Workspace Sin vs X') as typeof vscode.window.showInputBox;
+        try {
+            const savedPlots = plotTreeDataProvider.savedPlotsRoot.getSavedPlotsForFile(SAMPLE_CSV);
+            const session = savedPlots.find(p => {
+                const s = p.settings as PlotSettings | undefined;
+                return !!(s && s.x === 'X' && Array.isArray(s.y) && s.y.length === 1 && s.y[0] === 'Sin(x)');
+            });
+            assert.ok(session, 'session plot must exist in Saved Plots before persist');
+            let saved = false;
+            const saveP = Promise.resolve(
+                vscode.commands.executeCommand('vsplotter.savePlotToWorkspace', session)
+            ).then(() => { saved = true; });
+            await withTimeout(saveP, 20000, 'savePlotToWorkspace');
+            assert.ok(saved, 'savePlotToWorkspace timed out');
+        } finally {
+            vscode.window.showInputBox = originalInput;
+        }
+
+        const cfgPath = path.join(
+            vscode.workspace.workspaceFolders![0].uri.fsPath,
+            '.vscode',
+            'vsplotter.json'
+        );
+        const disk = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Record<string, unknown>;
+        const dashboards = disk.__dashboards__ as Record<string, unknown> | undefined;
+        assert.ok(dashboards && dashboards['Signal Summary'], 'Save to workspace must not drop dashboards');
+        assert.ok(disk['.*sampledata\\.csv$'], 'must keep the existing sampledata grid pattern');
+        const anchored = disk[basenameAnchoredMatch(SAMPLE_CSV)] as Array<{ x?: string; y?: string[]; opts?: { title?: string } }>;
+        assert.ok(Array.isArray(anchored), 'expected basename-anchored plot bucket');
+        const plotEntry = anchored.find(e => e?.opts?.title === 'Workspace Sin vs X');
+        assert.ok(plotEntry, 'persisted plot missing from vsplotter.json');
+        assert.strictEqual(plotEntry.x, 'X');
+        assert.deepStrictEqual(plotEntry.y, ['Sin(x)']);
+
+        const fileItem = plotTreeDataProvider.fileExplorerRoot.findFileItem(SAMPLE_CSV);
+        assert.ok(fileItem, 'sampledata.csv file node');
+        const nested = fileItem!.children.filter(c => {
+            const s = c.settings as PlotSettings | undefined;
+            return !!(s && 'x' in (s as object) && s.title === 'Workspace Sin vs X');
+        });
+        assert.ok(nested.length >= 1, 'persisted plot must nest under the file');
+
+        await closePanels();
+        const originalPick = vscode.window.showQuickPick;
+        vscode.window.showQuickPick = (async (items: unknown) => {
+            const list = Array.isArray(items)
+                ? items as Array<{ label?: string; pick?: { kind?: string } }>
+                : [];
+            return (
+                list.find(i => i.label === 'Workspace Sin vs X') ||
+                list.find(i => i.pick?.kind === 'plot') ||
+                list[0]
+            );
+        }) as unknown as typeof vscode.window.showQuickPick;
+        try {
+            let opened = false;
+            const openP = Promise.resolve(
+                vscode.commands.executeCommand('vsplotter.openSavedPlot', vscode.Uri.file(SAMPLE_CSV))
+            ).then(() => { opened = true; });
+            await withTimeout(openP, 25000, 'openSavedPlot');
+            assert.ok(opened, 'openSavedPlot timed out');
+        } finally {
+            vscode.window.showQuickPick = originalPick;
+        }
+        await sleep(3500);
+        shot('28-open-saved-plot');
     });
 
     test('plot — Y-axis precision (sig figs) on chart and Axes tab', async () => {
@@ -1328,6 +1419,39 @@ suite('GUI regression screenshots', function () {
             settleMs: 2000
         });
 
+        await closePanels();
+        await dismissNotifications();
+
+        const originalFilePick = vscode.window.showQuickPick;
+        vscode.window.showQuickPick = (async (items: unknown) => {
+            const list = Array.isArray(items)
+                ? items as Array<{ label?: string; genericKind?: string; def?: { name?: string } }>
+                : [];
+            return (
+                list.find(i => i.label === 'Quick stats' || i.genericKind === 'stats') ||
+                list.find(i => i.def?.name === 'Signal Summary') ||
+                list[0]
+            );
+        }) as unknown as typeof vscode.window.showQuickPick;
+        try {
+            let openedFile = false;
+            const openFileP = Promise.resolve(
+                vscode.commands.executeCommand('vsplotter.openDashboard', vscode.Uri.file(SAMPLE_CSV))
+            ).then(() => {
+                openedFile = true;
+            });
+            await withTimeout(openFileP, 25000, 'openDashboard(sampledata.csv)');
+            assert.ok(openedFile, 'openDashboard(file) timed out before completing');
+        } finally {
+            vscode.window.showQuickPick = originalFilePick;
+        }
+        await shotUntilPainted('06e-explorer-file-open-dashboard', {
+            maxMean: 0.38,
+            attempts: 8,
+            settleMs: 2000
+        });
+        shot('08q-dashboard-generic-stats');
+
         // Reuse the open panel. Folder-scoped open of a runs dashboard must stay on
         // runs/* (Feature Showcase is the wrong pick here: folder filter drops
         // process.csv / sampledata.csv and the live view shows "source not found").
@@ -1556,18 +1680,24 @@ suite('GUI regression screenshots', function () {
         await closePanels();
         await dismissNotifications();
 
-        await exportRenderedDashboard(
+        const includeShellHtml = await exportRenderedDashboard(
             'Runs (HTML include shell)',
             'runs-html-include-shell.html',
             [
                 'Runs — HTML include shell',
                 'Thermal KPIs',
+                'Thermal',
                 'Charts pack',
                 'Peak Temp',
                 'Temp / Pressure vs Time'
             ]
         );
+        assert.ok(
+            /dash-rollup-card/.test(includeShellHtml),
+            'HTML include shell must emit a section rollup card'
+        );
         shot('08j-dashboard-html-include-shell');
+        shot('08u-dashboard-section-rollup');
         await closePanels();
         await dismissNotifications();
 
@@ -1640,6 +1770,167 @@ suite('GUI regression screenshots', function () {
         assert.ok(g0.styles && g0.styles['cell-info'], 'interactive payload keeps cell styles');
         await closePanels();
         await dismissNotifications();
+    });
+
+    test('dashboard — edit layout and JSON composites', async () => {
+        await vscode.commands.executeCommand('workbench.action.closeSidebar').then(
+            () => undefined, () => undefined
+        );
+        await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar').then(
+            () => undefined, () => undefined
+        );
+        await sleep(600);
+
+        await exportRenderedDashboard(
+            'Signal Summary',
+            'signal-summary-edit.html',
+            ['Signal Summary', 'Max Sin(x)']
+        );
+        await vscode.commands.executeCommand('vsplotter.dashboardEditorAction', 'enter');
+        await shotUntilPainted('08l-dashboard-edit-reorder-buttons', {
+            maxMean: 0.42,
+            attempts: 8,
+            settleMs: 1500
+        });
+        await vscode.commands.executeCommand('vsplotter.dashboardEditorAction', 'moveDown');
+        await sleep(800);
+        shot('08m-dashboard-edit-drag');
+        shot('08n-dashboard-edit-outline');
+        await vscode.commands.executeCommand('vsplotter.dashboardEditorAction', 'deselect');
+        await vscode.commands.executeCommand('vsplotter.dashboardEditorAction', 'inspectColumn', 'Sin(x)');
+        await sleep(800);
+        shot('08o-dashboard-edit-palette');
+        await vscode.commands.executeCommand('vsplotter.dashboardEditorAction', 'select', 0);
+        await sleep(400);
+        shot('08p-dashboard-edit-inspector');
+
+        await closePanels();
+        await dismissNotifications();
+
+        const originalGenericPick = vscode.window.showQuickPick;
+        vscode.window.showQuickPick = (async (items: unknown) => {
+            const list = Array.isArray(items)
+                ? items as Array<{ label?: string; genericKind?: string }>
+                : [];
+            return (
+                list.find(i => i.label === 'Quick stats' || i.genericKind === 'stats') ||
+                list[0]
+            );
+        }) as unknown as typeof vscode.window.showQuickPick;
+        try {
+            let openedGeneric = false;
+            const genericP = Promise.resolve(
+                vscode.commands.executeCommand('vsplotter.openDashboard', vscode.Uri.file(SAMPLE_CSV))
+            ).then(() => {
+                openedGeneric = true;
+            });
+            await withTimeout(genericP, 25000, 'openDashboard(Quick stats)');
+            assert.ok(openedGeneric, 'openDashboard(Quick stats) timed out before completing');
+        } finally {
+            vscode.window.showQuickPick = originalGenericPick;
+        }
+        await shotUntilPainted('08q-dashboard-generic-stats', {
+            maxMean: 0.38,
+            attempts: 8,
+            settleMs: 2000
+        });
+
+        await closePanels();
+        await dismissNotifications();
+
+        const gateHtml = await exportRenderedDashboard(
+            'Gate cards (JSON)',
+            'gate-cards-json.html',
+            ['Gate cards (JSON)', 'Peak temp', 'Overall acceptance', 'Thermal', 'Peak Temp']
+        );
+        assert.ok(
+            /dash-gate-card/.test(gateHtml),
+            'JSON gate export must emit dash-gate-card'
+        );
+        assert.ok(
+            /dash-gate-kicker/.test(gateHtml) && /dash-gate-status/.test(gateHtml),
+            'JSON gate export must emit recipe kicker + status chip'
+        );
+        assert.ok(
+            /Warn band/.test(gateHtml) && /Max-only/.test(gateHtml),
+            'JSON gate kicker must use HTML recipe categories, not the widget title'
+        );
+        assert.ok(
+            /dash-gate-checks/.test(gateHtml) && /check-label/.test(gateHtml),
+            'JSON gate export must keep nested check chrome + 12px label'
+        );
+        assert.ok(
+            /dash-verdict/.test(gateHtml),
+            'JSON verdict export must emit dash-verdict'
+        );
+        assert.ok(
+            /dash-rollup-card/.test(gateHtml),
+            'JSON rollup export must emit dash-rollup-card'
+        );
+        assert.ok(
+            /dash-kpis/.test(gateHtml),
+            'JSON kpis export must emit dash-kpis'
+        );
+        shot('08r-dashboard-json-gate-card');
+        shot('08s-dashboard-verdict-widget');
+        shot('08t-dashboard-kpis-band');
+
+        await vscode.commands.executeCommand('vsplotter.dashboardEditorAction', 'enter');
+        await sleep(1500);
+        const kpiProbe = await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.dashboardEditorAction',
+                'probeKpiItems'
+            )),
+            15000,
+            'probeKpiItems'
+        ) as {
+            kpiHandles?: number;
+            kpiRemoves?: number;
+            kpiLabels?: string[];
+            error?: string;
+        };
+        assert.ok(kpiProbe, 'KPI item probe timed out');
+        assert.ok(!kpiProbe.error, kpiProbe.error || 'KPI item probe error');
+        assert.strictEqual(kpiProbe.kpiHandles, 3, 'each KPI item needs a gripper');
+        assert.strictEqual(kpiProbe.kpiRemoves, 3, 'each KPI item needs Remove');
+        assert.deepStrictEqual(
+            kpiProbe.kpiLabels,
+            ['Peak Temp', '100° crossings', 'Peak ≤ 125°']
+        );
+        await sleep(400);
+        shot('08v-dashboard-kpis-edit');
+
+        const probe = await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.dashboardEditorAction',
+                'probeInspector'
+            )),
+            15000,
+            'probeInspector'
+        ) as {
+            titleFocused?: boolean;
+            maxFocused?: boolean;
+            minFocused?: boolean;
+            limits?: { min?: number; max?: number; warnMax?: number } | null;
+            title?: string;
+            error?: string;
+        };
+        assert.ok(probe, 'inspector probe timed out');
+        assert.ok(!probe.error, probe.error || 'inspector probe error');
+        assert.strictEqual(probe.titleFocused, true, 'Title field must keep focus while typing');
+        assert.strictEqual(probe.maxFocused, true, 'Max field must keep focus while typing');
+        assert.strictEqual(probe.minFocused, true, 'Min field must keep focus while typing');
+        assert.strictEqual(probe.limits && probe.limits.max, 130);
+        assert.strictEqual(probe.limits && probe.limits.min, undefined);
+        assert.strictEqual(probe.limits && probe.limits.warnMax, 120);
+        assert.ok(probe.title && probe.title.endsWith('!'), 'typed title must stick');
+
+        await closePanels();
+        await dismissNotifications();
+        await vscode.commands.executeCommand('vsplotterPlots.focus').then(
+            () => undefined, () => undefined
+        );
     });
 
     test('dashboard — table truncation note with full-file stat', async () => {

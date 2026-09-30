@@ -295,8 +295,33 @@
                       "description": "Auto-calculate min/max from data",
                       "default": true
                     },
+                    "rangeFrom": {
+                      "type": "object",
+                      "description": "Home window from column data. column defaults to the X column on scale x. when limits the rows. Points outside the window stay in the series. Drag-zoom still works; double-click returns to this window.",
+                      "properties": {
+                        "column": {
+                          "type": "string",
+                          "description": "Column whose min/max becomes the window. Scale x defaults to the plot X column."
+                        },
+                        "when": {
+                          "type": "object",
+                          "properties": {
+                            "column": { "type": "string" },
+                            "op": {
+                              "type": "string",
+                              "enum": ["eq", "ne", "gt", "gte", "lt", "lte"]
+                            },
+                            "value": {
+                              "description": "Comparison value. eq/ne compare labels or numbers; other ops are numeric."
+                            }
+                          },
+                          "required": ["column", "op", "value"]
+                        }
+                      },
+                      "additionalProperties": false
+                    },
                     "range": {
-                      "description": "Static scale range as [min, max] or a function to calculate range",
+                      "description": "Home window [min, max]. Drag-zoom still works; double-click returns here. A one-sided pair stays a soft/hard limit.",
                       "oneOf": [
                         {
                           "type": "array",
@@ -928,10 +953,12 @@
       "additionalProperties": true
     },
     "WidgetSpan": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 4,
-      "description": "Grid column span for layout: \"grid\" (clamped to 1–4 at render time)"
+      "type": "number",
+      "description": "Grid column span for layout: \"grid\". Finite values are clamped to an integer from 1 to 4 when the dashboard is rendered or saved."
+    },
+    "WidgetMinSpan": {
+      "type": "number",
+      "description": "Minimum grid column span. Width chips below this are disabled. Omitted gate/verdict/kpis/rollup default to 3 at edit/render time. Finite values are clamped to an integer from 1 to the column count when rendered or saved."
     },
     "WidgetSource": {
       "type": "string",
@@ -1143,6 +1170,12 @@
         "area": { "type": "number" }
       }
     },
+    "WidgetId": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-zA-Z0-9._-]+$",
+      "description": "Stable widget id for check→plot links and Edit layout. Assigned on first Edit/Save when omitted."
+    },
     "MarkdownWidget": {
       "type": "object",
       "description": "Markdown block; supports {{file.*}} / {{data.*}} tokens.",
@@ -1150,11 +1183,13 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "markdown" },
+        "id": { "$ref": "#/definitions/WidgetId" },
         "text": {
           "type": "string",
           "description": "Markdown source (headings, paragraphs, `code`)"
         },
         "span": { "$ref": "#/definitions/WidgetSpan" },
+        "minSpan": { "$ref": "#/definitions/WidgetMinSpan" },
         "source": { "$ref": "#/definitions/WidgetSource" }
       }
     },
@@ -1165,6 +1200,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "stat" },
+        "id": { "$ref": "#/definitions/WidgetId" },
         "label": { "type": "string", "description": "Card title" },
         "value": {
           "type": "string",
@@ -1176,6 +1212,7 @@
           "description": "Decimal places when the result is a number (\"0\", \"1\", \"2\", …)"
         },
         "span": { "$ref": "#/definitions/WidgetSpan" },
+        "minSpan": { "$ref": "#/definitions/WidgetMinSpan" },
         "source": { "$ref": "#/definitions/WidgetSource" }
       }
     },
@@ -1186,6 +1223,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "check" },
+        "id": { "$ref": "#/definitions/WidgetId" },
         "label": { "type": "string", "description": "Gate name" },
         "value": {
           "type": "string",
@@ -1230,6 +1268,7 @@
           "description": "Decimal places when detail resolves to a number"
         },
         "span": { "$ref": "#/definitions/WidgetSpan" },
+        "minSpan": { "$ref": "#/definitions/WidgetMinSpan" },
         "source": { "$ref": "#/definitions/WidgetSource" },
         "link": {
           "type": "string",
@@ -1251,6 +1290,7 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "events" },
+        "id": { "$ref": "#/definitions/WidgetId" },
         "title": { "type": "string", "description": "Table heading" },
         "value": {
           "type": "string",
@@ -1272,6 +1312,7 @@
           "description": "Event table columns to show. Default omits kind when every row shares the same kind; transitions default to #/x/from/to."
         },
         "span": { "$ref": "#/definitions/WidgetSpan" },
+        "minSpan": { "$ref": "#/definitions/WidgetMinSpan" },
         "source": { "$ref": "#/definitions/WidgetSource" }
       }
     },
@@ -1282,7 +1323,9 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "plot" },
+        "id": { "$ref": "#/definitions/WidgetId" },
         "span": { "$ref": "#/definitions/WidgetSpan" },
+        "minSpan": { "$ref": "#/definitions/WidgetMinSpan" },
         "title": { "type": "string", "description": "Chart title" },
         "x": {
           "type": "string",
@@ -1386,7 +1429,9 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "grid" },
+        "id": { "$ref": "#/definitions/WidgetId" },
         "span": { "$ref": "#/definitions/WidgetSpan" },
+        "minSpan": { "$ref": "#/definitions/WidgetMinSpan" },
         "title": { "type": "string", "description": "Optional grid title" },
         "gridOptions": {
           "$ref": "#/definitions/GridSettings/properties/gridOptions"
@@ -1399,11 +1444,12 @@
     },
     "CompareWidget": {
       "type": "object",
-      "description": "Aggregate-mode (or aggregate half of both) comparison table: one row per matched file, columns are declared expressions. When a baseline is set, cells show value and delta text; optional limits color the delta (when present) or the value. JSON-only — there is no HTML <vsp-compare> tag.",
+      "description": "Comparison table for aggregate, the aggregate half of both, or once above sections: one row per matched file, columns are declared expressions. When a baseline is set, cells show value and delta text; optional limits color the delta (when present) or the value. Not repeated inside each file section. JSON-only — there is no HTML <vsp-compare> tag.",
       "required": ["type", "columns"],
       "additionalProperties": false,
       "properties": {
         "type": { "const": "compare" },
+        "id": { "$ref": "#/definitions/WidgetId" },
         "title": { "type": "string", "description": "Optional table title" },
         "columns": {
           "type": "array",
@@ -1437,7 +1483,8 @@
             }
           ]
         },
-        "span": { "$ref": "#/definitions/WidgetSpan" }
+        "span": { "$ref": "#/definitions/WidgetSpan" },
+        "minSpan": { "$ref": "#/definitions/WidgetMinSpan" }
       }
     },
     "DashboardParamDef": {
@@ -1489,6 +1536,125 @@
         "logo": { "type": "string", "description": "Relative/absolute path or URL for a logo image" }
       }
     },
+    "GateWidget": {
+      "type": "object",
+      "description": "JSON gate card: check ↔ plot with shared limits. Optional extra checks; worst status wins. Not a nested group.",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "gate" },
+        "id": { "$ref": "#/definitions/WidgetId" },
+        "span": { "$ref": "#/definitions/WidgetSpan" },
+        "minSpan": { "$ref": "#/definitions/WidgetMinSpan" },
+        "source": { "$ref": "#/definitions/WidgetSource" },
+        "title": { "type": "string", "description": "Primary check label when `label` is omitted; the 10px kicker is derived from the spec" },
+        "note": { "type": "string", "description": "Supporting caption under the category kicker (HTML recipe-note)" },
+        "label": { "type": "string", "description": "Primary check label (defaults to title); rendered at 12px like HTML vsp-check" },
+        "x": { "type": "string", "minLength": 1 },
+        "y": { "type": "array", "items": { "type": "string" } },
+        "opts": { "$ref": "#/definitions/PlotSettings/properties/opts" },
+        "annotations": {
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            { "type": "array", "items": { "$ref": "#/definitions/EventPoint" } }
+          ]
+        },
+        "sigmaBounds": {
+          "oneOf": [
+            { "$ref": "#/definitions/SigmaBounds" },
+            { "type": "array", "items": { "$ref": "#/definitions/SigmaBounds" }, "minItems": 1 }
+          ]
+        },
+        "referenceLines": {
+          "oneOf": [
+            { "$ref": "#/definitions/ReferenceLine" },
+            { "type": "array", "items": { "$ref": "#/definitions/ReferenceLine" }, "minItems": 1 }
+          ]
+        },
+        "limits": { "$ref": "#/definitions/LimitSpec" },
+        "timing": { "$ref": "#/definitions/TimingSpec" },
+        "when": { "$ref": "#/definitions/WindowMeasureSpec" },
+        "value": { "type": "string", "minLength": 1 },
+        "format": { "type": "string" },
+        "severity": { "type": "string", "enum": ["error", "warn"] },
+        "detail": { "type": "string" },
+        "detailPass": { "type": "string" },
+        "detailFail": { "type": "string" },
+        "detailWarn": { "type": "string" },
+        "checks": {
+          "type": "array",
+          "maxItems": 8,
+          "items": { "$ref": "#/definitions/CheckWidget" },
+          "description": "Extra checks on the same card (worst status wins)"
+        }
+      },
+      "anyOf": [
+        { "required": ["limits"] },
+        { "required": ["timing"] },
+        { "required": ["when"] },
+        { "required": ["value"] },
+        { "required": ["checks"] }
+      ]
+    },
+    "VerdictWidget": {
+      "type": "object",
+      "description": "In-body PASS/WARN/FAIL rollup from checks on this dashboard (including nested gate checks).",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "verdict" },
+        "id": { "$ref": "#/definitions/WidgetId" },
+        "span": { "$ref": "#/definitions/WidgetSpan" },
+        "minSpan": { "$ref": "#/definitions/WidgetMinSpan" },
+        "source": { "$ref": "#/definitions/WidgetSource" },
+        "title": { "type": "string" }
+      }
+    },
+    "RollupWidget": {
+      "type": "object",
+      "description": "PASS/WARN/FAIL card for a subset of checks. widgets names check, gate, or kpis ids. Omit widgets only inside an include, where the card counts that include.",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "rollup" },
+        "id": { "$ref": "#/definitions/WidgetId" },
+        "span": { "$ref": "#/definitions/WidgetSpan" },
+        "minSpan": { "$ref": "#/definitions/WidgetMinSpan" },
+        "title": { "type": "string" },
+        "widgets": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/definitions/WidgetId" },
+          "uniqueItems": true,
+          "description": "Ids of check, gate, or kpis widgets. Omit to count the include that contains this card."
+        }
+      }
+    },
+    "KpisWidget": {
+      "type": "object",
+      "description": "One band of stat/check cards (max 8). Editor treats the band as a single tile.",
+      "required": ["type", "items"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "kpis" },
+        "id": { "$ref": "#/definitions/WidgetId" },
+        "span": { "$ref": "#/definitions/WidgetSpan" },
+        "minSpan": { "$ref": "#/definitions/WidgetMinSpan" },
+        "source": { "$ref": "#/definitions/WidgetSource" },
+        "title": { "type": "string" },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "oneOf": [
+              { "$ref": "#/definitions/StatWidget" },
+              { "$ref": "#/definitions/CheckWidget" }
+            ]
+          }
+        }
+      }
+    },
     "DashboardWidget": {
       "description": "One dashboard panel widget",
       "oneOf": [
@@ -1498,7 +1664,11 @@
         { "$ref": "#/definitions/EventsWidget" },
         { "$ref": "#/definitions/PlotWidget" },
         { "$ref": "#/definitions/GridWidget" },
-        { "$ref": "#/definitions/CompareWidget" }
+        { "$ref": "#/definitions/CompareWidget" },
+        { "$ref": "#/definitions/GateWidget" },
+        { "$ref": "#/definitions/VerdictWidget" },
+        { "$ref": "#/definitions/KpisWidget" },
+        { "$ref": "#/definitions/RollupWidget" }
       ]
     },
     "DashboardFragment": {

@@ -4,6 +4,28 @@ All notable changes to the "vsplotter" extension will be documented in this file
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.10.9] - 2026-09-30
+
+### Added
+- **CLI without system Node**: [`docs/cli.md`](docs/cli.md) documents running `out/cli.js` with VS Code or Cursor’s Electron binary (`ELECTRON_RUN_AS_NODE=1`) when Node is not on `PATH`. The bundled runtime must still be Node 18+.
+- **Dashboard Refresh reloads the definition**: Toolbar **Refresh** re-reads widgets from `.vscode/vsplotter.json` and HTML/hook templates, not only the data cache. An unsaved **Edit layout** draft is left in place.
+- **Plot axis home window**: A scale `range: [min, max]` is the home view. Drag-zoom still works (including enum domains); double-click returns to that range. On a decimated chart, reset and the first paint use that X interval. **Settings → Scales** and the dashboard plot/gate inspector (**Axis window**) edit Auto / min / max, or **From data** (`rangeFrom` on a column, optionally where another column matches). No match leaves the scale auto-ranged and shows a warning.
+- **JSON Edit layout**: JSON dashboards (no `html` / `hook` / `include`) can **Edit layout**: toolbox, canvas, and inspector. **Dashboard** edits title, columns (1–4), match, and mode. Recipes add stats, checks, plots, gate cards, and event tables. Checks include ≤ max, ≥ min, band (optional warn), **Equals** and **Latest equals** (`==`, `!=`, `>`, `<`, `<=`, `>=`), enter-within, hold, sequence, gap, crossing count, monotonic, uniform step, percentile, and during-window. A selected Equals or Latest equals check edits **Operator** and **Value** (`==` / `!=` are exact; ordering compares numbers, or text in dictionary order; every sample must match). Min / Max / Warn appear on limits checks, gates, and plots, and on a check that already has `limits`. A `compare` table adds stat columns in place. Plot and gate **Overlays** edit markers, σ bands, and reference lines, including CSS color. **Save** writes the workspace dashboard; **Save as** registers samples and CSV starters; **Discard** restores the last snapshot. Leaving Edit while dirty asks Save, Discard, or Cancel. Export and plot pan/zoom stay off while Edit is on.
+- **Open Dashboard from a data file**: Right-click a CSV/JSON/TSV → **Open Dashboard**. Matching defs first, then **Quick stats**, **Numeric overview**, and **Categories**.
+- **Composite JSON widgets**: `gate` (check ↔ plot with shared limits), `verdict` (PASS/WARN/FAIL counts), and `kpis` (up to 8 stat/check items; drag to reorder, **Remove** drops one). Gate, verdict, and kpis default to width 3. HTML may use `<vsp-gate>` / `<vsp-verdict>`. Sample **Gate cards (JSON)**. `dash --check` includes nested gate and KPI checks.
+- **Rollup widget**: PASS/WARN/FAIL card for a subset of checks. `widgets` names `check`, `gate`, or `kpis` ids. A bare rollup inside an include counts that include. `<vsp-include rollup="Title">` does the same for one HTML section. The page `verdict` stays whole-dashboard.
+- **Save to workspace**: **Save to workspace** / **Save Plot to Workspace** writes one named plot into `.vscode/vsplotter.json` on a basename-anchored match (`myrun_001.csv` does not match `run_001.csv`) and removes that plot from every other matching pattern. Overlay charts are skipped. Grid **Save grid view** uses the same path.
+- **Open Saved Plot**: Right-click a CSV/JSON/TSV for basename-matched plots and grids, then **Create Plot** / **Create Grid**.
+
+### Changed
+- **Chart toolbar on a narrow panel**: The plot toolbar stays one row. Below about 1200px, labels collapse to icons (hover for the name) and the file path ellipsizes. A very narrow panel scrolls that bar sideways.
+- **Sections `compare`**: JSON `compare` widgets render once above the stacked file sections. They stay in the aggregate half of `both`, and stay omitted in `per-file` and `composite`.
+
+### Fixed
+- **Y-only axis home**: Double-click resets the X zoom again when the home window is only on Y (`range` / `rangeFrom` on `numeric`, such as Temp while State = RUN), then restores that Y window.
+- **Narrow dashboard plots**: A plot whose card is narrower than 200px keeps that width instead of stretching to the window.
+- **Dashboard tab icon**: Dashboard panels use the dashboard icon.
+
 ## [1.10.8] - 2026-09-07
 
 ### Added

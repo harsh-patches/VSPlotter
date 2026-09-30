@@ -1,0 +1,44 @@
+{
+  "title": "JSON gate card (CLI)",
+  "mode": "per-file",
+  "layout": "grid",
+  "columns": 4,
+  "x": "Time",
+  "files": [
+    "{{EXTENSION}}/media/data/dashboards/runs/run_001.csv"
+  ],
+  "widgets": [
+    {
+      "type": "gate",
+      "id": "gate-temp-peak",
+      "span": 4,
+      "minSpan": 3,
+      "title": "Peak temp",
+      "label": "Peak temp ≤ 125° (warn at 120°)",
+      "note": "Peak gate paired with a plot corridor.",
+      "x": "Time",
+      "y": ["Temp"],
+      "limits": { "column": "Temp", "max": 125, "warnMax": 120, "label": "max" }
+    },
+    {
+      "type": "kpis",
+      "id": "kpis-run",
+      "span": 4,
+      "items": [
+        { "type": "stat", "label": "Peak Temp", "value": "max(col('Temp'))", "format": "1" },
+        { "type": "check", "label": "Peak ≤ 125°", "limits": { "column": "Temp", "max": 125 }, "format": "1" }
+      ]
+    },
+    {
+      "type": "verdict",
+      "span": 4,
+      "title": "Overall acceptance"
+    },
+    {
+      "type": "rollup",
+      "span": 4,
+      "title": "Thermal",
+      "widgets": ["gate-temp-peak", "kpis-run"]
+    }
+  ]
+}

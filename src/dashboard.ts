@@ -41,26 +41,34 @@ export type WidgetSource = string;
 
 export interface MarkdownWidget {
     type: 'markdown';
+    /** Stable id for check links and Edit layout (assigned on first Edit / Save). */
+    id?: string;
     text: string;
     span?: number;
+    /** Floor for editor width chips; omitted gate/verdict/kpis default to 3. */
+    minSpan?: number;
     /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
     source?: WidgetSource;
 }
 
 export interface StatWidget {
     type: 'stat';
+    id?: string;
     label: string;
     /** Sandboxed expression returning a scalar (evaluated in the webview). */
     value: string;
     /** Optional number format: integer count of decimals, or a d3-ish token left to the webview. */
     format?: string;
     span?: number;
+    /** Floor for editor width chips; omitted gate/verdict/kpis default to 3. */
+    minSpan?: number;
     /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
     source?: WidgetSource;
 }
 
 export interface EventsWidget {
     type: 'events';
+    id?: string;
     title: string;
     /** Sandboxed expression returning an EventPoint[] (evaluated in the webview). */
     value: string;
@@ -76,6 +84,8 @@ export interface EventsWidget {
      */
     columns?: string[];
     span?: number;
+    /** Floor for editor width chips; omitted gate/verdict/kpis default to 3. */
+    minSpan?: number;
     /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
     source?: WidgetSource;
 }
@@ -83,7 +93,10 @@ export interface EventsWidget {
 /** Plot widget body mirrors PlotSettings; extra `annotations` overlays detected events. */
 export interface PlotWidget {
     type: 'plot';
+    id?: string;
     span?: number;
+    /** Floor for editor width chips; omitted gate/verdict/kpis default to 3. */
+    minSpan?: number;
     title?: string;
     x?: string;
     y?: string[];
@@ -270,7 +283,10 @@ export interface ReferenceLine {
 /** Grid widget body mirrors GridSettings. */
 export interface GridWidget {
     type: 'grid';
+    id?: string;
     span?: number;
+    /** Floor for editor width chips; omitted gate/verdict/kpis default to 3. */
+    minSpan?: number;
     title?: string;
     gridOptions?: Record<string, unknown>;
     userOptions?: Record<string, unknown>;
@@ -284,6 +300,7 @@ export interface GridWidget {
  */
 export interface CheckWidget {
     type: 'check';
+    id?: string;
     label: string;
     /** Sandboxed expression: truthy = PASS, or `'pass'|'warn'|'fail'` string. */
     value?: string;
@@ -317,6 +334,8 @@ export interface CheckWidget {
      */
     link?: string;
     span?: number;
+    /** Floor for editor width chips; omitted gate/verdict/kpis default to 3. */
+    minSpan?: number;
     /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
     source?: WidgetSource;
 }
@@ -366,27 +385,120 @@ export function checkHasCustomDetail(widget: {
 export interface CompareColumn {
     /** Column header shown in the compare table. */
     label: string;
-    /** Sandboxed expression evaluated per file (aggregate mode), returning a scalar. */
+    /** Sandboxed expression evaluated per matched file, returning a scalar. */
     expr: string;
     /** Optional number format applied to the resolved value. */
     format?: string;
 }
 
 /**
- * Multi-run comparison table (aggregate mode): rows are matched files, columns are
- * the declared expressions. When a `baseline` is set, each cell shows the value and
- * its delta vs the baseline row, colored by optional `limits`.
+ * Multi-run comparison table (aggregate, the aggregate half of both, or once above
+ * sections): rows are matched files, columns are the declared expressions. When a
+ * `baseline` is set, each cell shows the value and its delta vs the baseline row,
+ * colored by optional `limits`.
  */
 export interface CompareWidget {
     type: 'compare';
+    id?: string;
     title?: string;
     /** One column per declared expression. */
     columns: CompareColumn[];
     /** Optional limit(s) applied to each cell value for pass/warn/fail coloring. */
     limits?: LimitSpec | LimitSpec[];
     span?: number;
+    /** Floor for editor width chips; omitted gate/verdict/kpis default to 3. */
+    minSpan?: number;
     /** Bind this widget to a specific matched file (basename / path suffix / absolute). */
     source?: WidgetSource;
+}
+
+/**
+ * JSON gate card: one check ↔ plot shell with shared `limits` (worst extra check wins).
+ * Not a nested `group`. HTML Gate Card CSS lives on `.dash-gate-card`.
+ */
+export interface GateWidget {
+    type: 'gate';
+    id?: string;
+    span?: number;
+    /** Floor for editor width chips; omitted gate/verdict/kpis default to 3. */
+    minSpan?: number;
+    source?: WidgetSource;
+    title?: string;
+    /** Supporting note under the category kicker (HTML `.recipe-note`). */
+    note?: string;
+    /** Primary check label (defaults to `title`); rendered at 12px like HTML `vsp-check`. */
+    label?: string;
+    x?: string;
+    y?: string[];
+    opts?: Record<string, unknown>;
+    annotations?: string | EventPoint[];
+    sigmaBounds?: SigmaBounds | SigmaBounds[];
+    referenceLines?: ReferenceLine | ReferenceLine[];
+    /** Shared spec corridor (plot overlay + primary check). Column defaults to first Y. */
+    limits?: LimitSpec;
+    timing?: TimingSpec;
+    when?: WindowMeasureSpec;
+    value?: string;
+    format?: string;
+    severity?: 'error' | 'warn';
+    detail?: string;
+    detailPass?: string;
+    detailFail?: string;
+    detailWarn?: string;
+    /** Extra checks on the same card (worst status wins). */
+    checks?: CheckWidget[];
+}
+
+/** In-body PASS/WARN/FAIL rollup card (export header verdict is separate). */
+export interface VerdictWidget {
+    type: 'verdict';
+    id?: string;
+    span?: number;
+    /** Floor for editor width chips; omitted gate/verdict/kpis/rollup default to 3. */
+    minSpan?: number;
+    source?: WidgetSource;
+    title?: string;
+}
+
+/**
+ * Runtime include boundary stamped on expanded clones. Not an authoring field
+ * and not written back by {@link dashboardDefToConfigValue}.
+ */
+export interface IncludeScopeStamp {
+    /** Include ref (catalog key or fragment path) that authored this widget. */
+    origin: string;
+    /** Ancestor include refs, outermost first. */
+    ancestors: string[];
+}
+
+/**
+ * PASS/WARN/FAIL card for a subset of checks.
+ * `widgets` names check, gate, or kpis ids. Omit it only inside an include:
+ * the card then counts checks from that include (including nested includes).
+ */
+export interface RollupWidget {
+    type: 'rollup';
+    id?: string;
+    span?: number;
+    /** Floor for editor width chips; omitted gate/verdict/kpis/rollup default to 3. */
+    minSpan?: number;
+    title?: string;
+    /** Check, gate, or kpis ids. Omit to count the enclosing include. */
+    widgets?: string[];
+    /** Set by include expansion or `<vsp-include rollup>`. */
+    includeScope?: IncludeScopeStamp;
+}
+
+/** One draggable band of stat/check cards (cap 8 items). */
+export interface KpisWidget {
+    type: 'kpis';
+    id?: string;
+    span?: number;
+    /** Floor for editor width chips; omitted gate/verdict/kpis default to 3. */
+    minSpan?: number;
+    source?: WidgetSource;
+    title?: string;
+    items: Array<StatWidget | CheckWidget>;
 }
 
 export type DashboardWidget =
@@ -396,7 +508,11 @@ export type DashboardWidget =
     | PlotWidget
     | GridWidget
     | CheckWidget
-    | CompareWidget;
+    | CompareWidget
+    | GateWidget
+    | VerdictWidget
+    | KpisWidget
+    | RollupWidget;
 
 /** Optional report metadata shown in the live header and HTML export. */
 export interface DashboardReportMeta {
@@ -470,6 +586,10 @@ export interface DashboardDef {
     html?: string;
     /** Relative JS hook module path (Layer 3). Overrides `widgets`. */
     hook?: string;
+    /**
+     * Runtime-only: generic / unsaved dashboard. Never written to `__dashboards__`.
+     */
+    ephemeral?: boolean;
 }
 
 /**
@@ -649,7 +769,21 @@ export function buildShowSampleDashboardPicks(
     return items;
 }
 
-const WIDGET_TYPES = new Set(['markdown', 'stat', 'events', 'plot', 'grid', 'check', 'compare']);
+const WIDGET_TYPES = new Set([
+    'markdown',
+    'stat',
+    'events',
+    'plot',
+    'grid',
+    'check',
+    'compare',
+    'gate',
+    'verdict',
+    'kpis',
+    'rollup'
+]);
+
+const WIDGET_ID_RE = /^[a-zA-Z0-9._-]+$/;
 
 const VALID_PARAM_TYPES = new Set(['number', 'select', 'column', 'range']);
 
@@ -1286,12 +1420,94 @@ function validatePlotOverlays(w: Record<string, unknown>): boolean {
     return true;
 }
 
+function isValidCheckFields(w: Record<string, unknown>, requireGate: boolean): boolean {
+    if (typeof w.label !== 'string') {
+        return false;
+    }
+    const hasValue = typeof w.value === 'string' && w.value.length > 0;
+    const hasLimits = w.limits !== undefined && isValidLimitSpec(w.limits, true);
+    if (w.limits !== undefined && !hasLimits) {
+        return false;
+    }
+    const hasTiming = w.timing !== undefined && isValidTimingSpec(w.timing);
+    if (w.timing !== undefined && !hasTiming) {
+        return false;
+    }
+    const hasWhen = w.when !== undefined && isValidWindowMeasureSpec(w.when);
+    if (w.when !== undefined && !hasWhen) {
+        return false;
+    }
+    if (w.severity !== undefined && w.severity !== 'error' && w.severity !== 'warn') {
+        return false;
+    }
+    if (w.link !== undefined && typeof w.link !== 'string') {
+        return false;
+    }
+    if (w.detail !== undefined && typeof w.detail !== 'string') {
+        return false;
+    }
+    if (w.detailPass !== undefined && typeof w.detailPass !== 'string') {
+        return false;
+    }
+    if (w.detailFail !== undefined && typeof w.detailFail !== 'string') {
+        return false;
+    }
+    if (w.detailWarn !== undefined && typeof w.detailWarn !== 'string') {
+        return false;
+    }
+    if (w.format !== undefined && typeof w.format !== 'string') {
+        return false;
+    }
+    if (requireGate) {
+        return hasValue || hasLimits || hasTiming || hasWhen;
+    }
+    return true;
+}
+
+function isValidOptionalWidgetId(id: unknown): boolean {
+    return id === undefined || (typeof id === 'string' && id.length > 0 && WIDGET_ID_RE.test(id));
+}
+
+function isValidOptionalWidgetSpan(v: unknown): boolean {
+    // Out-of-range and fractional spans load; render and save clamp them to 1–4.
+    return v === undefined || (typeof v === 'number' && Number.isFinite(v));
+}
+
+function isValidRollupShape(w: Record<string, unknown>): boolean {
+    if (w.source !== undefined) {
+        return false;
+    }
+    if (w.title !== undefined && typeof w.title !== 'string') {
+        return false;
+    }
+    if (w.widgets === undefined) {
+        return true;
+    }
+    if (!Array.isArray(w.widgets) || w.widgets.length < 1) {
+        return false;
+    }
+    const seen = new Set<string>();
+    for (const id of w.widgets) {
+        if (typeof id !== 'string' || !WIDGET_ID_RE.test(id) || seen.has(id)) {
+            return false;
+        }
+        seen.add(id);
+    }
+    return true;
+}
+
 /** Validate a single widget object. */
 export function isValidWidget(w: unknown): w is DashboardWidget {
     if (!isPlainObject(w) || typeof w.type !== 'string' || !WIDGET_TYPES.has(w.type)) {
         return false;
     }
     if (w.source !== undefined && typeof w.source !== 'string') {
+        return false;
+    }
+    if (!isValidOptionalWidgetId(w.id)) {
+        return false;
+    }
+    if (!isValidOptionalWidgetSpan(w.span) || !isValidOptionalWidgetSpan(w.minSpan)) {
         return false;
     }
     switch (w.type) {
@@ -1326,42 +1542,87 @@ export function isValidWidget(w: unknown): w is DashboardWidget {
         }
         case 'grid':
             return true;
-        case 'check': {
-            if (typeof w.label !== 'string') {
+        case 'check':
+            return isValidCheckFields(w, true);
+        case 'verdict':
+            return w.title === undefined || typeof w.title === 'string';
+        case 'rollup':
+            return isValidRollupShape(w);
+        case 'kpis': {
+            if (w.title !== undefined && typeof w.title !== 'string') {
                 return false;
             }
-            const hasValue = typeof w.value === 'string' && w.value.length > 0;
-            const hasLimits = w.limits !== undefined && isValidLimitSpec(w.limits, true);
-            if (w.limits !== undefined && !hasLimits) {
+            if (!Array.isArray(w.items) || w.items.length < 1 || w.items.length > 8) {
                 return false;
             }
-            const hasTiming = w.timing !== undefined && isValidTimingSpec(w.timing);
-            if (w.timing !== undefined && !hasTiming) {
+            return w.items.every((item: unknown) => {
+                if (!isPlainObject(item) || (item.type !== 'stat' && item.type !== 'check')) {
+                    return false;
+                }
+                return isValidWidget(item);
+            });
+        }
+        case 'gate': {
+            if (w.title !== undefined && typeof w.title !== 'string') {
                 return false;
             }
-            const hasWhen = w.when !== undefined && isValidWindowMeasureSpec(w.when);
-            if (w.when !== undefined && !hasWhen) {
+            if (w.note !== undefined && typeof w.note !== 'string') {
+                return false;
+            }
+            if (w.label !== undefined && typeof w.label !== 'string') {
+                return false;
+            }
+            if (w.x !== undefined && (typeof w.x !== 'string' || !w.x.length)) {
+                return false;
+            }
+            if (w.y !== undefined && !Array.isArray(w.y)) {
+                return false;
+            }
+            if (w.limits !== undefined && !isValidLimitSpec(w.limits, false)) {
+                return false;
+            }
+            if (w.timing !== undefined && !isValidTimingSpec(w.timing)) {
+                return false;
+            }
+            if (w.when !== undefined && !isValidWindowMeasureSpec(w.when)) {
+                return false;
+            }
+            if (w.value !== undefined && (typeof w.value !== 'string' || !w.value.length)) {
                 return false;
             }
             if (w.severity !== undefined && w.severity !== 'error' && w.severity !== 'warn') {
                 return false;
             }
-            if (w.link !== undefined && typeof w.link !== 'string') {
+            for (const key of ['detail', 'detailPass', 'detailFail', 'detailWarn', 'format'] as const) {
+                if (w[key] !== undefined && typeof w[key] !== 'string') {
+                    return false;
+                }
+            }
+            if (!validatePlotOverlays(w)) {
                 return false;
             }
-            if (w.detail !== undefined && typeof w.detail !== 'string') {
-                return false;
+            if (w.checks !== undefined) {
+                if (!Array.isArray(w.checks) || w.checks.length > 8) {
+                    return false;
+                }
+                const extraOk = w.checks.every((c: unknown) => {
+                    if (!isPlainObject(c)) {
+                        return false;
+                    }
+                    const asCheck = c.type === 'check' ? c : { ...c, type: 'check' };
+                    return isValidWidget(asCheck);
+                });
+                if (!extraOk) {
+                    return false;
+                }
             }
-            if (w.detailPass !== undefined && typeof w.detailPass !== 'string') {
-                return false;
-            }
-            if (w.detailFail !== undefined && typeof w.detailFail !== 'string') {
-                return false;
-            }
-            if (w.detailWarn !== undefined && typeof w.detailWarn !== 'string') {
-                return false;
-            }
-            return hasValue || hasLimits || hasTiming || hasWhen;
+            const hasPrimary =
+                (typeof w.value === 'string' && w.value.length > 0) ||
+                w.limits !== undefined ||
+                w.timing !== undefined ||
+                w.when !== undefined;
+            const hasExtras = Array.isArray(w.checks) && w.checks.length > 0;
+            return hasPrimary || hasExtras;
         }
         case 'compare': {
             if (w.title !== undefined && typeof w.title !== 'string') {
@@ -1635,6 +1896,115 @@ export interface DashboardParseError {
     path?: string;
 }
 
+/** A rendered check, for {@link rollupIncludesCheck}. */
+export interface RollupCheckRef {
+    /** Top-level check id, or the owning gate / kpis id. */
+    ownerId?: string;
+    includeOrigin?: string;
+    includeAncestors?: string[];
+}
+
+function readIncludeScope(w: DashboardWidget): IncludeScopeStamp | undefined {
+    const raw = (w as RollupWidget).includeScope;
+    if (!raw || typeof raw !== 'object') {
+        return undefined;
+    }
+    if (typeof raw.origin !== 'string' || !raw.origin.length) {
+        return undefined;
+    }
+    const ancestors = Array.isArray(raw.ancestors)
+        ? raw.ancestors.filter((a): a is string => typeof a === 'string' && a.length > 0)
+        : [];
+    return { origin: raw.origin, ancestors };
+}
+
+/**
+ * True when a check counts toward this rollup.
+ * An id list matches `ownerId`. A bare rollup matches its include origin,
+ * including checks brought in by nested includes (their ancestor list).
+ */
+export function rollupIncludesCheck(rollup: RollupWidget, entry: RollupCheckRef): boolean {
+    const ids = rollup.widgets;
+    if (Array.isArray(ids) && ids.length > 0) {
+        return typeof entry.ownerId === 'string' && entry.ownerId.length > 0 && ids.includes(entry.ownerId);
+    }
+    const origin = readIncludeScope(rollup)?.origin;
+    if (!origin) {
+        return false;
+    }
+    if (entry.includeOrigin === origin) {
+        return true;
+    }
+    return Array.isArray(entry.includeAncestors) && entry.includeAncestors.includes(origin);
+}
+
+function rollupTargetContributesCheck(w: DashboardWidget): boolean {
+    if (w.type === 'check') {
+        return true;
+    }
+    if (w.type === 'gate') {
+        if (w.limits || w.timing || w.when || (typeof w.value === 'string' && w.value.length > 0)) {
+            return true;
+        }
+        return Array.isArray(w.checks) && w.checks.some(c => c && c.type === 'check');
+    }
+    if (w.type === 'kpis') {
+        return Array.isArray(w.items) && w.items.some(item => item && item.type === 'check');
+    }
+    return false;
+}
+
+/**
+ * Validate rollup cards against a widget list.
+ * `trustIncludeScope` is set only after include expansion stamps scopes.
+ * A bare rollup (no `widgets`) is valid only then, and only when that stamp is present.
+ */
+export function rollupScopeError(
+    widgets: DashboardWidget[] | undefined,
+    opts?: { trustIncludeScope?: boolean }
+): string | null {
+    if (!widgets || !widgets.length) {
+        return null;
+    }
+    const trust = opts?.trustIncludeScope === true;
+    const byId = new Map<string, DashboardWidget[]>();
+    for (const w of widgets) {
+        if (!w || typeof w.id !== 'string' || !w.id.length) {
+            continue;
+        }
+        const list = byId.get(w.id) || [];
+        list.push(w);
+        byId.set(w.id, list);
+    }
+    for (let i = 0; i < widgets.length; i++) {
+        const w = widgets[i];
+        if (!w || w.type !== 'rollup') {
+            continue;
+        }
+        const where = `rollup #${i + 1}${w.title ? ` ("${w.title}")` : ''}`;
+        const ids = w.widgets;
+        if (ids === undefined) {
+            if (!trust || !readIncludeScope(w)) {
+                return `${where} requires a widgets list (a bare rollup must live inside an include)`;
+            }
+            continue;
+        }
+        for (const id of ids) {
+            const hits = byId.get(id) || [];
+            if (hits.length === 0) {
+                return `${where} references unknown id "${id}"`;
+            }
+            if (hits.length > 1) {
+                return `${where} id "${id}" matches more than one widget`;
+            }
+            if (!rollupTargetContributesCheck(hits[0])) {
+                return `${where} id "${id}" must be a check, gate, or kpis band with a check`;
+            }
+        }
+    }
+    return null;
+}
+
 /**
  * Parse the `__dashboards__` config value (a map of name -> definition), returning both the
  * valid definitions (with `name` filled in) and structured errors for the invalid ones.
@@ -1664,9 +2034,14 @@ export function parseDashboardsWithErrors(
         }
     }
 
-    // Pass 2: expand includes into effective widgets.
+    // Pass 2: expand includes into effective widgets, then check rollup scope.
     for (const [name, entry] of catalog) {
         if (!entry.include?.length) {
+            const scopeErr = rollupScopeError(entry.widgets);
+            if (scopeErr) {
+                errors.push(configPath ? { name, reason: scopeErr, path: configPath } : { name, reason: scopeErr });
+                continue;
+            }
             dashboards.push(entry);
             continue;
         }
@@ -1680,6 +2055,11 @@ export function parseDashboardsWithErrors(
                     ? { name, reason: expanded.error, path: configPath }
                     : { name, reason: expanded.error }
             );
+            continue;
+        }
+        const scopeErr = rollupScopeError(expanded.widgets, { trustIncludeScope: true });
+        if (scopeErr) {
+            errors.push(configPath ? { name, reason: scopeErr, path: configPath } : { name, reason: scopeErr });
             continue;
         }
         dashboards.push({
@@ -1746,7 +2126,32 @@ export function expandDashboardIncludes(
 }
 
 function cloneWidgets(widgets: DashboardWidget[]): DashboardWidget[] {
-    return JSON.parse(JSON.stringify(widgets)) as DashboardWidget[];
+    const cloned = JSON.parse(JSON.stringify(widgets)) as DashboardWidget[];
+    for (const w of cloned) {
+        if (w && typeof w === 'object' && 'includeScope' in w) {
+            delete (w as RollupWidget).includeScope;
+        }
+    }
+    return cloned;
+}
+
+/** Record `ref` as the include that contributed these widgets (nested origins keep their author). */
+function stampIncludeRef(widgets: DashboardWidget[], ref: string): void {
+    if (!ref) {
+        return;
+    }
+    for (const w of widgets) {
+        const existing = readIncludeScope(w);
+        if (!existing) {
+            (w as RollupWidget).includeScope = { origin: ref, ancestors: [] };
+            continue;
+        }
+        if (existing.origin === ref || existing.ancestors.includes(ref)) {
+            continue;
+        }
+        existing.ancestors.unshift(ref);
+        (w as RollupWidget).includeScope = existing;
+    }
 }
 
 /**
@@ -1777,7 +2182,7 @@ function resolveIncludeRef(
         // Prefer authoring-local widgets when the entry was already expanded.
         const local =
             named.localWidgets !== undefined ? named.localWidgets : named.widgets;
-        return expandDashboardIncludes(
+        const expanded = expandDashboardIncludes(
             {
                 name: named.name,
                 include: named.include,
@@ -1787,6 +2192,10 @@ function resolveIncludeRef(
             searchRoots,
             stack
         );
+        if (!expanded.error) {
+            stampIncludeRef(expanded.widgets, ref);
+        }
+        return expanded;
     }
 
     const abs = resolveDashboardAssetPath(ref, searchRoots);
@@ -1813,7 +2222,7 @@ function resolveIncludeRef(
     }
     const frag = parsed as DashboardFragment;
     // Use the file path as the stack label so cycles through files are detectable.
-    return expandDashboardIncludes(
+    const expanded = expandDashboardIncludes(
         {
             name: `file:${abs}`,
             include: frag.include,
@@ -1823,6 +2232,10 @@ function resolveIncludeRef(
         searchRoots,
         stack
     );
+    if (!expanded.error) {
+        stampIncludeRef(expanded.widgets, ref);
+    }
+    return expanded;
 }
 
 /** Attribute stamped on resolved `<vsp-include>` tags for webview island lookup. */
@@ -1885,13 +2298,62 @@ export function extractAndResolveHtmlIncludes(
             return includeErrorStub(slotId, resolved.error);
         }
 
-        htmlIncludes[slotId] = resolved.widgets;
+        const rollup = includeRollupRequest(attrChunk || '', attrs);
+        if (rollup) {
+            const bare = resolved.widgets.some(
+                w => w.type === 'rollup' && (!w.widgets || w.widgets.length === 0)
+            );
+            if (bare) {
+                const message = 'rollup attribute conflicts with a bare rollup in the pack';
+                errors.push(`<vsp-include> #${slot} (${ref}): ${message}`);
+                return includeErrorStub(slotId, message);
+            }
+            const card: RollupWidget = {
+                type: 'rollup',
+                title: rollup.title,
+                span: 4,
+                minSpan: 3,
+                includeScope: { origin: ref, ancestors: [] }
+            };
+            htmlIncludes[slotId] = [card, ...resolved.widgets];
+        } else {
+            htmlIncludes[slotId] = resolved.widgets;
+        }
         const layout = attrs.layout ? ` layout="${escapeHtmlAttr(attrs.layout)}"` : '';
         const columns = attrs.columns ? ` columns="${escapeHtmlAttr(attrs.columns)}"` : '';
         return `<vsp-include ${VSP_INCLUDE_ID_ATTR}="${slotId}"${layout}${columns}></vsp-include>`;
     });
 
     return { body, htmlIncludes, errors };
+}
+
+/** `rollup` or `rollup="Title"` on `<vsp-include>`. Absent when the attribute is not set. */
+function includeRollupRequest(
+    attrChunk: string,
+    attrs: Record<string, string>
+): { title: string } | undefined {
+    const assigned = Object.prototype.hasOwnProperty.call(attrs, 'rollup');
+    const booleanOn = booleanAttributeNames(attrChunk).includes('rollup');
+    if (!assigned && !booleanOn) {
+        return undefined;
+    }
+    const raw = assigned ? String(attrs.rollup ?? '').trim() : '';
+    const title = raw && raw.toLowerCase() !== 'true' ? raw : 'Rollup';
+    return { title };
+}
+
+function booleanAttributeNames(attrChunk: string): string[] {
+    const stripped = attrChunk.replace(
+        /([A-Za-z_:][\w:.-]*)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)/g,
+        ' '
+    );
+    const names: string[] = [];
+    const re = /([A-Za-z_:][\w:.-]+)/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(stripped)) !== null) {
+        names.push(m[1].toLowerCase());
+    }
+    return names;
 }
 
 function includeErrorStub(slotId: string, message: string): string {
@@ -2333,6 +2795,8 @@ export type InteractiveExportAssembleOptions = {
     decorJs?: string;
     /** Numeric axis tick formatter (plot-axis-format.js). */
     axisFormatJs?: string;
+    /** Zoomable home ranges (plot-scale-range.js). */
+    scaleRangeJs?: string;
     /** Contents of media/dashboard-print.css (appended last so print beats dark chrome). */
     printCss?: string;
     /** Optional stamp / sources line for the header meta. */
@@ -2421,6 +2885,7 @@ export function assembleInteractiveExportHtml(opts: InteractiveExportAssembleOpt
         '\n</script>\n' +
         (opts.decorJs ? '<script>\n' + opts.decorJs + '\n</script>\n' : '') +
         (opts.axisFormatJs ? '<script>\n' + opts.axisFormatJs + '\n</script>\n' : '') +
+        (opts.scaleRangeJs ? '<script>\n' + opts.scaleRangeJs + '\n</script>\n' : '') +
         '<script>\n' +
         opts.runtimeJs +
         '\n</script>\n</body>\n</html>\n'
@@ -2724,11 +3189,19 @@ function widgetDeclaresSource(w: DashboardWidget | undefined): boolean {
     const anyW = w as DashboardWidget & {
         source?: string;
         when?: { window?: { source?: string }; measure?: { source?: string } };
+        checks?: DashboardWidget[];
+        items?: DashboardWidget[];
     };
     if (typeof anyW.source === 'string' && anyW.source.length) {
         return true;
     }
     if (anyW.when?.window?.source || anyW.when?.measure?.source) {
+        return true;
+    }
+    if (Array.isArray(anyW.checks) && anyW.checks.some(widgetDeclaresSource)) {
+        return true;
+    }
+    if (Array.isArray(anyW.items) && anyW.items.some(widgetDeclaresSource)) {
         return true;
     }
     return false;

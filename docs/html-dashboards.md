@@ -9,7 +9,7 @@ This hub covers orientation and a minimal first dashboard. Detailed chapters:
 | [Cookbook](dashboard-cookbook.md) | Decision tree, sample schemas, Recipes A–K (Market Comparison, JSON `include`, HTML `<vsp-include>`) |
 | [Configuration](dashboard-configuration.md) | `__dashboards__`, modes, includes, manifests, params, baseline, export, samples |
 | [HTML templates](dashboard-html-templates.md) | `<vsp-*>` tags, `<vsp-include>`, CSS layout patterns |
-| [JSON widgets](dashboard-json-widgets.md) | Widget reference, aggregate/composite, `compare`, `include` |
+| [JSON widgets](dashboard-json-widgets.md) | Widget reference, aggregate/composite, `compare`, `include`, `gate` / `verdict` / `rollup` / `kpis`, Edit layout |
 | [JS hooks](dashboard-js-hooks.md) | Hook contract, curated stdlib (`Math`, …), `api` / `ui` |
 | [Expression language](dashboard-expressions.md) | Scalars, detectors, `src()`, baseline / `delta` / `pct` |
 | [Analysis API](dashboard-analysis-api.md) | **Full** per-function signatures (expressions + hooks) |
@@ -41,6 +41,8 @@ This hub covers orientation and a minimal first dashboard. Detailed chapters:
 | **JS hook** | `hook: "…"` | Programmatic multi-file loops and custom logic |
 
 **Precedence** when more than one is set: **`hook` > `html` > `widgets`**.
+
+**Edit layout** is JSON-only (widgets, no `html` / `hook` / `include`): toolbox | canvas | inspector (dashboard **title** / **match** / **mode**, then column-first widget fields). Check recipes cover limits, equals and latest (`==`, `!=`, `>`, `<`, `<=`, `>=`), enter / hold / sequence / gap, crossing count, monotonic, uniform step, percentile, and during-window. Step-by-step: [JSON widgets — Edit layout](dashboard-json-widgets.md#edit-layout-json). HTML and hook dashboards keep params / Live / Export; included packs are read-only in this version. Right-click a CSV for **Open Dashboard** (matching defs, then **Quick stats** / **Numeric overview** / **Categories**).
 
 Use **HTML** when you want the dashboard to **read like a deliverable** — numbered sections, lead paragraphs, CSS-driven card rows. Expressions, analysis helpers, and live refresh work the same as in JSON dashboards.
 
@@ -148,6 +150,13 @@ Next: [Open as Dashboard / embedded manifests / templates / export](dashboard-co
 | Want every file’s full report on one pane | Prefer `mode: "sections"` (same widgets stacked per file) |
 | Want one run split across CSVs (different columns) | Prefer `mode: "composite"` + widget/tag `source` — no join required |
 | Want custom multi-file cards | Prefer a JS `hook` with a `for` loop over `files` |
+| Edit layout missing | Dashboard has `html`, `hook`, or `include` — JSON widgets only. **Show Sample Dashboard** JSON without include (Signal Summary, Gate cards) can edit; Runs include packs cannot. |
+| Save layout: not registered | Sample / unsaved canvas — use **Save as** (prompts for a workspace `__dashboards__` name; a name that already exists is rejected). Registered tree dashboards use **Save**. |
+| Match will not save | The **Match** field is not a valid regular expression. The hint under the field shows the parser error. |
+| Saved match did not change files | The dashboard has explicit `files` or a `glob` (those win), the pattern found no workspace files, or Match was cleared. The open file list stays as it was; a warning explains which case. |
+| Save layout: file changed | `.vscode/vsplotter.json` changed since the panel opened. Reload the dashboard, then save again. |
+| Export does nothing while Edit is on | Exit **Edit layout** first. Export stays available in view mode. |
+| Width radios stop at 3 | Dashboard `columns` is 3 (e.g. Signal Summary). Chips are `1`…`columns` (max 4). |
 
 **Escaping in HTML:** write `&amp;` for `&` in titles/text (`Temperature &amp; Pressure`). Inside attribute expressions, normal JS is fine (`&&`, `===`).
 

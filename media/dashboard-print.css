@@ -11,9 +11,13 @@
     #dashboard-toolbar,
     #dashboard-fileinfo,
     #params-bar,
+    #dash-editor-dock,
+    #dash-editor-left,
+    #dash-editor-right,
     .export-toolbar,
     .export-tip,
     .widget-actions,
+    .dash-edit-handle,
     .report-toc,
     .back-top {
         display: none !important;
@@ -87,6 +91,7 @@
     .stat-label,
     .check-label,
     .check-detail,
+    .dash-gate-note,
     .export-meta,
     .section-heading,
     .dash-section > .section-heading,
@@ -118,6 +123,7 @@
     .dash-section > .section-heading,
     .hero-eyebrow,
     .report-runid,
+    .dash-gate-kicker,
     table.dash-table th,
     .vsp-export-table th,
     #dashboard-fileinfo .file-path-label {
@@ -201,7 +207,8 @@
 
     /* Prefer keeping small chrome together; allow tall plots/sections to split across pages. */
     .export-page,
-    .report-hero {
+    .report-hero,
+    .dash-gate-card {
         page-break-inside: avoid;
         break-inside: avoid;
     }

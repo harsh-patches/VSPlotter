@@ -9,7 +9,7 @@ Hub: [Dashboards](html-dashboards.md) · Configuration: [dashboard-configuration
 | Goal | Layer | `mode` | Start from |
 |---|---|---|---|
 | Deliverable per-file report (hero, TOC, KPIs, checks, plots) | HTML | `per-file` | Recipe A · template **Run Report** |
-| Check ↔ plot “recipe cards” (limits / warn / fail) | HTML | `per-file` | Recipe B · template **Gate Card** |
+| Check ↔ plot “recipe cards” (limits / warn / fail) | HTML or JSON `gate` | `per-file` | Recipe B · template **Gate Card** · sample **Gate cards (JSON)** |
 | One logical run split across CSVs (different columns) | HTML or JSON | `composite` + `source` | Recipe C · template **Split Run** |
 | Peer runs: overlay + one-row-per-file summary | JSON | `aggregate` | Recipe D |
 | Peer runs: full widget set stacked per file | JSON or HTML | `sections` | Recipe E |
@@ -28,7 +28,7 @@ Hub: [Dashboards](html-dashboards.md) · Configuration: [dashboard-configuration
 3. Write the fragment or widgets (column names must match headers **exactly**).
 4. Register under `__dashboards__` in `.vscode/vsplotter.json` (or embed a manifest + **Open as Dashboard**).
 5. Set `"x"` to the time/index column so detectors (`crossings`, `transitions`, …) bind correctly.
-6. Open via the Plots tree / **Open Dashboard**. Fix `err: …` by correcting `col('…')` names.
+6. Open via the Plots tree / **Open Dashboard** (or right-click the CSV). Fix `err: …` by correcting `col('…')` names.
 
 ### Bundled sample data (schemas)
 
@@ -129,6 +129,25 @@ For a full hero + sticky TOC + numbered sections, copy [`media/data/dashboards/r
 ```
 
 Scaffold **Gate Card** for the full copy-paste shell (status chip via CSS `:has(.check-pass|warn|fail)`).
+
+JSON sibling (shared `limits` on one `gate` card, plus optional `verdict` / `kpis` / `rollup`). The JSON card uses the same recipe layout as the HTML Gate Card (category kicker + 12px check on the left, plot majority right; accent follows check status). `title` is the check label, not the kicker. An empty gate does not show a PASS chip. Sample **Show Sample Dashboard → Gate cards (JSON)** (includes a thermal `rollup`). Optional `minSpan` (default 3) keeps the card from collapsing to one column in Edit layout. A subset card is `{ "type": "rollup", "widgets": ["id", …] }`, or `rollup="Title"` on [`<vsp-include>`](dashboard-html-templates.md#vsp-include--mount-json-widget-packs).
+
+![JSON gate card (Warn band kicker + padded 12px check)](images/dashboard-editor/json-gate-card.png)
+
+```json
+{
+  "type": "gate",
+  "id": "gate-temp-peak",
+  "span": 4,
+  "title": "Peak temp",
+  "label": "Peak temp ≤ 125° (warn at 120°)",
+  "y": ["Temp"],
+  "limits": { "column": "Temp", "max": 125, "warnMax": 120, "label": "max" },
+  "annotations": "crossings(col('Temp'), 100)"
+}
+```
+
+CLI: `vsplotter dash examples/cli/json-gate.json --check --json`.
 
 ### Recipe C — Composite HTML (two CSVs, no join)
 
@@ -383,7 +402,7 @@ Day-0 daily returns are typically empty/NaN — skip them with `.slice(1)` befor
 
 Notes:
 
-- `compare` is **JSON-only** (no `<vsp-compare>` tag) and renders in `aggregate` or the aggregate half of `both`.
+- `compare` is **JSON-only** (no `<vsp-compare>` tag) and renders in `aggregate`, the aggregate half of `both`, or once above the file sections in `sections`.
 - When `baseline` is set, each cell shows the value plus a delta vs the baseline file; optional `limits` on the widget color the **delta** (when present) or the value.
 - Full sample (overlays, more gates, events): **Show Sample Dashboard → Market Comparison (aggregate)** in [`vsplotter.dashboards.example.json`](../media/data/dashboards/vsplotter.dashboards.example.json). Field reference: [JSON widgets — `compare`](dashboard-json-widgets.md#compare--baseline-delta-table).
 
