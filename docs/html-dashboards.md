@@ -42,7 +42,7 @@ This hub covers orientation and a minimal first dashboard. Detailed chapters:
 
 **Precedence** when more than one is set: **`hook` > `html` > `widgets`**.
 
-**Edit layout** is JSON-only (widgets, no `html` / `hook` / `include`): toolbox | canvas | inspector (dashboard **title** / **match** / **mode**, then column-first widget fields). Step-by-step: [JSON widgets — Edit layout](dashboard-json-widgets.md#edit-layout-json). HTML and hook dashboards keep params / Live / Export; included packs are read-only in this version. Right-click a CSV for **Open Dashboard** (matching defs, then **Quick stats** / **Numeric overview** / **Categories**).
+**Edit layout** is JSON-only (widgets, no `html` / `hook` / `include`): toolbox | canvas | inspector (dashboard **title** / **match** / **mode**, then column-first widget fields). Check recipes cover limits, equals, enter / hold / sequence / gap, crossing count, monotonic, percentile, and during-window. Step-by-step: [JSON widgets — Edit layout](dashboard-json-widgets.md#edit-layout-json). HTML and hook dashboards keep params / Live / Export; included packs are read-only in this version. Right-click a CSV for **Open Dashboard** (matching defs, then **Quick stats** / **Numeric overview** / **Categories**).
 
 Use **HTML** when you want the dashboard to **read like a deliverable** — numbered sections, lead paragraphs, CSS-driven card rows. Expressions, analysis helpers, and live refresh work the same as in JSON dashboards.
 

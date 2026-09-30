@@ -6298,6 +6298,41 @@
         return m ? m[1] : '';
     }
 
+    function replaceRecipeCol(expr, from, to) {
+        if (!expr || !from || from === to) {
+            return expr;
+        }
+        return String(expr).split(colExprJs(from)).join(colExprJs(to));
+    }
+
+    function replaceLabelPrefix(label, oldName, nextName) {
+        if (!label || !oldName || String(label).indexOf(oldName) !== 0) {
+            return label;
+        }
+        const after = String(label).charAt(oldName.length);
+        if (after && /[A-Za-z0-9_]/.test(after)) {
+            return label;
+        }
+        return nextName + String(label).slice(oldName.length);
+    }
+
+    function checkPrimaryColumn(w) {
+        if (!w) {
+            return '';
+        }
+        if (w.limits && w.limits.column) {
+            return w.limits.column;
+        }
+        if (w.timing && w.timing.column) {
+            return w.timing.column;
+        }
+        if (w.when && w.when.measure && w.when.measure.column) {
+            return w.when.measure.column;
+        }
+        const m = String(w.value || '').match(/col\('([^']+)'\)/);
+        return m ? m[1] : '';
+    }
+
     function recipeEventsValue(value, col) {
         const v = String(value || '');
         if (/^transitions\(col\('[^']*'\)\)$/.test(v)) {
@@ -6325,9 +6360,39 @@
             }
             changed = true;
         } else if (w.type === 'check') {
-            if (w.limits && (w.limits.min != null || w.limits.max != null)) {
+            const old = checkPrimaryColumn(w);
+            if (w.limits && (w.limits.min != null || w.limits.max != null || w.limits.column)) {
                 w.limits.column = col;
                 changed = true;
+            }
+            if (w.timing && w.timing.column) {
+                w.timing.column = col;
+                changed = true;
+            }
+            if (w.when && w.when.measure && w.when.measure.column) {
+                w.when.measure.column = col;
+                changed = true;
+            }
+            if (old && old !== col) {
+                if (w.value) {
+                    const next = replaceRecipeCol(w.value, old, col);
+                    if (next !== w.value) {
+                        w.value = next;
+                        changed = true;
+                    }
+                }
+                if (w.detail) {
+                    const nextDetail = replaceRecipeCol(w.detail, old, col);
+                    if (nextDetail !== w.detail) {
+                        w.detail = nextDetail;
+                        changed = true;
+                    }
+                }
+                const nextLabel = replaceLabelPrefix(w.label, old, col);
+                if (nextLabel !== w.label) {
+                    w.label = nextLabel;
+                    changed = true;
+                }
             }
         } else if (w.type === 'stat') {
             const fn = recipeStatReducer(w.value);
@@ -6360,8 +6425,13 @@
                 ys.splice(ix, 1);
             }
             w.y = ys;
-            if (w.type === 'gate' && w.limits && ys[0]) {
-                w.limits.column = ys[0];
+            if (w.type === 'gate' && ys[0]) {
+                if (w.limits) {
+                    w.limits.column = ys[0];
+                }
+                if (w.timing) {
+                    w.timing.column = ys[0];
+                }
             }
         } else if (w.type === 'grid') {
             if (!w.userOptions) {
@@ -6414,6 +6484,15 @@
         }
         if (w.limits && w.limits.column) {
             out.push(w.limits.column);
+        }
+        if (w.timing && w.timing.column) {
+            out.push(w.timing.column);
+        }
+        if (w.when && w.when.measure && w.when.measure.column) {
+            out.push(w.when.measure.column);
+        }
+        if (w.when && w.when.window && w.when.window.column) {
+            out.push(w.when.window.column);
         }
         const val = String(w.value || '');
         const re = /col\('([^']+)'\)/g;
@@ -6625,6 +6704,152 @@
         return headers[0] || '';
     }
 
+    /** Number when the selected column is numeric and the text parses; otherwise the trimmed string. */
+    function recipeScalar(raw, numeric) {
+        const text = raw == null ? '' : String(raw).trim();
+        if (!text) {
+            return '';
+        }
+        if (numeric && Number.isFinite(Number(text))) {
+            return Number(text);
+        }
+        return text;
+    }
+
+    /** Finite decimal text becomes a number; everything else stays a string (PASS, RUN, …). */
+    function recipeToken(raw) {
+        const text = raw == null ? '' : String(raw).trim();
+        if (text && /^-?\d+(?:\.\d+)?$/.test(text) && Number.isFinite(Number(text))) {
+            return Number(text);
+        }
+        return text;
+    }
+
+    function recipeSequence(raw, numeric) {
+        const parts = String(raw || '').split(',');
+        const out = [];
+        for (let i = 0; i < parts.length; i++) {
+            const token = recipeScalar(parts[i], numeric);
+            if (token !== '') {
+                out.push(token);
+            }
+        }
+        return out;
+    }
+
+    function assignFinite(obj, key, value) {
+        if (Number.isFinite(value)) {
+            obj[key] = value;
+        }
+    }
+
+    function firstTablePath() {
+        const files = (payload && payload.files) || [];
+        for (let i = 0; i < files.length; i++) {
+            if (tableCache[files[i]]) {
+                return files[i];
+            }
+        }
+        return files[0] || '';
+    }
+
+    function recipeFileChoices() {
+        const files = (payload && payload.files) || [];
+        const labels = disambiguateFilePaths(files);
+        const out = [];
+        for (let i = 0; i < files.length; i++) {
+            if (labels[i]) {
+                out.push({ value: labels[i], label: labels[i] });
+            }
+        }
+        return out;
+    }
+
+    /** Source string for the table the column list is drawn from. */
+    function recipeMeasureSource() {
+        const path = firstTablePath();
+        const files = (payload && payload.files) || [];
+        const labels = disambiguateFilePaths(files);
+        const ix = files.indexOf(path);
+        if (ix >= 0 && labels[ix]) {
+            return labels[ix];
+        }
+        return path ? basenameOf(path) : '';
+    }
+
+    /** Prefer a file other than the measure file so a cross-file window is the default. */
+    function recipeWindowSourceDefault() {
+        const choices = recipeFileChoices();
+        if (!choices.length) {
+            return '';
+        }
+        const measure = recipeMeasureSource();
+        for (let i = 0; i < choices.length; i++) {
+            if (choices[i].value !== measure) {
+                return choices[i].value;
+            }
+        }
+        return choices[0].value;
+    }
+
+    function limitsBandReady(v) {
+        if (!(v.min <= v.max)) {
+            return false;
+        }
+        if (Number.isFinite(v.warnMin) && v.warnMin < v.min) {
+            return false;
+        }
+        if (Number.isFinite(v.warnMax) && v.warnMax > v.max) {
+            return false;
+        }
+        if (Number.isFinite(v.warnMin) && Number.isFinite(v.warnMax) && v.warnMin > v.warnMax) {
+            return false;
+        }
+        return true;
+    }
+
+    function enterReady(v) {
+        return !Number.isFinite(v.warnWithin) || v.warnWithin <= v.within;
+    }
+
+    function holdReady(v) {
+        if (Number.isFinite(v.holdMax) && v.holdMin > v.holdMax) {
+            return false;
+        }
+        if (Number.isFinite(v.warnHoldMin) && v.warnHoldMin < v.holdMin) {
+            return false;
+        }
+        return true;
+    }
+
+    function gapReady(v) {
+        return !Number.isFinite(v.warnGapMax) || v.warnGapMax <= v.gapMax;
+    }
+
+    function whenReady(v) {
+        if (!recipeMeasureSource()) {
+            return false;
+        }
+        const hasMin = Number.isFinite(v.min);
+        const hasMax = Number.isFinite(v.max);
+        if (!hasMin && !hasMax) {
+            return false;
+        }
+        if (hasMin && hasMax && v.min > v.max) {
+            return false;
+        }
+        if (Number.isFinite(v.warnMin) && hasMin && v.warnMin < v.min) {
+            return false;
+        }
+        if (Number.isFinite(v.warnMax) && hasMax && v.warnMax > v.max) {
+            return false;
+        }
+        if (Number.isFinite(v.warnMin) && Number.isFinite(v.warnMax) && v.warnMin > v.warnMax) {
+            return false;
+        }
+        return true;
+    }
+
     /**
      * Column recipes. `numeric: true` is numeric columns only, `false` is
      * categorical only, omitted means both. `expr` builds a sandboxed expression
@@ -6737,18 +6962,71 @@
                 { id: 'band', label: 'In band', numeric: true,
                     params: [
                         { key: 'min', label: 'Min' },
-                        { key: 'max', label: 'Max' }
-                    ] },
+                        { key: 'max', label: 'Max' },
+                        { key: 'warnMin', label: 'Warn min (optional)', optional: true },
+                        { key: 'warnMax', label: 'Warn max (optional)', optional: true }
+                    ],
+                    ready: limitsBandReady },
+                { id: 'equals', label: 'Equals',
+                    params: [{ key: 'value', label: 'Value', text: true, placeholder: 'PASS' }] },
                 { id: 'enter', label: 'Enter value within',
                     params: [
                         { key: 'enter', label: 'Enter value', text: true },
-                        { key: 'within', label: 'Within' }
-                    ] },
+                        { key: 'within', label: 'Within' },
+                        { key: 'warnWithin', label: 'Warn within (optional)', optional: true }
+                    ],
+                    ready: enterReady },
                 { id: 'hold', label: 'Hold value',
                     params: [
                         { key: 'hold', label: 'Value', text: true },
-                        { key: 'holdMin', label: 'Min duration' }
-                    ] }
+                        { key: 'holdMin', label: 'Min duration' },
+                        { key: 'holdMax', label: 'Max duration (optional)', optional: true },
+                        { key: 'warnHoldMin', label: 'Warn min duration (optional)', optional: true }
+                    ],
+                    ready: holdReady },
+                { id: 'sequence', label: 'Sequence',
+                    params: [{ key: 'sequence', label: 'Path (comma-separated)', text: true,
+                        placeholder: 'IDLE, WARMUP, RUN' }],
+                    ready: function (v) {
+                        return recipeSequence(v.sequence, v.numeric).length > 0;
+                    } },
+                { id: 'gap', label: 'Gap (from → to)',
+                    params: [
+                        { key: 'from', label: 'From', text: true },
+                        { key: 'to', label: 'To', text: true },
+                        { key: 'gapMax', label: 'Max gap' },
+                        { key: 'warnGapMax', label: 'Warn gap (optional)', optional: true }
+                    ],
+                    ready: gapReady },
+                { id: 'crossMax', label: 'Crossing count ≤ N', numeric: true,
+                    params: [
+                        { key: 'level', label: 'Level' },
+                        { key: 'max', label: 'Max count' },
+                        { key: 'dir', label: 'Direction', select: ['both', 'rising', 'falling'] }
+                    ],
+                    ready: function (v) { return v.max >= 0; } },
+                { id: 'mono', label: 'Monotonic', numeric: true,
+                    params: [{ key: 'dir', label: 'Direction',
+                        select: ['nondecreasing', 'increasing', 'nonincreasing', 'decreasing'] }] },
+                { id: 'percentile', label: 'Percentile ≤ max', numeric: true,
+                    params: [
+                        { key: 'p', label: 'Percent (0–100)', placeholder: '95', default: '95' },
+                        { key: 'max', label: 'Max' }
+                    ],
+                    ready: function (v) { return v.p >= 0 && v.p <= 100; } },
+                { id: 'when', label: 'During window', numeric: true,
+                    note: 'Measure is this column. Window file, column, and equals pick the intervals. Needs a min or a max. Composite mode when the window is another file.',
+                    params: [
+                        { key: 'windowSource', label: 'Window file', files: true, defaultFile: 'other' },
+                        { key: 'windowColumn', label: 'Window column', text: true, placeholder: 'State' },
+                        { key: 'equals', label: 'Equals', text: true, placeholder: 'RUN' },
+                        { key: 'agg', label: 'Aggregate', select: ['max', 'min', 'mean'], default: 'max' },
+                        { key: 'max', label: 'Max', optional: true, placeholder: '125' },
+                        { key: 'min', label: 'Min', optional: true },
+                        { key: 'warnMax', label: 'Warn max (optional)', optional: true },
+                        { key: 'warnMin', label: 'Warn min (optional)', optional: true }
+                    ],
+                    ready: whenReady }
             ];
         }
         if (kind === 'events') {
@@ -6837,13 +7115,18 @@
                 { id: 'band', label: 'Band + plot', numeric: true,
                     params: [
                         { key: 'min', label: 'Min' },
-                        { key: 'max', label: 'Max' }
-                    ] },
+                        { key: 'max', label: 'Max' },
+                        { key: 'warnMin', label: 'Warn min (optional)', optional: true },
+                        { key: 'warnMax', label: 'Warn max (optional)', optional: true }
+                    ],
+                    ready: limitsBandReady },
                 { id: 'enter', label: 'Enter value within + plot',
                     params: [
                         { key: 'enter', label: 'Enter value', text: true },
-                        { key: 'within', label: 'Within' }
-                    ] }
+                        { key: 'within', label: 'Within' },
+                        { key: 'warnWithin', label: 'Warn within (optional)', optional: true }
+                    ],
+                    ready: enterReady }
             ];
         }
         return [
@@ -6912,7 +7195,14 @@
             const spec = params[i];
             const raw = recipeDraft.params[spec.key];
             const filled = raw == null || raw === '' ? spec.default : raw;
-            if (spec.select) {
+            if (spec.files) {
+                const typed = filled == null || filled === '' ? '' : String(filled);
+                const choices = recipeFileChoices();
+                const fallback = spec.defaultFile === 'other'
+                    ? recipeWindowSourceDefault()
+                    : ((choices[0] && choices[0].value) || '');
+                out[spec.key] = typed || fallback;
+            } else if (spec.select) {
                 out[spec.key] = filled || spec.select[0];
             } else if (spec.text || spec.columns) {
                 out[spec.key] = filled == null ? '' : String(filled);
@@ -6934,7 +7224,7 @@
                 continue;
             }
             const v = values[spec.key];
-            if (spec.text || spec.columns || spec.select) {
+            if (spec.text || spec.columns || spec.select || spec.files) {
                 if (!String(v || '').trim()) {
                     return false;
                 }
@@ -7009,21 +7299,9 @@
             };
         }
         if (recipeDraft.kind === 'check' || recipeDraft.kind === 'gate') {
-            if (variant.id === 'enter' || variant.id === 'hold') {
-                const timing = { column: col };
-                let label = col;
-                if (variant.id === 'enter') {
-                    timing.enter = numeric && Number.isFinite(Number(values.enter))
-                        ? Number(values.enter) : String(values.enter).trim();
-                    timing.within = values.within;
-                    label = col + ' enters ' + timing.enter + ' within ' + timing.within;
-                } else {
-                    timing.hold = numeric && Number.isFinite(Number(values.hold))
-                        ? Number(values.hold) : String(values.hold).trim();
-                    timing.holdMin = values.holdMin;
-                    label = col + ' holds ' + timing.hold + ' ≥ ' + timing.holdMin;
-                }
-                if (recipeDraft.kind === 'check') {
+            const asGate = recipeDraft.kind === 'gate';
+            function timingWidget(timing, label) {
+                if (!asGate) {
                     return { type: 'check', label: label, timing: timing, format: '1' };
                 }
                 return {
@@ -7036,6 +7314,118 @@
                     y: [col],
                     timing: timing
                 };
+            }
+            if (variant.id === 'equals') {
+                const token = recipeScalar(values.value, numeric);
+                return {
+                    type: 'check',
+                    label: col + ' = ' + token,
+                    value: c + '[data.rowCount - 1] === ' + eqLit(values.value, numeric),
+                    detail: c + '[data.rowCount - 1]'
+                };
+            }
+            if (variant.id === 'sequence') {
+                const seq = recipeSequence(values.sequence, numeric);
+                return timingWidget(
+                    { column: col, sequence: seq },
+                    col + ' path ' + seq.join(' → ')
+                );
+            }
+            if (variant.id === 'gap') {
+                const from = recipeScalar(values.from, numeric);
+                const to = recipeScalar(values.to, numeric);
+                const timing = { column: col, from: from, to: to, gapMax: values.gapMax };
+                assignFinite(timing, 'warnGapMax', values.warnGapMax);
+                return timingWidget(timing, col + ' ' + from + ' → ' + to + ' ≤ ' + values.gapMax);
+            }
+            if (variant.id === 'crossMax') {
+                const call = values.dir && values.dir !== 'both'
+                    ? 'crossings(' + c + ', ' + values.level + ', ' + quoteJs(values.dir) + ')'
+                    : 'crossings(' + c + ', ' + values.level + ')';
+                const dirBit = values.dir && values.dir !== 'both' ? values.dir + ' ' : '';
+                return {
+                    type: 'check',
+                    label: col + ' ' + dirBit + 'crossings of ' + values.level + ' ≤ ' + values.max,
+                    value: call + '.length <= ' + values.max,
+                    detail: call + ".length + ' crossings'"
+                };
+            }
+            if (variant.id === 'mono') {
+                const opt = values.dir && values.dir !== 'nondecreasing'
+                    ? ', { direction: ' + quoteJs(values.dir) + ' }'
+                    : '';
+                return {
+                    type: 'check',
+                    label: col + ' is ' + values.dir,
+                    value: 'isMonotonic(' + c + opt + ')',
+                    detail: 'monotonicViolations(' + c + opt + ").length + ' breaks'"
+                };
+            }
+            if (variant.id === 'percentile') {
+                return {
+                    type: 'check',
+                    label: col + ' p' + values.p + ' ≤ ' + values.max,
+                    value: 'percentile(' + c + ', ' + values.p + ') <= ' + values.max,
+                    detail: 'percentile(' + c + ', ' + values.p + ')',
+                    format: '2'
+                };
+            }
+            if (variant.id === 'when') {
+                const measure = {
+                    source: recipeMeasureSource(),
+                    column: col,
+                    agg: values.agg || 'max'
+                };
+                assignFinite(measure, 'min', values.min);
+                assignFinite(measure, 'max', values.max);
+                assignFinite(measure, 'warnMin', values.warnMin);
+                assignFinite(measure, 'warnMax', values.warnMax);
+                const equals = recipeToken(values.equals);
+                const windowColumn = String(values.windowColumn || '').trim();
+                let bound = '';
+                if (Number.isFinite(values.min) && Number.isFinite(values.max)) {
+                    bound = ' in [' + values.min + ', ' + values.max + ']';
+                } else if (Number.isFinite(values.max)) {
+                    bound = ' ≤ ' + values.max;
+                } else if (Number.isFinite(values.min)) {
+                    bound = ' ≥ ' + values.min;
+                }
+                return {
+                    type: 'check',
+                    label: col + ' ' + measure.agg + ' during ' + windowColumn +
+                        '=' + equals + bound,
+                    when: {
+                        window: {
+                            source: String(values.windowSource || '').trim(),
+                            column: String(values.windowColumn || '').trim(),
+                            equals: equals
+                        },
+                        measure: measure
+                    },
+                    format: '1'
+                };
+            }
+            if (variant.id === 'enter' || variant.id === 'hold') {
+                const timing = { column: col };
+                let label = col;
+                if (variant.id === 'enter') {
+                    timing.enter = numeric && Number.isFinite(Number(values.enter))
+                        ? Number(values.enter) : String(values.enter).trim();
+                    timing.within = values.within;
+                    assignFinite(timing, 'warnWithin', values.warnWithin);
+                    label = col + ' enters ' + timing.enter + ' within ' + timing.within;
+                } else {
+                    timing.hold = numeric && Number.isFinite(Number(values.hold))
+                        ? Number(values.hold) : String(values.hold).trim();
+                    timing.holdMin = values.holdMin;
+                    assignFinite(timing, 'holdMax', values.holdMax);
+                    assignFinite(timing, 'warnHoldMin', values.warnHoldMin);
+                    label = col + ' holds ' + timing.hold + ' ≥ ' + timing.holdMin;
+                    if (Number.isFinite(values.holdMax)) {
+                        label += ' ≤ ' + values.holdMax;
+                    }
+                }
+                return timingWidget(timing, label);
             }
             const lim = { column: col };
             if (variant.id === 'max' || variant.id === 'band') {
@@ -7153,12 +7543,34 @@
             renderInspector();
         });
         box.appendChild(field('Recipe', varSel));
+        if (variant && variant.note) {
+            box.appendChild(el('div', 'dash-inspector-hint', variant.note));
+        }
 
         const params = (variant && variant.params) || [];
         for (let i = 0; i < params.length; i++) {
             const spec = params[i];
             let input;
-            if (spec.select) {
+            if (spec.files) {
+                const choices = recipeFileChoices();
+                if (!choices.length) {
+                    input = document.createElement('input');
+                    input.type = 'text';
+                    input.placeholder = 'file.csv';
+                    const raw = recipeDraft.params[spec.key];
+                    input.value = raw == null || raw === '' ? '' : String(raw);
+                } else {
+                    input = document.createElement('select');
+                    const cur = values[spec.key] || choices[0].value;
+                    for (let s = 0; s < choices.length; s++) {
+                        const opt = document.createElement('option');
+                        opt.value = choices[s].value;
+                        opt.textContent = choices[s].label;
+                        opt.selected = opt.value === cur;
+                        input.appendChild(opt);
+                    }
+                }
+            } else if (spec.select) {
                 input = document.createElement('select');
                 const cur = values[spec.key] || spec.select[0];
                 for (let s = 0; s < spec.select.length; s++) {
