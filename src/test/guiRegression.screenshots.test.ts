@@ -1875,6 +1875,32 @@ suite('GUI regression screenshots', function () {
         shot('08s-dashboard-verdict-widget');
         shot('08t-dashboard-kpis-band');
 
+        await vscode.commands.executeCommand('vsplotter.dashboardEditorAction', 'enter');
+        await sleep(1500);
+        const kpiProbe = await withTimeout(
+            Promise.resolve(vscode.commands.executeCommand(
+                'vsplotter.dashboardEditorAction',
+                'probeKpiItems'
+            )),
+            15000,
+            'probeKpiItems'
+        ) as {
+            kpiHandles?: number;
+            kpiRemoves?: number;
+            kpiLabels?: string[];
+            error?: string;
+        };
+        assert.ok(kpiProbe, 'KPI item probe timed out');
+        assert.ok(!kpiProbe.error, kpiProbe.error || 'KPI item probe error');
+        assert.strictEqual(kpiProbe.kpiHandles, 3, 'each KPI item needs a gripper');
+        assert.strictEqual(kpiProbe.kpiRemoves, 3, 'each KPI item needs Remove');
+        assert.deepStrictEqual(
+            kpiProbe.kpiLabels,
+            ['Peak Temp', '100° crossings', 'Peak ≤ 125°']
+        );
+        await sleep(400);
+        shot('08v-dashboard-kpis-edit');
+
         const probe = await withTimeout(
             Promise.resolve(vscode.commands.executeCommand(
                 'vsplotter.dashboardEditorAction',

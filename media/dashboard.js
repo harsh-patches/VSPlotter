@@ -100,6 +100,8 @@
     /** Where the next new widget is spliced. Null appends. */
     let insertAtIndex = null;
     let dragFromIndex = -1;
+    /** Index within the KPI band being reordered. -1 when the drag is a top-level card. */
+    let dragKpiFrom = -1;
     let dragInProgress = false;
     let inspectorDebounce = null;
     let inspectorColumn = null;
@@ -1715,6 +1717,87 @@
         return w;
     }
 
+    function kpiDropIndex(from, target, after) {
+        let to = after ? target + 1 : target;
+        if (from < to) {
+            to -= 1;
+        }
+        return to;
+    }
+
+    function reorderKpiItems(widget, from, target, after) {
+        const items = widget && widget.items;
+        if (!items || from < 0 || from >= items.length || target < 0 || target >= items.length) {
+            return;
+        }
+        const to = kpiDropIndex(from, target, after);
+        if (to === from) {
+            return;
+        }
+        const moved = items.splice(from, 1)[0];
+        items.splice(to, 0, moved);
+        if (layoutDraft) {
+            payload.widgets = layoutDraft.widgets;
+        }
+        markLayoutDirty();
+        rerenderKeepingCache();
+    }
+
+    function bindKpiItemReorder(node, widget, index) {
+        if (!node || !isEditing()) {
+            return;
+        }
+        let handle = node.querySelector(':scope > .dash-edit-handle');
+        if (!handle) {
+            handle = el('span', 'dash-edit-handle codicon codicon-gripper');
+            handle.setAttribute('draggable', 'true');
+            node.insertBefore(handle, node.firstChild);
+        }
+        handle.title = 'Drag to reorder within the band';
+        handle.setAttribute('data-kpi-drag', '1');
+        node.setAttribute('data-kpi-index', String(index));
+        handle.addEventListener('dragstart', function (ev) {
+            dragKpiFrom = index;
+            dragFromIndex = -1;
+            dragInProgress = true;
+            if (ev.dataTransfer) {
+                ev.dataTransfer.setData('text/plain', 'kpi-item:' + index);
+                ev.dataTransfer.effectAllowed = 'move';
+            }
+            ev.stopPropagation();
+        });
+        handle.addEventListener('dragend', function () {
+            dragInProgress = false;
+            dragKpiFrom = -1;
+            clearDropMarks();
+        });
+        node.addEventListener('dragover', function (ev) {
+            if (!isEditing() || dragKpiFrom < 0) {
+                return;
+            }
+            ev.preventDefault();
+            ev.stopPropagation();
+            const box = node.getBoundingClientRect();
+            const before = ev.clientX < box.left + box.width / 2;
+            node.classList.toggle('dash-drop-before', before);
+            node.classList.toggle('dash-drop-after', !before);
+        });
+        node.addEventListener('drop', function (ev) {
+            if (dragKpiFrom < 0) {
+                return;
+            }
+            ev.preventDefault();
+            ev.stopPropagation();
+            const from = dragKpiFrom;
+            const box = node.getBoundingClientRect();
+            const after = ev.clientX >= box.left + box.width / 2;
+            dragInProgress = false;
+            dragKpiFrom = -1;
+            clearDropMarks();
+            reorderKpiItems(widget, from, index, after);
+        });
+    }
+
     async function renderKpis(widget, ctx, table) {
         const w = widgetShell(widget, widget.title || null);
         w.classList.add('dash-kpis');
@@ -1724,14 +1807,17 @@
             if (!item) {
                 continue;
             }
+            let node;
             if (item.type === 'check') {
-                w.appendChild(await renderCheck(item, ctx, table, false, {
+                node = await renderCheck(item, ctx, table, false, {
                     id: widget.id || '',
                     includeScope: widget.includeScope
-                }));
+                });
             } else {
-                w.appendChild(await renderStat(item, ctx, table));
+                node = await renderStat(item, ctx, table);
             }
+            bindKpiItemReorder(node, widget, i);
+            w.appendChild(node);
         }
         return w;
     }
@@ -5613,11 +5699,20 @@
         }
     }
 
+    function columnRaw(value) {
+        if (value == null || value === '') {
+            return null;
+        }
+        const n = Number(value);
+        return Number.isFinite(n) ? n : null;
+    }
+
     function captureLayoutMeta(src) {
         return {
             title: ((src && src.title) || '').trim(),
             match: ((src && src.match) || '').trim(),
-            mode: (src && src.mode) || 'per-file'
+            mode: (src && src.mode) || 'per-file',
+            columns: columnRaw(src && src.columns)
         };
     }
 
@@ -5770,6 +5865,30 @@
         });
         dashSettingsEl.appendChild(field('Title', titleInp));
 
+        const maxCols = layoutApi().MAX_DASHBOARD_COLUMNS || 4;
+        const shownCols = layoutApi().effectiveDashboardColumns(
+            columnRaw(layoutDraft.columns) == null ? undefined : layoutDraft.columns
+        );
+        const colRow = el('div', 'dash-width-radios');
+        for (let i = 1; i <= maxCols; i++) {
+            const chip = el('button', 'dash-width-chip' + (i === shownCols ? ' selected' : ''));
+            chip.type = 'button';
+            chip.textContent = String(i);
+            chip.addEventListener('click', (function (n, btn) {
+                return function () {
+                    const chips = colRow.querySelectorAll('.dash-width-chip');
+                    for (let c = 0; c < chips.length; c++) {
+                        chips[c].classList.toggle('selected', chips[c] === btn);
+                    }
+                    applyDashboardColumns(n);
+                };
+            })(i, chip));
+            colRow.appendChild(chip);
+        }
+        dashSettingsEl.appendChild(field('Columns', colRow));
+        dashSettingsEl.appendChild(el('div', 'dash-inspector-hint',
+            'Card grid tracks. Widget width chips use the same count.'));
+
         const modeSel = document.createElement('select');
         Object.keys(DASHBOARD_MODE_HINTS).forEach(function (value) {
             const opt = document.createElement('option');
@@ -5815,6 +5934,29 @@
         syncMatchHint();
     }
 
+    function applyDashboardColumns(n) {
+        if (!layoutDraft) {
+            return;
+        }
+        const base = layoutMetaSnapshot ? columnRaw(layoutMetaSnapshot.columns) : null;
+        const baseShown = layoutApi().effectiveDashboardColumns(base == null ? undefined : base);
+        const next = n === baseShown ? base : n;
+        const cur = columnRaw(layoutDraft.columns);
+        if (cur === next) {
+            return;
+        }
+        if (next == null) {
+            delete layoutDraft.columns;
+            delete payload.columns;
+        } else {
+            layoutDraft.columns = next;
+            payload.columns = next;
+        }
+        markLayoutDirty();
+        editWidgetSnapshots = null;
+        scheduleRenderDashboard(true);
+    }
+
     function enterEdit() {
         if (!isEditorEnabled() || isEditing()) {
             return;
@@ -5856,6 +5998,13 @@
             layoutDraft.title = layoutMetaSnapshot.title;
             layoutDraft.match = layoutMetaSnapshot.match;
             layoutDraft.mode = layoutMetaSnapshot.mode;
+            if (layoutMetaSnapshot.columns == null) {
+                delete layoutDraft.columns;
+                delete payload.columns;
+            } else {
+                layoutDraft.columns = layoutMetaSnapshot.columns;
+                payload.columns = layoutMetaSnapshot.columns;
+            }
             payload.title = layoutMetaSnapshot.title || payload.name || '';
             payload.match = layoutMetaSnapshot.match;
             payload.mode = layoutMetaSnapshot.mode;
@@ -6048,6 +6197,7 @@
             li.addEventListener('dragstart', (function (idx) {
                 return function (ev) {
                     dragFromIndex = idx;
+                    dragKpiFrom = -1;
                     dragInProgress = true;
                     if (ev.dataTransfer) {
                         ev.dataTransfer.setData('text/plain', String(idx));
@@ -7798,6 +7948,49 @@
         inspectorEl.appendChild(box);
     }
 
+    function kpiItemCaption(item) {
+        if (!item || typeof item !== 'object') {
+            return 'Item';
+        }
+        const kind = item.type === 'check' ? 'Check' : 'Stat';
+        const label = item.label || item.title || '';
+        return label ? (kind + ' · ' + label) : kind;
+    }
+
+    function renderKpiItems(w) {
+        if (!Array.isArray(w.items)) {
+            w.items = [];
+        }
+        const box = el('div', 'dash-inspector-field');
+        box.appendChild(el('label', null, 'Items'));
+        for (let i = 0; i < w.items.length; i++) {
+            const row = el('div', 'dash-kpi-item-row');
+            row.appendChild(el('span', 'dash-kpi-item-label', kpiItemCaption(w.items[i])));
+            const remove = el('button', 'dash-edit-mini');
+            remove.type = 'button';
+            remove.textContent = 'Remove';
+            if (w.items.length <= 1) {
+                remove.disabled = true;
+                remove.title = 'A KPI band needs at least one item';
+            }
+            remove.addEventListener('click', (function (index) {
+                return function () {
+                    if (!Array.isArray(w.items) || w.items.length <= 1) {
+                        return;
+                    }
+                    w.items.splice(index, 1);
+                    renderInspector();
+                    scheduleInspectorApply();
+                };
+            })(i));
+            row.appendChild(remove);
+            box.appendChild(row);
+        }
+        box.appendChild(el('div', 'dash-inspector-hint',
+            'Drag a gripper on the band to reorder. Remove drops that item. The last item stays.'));
+        inspectorEl.appendChild(box);
+    }
+
     function renderCompareColumns(w) {
         if (!Array.isArray(w.columns)) {
             w.columns = [];
@@ -8068,6 +8261,10 @@
             renderCompareLimits(w);
         }
 
+        if (w.type === 'kpis') {
+            renderKpiItems(w);
+        }
+
         const details = document.createElement('details');
         details.className = 'dash-advanced-json';
         const sum = document.createElement('summary');
@@ -8144,7 +8341,7 @@
         const row = el('div', 'dash-inspector-hint-row');
         if (w) {
             const hint = w.type === 'kpis'
-                ? 'This KPI band is selected. Column recipes add items to it. Clear the selection to add the next card after this one, or click a gap to choose another slot.'
+                ? 'This KPI band is selected. Drag an item gripper to reorder inside the band. The Items list removes one stat or check. Column recipes add items. Clear the selection to add the next card after this one, or click a gap to choose another slot.'
                 : w.type === 'compare'
                     ? 'This compare table is selected. Column recipes add columns to it. Clear the selection to add the next card after this one, or click a gap to choose another slot.'
                     : 'A card is selected, so this panel edits that card. Clear the selection to add the next card after this one, or click a gap to choose another slot.';
@@ -8304,6 +8501,16 @@
         }
     }
 
+    /** Band / card gripper. Skips handles on widgets nested inside this card. */
+    function editorDragHandle(node) {
+        if (!node || !node.querySelector) {
+            return null;
+        }
+        return node.querySelector(':scope > .dash-edit-handle') ||
+            node.querySelector(':scope > .widget-title > .dash-edit-handle') ||
+            node.querySelector(':scope > .dash-gate-meta .dash-edit-handle');
+    }
+
     function decorateEditorWidgets() {
         if (!isEditing() || !rootEl) {
             highlightedNodes = [];
@@ -8368,10 +8575,11 @@
                 continue;
             }
             const widgetIndex = indexes[0];
-            const handle = node.querySelector('.dash-edit-handle');
+            const handle = editorDragHandle(node);
             if (handle) {
                 handle.addEventListener('dragstart', function (ev) {
                     dragFromIndex = widgetIndex;
+                    dragKpiFrom = -1;
                     dragInProgress = true;
                     if (ev.dataTransfer) {
                         ev.dataTransfer.setData('text/plain', String(widgetIndex));
@@ -8532,6 +8740,8 @@
             }
         } else if (action === 'probeInspector') {
             probeInspectorInputs();
+        } else if (action === 'probeKpiItems') {
+            probeKpiItems();
         }
     }
 
@@ -8604,6 +8814,70 @@
                     minFocused: minFocused,
                     title: w && w.title,
                     limits: w && w.limits ? JSON.parse(JSON.stringify(w.limits)) : null
+                });
+            }
+        } catch (err) {
+            if (vscode) {
+                vscode.postMessage({
+                    command: 'inspectorProbeResult',
+                    error: err && err.message ? String(err.message) : String(err)
+                });
+            }
+        }
+    }
+
+    function probeKpiItems() {
+        try {
+            if (!layoutDraft) {
+                enterEdit();
+            }
+            if (!layoutDraft) {
+                if (vscode) {
+                    vscode.postMessage({
+                        command: 'inspectorProbeResult',
+                        error: 'Edit layout is not available for this dashboard'
+                    });
+                }
+                return;
+            }
+            let idx = -1;
+            for (let i = 0; i < layoutDraft.widgets.length; i++) {
+                if (layoutDraft.widgets[i] && layoutDraft.widgets[i].type === 'kpis') {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx < 0) {
+                if (vscode) {
+                    vscode.postMessage({
+                        command: 'inspectorProbeResult',
+                        error: 'No KPI band on this dashboard'
+                    });
+                }
+                return;
+            }
+            selectedWidgetIndex = idx;
+            inspectorPending = null;
+            renderInspector();
+            paintSelectionChrome();
+            const band = rootEl ? rootEl.querySelector('.dash-kpis') : null;
+            const handles = band
+                ? band.querySelectorAll(':scope > .dash-widget > .dash-edit-handle[data-kpi-drag="1"]')
+                : [];
+            const removes = inspectorEl
+                ? inspectorEl.querySelectorAll('.dash-kpi-item-row button')
+                : [];
+            const labels = [];
+            const items = layoutDraft.widgets[idx].items || [];
+            for (let i = 0; i < items.length; i++) {
+                labels.push((items[i] && items[i].label) || '');
+            }
+            if (vscode) {
+                vscode.postMessage({
+                    command: 'inspectorProbeResult',
+                    kpiHandles: handles.length,
+                    kpiRemoves: removes.length,
+                    kpiLabels: labels
                 });
             }
         } catch (err) {

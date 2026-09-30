@@ -210,15 +210,50 @@ suite('dashboardEditor helpers', () => {
         assert.strictEqual(cleared.match, null);
         assert.strictEqual(cleared.mode, 'per-file');
 
+        const omittedCols = pruneHostFilledLayoutFields(bare, { widgets: bare.widgets || [] });
+        assert.strictEqual(omittedCols.columns, undefined);
+        const setCols = pruneHostFilledLayoutFields(bare, { widgets: bare.widgets || [], columns: 3 });
+        assert.strictEqual(setCols.columns, 3);
+        const sameCols = pruneHostFilledLayoutFields(
+            { name: 'Runs', columns: 4, widgets: [] },
+            { widgets: [], columns: 4 }
+        );
+        assert.strictEqual(sameCols.columns, undefined);
+        const changedCols = pruneHostFilledLayoutFields(
+            { name: 'Runs', columns: 4, widgets: [] },
+            { widgets: [], columns: 2 }
+        );
+        assert.strictEqual(changedCols.columns, 2);
+        const wideConfig = {
+            [VS_DASHBOARDS_CONFIG_KEY]: {
+                Runs: { widgets: [{ type: 'markdown', text: 'old' }] }
+            }
+        };
+        const widened = applyLayoutDraftToConfig(wideConfig, 'Runs', {
+            widgets: [{ type: 'markdown', text: 'wide', span: 3 }],
+            columns: 4
+        });
+        assert.ok(widened.ok);
+        if (widened.ok) {
+            const entry = (widened.config[VS_DASHBOARDS_CONFIG_KEY] as Record<string, {
+                columns?: number;
+                widgets: Array<{ span?: number }>;
+            }>).Runs;
+            assert.strictEqual(entry.columns, 4);
+            assert.strictEqual(entry.widgets[0].span, 3);
+        }
+
         const parsed = layoutDraftFromMessage({
             widgets: [{ type: 'markdown', text: 'hi' }],
             title: 'Gate',
             match: '  .*\\.csv$  ',
-            mode: 'composite'
+            mode: 'composite',
+            columns: 3
         });
         assert.ok(parsed.draft);
         assert.strictEqual(parsed.draft && parsed.draft.match, '.*\\.csv$');
         assert.strictEqual(parsed.draft && parsed.draft.mode, 'composite');
+        assert.strictEqual(parsed.draft && parsed.draft.columns, 3);
         assert.ok(isDashboardMode('both'));
         assert.ok(!isDashboardMode('overlay'));
         const bad = layoutDraftFromMessage({

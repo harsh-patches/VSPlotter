@@ -3894,7 +3894,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     return;
                 }
                 entry.panel.reveal(undefined, true);
-                if (action === 'probeInspector') {
+                if (action === 'probeInspector' || action === 'probeKpiItems') {
                     return await new Promise(resolve => {
                         const timer = setTimeout(() => {
                             entry.inspectorProbeWait = undefined;

@@ -388,6 +388,16 @@
         .dash-inspector-hint-row { margin: 0 0 8px; }
         .dash-inspector-hint-row .dash-inspector-hint { margin-top: 0; }
         .dash-edit-mini:disabled { opacity: 0.45; cursor: default; }
+        .dash-kpi-item-row { display: flex; gap: 4px; align-items: center; margin-bottom: 4px; }
+        .dash-kpi-item-row .dash-kpi-item-label {
+            flex: 1 1 auto;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-size: 12px;
+        }
+        .dash-kpi-item-row .dash-edit-mini { flex: 0 0 auto; }
         .dash-compare-col { display: flex; gap: 4px; align-items: center; margin-bottom: 2px; }
         .dash-compare-col input[type="text"] { flex: 1 1 auto; min-width: 0; }
         .dash-compare-col input.dash-compare-format { flex: 0 0 48px; }
