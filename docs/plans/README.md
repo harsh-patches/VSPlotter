@@ -9,6 +9,7 @@ Handoff specs that shipped in **1.10.8**. Kept for diagnosis notes; do not re-im
 | [desktop/00-executive-summary.md](desktop/00-executive-summary.md) | **proposal** | Human-readable summary of the desktop-capabilities trade study |
 | [desktop/01-trade-study-and-implementation-plan.md](desktop/01-trade-study-and-implementation-plan.md) | **proposal** | Agent handoff: repository findings, alternatives, weighted study, recommended two-tier architecture (VS Code floating windows + loopback service/browser windows), work packages WP-001…024 |
 | [desktop/02-decision-register.md](desktop/02-decision-register.md) | **proposal** | Decisions, owner approvals (`OWN-*`), assumptions, unresolved questions, risks |
+| [desktop/03-revision-package-manager.md](desktop/03-revision-package-manager.md) | **current** | 2026-10-08 rescore: a Cargo-installed desktop executable is allowed outside the VSIX; the September hybrid stays the default build |
 
 ## Shipped in 1.10.8
 

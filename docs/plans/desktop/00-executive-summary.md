@@ -1,19 +1,33 @@
 # VSPlotter desktop capabilities — executive summary
 
-**Status:** proposal (research and planning only; nothing implemented).
+**Status:** revised 2026-10-08 (research and planning only; nothing implemented).
 **Baseline reviewed:** `main` @ `17e37e8` (2026-09-08), `package.json` version `1.10.8` (tagged `v1.10.8`).
-**Companion documents:** [trade study and implementation plan](01-trade-study-and-implementation-plan.md) (agent handoff), [decision and assumption register](02-decision-register.md).
+**Companion documents:** [trade study and implementation plan](01-trade-study-and-implementation-plan.md) (September baseline), [revision for a package-manager desktop app](03-revision-package-manager.md) (current), [decision and assumption register](02-decision-register.md).
 
-## Recommendation
+## Current recommendation (2026-10-08)
+
+The extension stays a VSIX. A desktop application may now be a **separate, optional executable installed with a standard package manager** (Cargo is the example). That change does **not** replace the September hybrid as the default build. It adds an optional native shell after the shared host exists.
+
+1. **Tier 1 — Floating VS Code windows.** Still the first thing to ship. No extra install.
+2. **Tier 2 — Loopback service.** Still the shared host for the CLI, browser windows, backends, and any native shell. Browser `--app` windows stay a fallback, not the native product.
+3. **Tier 3 — Optional Cargo-distributed window shell.** A small Rust binary (`wry`/`tao`, or Tauri 2 if its sidecar and bundle tooling earn their keep) loads the same `media/` pages and talks to the TypeScript Host Core. Install with `cargo install --git` and, once release assets exist, `cargo binstall`. Do not put this binary in the VSIX. Do not rewrite the plot engine in Rust. Do not vendor Node inside the crate (crates.io’s crate limit is 10 MiB). The shell uses `node` on `PATH`, or the installed VS Code/Cursor executable with `ELECTRON_RUN_AS_NODE=1`.
+
+Electron inside the VSIX stays rejected. An Electron app outside the VSIX is a legal package-manager artifact (winget, Homebrew) but a worse fit than Cargo: its usual packages are per-OS installers, and it ships a second Chromium. Use it only if the system webview cannot run the existing AG Grid / uPlot UI.
+
+The rescore is in [03-revision-package-manager.md](03-revision-package-manager.md). Weighted totals under the new rules: hybrid A+D **454**, browser service **436**, VS Code windows only **431**, hybrid A+Cargo shell **418**, Cargo shell alone **410**, Electron-outside-VSIX **390** (maximum 500). The Cargo shell wins native window chrome and the Rust install story. It loses on the system WebKit dependency, a second language, and current Linux-only CI.
+
+## September 2026 recommendation
 
 Adopt a **two-tier, host-neutral architecture** that adds desktop-style windows without introducing a new GUI runtime:
 
 1. **Tier 1 — Floating VS Code windows.** Reuse VS Code's own auxiliary-window feature. Every VSPlotter chart, grid, and dashboard panel gains an *Open in New Window* action that moves the existing webview panel into an independently movable, resizable, multi-monitor OS window (VS Code ≥ 1.88 supports webview panels in floating windows). This is the zero-packaging path and covers the core "movable and resizable windows" requirement inside the IDE.
 2. **Tier 2 — Loopback service + browser app windows.** Extract the host-side logic that today lives in `src/extension.ts` closures into a host-neutral **Host Core**, and run it behind a small loopback HTTP + WebSocket **VSPlotter Service** (plain Node, launched with VS Code's own executable under `ELECTRON_RUN_AS_NODE` — the exact mechanism `src/formats.ts` already uses). The service serves the *same* `media/` shells the extension and CLI already use and opens them as standalone windows in the local browser (Chromium/Edge `--app` mode when available, default browser otherwise). The same service is the gateway for **user-provided Rust/C++ backends** and **real-time streaming**, and is exposed from the CLI (`vsplotter serve --live`) so windows work without VS Code at all.
 
-A standalone Electron or Tauri application is **not recommended now**. If ever wanted, it becomes an *optional* third distribution channel that reuses the same Host Core and WebSocket transport; it must never be a prerequisite for the VSIX.
+A standalone Electron or Tauri application was **not recommended as the September default**. The October revision keeps that default and changes the rejection: an optional Cargo-distributed shell is now in scope. It must never be required to install or use the VSIX.
 
-## Alternatives considered
+## September alternatives
+
+The October rescore (candidates E, F, I) is in the revision document. This table is the September verdict under the old VSIX-only rule.
 
 | Candidate | Verdict | Why |
 |---|---|---|

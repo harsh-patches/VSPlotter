@@ -80,3 +80,53 @@ Legend — **Status:** `decided` (by this analysis), `owner` (requires repositor
 | RISK-007 | Backend protocol churn breaks third-party backends. | Medium / medium | Versioned protocol (`protocolVersion`), capability negotiation, JSON schema in `schemas/`, compatibility tests with the reference backends. | WP-009, WP-020 |
 | RISK-008 | Memory growth from unbounded buffers. | Medium / high | Ring buffers with explicit caps (points and bytes) per signal; recording to disk instead of RAM. | WP-011, WP-014 |
 | RISK-009 | VSIX accidentally grows (e.g. reference backend sources, recordings, test fixtures). | Low / medium | VSIX content assertion script in WP-016 with an allow-list and size budget. | WP-016 |
+
+## 6. Revision 2026-10-08 — package-manager desktop app
+
+The constraint change and rescore are in [03-revision-package-manager.md](03-revision-package-manager.md). Entries here supersede earlier rows only where the “Supersedes” column says so. Do not renumber the September IDs.
+
+### Decisions (DEC-014–020)
+
+| ID | Decision | Supersedes | Rationale |
+|---|---|---|---|
+| DEC-014 | R1 splits into R1a and R1b. The extension stays a VSIX and must work with no second install. A desktop executable may be distributed separately through a standard package manager (Cargo, npm, Homebrew, winget, apt). A custom installer is not an acceptable primary channel. | The blanket reading of DEC-002 | Owner direction, 2026-10-08. |
+| DEC-015 | Default build order stays the September hybrid: Tier 1 floating VS Code windows, then the TypeScript Host Core and loopback service. Browser `--app` windows are the standalone fallback. | DEC-001’s implication that no further shell will be designed | Rescore: H 454, I 418, E 410, F 390 (max 500). Sensitivity that boosts native windows and Rust-author fit still ranks H first (458) and I second (442). |
+| DEC-016 | An optional Tier 3 Rust window shell is in scope after the service exists. Prefer `wry` + `tao` for the spike. Adopt full Tauri 2 only if that spike needs its sidecar, menu, or bundle tooling. The shell embeds `media/` and contains no plot engine. | OWN-005 option (a) “not planned” | R1b allows it. R4 forbids a Rust rewrite of the engine. |
+| DEC-017 | The shell’s JS host is discovered, not vendored: `node` on `PATH` (≥ 18), else the VS Code/Cursor executable with `ELECTRON_RUN_AS_NODE=1`, else a hard error that names both. | — | crates.io’s 10 MiB crate limit cannot hold a Node binary. VS Code-as-Node was verified in plan §2.3. `src/formats.ts` already uses this fallback. |
+| DEC-018 | The Cargo shell is not part of the 1.11.0 Tier 1 release. | DEC-012’s implication that “desktop work” is one minor | Tier 1 does not need Rust. Shipping them together recreates the September scope problem. |
+| DEC-019 | Electron inside the VSIX stays rejected. Electron outside the VSIX is a legal package-manager artifact and the fallback shell only if WebKitGTK/WebView2 cannot run `media/grid.html` and `media/chart.html`. | DEC-002, narrowed | F scores 390, last in the rescore, mostly because typical Electron installers are not Cargo and the app ships a second Chromium. |
+| DEC-020 | Do not document `cargo binstall` as the install command until a GitLab artifact URL is shown to work. The first documented install is `cargo install --git` against this repository. | — | cargo-binstall’s default GitLab permalinks are documented as a GitLab EE API feature. This repo is on gitlab.com. |
+
+### Owner decisions (OWN-011–014)
+
+| ID | Question | Options | Recommendation | Blocks |
+|---|---|---|---|---|
+| OWN-011 | When to start the Rust shell relative to Tier 1. | (a) after Tier 1 and the service; (b) shell spike in parallel with Tier 1; (c) shell instead of Tier 1. | (a). (c) only if a non-VS-Code, non-browser process is a hard product requirement. | WP-022, WP-025 |
+| OWN-012 | Window library. | (a) `wry` + `tao`; (b) Tauri 2 from the start. | (a) for the spike. Revisit if menus or sidecar packaging dominate the spike notes. | WP-025 |
+| OWN-013 | Linux WebKitGTK as a declared distro dependency. | (a) accept `libwebkit2gtk-4.1-0` from apt/dnf; (b) reject and use Electron (F) on Linux. | (a) unless WP-022 shows AG Grid or uPlot broken. | WP-022 |
+| OWN-014 | Prebuilt binary host. | (a) GitLab generic package + explicit binstall `pkg-url`; (b) a second forge used only for release binaries; (c) source install only. | (a). (c) until (a) is demonstrated. | WP-026, UQ-013 |
+
+### Assumptions (ASM-009–011)
+
+| ID | Assumption | Basis | If false |
+|---|---|---|---|
+| ASM-009 | `cargo install --git` of a `wry` binary is an acceptable install for the desktop audience, including a compile on the user machine. | R1b names Cargo. | Ship prebuilt binaries through OWN-014 before calling Tier 3 done. |
+| ASM-010 | WebKitGTK 4.1 and WebView2 can run the existing `media/` UI well enough for a spike gate. | Pages are ordinary HTML/JS. AG Grid 32 and uPlot 1.6.30 have not been tried in those webviews. | DEC-019 fallback: Electron outside the VSIX. |
+| ASM-011 | Users who want the desktop shell already have Node or VS Code/Cursor. | CLI requires Node 18+; the extension requires VS Code. | The shell stays optional and Tier 1/2 still work. Do not vendor Node to paper over this. |
+
+### Unresolved questions (UQ-013–016)
+
+| ID | Question | Evidence required | Blocks |
+|---|---|---|---|
+| UQ-013 | Which GitLab release or generic-package URL does `cargo binstall` accept for this project? | A published test asset and a successful `cargo binstall --pkg-url …`. | WP-026, DEC-020 |
+| UQ-014 | Does AG Grid 32.1.0 and uPlot 1.6.30 render and scroll correctly under WebKitGTK 4.1 and WebView2? | WP-022 spike notes and a screenshot. | OWN-013, DEC-019 |
+| UQ-015 | Can `wry` open a second window in the same process against the same loopback origin without a new webview profile bug? | Spike with two sessions. | WP-025 |
+| UQ-016 | Should the VSIX command *Open in desktop app* shell out to `vsplotter-desktop` on `PATH`, or only document the CLI? | Owner preference (no score impact). | A small follow-up after WP-025; not a Tier 1 blocker |
+
+### Risks (RISK-010–012)
+
+| ID | Risk | Likelihood / impact | Mitigation | Owning WP |
+|---|---|---|---|---|
+| RISK-010 | System webview cannot run the current grid or chart. | Medium / high | WP-022 before packaging. Fall back to F. | WP-022 |
+| RISK-011 | Source install fails for lack of WebKit headers or a JS host. | High / medium | Detect and print the missing package. Do not download it. | WP-025 |
+| RISK-012 | `cargo binstall` is documented and then 404s on GitLab. | Medium / medium | DEC-020: source install first. | WP-026 |

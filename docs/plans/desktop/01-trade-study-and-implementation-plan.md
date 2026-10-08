@@ -1,5 +1,7 @@
 # VSPlotter desktop capabilities — trade study and implementation plan (agent handoff)
 
+> **Revision, 2026-10-08.** A platform-specific executable outside the VSIX is now allowed when a standard package manager installs it. The September scores below assumed the desktop runtime had to live in the VSIX. The current recommendation, rescore, and Cargo/Tauri packaging limits are in [03-revision-package-manager.md](03-revision-package-manager.md). Decisions `DEC-014`–`DEC-020` and `OWN-011`–`OWN-014` supersede the parts of `DEC-002` and `OWN-005` that forbid any out-of-VSIX app.
+
 **Audience:** coding agents implementing the work packages in §8. Read §0, §7, your work package, §9, and §10 before starting. The human-readable overview is [00-executive-summary.md](00-executive-summary.md); stable IDs for decisions/assumptions/questions/risks are in [02-decision-register.md](02-decision-register.md) (`DEC-*`, `OWN-*`, `ASM-*`, `UQ-*`, `RISK-*`).
 
 **Baseline:** `main` @ `17e37e86` (2026-09-08), `package.json` `1.10.8`, tag `v1.10.8` present. All `path:line` references below are against this commit. Line numbers drift; re-locate by symbol name when the file has changed.

@@ -44,7 +44,7 @@ Navigation index for authoring guides and contributor docs. Product overview and
 
 - [AGENTS.md](../AGENTS.md) — Cursor Cloud commands and conventions
 - [Implementation plans](plans/README.md) — 1.10.8 handoff specs (decorations, CSV export, decimation); shipped
-- [Desktop capabilities proposal](plans/desktop/00-executive-summary.md) — trade study and implementation plan for movable/resizable windows, user backends, and streaming (not implemented)
+- [Desktop capabilities proposal](plans/desktop/00-executive-summary.md) — trade study for movable windows, user backends, and streaming; [package-manager revision](plans/desktop/03-revision-package-manager.md) is the current recommendation (not implemented)
 - [Releasing](releasing.md) — Marketplace VSIX + optional npm CLI publish
 - [Agent GUI regression](agent-gui-regression.md)
 - [GUI regression prompt](prompts/gui-regression-run.md)
