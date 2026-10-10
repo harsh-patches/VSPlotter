@@ -4,6 +4,10 @@
 min/max decimation with host zoom, and an IDE dashboard size-gate. Settings and
 limits are in [Implemented behaviour](#implemented-behaviour) (first section).
 
+Plots and dashboards still keep selected columns in memory. The follow-up is
+[lazy plots and dashboards](plans/plan-lazy-plots-dashboards.md) (not started):
+the same offset index, on-demand zoom and table blocks, in the IDE and the CLI.
+
 Everything after that is the measured baseline and design notes behind those
 defaults. Phase 1 (global `PlotFileData` rewrite) remains skipped; plots and
 dashboards store selected columns instead. Numbers come from
