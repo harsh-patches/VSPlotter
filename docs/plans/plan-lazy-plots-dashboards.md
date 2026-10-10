@@ -100,7 +100,7 @@ Per-point σ (`sigmaBounds.window`) is computed on the window read, not stored f
 
 ### Computed columns
 
-Same rule as lazy grids: a formula column is skipped with a warning. Row-local formulas are not evaluated host-side in v1. Users plot the source columns, or open the file under the threshold.
+A plot with computed formula columns, or an X/Y name that is not a CSV header, does not use the index. The file is parsed in full, the same as a plot under the threshold. Lazy grids still skip formula columns on **Plot Selected**.
 
 ### Settings
 

@@ -14,7 +14,7 @@ import {
 } from '../vsplotter';
 import { applyPlotPointBudget, parseDecimationMode } from '../plotDecimate';
 import {
-    assertPlotColumns,
+    plotUsesSourceColumns,
     decidePlotLoadMode,
     lazyPlotWorthIndexing,
     openCsvIndex,
@@ -140,7 +140,10 @@ export async function emitPlot(opts: EmitPlotOptions): Promise<string> {
 
     let lazyTotal = 0;
     let info;
-    const canLazySingle = !PlotSettings.isOverlay(settings)
+    const hasComputed = !!settings.plotComputedColumns
+        && Object.keys(settings.plotComputedColumns).length > 0;
+    const canLazySingle = !hasComputed
+        && !PlotSettings.isOverlay(settings)
         && files.length === 1
         && decidePlotLoadMode(files[0], userSettings.lazyGridThresholdMb, maxPoints) === 'lazy';
     if (canLazySingle) {
@@ -151,33 +154,41 @@ export async function emitPlot(opts: EmitPlotOptions): Promise<string> {
         try {
             if (lazyPlotWorthIndexing(index, maxPoints)) {
                 const columns = { x: settings.x, y: settings.y.slice() };
-                assertPlotColumns(index, columns);
-                if (!quiet) {
-                    cliInfoLog(
-                        'plot',
-                        `indexing ${path.basename(files[0])} (${index.rowCount.toLocaleString()} rows)…`
+                if (plotUsesSourceColumns(index, columns)) {
+                    if (!quiet) {
+                        cliInfoLog(
+                            'plot',
+                            `indexing ${path.basename(files[0])} (${index.rowCount.toLocaleString()} rows)…`
+                        );
+                    }
+                    const streamed = streamPlotEnvelope(index, columns, maxPoints, mode);
+                    const fileData = plotFileDataFromRows(index.headers, streamed.rows, index.columnTypes);
+                    info = await createPlotInfo(
+                        files[0],
+                        settings,
+                        userSettings.enumerateStrings,
+                        fileData,
+                        { allowPrompt: false },
+                        true
                     );
+                    info.rowCount = index.rowCount;
+                    writePlotSeriesDir(index, columns, streamed, path.join(outDir, 'plot-series'));
+                    lazyTotal = index.rowCount;
+                    if (!quiet) {
+                        cliInfoLog(
+                            'plot',
+                            `lazy envelope: ${streamed.rows.length.toLocaleString()} of ` +
+                            `${index.rowCount.toLocaleString()} points (plot-series/)`
+                        );
+                    }
                 }
-                const streamed = streamPlotEnvelope(index, columns, maxPoints, mode);
-                const fileData = plotFileDataFromRows(index.headers, streamed.rows, index.columnTypes);
-                info = await createPlotInfo(
-                    files[0],
-                    settings,
-                    userSettings.enumerateStrings,
-                    fileData,
-                    { allowPrompt: false },
-                    true
-                );
-                info.rowCount = index.rowCount;
-                writePlotSeriesDir(index, columns, streamed, path.join(outDir, 'plot-series'));
-                lazyTotal = index.rowCount;
-                if (!quiet) {
-                    cliInfoLog(
-                        'plot',
-                        `lazy envelope: ${streamed.rows.length.toLocaleString()} of ` +
-                        `${index.rowCount.toLocaleString()} points (plot-series/)`
-                    );
-                }
+            }
+        } catch (err) {
+            info = undefined;
+            lazyTotal = 0;
+            const reason = err instanceof Error ? err.message : String(err);
+            if (!quiet) {
+                cliInfoLog('plot', `index skipped (${reason}); loading the file`);
             }
         } finally {
             index.close();

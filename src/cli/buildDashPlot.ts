@@ -14,7 +14,7 @@ import {
 } from '../plotDecimate';
 import type { CsvRowIndex } from '../csvRowIndex';
 import {
-    assertPlotColumns,
+    plotUsesSourceColumns,
     lazyPlotWorthIndexing,
     plotFileDataFromRows,
     streamPlotEnvelope,
@@ -24,6 +24,7 @@ import {
     createOverlayPlotInfo,
     createPlotInfo,
     materializePlotFileRows,
+    parseFile,
     plotFileRowCount,
     truncatePlotFileToRows,
     PlotSettings,
@@ -444,12 +445,18 @@ export async function buildCliDashPlotCache(
             return;
         }
         try {
-            if (lazyIndex && lazyPlotWorthIndexing(lazyIndex, maxPlotPoints)) {
-                const columns = {
-                    x: sanitized.x || ROW_NUM_NAME,
-                    y: asYList(sanitized.y)
-                };
-                assertPlotColumns(lazyIndex, columns);
+            const columns = {
+                x: sanitized.x || ROW_NUM_NAME,
+                y: asYList(sanitized.y)
+            };
+            const hasComputed = !!sanitized.plotComputedColumns
+                && Object.keys(sanitized.plotComputedColumns).length > 0;
+            if (
+                lazyIndex
+                && !hasComputed
+                && lazyPlotWorthIndexing(lazyIndex, maxPlotPoints)
+                && plotUsesSourceColumns(lazyIndex, columns)
+            ) {
                 const mode = parseDecimationMode(new UserSettings().decimationMode);
                 const streamed = streamPlotEnvelope(lazyIndex, columns, maxPlotPoints, mode);
                 const envelope = plotFileDataFromRows(
@@ -475,13 +482,21 @@ export async function buildCliDashPlotCache(
                 cache[key] = built;
                 return;
             }
-            if (!data) {
+            let plotData = data;
+            if (lazyIndex && (hasComputed || !plotUsesSourceColumns(lazyIndex, columns))) {
+                plotData = await parseFile(file, {
+                    convertNumericColumns: true,
+                    allowPrompt: false,
+                    storeColumnar: true
+                });
+            }
+            if (!plotData) {
                 return;
             }
             cache[key] = await buildCliDashboardPlot(
                 file,
                 sanitized,
-                data,
+                plotData,
                 maxPlotPoints
             );
         } catch (e) {

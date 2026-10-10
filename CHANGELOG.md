@@ -7,7 +7,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ## [1.11.0] - 2026-10-10
 
 ### Added
-- **Lazy CSV plots**: Standalone charts at or above `vsplotter.largeFiles.lazyGridThresholdMb` keep a byte-offset index instead of the full series. The first paint is still the min/max envelope (`plot.maxRenderPoints`). Zoom re-reads that x-window from the file. Formula columns stay skipped. Chart **Save CSV** of a large window streams from the index.
+- **Lazy CSV plots**: Standalone charts at or above `vsplotter.largeFiles.lazyGridThresholdMb` keep a byte-offset index instead of the full series. The first paint is still the min/max envelope (`plot.maxRenderPoints`). Zoom re-reads that x-window from the file. Computed formula columns, and any X/Y name that is not a CSV header, fall back to a full parse so the plot still opens. Chart **Save CSV** of a large window streams from the index.
 - **CLI plot sidecars**: `vsplotter plot` on a large CSV writes `plot-series/` plus a small `index.html`. Opening the file shows the envelope. `vsplotter serve` answers `POST /vsp/viewport` from the original CSV when it is still on disk, otherwise from the chunks. `--max-points 0` still embeds every point.
 - **Lazy dashboards**: A JSON dashboard whose widgets are plots, grids, and single-pass stats/checks (`min`/`max`/`mean`/`std`/`count` of `col()`, and comparisons of those) opens from the offset index without the Preview / Load full prompt. Grids scroll with the infinite row model. Plot zoom uses the same window read. `vsplotter dash` writes `dash-grids/` and `plot-series/` for those files. `dash --check` evaluates the streamable expressions without parsing the whole table.
 

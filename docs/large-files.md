@@ -117,7 +117,7 @@ the series. Zoom calls `vsplotterPlotViewport` (IDE) or `POST /vsp/viewport`
 envelope. Dashboards whose widgets are only plots, grids, and single-pass
 `min`/`max`/`mean`/`std`/`count` expressions skip the size-gate prompt.
 `oversizeOpen: full`, `--max-points 0`, JSON, and custom formats stay eager.
-Formula columns are still skipped.
+Computed formula columns skip the index and use a full parse.
 
 ---
 

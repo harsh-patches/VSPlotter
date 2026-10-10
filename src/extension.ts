@@ -68,7 +68,7 @@ import {
 import { isCsvLikePath, readCsvRowBlock, type CsvRowIndex } from './csvRowIndex';
 import { dashboardDefIsLazySafe, tryEvalStreamableExpr } from './lazyDashExpr';
 import {
-    assertPlotColumns,
+    plotUsesSourceColumns,
     decidePlotLoadMode,
     lazyPlotWorthIndexing,
     openCsvIndex,
@@ -1422,7 +1422,19 @@ export async function activate(context: vscode.ExtensionContext) {
                 return { info };
             }
             const columns = { x: settings.x, y: settings.y.slice() };
-            assertPlotColumns(index, columns);
+            if (!plotUsesSourceColumns(index, columns)) {
+                index.close();
+                index = undefined;
+                const info = await createPlotInfo(
+                    filePath,
+                    settings,
+                    userSettings.enumerateStrings,
+                    existingData,
+                    parseOptions,
+                    skipTreeAdd
+                );
+                return { info };
+            }
             vscode.window.setStatusBarMessage(
                 `Plot ${path.basename(filePath)}: streaming ${index.rowCount.toLocaleString()} rows…`,
                 3000
@@ -1459,7 +1471,20 @@ export async function activate(context: vscode.ExtensionContext) {
                     /* ignore */
                 }
             }
-            throw err;
+            const reason = err instanceof Error ? err.message : String(err);
+            vscode.window.setStatusBarMessage(
+                `Plot ${path.basename(filePath)}: full load (${reason})`,
+                4000
+            );
+            const info = await createPlotInfo(
+                filePath,
+                settings,
+                userSettings.enumerateStrings,
+                existingData,
+                parseOptions,
+                skipTreeAdd
+            );
+            return { info };
         }
     }
 
@@ -2230,7 +2255,7 @@ export async function activate(context: vscode.ExtensionContext) {
         const computed = settings.plotComputedColumns && Object.keys(settings.plotComputedColumns).length > 0;
         if (index && !computed && lazyPlotWorthIndexing(index, maxPoints)) {
             const columns = { x: settings.x, y: settings.y.slice() };
-            assertPlotColumns(index, columns);
+            if (plotUsesSourceColumns(index, columns)) {
             const mode = parseDecimationMode(userSettings.decimationMode);
             const streamed = cachedPlotEnvelope(index, columns, maxPoints, mode);
             const fileData = plotFileDataFromRows(index.headers, streamed.rows, index.columnTypes);
@@ -2250,6 +2275,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 hostViewportDecimate: true,
                 lazyFile: path.resolve(file)
             };
+            }
         }
         const fileData = await loadDashboardFileData(file, cache, { convertNumericColumns: true });
         // Clone: processFileData may write columnTypes (e.g. datetime) onto the object.
@@ -2459,7 +2485,9 @@ export async function activate(context: vscode.ExtensionContext) {
                     const widget = message.widget as PlotWidget;
                     const settings = dashboardPlotSettings(widget);
                     const columns = { x: settings.x, y: settings.y.slice() };
-                    assertPlotColumns(index, columns);
+                    if (!plotUsesSourceColumns(index, columns)) {
+                        throw new Error('Plot viewport is not available for computed columns');
+                    }
                     const xmin = Number((message as { xmin?: number }).xmin);
                     const xmax = Number((message as { xmax?: number }).xmax);
                     const userSettings = new UserSettings();

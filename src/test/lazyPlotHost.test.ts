@@ -9,6 +9,7 @@ import {
     readPlotWindow,
     readPlotWindowFromChunks,
     rowRangeForXWindow,
+    plotUsesSourceColumns,
     streamPlotEnvelope,
     writePlotSeriesDir,
     COARSE_X_STRIDE
@@ -32,6 +33,18 @@ suite('lazyPlotHost', () => {
             assert.strictEqual(decidePlotLoadMode(file, 0, 0), 'eager');
             assert.strictEqual(decidePlotLoadMode(file.replace(/\.csv$/, '.json'), 0, 100), 'eager');
         } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    test('plotUsesSourceColumns accepts CSV headers and rejects formula ids', () => {
+        const { dir, file } = tempCsv('cols.csv', 't,v\n1,2\n');
+        const index = buildCsvRowIndex(file, { inferColumnTypes: true });
+        try {
+            assert.strictEqual(plotUsesSourceColumns(index, { x: 't', y: ['v'] }), true);
+            assert.strictEqual(plotUsesSourceColumns(index, { x: 't', y: ['__vp:v'] }), false);
+        } finally {
+            index.close();
             fs.rmSync(dir, { recursive: true, force: true });
         }
     });

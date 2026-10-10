@@ -563,17 +563,15 @@ export function lazyPlotWorthIndexing(index: CsvRowIndex, maxPoints: number): bo
     return maxPoints > 0 && index.rowCount > maxPoints;
 }
 
-export function assertPlotColumns(index: CsvRowIndex, columns: PlotColumns): void {
+/**
+ * True when every plotted name is a CSV header (or the row-number column).
+ * Formula ids are not in the file, so the caller should parse the whole file
+ * and evaluate them. Lazy loading is an optimization, not a requirement.
+ */
+export function plotUsesSourceColumns(index: CsvRowIndex, columns: PlotColumns): boolean {
     const known = new Set(index.headers);
     known.add(ROW_NUM_NAME);
-    const missing = [columns.x, ...columns.y].filter(c => c && !known.has(c));
-    if (missing.length) {
-        throw new Error(
-            `Cannot lazy-plot missing column(s): ${missing.join(', ')}. ` +
-            'Computed formula columns are skipped on large CSV plots — plot the source columns, ' +
-            'or open the file below vsplotter.largeFiles.lazyGridThresholdMb.'
-        );
-    }
+    return [columns.x, ...columns.y].every(c => !c || known.has(c));
 }
 
 export function envelopeRowCount(data: PlotFileData): number {

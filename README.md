@@ -106,7 +106,7 @@ Very large inputs used to crash both the IDE and the CLI. See
 - **Oversized client-side opens** (JSON, or CSV under the threshold) refuse when
   rows exceed `vsplotter.largeFiles.maxClientSideRows`, offering a preview or
   lazy loading instead of a silent full load.
-- **IDE CSV/TSV plots** at or above the same threshold stream a min/max envelope and re-read the zoomed x-window from the offset index. The page does not hold every sample. `--max-points 0` / a point budget of 0 stays eager.
+- **IDE CSV/TSV plots** at or above the same threshold stream a min/max envelope and re-read the zoomed x-window from the offset index. The page does not hold every sample. `--max-points 0` / a point budget of 0 stays eager. Computed formula columns use a full parse.
 - **JSON dashboards** made of plots, grids, and single-pass `min`/`max`/`mean`/`std`/`count` checks open from that index (no size-gate prompt). Other expressions still use Preview / Load full. CLI `dash` writes `dash-grids/` and `plot-series/`; zoom refinement needs `vsplotter serve`.
 - **Dashboards** cap table/grid **widget payloads** at `vsplotter.dashboard.maxTableRows` (100,000) and
   plots at `vsplotter.dashboard.maxPlotPoints` (50,000), with a visible note when
