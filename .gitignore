@@ -17,6 +17,7 @@ src/test/*
 !src/test/dashboardParseCache.test.ts
 !src/test/csvRowIndex.test.ts
 !src/test/lazyGridHost.test.ts
+!src/test/lazyPlotHost.test.ts
 !src/test/csvExport.mirror.test.ts
 !src/test/csvColumnar.test.ts
 !src/test/dashboardParseColumns.test.ts

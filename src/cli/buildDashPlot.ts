@@ -12,6 +12,14 @@ import {
     parseDecimationMode,
     type DecimationMode
 } from '../plotDecimate';
+import type { CsvRowIndex } from '../csvRowIndex';
+import {
+    assertPlotColumns,
+    lazyPlotWorthIndexing,
+    plotFileDataFromRows,
+    streamPlotEnvelope,
+    writePlotSeriesDir
+} from '../lazyPlotHost';
 import {
     createOverlayPlotInfo,
     createPlotInfo,
@@ -56,6 +64,10 @@ export type CliDashPlotPayload = {
     totalPoints: number;
     drawnPoints?: number;
     rangeWarnings?: string[];
+    hostViewportDecimate?: boolean;
+    lazyFile?: string;
+    /** Relative `plot-series/…` directory for `vsplotter serve` zoom. */
+    seriesDir?: string;
 };
 
 /** Wire format: fingerprint → serialized plot (same shape as IDE dashboard RPC). */
@@ -396,6 +408,10 @@ export type BuildCliDashPlotCacheOptions = {
     htmlBody?: string;
     htmlIncludes?: Record<string, unknown[]>;
     maxPlotPoints?: number;
+    /** Large CSVs already indexed by the emitter. Plots stream an envelope instead of `byAbs`. */
+    lazyIndexes?: Map<string, CsvRowIndex>;
+    /** Emit root; plot-series chunks are written under this directory. */
+    seriesOutDir?: string;
 };
 
 /**
@@ -415,7 +431,8 @@ export async function buildCliDashPlotCache(
     const putPlot = async (file: string, widget: PlotWidgetLike) => {
         const abs = path.resolve(file);
         const data = byAbs.get(abs) || byAbs.get(file);
-        if (!data) {
+        const lazyIndex = opts.lazyIndexes?.get(abs);
+        if (!data && !lazyIndex) {
             return;
         }
         const sanitized = sanitizeForCache(widget, file, byAbs, dashboardX);
@@ -427,6 +444,40 @@ export async function buildCliDashPlotCache(
             return;
         }
         try {
+            if (lazyIndex && lazyPlotWorthIndexing(lazyIndex, maxPlotPoints)) {
+                const columns = {
+                    x: sanitized.x || ROW_NUM_NAME,
+                    y: asYList(sanitized.y)
+                };
+                assertPlotColumns(lazyIndex, columns);
+                const mode = parseDecimationMode(new UserSettings().decimationMode);
+                const streamed = streamPlotEnvelope(lazyIndex, columns, maxPlotPoints, mode);
+                const envelope = plotFileDataFromRows(
+                    lazyIndex.headers,
+                    streamed.rows,
+                    lazyIndex.columnTypes
+                );
+                const built = await buildCliDashboardPlot(file, sanitized, envelope, maxPlotPoints);
+                built.downsampled = true;
+                built.totalPoints = lazyIndex.rowCount;
+                built.hostViewportDecimate = true;
+                built.lazyFile = abs;
+                if (opts.seriesOutDir) {
+                    const seriesRel = path.posix.join('plot-series', key.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80));
+                    writePlotSeriesDir(
+                        lazyIndex,
+                        columns,
+                        streamed,
+                        path.join(opts.seriesOutDir, seriesRel)
+                    );
+                    built.seriesDir = seriesRel;
+                }
+                cache[key] = built;
+                return;
+            }
+            if (!data) {
+                return;
+            }
             cache[key] = await buildCliDashboardPlot(
                 file,
                 sanitized,

@@ -1480,6 +1480,63 @@ suite('VSPlotter CLI', () => {
         }
     });
 
+    test('emitPlot writes a plot-series envelope and serve viewport keeps a spike', async function () {
+        this.timeout(30000);
+        const cfg = vscode.workspace.getConfiguration('vsplotter');
+        const prevThreshold = cfg.inspect('largeFiles.lazyGridThresholdMb')?.globalValue;
+        const prevPoints = cfg.inspect('plot.maxRenderPoints')?.globalValue;
+        await cfg.update('largeFiles.lazyGridThresholdMb', 0, vscode.ConfigurationTarget.Global);
+        await cfg.update('plot.maxRenderPoints', 20, vscode.ConfigurationTarget.Global);
+        let handle: Awaited<ReturnType<typeof startServeFolder>> | undefined;
+        try {
+            const csv = path.join(tmpRoot, 'lazy-plot.csv');
+            const lines = ['x,y'];
+            for (let i = 0; i < 120; i++) {
+                lines.push(`${i},${i === 70 ? 12345 : Math.sin(i / 8)}`);
+            }
+            fs.writeFileSync(csv, lines.join('\n') + '\n');
+            const outDir = path.join(tmpRoot, 'lazy-plot-out');
+            await emitPlot({
+                extensionRoot: root,
+                files: [csv],
+                x: 'x',
+                y: ['y'],
+                outDir,
+                quiet: true
+            });
+            const manifest = JSON.parse(
+                fs.readFileSync(path.join(outDir, 'plot-series', 'manifest.json'), 'utf8')
+            );
+            assert.strictEqual(manifest.rowCount, 120);
+            assert.ok(fs.existsSync(path.join(outDir, 'plot-series', '0000.json')));
+            const html = fs.readFileSync(path.join(outDir, 'index.html'), 'utf8');
+            assert.ok(html.includes('"hostViewportDecimate":true') || html.includes('"hostViewportDecimate": true'));
+            handle = await startServeFolder({ dir: outDir, port: 0 });
+            const res = await fetch(handle.url + 'vsp/viewport', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ xmin: 60, xmax: 80 })
+            });
+            const body = await res.json() as { data?: number[][]; error?: string };
+            assert.strictEqual(res.ok, true, body.error || 'viewport failed');
+            assert.ok(body.data && body.data[1].includes(12345), 'zoomed window keeps the spike');
+        } finally {
+            if (handle) {
+                await handle.close();
+            }
+            await cfg.update(
+                'largeFiles.lazyGridThresholdMb',
+                prevThreshold === undefined ? undefined : prevThreshold,
+                vscode.ConfigurationTarget.Global
+            );
+            await cfg.update(
+                'plot.maxRenderPoints',
+                prevPoints === undefined ? undefined : prevPoints,
+                vscode.ConfigurationTarget.Global
+            );
+        }
+    });
+
     test('vsplotter serve plots sidecar from CSV index and chunk fallback', async function () {
         this.timeout(30000);
         const cfg = vscode.workspace.getConfiguration('vsplotter');

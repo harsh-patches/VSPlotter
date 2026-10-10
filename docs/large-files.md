@@ -4,9 +4,9 @@
 min/max decimation with host zoom, and an IDE dashboard size-gate. Settings and
 limits are in [Implemented behaviour](#implemented-behaviour) (first section).
 
-Plots and dashboards still keep selected columns in memory. The follow-up is
-[lazy plots and dashboards](plans/plan-lazy-plots-dashboards.md) (not started):
-the same offset index, on-demand zoom and table blocks, in the IDE and the CLI.
+**Shipped in 1.11.0:** the same offset index for CSV plots and for JSON
+dashboards whose widgets are plots, grids, and single-pass aggregates.
+See [lazy plots and dashboards](plans/plan-lazy-plots-dashboards.md).
 
 Everything after that is the measured baseline and design notes behind those
 defaults. Phase 1 (global `PlotFileData` rewrite) remains skipped; plots and
@@ -106,6 +106,18 @@ x-window on zoom; **double-click** restores the full-range envelope (not the
 already-sliced window). Dashboard plots use `maxPlotPoints` (50,000) with the
 same algorithm. `vsplotter.decimationMode` = `stride` restores the old every-n'th
 sample. Plot/dashboard parses store columns, not row objects.
+
+### Phase 5 — lazy plots and dashboards (1.11.0)
+
+CSV/TSV plots and JSON dashboards above `lazyGridThresholdMb` use the same
+offset index as grids (`src/lazyPlotHost.ts`). The host keeps the envelope, not
+the series. Zoom calls `vsplotterPlotViewport` (IDE) or `POST /vsp/viewport`
+(`vsplotter serve`). CLI `plot` writes `plot-series/`; CLI `dash` writes
+`dash-grids/` plus per-widget `plot-series/`. A static HTML open shows the
+envelope. Dashboards whose widgets are only plots, grids, and single-pass
+`min`/`max`/`mean`/`std`/`count` expressions skip the size-gate prompt.
+`oversizeOpen: full`, `--max-points 0`, JSON, and custom formats stay eager.
+Formula columns are still skipped.
 
 ---
 

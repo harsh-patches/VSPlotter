@@ -409,13 +409,25 @@
             throw new Error('No embedded table for ' + file);
         }
         var fileData = toPlotFileData(table);
-        return {
+        var grid = {
             data: fileData,
             gridOptions: (widget && widget.gridOptions) || {},
             userOptions: (widget && widget.userOptions) || {},
             filename: file,
-            rowCount: fileData.rowCount
+            rowCount: fileData.rowCount,
+            totalRows: table.totalRows != null ? table.totalRows : fileData.rowCount
         };
+        if (table.lazyGrid && table.lazyGrid.enabled) {
+            grid.lazyGrid = table.lazyGrid;
+            grid.data = {
+                headers: fileData.headers,
+                rowData: [],
+                columnTypes: fileData.columnTypes
+            };
+            grid.rowCount = 0;
+            grid.totalRows = table.lazyGrid.totalRows;
+        }
+        return grid;
     }
 
     function buildOverlay(files, widget) {
@@ -478,6 +490,27 @@
         }
         if (kind === 'grid') {
             return Promise.resolve(buildGrid(msg.file, msg.widget));
+        }
+        if (kind === 'gridRows') {
+            return Promise.reject(new Error('gridRows is served from chunk files in the page'));
+        }
+        if (kind === 'plotViewport') {
+            return fetch('/vsp/viewport', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    xmin: msg.xmin,
+                    xmax: msg.xmax,
+                    seriesDir: msg.seriesDir || 'plot-series'
+                })
+            }).then(function (res) {
+                return res.json().then(function (body) {
+                    if (!res.ok || (body && body.error)) {
+                        throw new Error((body && body.error) || ('viewport ' + res.status));
+                    }
+                    return body;
+                });
+            });
         }
         if (kind === 'overlayPlot') {
             return Promise.resolve(resolvePlot('overlayPlot', msg.files || [], msg.widget));

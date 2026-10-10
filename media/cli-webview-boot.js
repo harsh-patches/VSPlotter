@@ -423,6 +423,27 @@
                     }
                     return;
                 }
+                if (msg.command === 'vsplotterPlotViewport') {
+                    fetch('/vsp/viewport', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            xmin: msg.xmin,
+                            xmax: msg.xmax,
+                            seriesDir: msg.seriesDir || 'plot-series'
+                        })
+                    }).then(function (res) {
+                        return res.json().then(function (body) {
+                            if (!res.ok || !body || body.error) {
+                                return;
+                            }
+                            deliver(Object.assign({ command: 'vsplotterPlotViewportResult' }, body));
+                        });
+                    }).catch(function () {
+                        /* Static open keeps the embedded envelope. */
+                    });
+                    return;
+                }
                 if (msg.command === 'renderComplete') {
                     afterDashboardRenderComplete();
                     return;

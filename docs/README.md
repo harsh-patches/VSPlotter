@@ -43,7 +43,7 @@ Navigation index for authoring guides and contributor docs. Product overview and
 ## Contributor / release
 
 - [AGENTS.md](../AGENTS.md) — Cursor Cloud commands and conventions
-- [Implementation plans](plans/README.md) — shipped 1.10.8 / 1.10.9 handoff specs, including [dashboard editor + Open Dashboard from CSV](plans/plan-dashboard-editor.md). [Lazy plots and dashboards](plans/plan-lazy-plots-dashboards.md) is not started.
+- [Implementation plans](plans/README.md) — shipped handoff specs, including [dashboard editor + Open Dashboard from CSV](plans/plan-dashboard-editor.md) and [lazy plots and dashboards](plans/plan-lazy-plots-dashboards.md) (1.11.0).
 - [Releasing](releasing.md) — Marketplace VSIX + optional npm CLI publish
 - [Agent GUI regression](agent-gui-regression.md)
 - [GUI regression prompt](prompts/gui-regression-run.md)

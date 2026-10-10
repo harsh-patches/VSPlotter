@@ -13,6 +13,14 @@ export type CliTablePayload = {
     rowCount: number;
     totalRows: number;
     truncated: boolean;
+    /** Chunked grid sidecar for a large CSV (dashboard CLI). */
+    lazyGrid?: {
+        enabled: true;
+        chunkBase: string;
+        chunkSize: number;
+        totalRows: number;
+        file: string;
+    };
 };
 
 /** Wire format embedded in offline dashboard HTML (stringifies each table once). */

@@ -2849,9 +2849,63 @@
                     opts.hooks = Object.assign({}, prevHooks, { setScale: prevSetScale });
                 }
             }
+            if (resolvedLike && resolvedLike.hostViewportDecimate && resolvedLike.lazyFile && !resolvedLike._lazyVp) {
+                resolvedLike._lazyVp = true;
+                resolvedLike._lazyCharts = [];
+                const prevHooks = opts.hooks || {};
+                const hooks = prevHooks.setScale
+                    ? (Array.isArray(prevHooks.setScale) ? prevHooks.setScale.slice() : [prevHooks.setScale])
+                    : [];
+                hooks.push(function (u, key) {
+                    if (key !== 'x') {
+                        return;
+                    }
+                    const xmin = u.scales.x.min;
+                    const xmax = u.scales.x.max;
+                    if (!Number.isFinite(xmin) || !Number.isFinite(xmax)) {
+                        return;
+                    }
+                    if (resolvedLike._lazyTimer) {
+                        clearTimeout(resolvedLike._lazyTimer);
+                    }
+                    resolvedLike._lazyTimer = setTimeout(function () {
+                        request('plotViewport', {
+                            file: resolvedLike.lazyFile,
+                            widget: resolvedLike.lazyWidget,
+                            xmin: xmin,
+                            xmax: xmax,
+                            seriesDir: resolvedLike.seriesDir
+                        }).then(function (res) {
+                            const charts = resolvedLike._lazyCharts || [];
+                            if (!res) {
+                                return;
+                            }
+                            if (res.subplots && res.subplots.length && charts.length === res.subplots.length) {
+                                for (let i = 0; i < charts.length; i++) {
+                                    if (charts[i] && res.subplots[i] && res.subplots[i].data) {
+                                        charts[i].setData(res.subplots[i].data, false);
+                                        if (typeof charts[i].redraw === 'function') {
+                                            charts[i].redraw();
+                                        }
+                                    }
+                                }
+                            } else if (charts[0] && res.data) {
+                                charts[0].setData(res.data, false);
+                                if (typeof charts[0].redraw === 'function') {
+                                    charts[0].redraw();
+                                }
+                            }
+                        }).catch(function () { /* static page keeps the envelope */ });
+                    }, 150);
+                });
+                opts.hooks = Object.assign({}, prevHooks, { setScale: hooks });
+            }
             try {
                 // eslint-disable-next-line no-undef
                 chart = new uPlot(opts, data, host);
+                if (resolvedLike && resolvedLike.hostViewportDecimate && resolvedLike._lazyCharts) {
+                    resolvedLike._lazyCharts.push(chart);
+                }
                 entry.chart = chart;
                 try {
                     host._vsUPlot = chart;
@@ -3013,6 +3067,9 @@
                 plotWidget.subplots !== 'none'
             ) {
                 resolved.subplotLayout = plotWidget.subplots;
+            }
+            if (resolved && resolved.hostViewportDecimate) {
+                resolved.lazyWidget = plotWidget;
             }
             let annotations = [];
             let annotationError = null;
@@ -3481,10 +3538,61 @@
         suppressRowVirtualisation: false
     };
 
+    function fetchDashGridChunks(lazy, startRow, endRow) {
+        const chunkSize = lazy.chunkSize || lazy.blockSize || 5000;
+        const base = lazy.chunkBase;
+        if (!lazy._cache) {
+            lazy._cache = new Map();
+        }
+        const first = Math.floor(startRow / chunkSize);
+        const last = Math.floor(Math.max(startRow, endRow - 1) / chunkSize);
+        const jobs = [];
+        for (let c = first; c <= last; c++) {
+            if (lazy._cache.has(c)) {
+                jobs.push(Promise.resolve(lazy._cache.get(c)));
+            } else {
+                const name = String(c).padStart(4, '0') + '.json';
+                jobs.push(
+                    fetch(base + name).then(function (res) {
+                        if (!res.ok) {
+                            throw new Error('chunk ' + name);
+                        }
+                        return res.json();
+                    }).then(function (rows) {
+                        lazy._cache.set(c, rows);
+                        return rows;
+                    })
+                );
+            }
+        }
+        return Promise.all(jobs).then(function (parts) {
+            const out = [];
+            for (let c = first; c <= last; c++) {
+                const rows = parts[c - first] || [];
+                const baseRow = c * chunkSize;
+                for (let i = 0; i < rows.length; i++) {
+                    const abs = baseRow + i;
+                    if (abs >= startRow && abs < endRow) {
+                        out.push(rows[i]);
+                    }
+                }
+            }
+            return out;
+        });
+    }
+
     function renderGrid(widget, gridInfo) {
         const title = widget.title || null;
         const w = widgetShell(widget, title);
-        if (gridInfo && gridInfo.truncated && gridInfo.totalRows != null) {
+        if (gridInfo && gridInfo.lazyGrid && gridInfo.lazyGrid.enabled && gridInfo.lazyGrid.totalRows != null) {
+            const note = el('div', 'dash-truncate-note');
+            note.textContent = Number(gridInfo.lazyGrid.totalRows).toLocaleString() +
+                ' rows · scrolling loads blocks from the file';
+            note.style.cssText =
+                'font-size:12px;opacity:0.85;padding:4px 8px;margin:0 0 4px;' +
+                'border-left:3px solid var(--vscode-editorInfo-foreground,#3794ff);';
+            w.appendChild(note);
+        } else if (gridInfo && gridInfo.truncated && gridInfo.totalRows != null) {
             const note = el('div', 'dash-truncate-note');
             note.textContent =
                 `Showing first ${(gridInfo.rowCount != null ? gridInfo.rowCount : (gridInfo.data && gridInfo.data.rowData ? gridInfo.data.rowData.length : 0)).toLocaleString()} ` +
@@ -3531,9 +3639,10 @@
             defaultColDef.filter = true;
         }
         const prevOnGridReady = fromHost.onGridReady;
+        const lazyGrid = gridInfo.lazyGrid && gridInfo.lazyGrid.enabled ? gridInfo.lazyGrid : null;
         const options = Object.assign({}, DASH_GRID_DEFAULTS, fromHost, {
             columnDefs: compileColumnDefs(gridInfo),
-            rowData: rowData,
+            rowData: lazyGrid ? undefined : rowData,
             defaultColDef: defaultColDef,
             onGridReady: function (params) {
                 if (typeof prevOnGridReady === 'function') {
@@ -3550,6 +3659,42 @@
                 }
             }
         });
+        if (lazyGrid) {
+            const blockSize = Math.max(10, lazyGrid.blockSize || lazyGrid.chunkSize || 100);
+            options.rowModelType = 'infinite';
+            options.cacheBlockSize = blockSize;
+            options.datasource = {
+                getRows: function (params) {
+                    const start = params.startRow || 0;
+                    const end = params.endRow || start;
+                    const done = function (rows) {
+                        try {
+                            params.successCallback(rows || [], lazyGrid.totalRows);
+                        } catch (e) {
+                            params.failCallback();
+                        }
+                    };
+                    if (lazyGrid.chunkBase) {
+                        fetchDashGridChunks(lazyGrid, start, end).then(done).catch(function () {
+                            params.failCallback();
+                        });
+                        return;
+                    }
+                    request('gridRows', {
+                        file: lazyGrid.file || gridInfo.filename,
+                        startRow: start,
+                        endRow: end
+                    }).then(function (res) {
+                        done(res && res.rows);
+                    }).catch(function () {
+                        params.failCallback();
+                    });
+                }
+            };
+            if (options.defaultColDef) {
+                options.defaultColDef.filter = false;
+            }
+        }
         const tracked = { host: host, api: null, timer: null, options: options };
         gridInstances.push(tracked);
         scheduleGridInit(tracked);

@@ -65,7 +65,21 @@ import {
     type DashboardOversizeOpen,
     type LazyPlotView
 } from './lazyGridHost';
-import { isCsvLikePath } from './csvRowIndex';
+import { isCsvLikePath, readCsvRowBlock, type CsvRowIndex } from './csvRowIndex';
+import { dashboardDefIsLazySafe, tryEvalStreamableExpr } from './lazyDashExpr';
+import {
+    assertPlotColumns,
+    decidePlotLoadMode,
+    lazyPlotWorthIndexing,
+    openCsvIndex,
+    plotFileDataFromRows,
+    readPlotWindow,
+    readPreviewPlotFileData,
+    rowRangeForXWindow,
+    streamPlotEnvelope,
+    writePlotWindowCsv
+} from './lazyPlotHost';
+import type { LazyPlotState } from './panelRegistry';
 import {
     type DashboardDef,
     type PlotWidget,
@@ -583,6 +597,106 @@ async function handleChartCsvExportFromHost(
     const xmaxRaw = Number(message.xmax);
     const useWindow = Number.isFinite(xminRaw) && Number.isFinite(xmaxRaw);
     const delimiter = csvDelimiterForExport(userSettings);
+    const lazy = state.lazyPlot;
+    if (lazy) {
+        const lo = useWindow ? Math.min(xminRaw, xmaxRaw) : lazy.xMin;
+        const hi = useWindow ? Math.max(xminRaw, xmaxRaw) : lazy.xMax;
+        const range = rowRangeForXWindow(lazy.coarseX, lazy.totalPoints, lo, hi, lazy.monotonic);
+        const span = Math.max(0, range.end - range.start);
+        if (action === 'copy' && span > CSV_COPY_MAX_ROWS) {
+            vscode.window.showWarningMessage(
+                `${span.toLocaleString()} rows is too large to copy. Use Save data as CSV instead.`
+            );
+            reply({ ok: false, cancelled: true, rowCount: span, action });
+            return;
+        }
+        if (action === 'save' && span > CSV_COPY_MAX_ROWS) {
+            const seriesOpts = ((info.opts && info.opts.series) || []) as { label?: string }[];
+            const headers = [lazy.columns.x, ...lazy.columns.y.filter(y => y !== lazy.columns.x)].map((name, i) => {
+                const lab = seriesOpts[i] && seriesOpts[i].label;
+                return lab ? String(lab) : name;
+            });
+            const suggestedName = `${path.basename(state.filePath || 'plot', path.extname(state.filePath || ''))}-export.csv`;
+            const saveUri = await vscode.window.showSaveDialog({
+                saveLabel: 'Save CSV',
+                defaultUri: vscode.Uri.file(suggestedName),
+                filters: { CSV: ['csv'] }
+            });
+            if (!saveUri) {
+                reply({ ok: false, cancelled: true, rowCount: span, action });
+                return;
+            }
+            const stream = fs.createWriteStream(saveUri.fsPath, { encoding: 'utf8' });
+            try {
+                const n = writePlotWindowCsv(lazy.index, lazy.columns, range, chunk => {
+                    stream.write(chunk);
+                }, { headers, delimiter, bom: true });
+                await new Promise<void>((resolve, reject) => {
+                    stream.end((err?: Error | null) => (err ? reject(err) : resolve()));
+                });
+                vscode.window.showInformationMessage(
+                    `CSV saved to ${path.basename(saveUri.fsPath)} (${n.toLocaleString()} rows)`
+                );
+                reply({ ok: true, rowCount: n, action });
+            } catch (error) {
+                stream.destroy();
+                const errorMessage = error instanceof Error ? error.message : String(error);
+                vscode.window.showErrorMessage(`Error saving CSV: ${errorMessage}`);
+                reply({ ok: false, error: errorMessage, action });
+            }
+            return;
+        }
+        const win = readPlotWindow(lazy.index, lazy.columns, range, 0, 'off');
+        const assembledLazy = assembleChartCsvFromPlotInfo(
+            { ...info, data: win.data as PlotInfo['data'] },
+            {
+                delimiter,
+                filePath: state.filePath,
+                plotComputedColumnPrefix: userSettings.plotComputedColumnPrefix
+            }
+        );
+        if (!assembledLazy) {
+            reply({ ok: false, error: 'No chart to export', action });
+            return;
+        }
+        const nLazy = assembledLazy.rows.length;
+        if (action === 'copy') {
+            if (nLazy > CSV_COPY_CONFIRM_ROWS) {
+                const choice = await vscode.window.showWarningMessage(
+                    `Copy ${nLazy.toLocaleString()} rows to the clipboard? Large copies can freeze the editor.`,
+                    { modal: true },
+                    'Copy'
+                );
+                if (choice !== 'Copy') {
+                    reply({ ok: false, cancelled: true, rowCount: nLazy, action });
+                    return;
+                }
+            }
+            const text = serializeAssembledChartCsv(assembledLazy, { bom: false });
+            await vscode.env.clipboard.writeText(text);
+            vscode.window.showInformationMessage(`Copied ${nLazy.toLocaleString()} rows to clipboard`);
+            reply({ ok: true, rowCount: nLazy, action });
+            return;
+        }
+        const suggestedRaw = assembledLazy.basename || 'export';
+        const suggestedName = /\.csv$/i.test(suggestedRaw) ? suggestedRaw : `${suggestedRaw}.csv`;
+        const saveUri = await vscode.window.showSaveDialog({
+            saveLabel: 'Save CSV',
+            defaultUri: vscode.Uri.file(suggestedName),
+            filters: { CSV: ['csv'] }
+        });
+        if (!saveUri) {
+            reply({ ok: false, cancelled: true, rowCount: nLazy, action });
+            return;
+        }
+        const text = serializeAssembledChartCsv(assembledLazy, { bom: true });
+        await fs.promises.writeFile(saveUri.fsPath, text, 'utf8');
+        vscode.window.showInformationMessage(
+            `CSV saved to ${path.basename(saveUri.fsPath)} (${nLazy.toLocaleString()} rows)`
+        );
+        reply({ ok: true, rowCount: nLazy, action });
+        return;
+    }
     const assembled = assembleChartCsvFromPlotInfo(info, {
         xmin: useWindow ? xminRaw : undefined,
         xmax: useWindow ? xmaxRaw : undefined,
@@ -1229,6 +1343,8 @@ export async function activate(context: vscode.ExtensionContext) {
         const csvDelimiter = csvDelimiterForExport(userSettings);
         const budget = plotBudgetFor(userSettings);
         const capped = applyPlotPointBudget(plotInfo, budget.maxPoints, budget.mode);
+        const lazy = state.lazyPlot;
+        const drawn = capped.drawnPoints ?? (Array.isArray(capped.data) ? (capped.data[0] as unknown[] | undefined)?.length : undefined);
         panel.webview.postMessage({
             command,
             data: {
@@ -1239,13 +1355,119 @@ export async function activate(context: vscode.ExtensionContext) {
                 enumLegendShowIndex: userSettings.enumLegendShowIndex,
                 liveRefreshEnabled: userSettings.liveRefreshEnabled,
                 liveRefreshPanelEnabled: state.liveRefreshEnabled,
-                downsampled: capped.downsampled,
-                totalPoints: capped.totalPoints,
-                drawnPoints: capped.drawnPoints,
-                hostViewportDecimate: capped.downsampled,
+                downsampled: lazy ? true : capped.downsampled,
+                totalPoints: lazy ? lazy.totalPoints : capped.totalPoints,
+                drawnPoints: drawn,
+                hostViewportDecimate: !!lazy || capped.downsampled,
+                ...(lazy ? { lazyPlot: { totalPoints: lazy.totalPoints } } : {}),
                 ...(csvDelimiter ? { csvDelimiter } : {})
             }
         });
+    }
+
+    function closeLazyPlot(state: ChartPanelState): void {
+        if (!state.lazyPlot) {
+            return;
+        }
+        try {
+            state.lazyPlot.index.close();
+        } catch {
+            /* ignore */
+        }
+        state.lazyPlot = undefined;
+    }
+
+    async function loadPlotForChart(
+        filePath: string,
+        settings: PlotSettings,
+        userSettings: UserSettings,
+        existingData: PlotFileData | undefined,
+        parseOptions: { onProgress?: (progress: ParseProgress) => void; allowPrompt?: boolean } | undefined,
+        skipTreeAdd: boolean
+    ): Promise<{ info: PlotInfo; lazy?: LazyPlotState }> {
+        const budget = plotBudgetFor(userSettings);
+        const computed = settings.plotComputedColumns
+            && Object.keys(settings.plotComputedColumns).length > 0;
+        const wantLazy = !existingData
+            && !computed
+            && decidePlotLoadMode(filePath, userSettings.lazyGridThresholdMb, budget.maxPoints) === 'lazy';
+        if (!wantLazy) {
+            const info = await createPlotInfo(
+                filePath,
+                settings,
+                userSettings.enumerateStrings,
+                existingData,
+                parseOptions,
+                skipTreeAdd
+            );
+            return { info };
+        }
+        const delim = userSettings.csvDelimiter && userSettings.csvDelimiter !== 'auto'
+            ? userSettings.csvDelimiter
+            : undefined;
+        let index: CsvRowIndex | undefined;
+        try {
+            index = openCsvIndex(filePath, delim);
+            if (!lazyPlotWorthIndexing(index, budget.maxPoints)) {
+                index.close();
+                index = undefined;
+                const info = await createPlotInfo(
+                    filePath,
+                    settings,
+                    userSettings.enumerateStrings,
+                    existingData,
+                    parseOptions,
+                    skipTreeAdd
+                );
+                return { info };
+            }
+            const columns = { x: settings.x, y: settings.y.slice() };
+            assertPlotColumns(index, columns);
+            vscode.window.setStatusBarMessage(
+                `Plot ${path.basename(filePath)}: streaming ${index.rowCount.toLocaleString()} rows…`,
+                3000
+            );
+            const streamed = streamPlotEnvelope(index, columns, budget.maxPoints, budget.mode);
+            const fileData = plotFileDataFromRows(index.headers, streamed.rows, index.columnTypes);
+            const info = await createPlotInfo(
+                filePath,
+                settings,
+                userSettings.enumerateStrings,
+                fileData,
+                { allowPrompt: false },
+                skipTreeAdd
+            );
+            info.rowCount = index.rowCount;
+            const lazy: LazyPlotState = {
+                index,
+                columns,
+                coarseX: streamed.coarseX,
+                monotonic: streamed.monotonic,
+                totalPoints: index.rowCount,
+                xMin: streamed.xMin,
+                xMax: streamed.xMax,
+                maxPoints: budget.maxPoints,
+                mode: budget.mode
+            };
+            index = undefined;
+            return { info, lazy };
+        } catch (err) {
+            if (index) {
+                try {
+                    index.close();
+                } catch {
+                    /* ignore */
+                }
+            }
+            throw err;
+        }
+    }
+
+    function adoptLazyPlot(state: ChartPanelState, lazy: LazyPlotState | undefined): void {
+        if (state.lazyPlot && state.lazyPlot !== lazy) {
+            closeLazyPlot(state);
+        }
+        state.lazyPlot = lazy;
     }
 
     function notifyChartLiveRefreshStatus(
@@ -1460,15 +1682,16 @@ export async function activate(context: vscode.ExtensionContext) {
         if (!(await fileWithinLiveRefreshLimit(state.filePath))) {
             throw new Error(`File exceeds live refresh size limit (${userSettings.liveRefreshMaxFileSizeMb} MB)`);
         }
-        const newInfo = await createPlotInfo(
+        const loaded = await loadPlotForChart(
             state.filePath,
             settings,
-            userSettings.enumerateStrings,
+            userSettings,
             undefined,
             progressOptions,
             true
         );
-        postChartPlotMessage(panel, state, newInfo, userSettings, options?.command ?? 'updatePlot');
+        adoptLazyPlot(state, loaded.lazy);
+        postChartPlotMessage(panel, state, loaded.info, userSettings, options?.command ?? 'updatePlot');
     }
 
     async function reloadGridPanel(entry: RegisteredGrid): Promise<void> {
@@ -1672,11 +1895,78 @@ export async function activate(context: vscode.ExtensionContext) {
         serializeHeavy: boolean;
         /** Status note when previewing. */
         previewNote?: string;
+        /** Oversized CSV sources stay on an offset index instead of a full parse. */
+        lazy?: boolean;
     };
     const dashboardLoadModes = new WeakMap<vscode.WebviewPanel, DashboardLoadMode>();
     /** Same mode keyed by parse cache so load/warm helpers need not pass the panel. */
     const dashboardCacheLoadModes = new WeakMap<DashboardParseCache, DashboardLoadMode>();
     const dashboardHeavyPools = new WeakMap<vscode.WebviewPanel, AsyncPool>();
+    const dashboardLazyIndexes = new WeakMap<DashboardParseCache, Map<string, CsvRowIndex>>();
+
+    function closeDashboardLazyIndexes(cache: DashboardParseCache): void {
+        const map = dashboardLazyIndexes.get(cache);
+        if (!map) {
+            return;
+        }
+        for (const index of map.values()) {
+            try {
+                index.close();
+            } catch {
+                /* ignore */
+            }
+        }
+        map.clear();
+    }
+
+    function lazyIndexFor(cache: DashboardParseCache, filePath: string): CsvRowIndex | undefined {
+        if (!getCacheLoadMode(cache).lazy || !filePath || !isCsvLikePath(filePath)) {
+            return undefined;
+        }
+        const userSettings = new UserSettings();
+        if (decidePlotLoadMode(filePath, userSettings.lazyGridThresholdMb, 1) !== 'lazy') {
+            return undefined;
+        }
+        let map = dashboardLazyIndexes.get(cache);
+        if (!map) {
+            map = new Map();
+            dashboardLazyIndexes.set(cache, map);
+        }
+        const abs = path.resolve(filePath);
+        const hit = map.get(abs);
+        if (hit) {
+            return hit;
+        }
+        const delim = userSettings.csvDelimiter && userSettings.csvDelimiter !== 'auto'
+            ? userSettings.csvDelimiter
+            : undefined;
+        const index = openCsvIndex(abs, delim);
+        map.set(abs, index);
+        return index;
+    }
+
+    const lazyEnvelopeCache = new WeakMap<CsvRowIndex, Map<string, ReturnType<typeof streamPlotEnvelope>>>();
+
+    function cachedPlotEnvelope(
+        index: CsvRowIndex,
+        columns: { x: string; y: string[] },
+        maxPoints: number,
+        mode: DecimationMode
+    ): ReturnType<typeof streamPlotEnvelope> {
+        const key = `${maxPoints}\0${mode}\0${columns.x}\0${columns.y.join('\0')}`;
+        let bucket = lazyEnvelopeCache.get(index);
+        if (!bucket) {
+            bucket = new Map();
+            lazyEnvelopeCache.set(index, bucket);
+        }
+        const hit = bucket.get(key);
+        if (hit) {
+            return hit;
+        }
+        const streamed = streamPlotEnvelope(index, columns, maxPoints, mode);
+        bucket.set(key, streamed);
+        return streamed;
+    }
 
     function getDashboardParseCache(panel: vscode.WebviewPanel): DashboardParseCache {
         let cache = dashboardParseCaches.get(panel);
@@ -1877,8 +2167,22 @@ export async function activate(context: vscode.ExtensionContext) {
     async function readDashboardTable(file: string, cache: DashboardParseCache) {
         // Dashboards must not prompt for format params (e.g. HDF5 dataset); pin interactively first.
         // Columnar-only (same as CLI embed) — dual rows+cols blew past postMessage JSON limits on large tables.
+        const index = lazyIndexFor(cache, file);
+        const maxRows = new UserSettings().dashboardMaxTableRows;
+        if (index) {
+            const preview = readPreviewPlotFileData(
+                index,
+                maxRows,
+                columnsForDashboardFile(cache, file)
+            );
+            const payload = plotFileDataToCliPayload(preview.data, 0);
+            payload.totalRows = preview.totalRows;
+            payload.truncated = preview.truncated;
+            payload.rowCount = plotFileRowCount(preview.data);
+            return payload;
+        }
         const fileData = await loadDashboardFileData(file, cache, { convertNumericColumns: true });
-        return plotFileDataToCliPayload(fileData, new UserSettings().dashboardMaxTableRows);
+        return plotFileDataToCliPayload(fileData, maxRows);
     }
 
     function dashboardPlotSettings(widget: PlotWidget, overlayFiles?: string[]): PlotSettings {
@@ -1920,13 +2224,40 @@ export async function activate(context: vscode.ExtensionContext) {
 
     async function buildDashboardPlot(file: string, widget: PlotWidget, cache: DashboardParseCache) {
         const settings = dashboardPlotSettings(widget);
+        const userSettings = new UserSettings();
+        const index = lazyIndexFor(cache, file);
+        const maxPoints = userSettings.dashboardMaxPlotPoints;
+        const computed = settings.plotComputedColumns && Object.keys(settings.plotComputedColumns).length > 0;
+        if (index && !computed && lazyPlotWorthIndexing(index, maxPoints)) {
+            const columns = { x: settings.x, y: settings.y.slice() };
+            assertPlotColumns(index, columns);
+            const mode = parseDecimationMode(userSettings.decimationMode);
+            const streamed = cachedPlotEnvelope(index, columns, maxPoints, mode);
+            const fileData = plotFileDataFromRows(index.headers, streamed.rows, index.columnTypes);
+            const info = await createPlotInfo(
+                file,
+                settings,
+                userSettings.enumerateStrings,
+                fileData,
+                { allowPrompt: false },
+                true
+            );
+            const serialized = serializePlotInfo(info);
+            return {
+                ...serialized,
+                downsampled: true,
+                totalPoints: index.rowCount,
+                hostViewportDecimate: true,
+                lazyFile: path.resolve(file)
+            };
+        }
         const fileData = await loadDashboardFileData(file, cache, { convertNumericColumns: true });
         // Clone: processFileData may write columnTypes (e.g. datetime) onto the object.
         const plotData = clonePlotFileData(fileData);
         const info = await createPlotInfo(
             file,
             settings,
-            new UserSettings().enumerateStrings,
+            userSettings.enumerateStrings,
             plotData,
             undefined,
             true
@@ -1992,10 +2323,34 @@ export async function activate(context: vscode.ExtensionContext) {
             gridSettings,
             { includeAutoConfig: false }
         );
-        const fileData = await loadDashboardFileData(file, cache, { convertNumericColumns: true });
+        const index = lazyIndexFor(cache, file);
+        const maxRows = userSettings.dashboardMaxTableRows;
+        if (index && maxRows > 0 && index.rowCount > maxRows) {
+            return {
+                data: {
+                    headers: index.headers.slice(),
+                    rowData: [],
+                    columnTypes: index.columnTypes ? { ...index.columnTypes } : undefined
+                },
+                gridOptions: resolved.gridOptions,
+                userOptions: resolved.userOptions,
+                filename: file,
+                rowCount: 0,
+                totalRows: index.rowCount,
+                truncated: false,
+                lazyGrid: {
+                    enabled: true,
+                    blockSize: Math.max(10, userSettings.lazyGridBlockSize || 100),
+                    totalRows: index.rowCount,
+                    file
+                }
+            };
+        }
+        const fileData = index
+            ? readPreviewPlotFileData(index, 0).data
+            : await loadDashboardFileData(file, cache, { convertNumericColumns: true });
         // Copy before column-type mutation so the panel parse cache stays pristine for plots/tables.
         const cloned = clonePlotFileData(fileData);
-        const maxRows = userSettings.dashboardMaxTableRows;
         const wire = prepareDashboardGridWireData(cloned, maxRows);
         applyColumnTypesToPlotFileData(wire.data, resolved.userOptions.columnTypes, true);
         if (wire.truncated) {
@@ -2080,10 +2435,82 @@ export async function activate(context: vscode.ExtensionContext) {
                         )
                     );
                     break;
+                case 'gridRows': {
+                    assertAllowed(message.file);
+                    const index = lazyIndexFor(cache, message.file as string);
+                    if (!index) {
+                        throw new Error('Lazy grid rows are not available for this file');
+                    }
+                    const startRow = Math.max(0, Number((message as { startRow?: number }).startRow) || 0);
+                    const endRow = Math.max(startRow, Number((message as { endRow?: number }).endRow) || startRow);
+                    const rows = readCsvRowBlock(index, startRow, endRow - startRow, {
+                        convertNumericColumns: true,
+                        columnsToInclude: columnsForDashboardFile(cache, message.file as string)
+                    });
+                    result = { rows, lastRow: index.rowCount };
+                    break;
+                }
+                case 'plotViewport': {
+                    assertAllowed(message.file);
+                    const index = lazyIndexFor(cache, message.file as string);
+                    if (!index) {
+                        throw new Error('Plot viewport is not available for this file');
+                    }
+                    const widget = message.widget as PlotWidget;
+                    const settings = dashboardPlotSettings(widget);
+                    const columns = { x: settings.x, y: settings.y.slice() };
+                    assertPlotColumns(index, columns);
+                    const xmin = Number((message as { xmin?: number }).xmin);
+                    const xmax = Number((message as { xmax?: number }).xmax);
+                    const userSettings = new UserSettings();
+                    const maxPoints = userSettings.dashboardMaxPlotPoints;
+                    const mode = parseDecimationMode(userSettings.decimationMode);
+                    const envelope = cachedPlotEnvelope(index, columns, maxPoints, mode);
+                    const range = rowRangeForXWindow(
+                        envelope.coarseX,
+                        index.rowCount,
+                        xmin,
+                        xmax,
+                        envelope.monotonic
+                    );
+                    const whole = range.start === 0 && range.end >= index.rowCount;
+                    const rows = whole
+                        ? envelope.rows
+                        : readPlotWindow(index, columns, range, maxPoints, mode).rows;
+                    const fileData = plotFileDataFromRows(index.headers, rows, index.columnTypes);
+                    const info = await createPlotInfo(
+                        message.file as string,
+                        settings,
+                        userSettings.enumerateStrings,
+                        fileData,
+                        { allowPrompt: false },
+                        true
+                    );
+                    const serialized = serializePlotInfo(info);
+                    result = {
+                        ...serialized,
+                        downsampled: true,
+                        totalPoints: index.rowCount,
+                        hostViewportDecimate: true,
+                        fullRange: whole
+                    };
+                    break;
+                }
                 case 'evalExpr': {
                     assertAllowed(message.file);
                     if (loadMode.previewNote) {
                         vscode.window.setStatusBarMessage(loadMode.previewNote, 4000);
+                    }
+                    const exprEarly = (message as { expr?: string }).expr;
+                    const lazyIndex = typeof exprEarly === 'string'
+                        ? lazyIndexFor(cache, message.file as string)
+                        : undefined;
+                    if (lazyIndex && typeof exprEarly === 'string') {
+                        const streamed = tryEvalStreamableExpr(lazyIndex, exprEarly);
+                        if (streamed !== undefined) {
+                            result = streamed;
+                            break;
+                        }
                     }
                     const fileData = await loadDashboardFileData(
                         message.file as string,
@@ -2445,7 +2872,8 @@ export async function activate(context: vscode.ExtensionContext) {
         // Size gate before any parse — same refuse/opt-in idea as oversized grids.
         const gate = await promptDashboardFullEvalGate(userSettings, {
             files: allowedRpcFiles,
-            thresholdMb: userSettings.dashboardMaxFullEvalFileMb
+            thresholdMb: userSettings.dashboardMaxFullEvalFileMb,
+            lazySafe: dashboardDefIsLazySafe(liveDef)
         }, {
             lastChoice: readDashboardOversizeLastChoice(),
             persistLastChoice: choice => context.globalState.update(
@@ -2458,7 +2886,13 @@ export async function activate(context: vscode.ExtensionContext) {
             return undefined;
         }
         const loadMode: DashboardLoadMode =
-            typeof gate === 'object'
+            gate === 'lazy'
+                ? {
+                    lazy: true,
+                    serializeHeavy: true,
+                    previewNote: 'Dashboard: reading large CSV sources from an offset index'
+                }
+                : typeof gate === 'object'
                 ? {
                     previewRows: gate.previewRows,
                     serializeHeavy: true,
@@ -2517,8 +2951,12 @@ export async function activate(context: vscode.ExtensionContext) {
             vscode.window.setStatusBarMessage(loadMode.previewNote, 8000);
         }
 
+        panel.onDidDispose(() => closeDashboardLazyIndexes(parseCache));
+
         // Multi-file dashboards: start parsing under a concurrency pool before RPC storms.
-        warmDashboardParseCache(panel, allowedRpcFiles);
+        if (!loadMode.lazy) {
+            warmDashboardParseCache(panel, allowedRpcFiles);
+        }
 
         const entry: RegisteredDashboard = {
             panel,
@@ -2600,8 +3038,11 @@ export async function activate(context: vscode.ExtensionContext) {
             allowedRpcFiles = baseline ? [...panelFiles, baseline] : panelFiles.slice();
             entry.files = panelFiles.slice();
             getDashboardParseCache(panel).clear();
+            closeDashboardLazyIndexes(parseCache);
             dashboardColumnPlans.set(parseCache, buildDashboardColumnPlan(liveDef, allowedRpcFiles));
-            warmDashboardParseCache(panel, allowedRpcFiles);
+            if (!loadMode.lazy) {
+                warmDashboardParseCache(panel, allowedRpcFiles);
+            }
             postPayload();
             vscode.window.setStatusBarMessage(
                 `Dashboard match updated · ${nextFiles.length} file${nextFiles.length === 1 ? '' : 's'}`,
@@ -2830,7 +3271,10 @@ export async function activate(context: vscode.ExtensionContext) {
                 // Preserve in-session param values across Refresh (webview also merges).
                 await refreshLiveDefFromWorkspace();
                 getDashboardParseCache(panel).clear();
-                warmDashboardParseCache(panel, allowedRpcFiles);
+                closeDashboardLazyIndexes(parseCache);
+                if (!loadMode.lazy) {
+                    warmDashboardParseCache(panel, allowedRpcFiles);
+                }
                 const session =
                     message.params && typeof message.params === 'object' && !Array.isArray(message.params)
                         ? (message.params as Record<string, number | string>)
@@ -5050,6 +5494,64 @@ export async function activate(context: vscode.ExtensionContext) {
                     if (!info || !Number.isFinite(xmin) || !Number.isFinite(xmax)) {
                         break;
                     }
+                    const lazy = state.lazyPlot;
+                    if (lazy && state.filePath) {
+                        const lo = Math.min(xmin, xmax);
+                        const hi = Math.max(xmin, xmax);
+                        const covers = lo <= lazy.xMin && hi >= lazy.xMax;
+                        const range = rowRangeForXWindow(
+                            lazy.coarseX,
+                            lazy.totalPoints,
+                            xmin,
+                            xmax,
+                            lazy.monotonic
+                        );
+                        const wholeFile = range.start === 0 && range.end >= lazy.totalPoints;
+                        if (covers || wholeFile) {
+                            panel.webview.postMessage({
+                                command: 'vsplotterPlotViewportResult',
+                                data: info.data,
+                                subplots: info.subplots,
+                                bands: info.decor?.bands,
+                                drawnPoints: info.data[0]?.length ?? 0,
+                                totalPoints: lazy.totalPoints,
+                                downsampled: true,
+                                fullRange: true
+                            });
+                            break;
+                        }
+                        const win = readPlotWindow(
+                            lazy.index,
+                            lazy.columns,
+                            range,
+                            lazy.maxPoints,
+                            lazy.mode
+                        );
+                        const fileData = plotFileDataFromRows(
+                            lazy.index.headers,
+                            win.rows,
+                            lazy.index.columnTypes
+                        );
+                        const zoomInfo = await createPlotInfo(
+                            state.filePath,
+                            info.settings,
+                            new UserSettings().enumerateStrings,
+                            fileData,
+                            { allowPrompt: false },
+                            true
+                        );
+                        panel.webview.postMessage({
+                            command: 'vsplotterPlotViewportResult',
+                            data: zoomInfo.data,
+                            subplots: zoomInfo.subplots,
+                            bands: zoomInfo.decor?.bands,
+                            drawnPoints: zoomInfo.data[0]?.length ?? 0,
+                            totalPoints: lazy.totalPoints,
+                            downsampled: true,
+                            fullRange: false
+                        });
+                        break;
+                    }
                     const budget = plotBudgetFor(new UserSettings());
                     const aligned = info.data as unknown as (number | null)[][];
                     const fullRange = rangeCoversAlignedX(aligned, xmin, xmax);
@@ -5340,6 +5842,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
                         let newInfo: PlotInfo;
                         if (PlotSettings.isOverlay(toPersist) && toPersist.overlayFiles) {
+                            closeLazyPlot(state);
                             newInfo = await createOverlayPlotInfo(toPersist, {
                                 onProgress: (p: ParseProgress) => {
                                     vscode.window.setStatusBarMessage(
@@ -5350,10 +5853,10 @@ export async function activate(context: vscode.ExtensionContext) {
                             });
                             state.filePath = toPersist.overlayFiles[0];
                         } else if (state.filePath && state.filePath.length > 0) {
-                            newInfo = await createPlotInfo(
+                            const loaded = await loadPlotForChart(
                                 state.filePath,
                                 toPersist,
-                                userSettings.enumerateStrings,
+                                userSettings,
                                 gridExtracted,
                                 {
                                     onProgress: (p: ParseProgress) => {
@@ -5365,6 +5868,8 @@ export async function activate(context: vscode.ExtensionContext) {
                                 },
                                 true
                             );
+                            newInfo = loaded.info;
+                            adoptLazyPlot(state, loaded.lazy);
                         } else {
                             panel.webview.postMessage({
                                 command: 'plotSettingsSaveResult',
@@ -5517,8 +6022,18 @@ export async function activate(context: vscode.ExtensionContext) {
                     }
                 };
                 
+                let lazyPlot: LazyPlotState | undefined;
                 if (settings && settings.x && settings.y) {
-                    plotInfo = await createPlotInfo(filePath, settings, userSettings.enumerateStrings, existingData, progressOptions);
+                    const loaded = await loadPlotForChart(
+                        filePath,
+                        settings,
+                        userSettings,
+                        existingData,
+                        progressOptions,
+                        false
+                    );
+                    plotInfo = loaded.info;
+                    lazyPlot = loaded.lazy;
                 } else {
                     plotInfo = await createCustomPlot(filePath, userSettings.enumerateStrings, vscode, existingData, progressOptions);
                 }
@@ -5548,7 +6063,8 @@ export async function activate(context: vscode.ExtensionContext) {
                             plotInfo: plotInfo!,
                             filePath: filePath.length > 0 ? filePath : undefined,
                             linkedGridPanel: options?.linkedGridPanel,
-                            dataSource: options?.linkedGridPanel ? 'grid' : 'file'
+                            dataSource: options?.linkedGridPanel ? 'grid' : 'file',
+                            lazyPlot
                         };
                         registerChartWebviewPanel(panel, chartState, userSettings);
                         if (options?.linkedGridPanel) {

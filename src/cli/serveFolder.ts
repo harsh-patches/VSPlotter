@@ -1,11 +1,23 @@
 /**
  * `vsplotter serve` — stdlib HTTP server for an emitted grid folder.
- * Static files plus GET /vsp/meta and POST /vsp/plot (CSV offset index, else grid-chunks).
+ * Static files plus GET /vsp/meta, POST /vsp/plot, and POST /vsp/viewport
+ * (lazy plot zoom: CSV offset index, else plot-series chunks).
  */
 import * as fs from 'fs';
 import * as http from 'http';
 import * as path from 'path';
 import { extractLazyPlotFileData, openLazyIndex } from '../lazyGridHost';
+import {
+    coarseFromJson,
+    openCsvIndex,
+    readPlotSeriesManifest,
+    readPlotWindow,
+    readPlotWindowFromChunks,
+    rowRangeForXWindow,
+    streamPlotEnvelope,
+    type PlotSeriesManifest
+} from '../lazyPlotHost';
+import type { CsvRowIndex } from '../csvRowIndex';
 import { cliInfoLog, createCliCountProgressReporter, formatCliSizeSuffix } from './cliLog';
 import type { LazyGridState } from '../panelRegistry';
 import { applyPlotPointBudget, parseDecimationMode } from '../plotDecimate';
@@ -34,6 +46,8 @@ export type ServeFolderHandle = {
 export type ServePlotMeta = {
     ok: true;
     plot: boolean;
+    /** Lazy plot folder can refine zoom via POST /vsp/viewport. */
+    viewport?: boolean;
     source: 'csv' | 'chunks' | null;
     filename?: string;
 };
@@ -353,6 +367,42 @@ export function startServeFolder(opts: ServeFolderOptions): Promise<ServeFolderH
     const userOptions = info?.userOptions;
     const maxPoints = userSettings.plotMaxRenderPoints ?? 100000;
     const decimMode = parseDecimationMode(userSettings.decimationMode);
+    const plotSeriesDirs = new Map<string, { dir: string; manifest: PlotSeriesManifest; index?: CsvRowIndex }>();
+    const registerPlotSeries = (rel: string) => {
+        const dir = path.resolve(root, rel);
+        if (!dir.startsWith(root)) {
+            return;
+        }
+        const manifest = readPlotSeriesManifest(dir);
+        if (!manifest) {
+            return;
+        }
+        let index: CsvRowIndex | undefined;
+        if (manifest.sourcePath && fs.existsSync(manifest.sourcePath)) {
+            try {
+                index = openCsvIndex(manifest.sourcePath);
+                cliInfoLog(
+                    'serve',
+                    `plot viewport indexed ${index.rowCount.toLocaleString()} rows from ` +
+                    path.basename(manifest.sourcePath)
+                );
+            } catch {
+                index = undefined;
+                cliInfoLog('serve', `plot viewport will use ${rel}/ chunks`);
+            }
+        }
+        plotSeriesDirs.set(rel.replace(/\\/g, '/'), { dir, manifest, index });
+    };
+    registerPlotSeries('plot-series');
+    const dashSeriesRoot = path.join(root, 'plot-series');
+    if (fs.existsSync(dashSeriesRoot)) {
+        for (const name of fs.readdirSync(dashSeriesRoot)) {
+            const child = path.join(dashSeriesRoot, name);
+            if (fs.existsSync(path.join(child, 'manifest.json'))) {
+                registerPlotSeries(path.posix.join('plot-series', name));
+            }
+        }
+    }
     let plotQueue: Promise<void> = Promise.resolve();
 
     const enqueue = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -366,7 +416,8 @@ export function startServeFolder(opts: ServeFolderOptions): Promise<ServeFolderH
 
     const meta: ServePlotMeta = {
         ok: true,
-        plot: source !== null,
+        plot: source !== null || plotSeriesDirs.size > 0,
+        viewport: plotSeriesDirs.size > 0,
         source,
         filename: csvPath
             ? path.basename(csvPath)
@@ -491,6 +542,71 @@ export function startServeFolder(opts: ServeFolderOptions): Promise<ServeFolderH
         fs.createReadStream(filePath).pipe(res);
     };
 
+    const handleViewport = async (body: unknown): Promise<Record<string, unknown>> => {
+        if (!body || typeof body !== 'object') {
+            throw new Error('Viewport body must be a JSON object');
+        }
+        const req = body as { xmin?: unknown; xmax?: unknown; seriesDir?: unknown };
+        const xmin = Number(req.xmin);
+        const xmax = Number(req.xmax);
+        if (!Number.isFinite(xmin) || !Number.isFinite(xmax)) {
+            throw new Error('Viewport xmin and xmax must be numbers');
+        }
+        const rel = typeof req.seriesDir === 'string' && req.seriesDir.length
+            ? req.seriesDir.replace(/\\/g, '/').replace(/^\.\//, '')
+            : 'plot-series';
+        const entry = plotSeriesDirs.get(rel);
+        if (!entry) {
+            throw new Error(`No lazy plot series at ${rel}`);
+        }
+        const { manifest, index, dir } = entry;
+        const columns = { x: manifest.x, y: manifest.y };
+        const coarse = coarseFromJson(manifest.coarse);
+        const range = rowRangeForXWindow(
+            coarse,
+            manifest.rowCount,
+            xmin,
+            xmax,
+            manifest.monotonic
+        );
+        const whole = range.start === 0 && range.end >= manifest.rowCount;
+        const lo = Math.min(xmin, xmax);
+        const hi = Math.max(xmin, xmax);
+        const covers = lo <= manifest.xMin && hi >= manifest.xMax;
+        let data: (number | null)[][];
+        let drawn = 0;
+        if (index && (whole || covers)) {
+            const streamed = streamPlotEnvelope(index, columns, maxPoints, decimMode);
+            data = streamed.envelope.data;
+            drawn = streamed.envelope.drawnPoints;
+        } else if (index) {
+            const win = readPlotWindow(index, columns, range, maxPoints, decimMode);
+            data = win.data;
+            drawn = win.drawnPoints;
+        } else if (whole || covers) {
+            const from = readPlotWindowFromChunks(
+                dir,
+                manifest,
+                { start: 0, end: manifest.rowCount },
+                maxPoints,
+                decimMode
+            );
+            data = from.envelope.data;
+            drawn = from.envelope.drawnPoints;
+        } else {
+            const from = readPlotWindowFromChunks(dir, manifest, range, maxPoints, decimMode);
+            data = from.envelope.data;
+            drawn = from.envelope.drawnPoints;
+        }
+        return {
+            data,
+            drawnPoints: drawn,
+            totalPoints: manifest.rowCount,
+            downsampled: drawn < manifest.rowCount,
+            fullRange: whole || covers
+        };
+    };
+
     const handleRequest = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
         const url = new URL(req.url || '/', 'http://127.0.0.1');
         const method = (req.method || 'GET').toUpperCase();
@@ -520,6 +636,32 @@ export function startServeFolder(opts: ServeFolderOptions): Promise<ServeFolderH
             }
             try {
                 const result = await enqueue(() => handlePlot(body));
+                sendJson(res, 200, result);
+            } catch (err) {
+                const status = (err as Error & { status?: number }).status ?? 400;
+                sendJson(res, status, {
+                    error: err instanceof Error ? err.message : String(err)
+                });
+            }
+            return;
+        }
+
+        if (url.pathname === '/vsp/viewport') {
+            if (method !== 'POST') {
+                sendJson(res, 405, { error: 'POST /vsp/viewport' });
+                return;
+            }
+            let body: unknown;
+            try {
+                body = await readJsonBody(req, MAX_JSON_BODY_BYTES);
+            } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                const status = msg.includes('1 MB') ? 413 : 400;
+                sendJson(res, status, { error: msg });
+                return;
+            }
+            try {
+                const result = await enqueue(() => handleViewport(body));
                 sendJson(res, 200, result);
             } catch (err) {
                 const status = (err as Error & { status?: number }).status ?? 400;
@@ -570,6 +712,13 @@ export function startServeFolder(opts: ServeFolderOptions): Promise<ServeFolderH
                             lazy?.index.close();
                         } catch {
                             /* already closed */
+                        }
+                        for (const entry of plotSeriesDirs.values()) {
+                            try {
+                                entry.index?.close();
+                            } catch {
+                                /* already closed */
+                            }
                         }
                         const anyServer = server as http.Server & {
                             closeAllConnections?: () => void;

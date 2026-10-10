@@ -20,6 +20,9 @@ import {
     type WindowMeasureSpec
 } from '../dashboard';
 import { collectCheckWidgets } from '../dashboardEditor';
+import { isCsvLikePath } from '../csvRowIndex';
+import { tryEvalStreamableExpr } from '../lazyDashExpr';
+import { openCsvIndex } from '../lazyPlotHost';
 import { parseFile, plotFileColumn, plotFileRowCount, type PlotFileData } from '../vsplotter';
 import {
     cliInfoLog,
@@ -641,6 +644,30 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
                     detail: `source file not found (${c.source || 'default'})`,
                     file: fileTag
                 };
+            }
+            if (isCsvLikePath(file)) {
+                const lazyIndex = openCsvIndex(file);
+                try {
+                    const streamed = tryEvalStreamableExpr(lazyIndex, c.value);
+                    if (streamed !== undefined) {
+                        const status = exprResultToStatus(streamed, c.severity);
+                        const detailExpr = resolveCheckDetailExpr(c, status);
+                        if (!detailExpr || tryEvalStreamableExpr(lazyIndex, detailExpr) !== undefined) {
+                            const detail = detailExpr
+                                ? formatExprDetail(tryEvalStreamableExpr(lazyIndex, detailExpr), c.format)
+                                : undefined;
+                            return {
+                                label: c.label,
+                                status,
+                                kind: 'expr',
+                                detail,
+                                file: fileTag
+                            };
+                        }
+                    }
+                } finally {
+                    lazyIndex.close();
+                }
             }
             const abs = path.resolve(file);
             let primary = tablesByAbs.get(abs);

@@ -2,11 +2,11 @@
 
 Handoff specs. Shipped plans are kept for diagnosis notes; do not re-implement them.
 
-## Not started
+## Shipped in 1.11.0
 
 | Plan | Status | Outcome |
 |---|---|---|
-| [plan-lazy-plots-dashboards.md](plan-lazy-plots-dashboards.md) | **not started** | Lazy CSV plots and dashboards on the same offset index as grids, in the IDE and the CLI (`plot-series/`, dashboard chunks, `vsplotter serve`). |
+| [plan-lazy-plots-dashboards.md](plan-lazy-plots-dashboards.md) | **done** (1.11.0) | Lazy CSV plots and dashboards on the same offset index as grids, in the IDE and the CLI (`plot-series/`, `dash-grids/`, `vsplotter serve` `/vsp/viewport`). |
 
 ## Shipped in 1.10.9
 

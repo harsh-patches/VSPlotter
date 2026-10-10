@@ -475,9 +475,9 @@ export async function promptClientSideRefuse(
  */
 export async function promptDashboardFullEvalGate(
     userSettings: UserSettings,
-    info: { files: string[]; thresholdMb: number },
+    info: { files: string[]; thresholdMb: number; lazySafe?: boolean },
     memory?: DashboardOversizeMemory
-): Promise<'full' | { previewRows: number } | undefined> {
+): Promise<'full' | 'lazy' | { previewRows: number } | undefined> {
     const thresholdMb = info.thresholdMb;
     const oversized = thresholdMb > 0
         ? info.files.filter(f => fileSizeMb(f) >= thresholdMb)
@@ -494,6 +494,9 @@ export async function promptDashboardFullEvalGate(
     }
     if (decision === 'full') {
         return 'full';
+    }
+    if (info.lazySafe) {
+        return 'lazy';
     }
 
     const labels = oversized

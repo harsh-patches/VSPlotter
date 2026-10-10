@@ -3572,10 +3572,12 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
         function formatPlotRowCount(info) {
             const total = info.totalPoints != null ? info.totalPoints : info.rowCount;
             const drawn = info.drawnPoints != null ? info.drawnPoints : (info.data && info.data[0] ? info.data[0].length : undefined);
-            if (info.downsampled && total != null && drawn != null && drawn < total) {
+                if (info.downsampled && total != null && drawn != null && drawn < total) {
                 const el = document.getElementById('row-count-text');
                 if (el && el.parentElement) {
-                    el.parentElement.title = 'Decimated for display. Zoom in to restore detail.';
+                    el.parentElement.title = info.lazyPlot
+                        ? 'Decimated for display. Zoom detail is loaded when this folder is opened with vsplotter serve.'
+                        : 'Decimated for display. Zoom in to restore detail.';
                 }
                 return total.toLocaleString() + ' (drawn ' + drawn.toLocaleString() + ')';
             }

@@ -1,6 +1,6 @@
 # Plan — lazy plots and dashboards
 
-**Status: not started.** Grids already do this (1.10.8). Plots and dashboards still materialize selected columns in the host, then throw most of the points away for display. This plan applies the same idea: a byte-offset index, on-demand reads, and CLI sidecars plus `vsplotter serve`, with the small-file path left as it is.
+**Status: implemented in 1.11.0.** Grids already did this (1.10.8). Plots and dashboards still materialize selected columns in the host, then throw most of the points away for display. This plan applies the same idea: a byte-offset index, on-demand reads, and CLI sidecars plus `vsplotter serve`, with the small-file path left as it is.
 
 Background and measurements: [`docs/large-files.md`](../large-files.md). Grid implementation to copy from: `src/csvRowIndex.ts`, `src/lazyGridHost.ts`, `src/cli/emitGrid.ts`, `src/cli/serveFolder.ts`.
 

@@ -5,6 +5,12 @@ import {
     paramDefaults
 } from '../dashboard';
 import { buildDashboardColumnPlan } from '../dashboardParseColumns';
+import { isCsvLikePath, readCsvRowBlock, type CsvRowIndex } from '../csvRowIndex';
+import {
+    decidePlotLoadMode,
+    openCsvIndex,
+    readPreviewPlotFileData
+} from '../lazyPlotHost';
 import { parseFile, plotFileRowCount, UserSettings, type PlotFileData } from '../vsplotter';
 import {
     buildCliDashPlotCache
@@ -127,6 +133,10 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
     const columnPlan = buildDashboardColumnPlan(def, files);
     const quiet = opts.quiet === true;
     const fileTotal = files.length;
+    const lazySettings = new UserSettings();
+    const lazyPlotCap = opts.maxPlotPoints ?? (lazySettings.dashboardMaxPlotPoints || 50000);
+    const outDirForLazy = path.resolve(opts.outDir);
+    const lazyIndexes = new Map<string, CsvRowIndex>();
 
     for (let i = 0; i < files.length; i++) {
         const f = files[i];
@@ -140,6 +150,59 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
                 const prefix =
                     fileTotal > 1 ? `${i + 1}/${fileTotal}: ` : '';
                 cliInfoLog('dash', `loading ${prefix}${label}…`);
+            }
+            const lazyCandidate = opts.maxPlotPoints !== 0
+                && isCsvLikePath(f)
+                && decidePlotLoadMode(f, lazySettings.lazyGridThresholdMb, lazyPlotCap > 0 ? lazyPlotCap : 1) === 'lazy';
+            if (lazyCandidate) {
+                const delim = lazySettings.csvDelimiter && lazySettings.csvDelimiter !== 'auto'
+                    ? lazySettings.csvDelimiter
+                    : undefined;
+                const index = openCsvIndex(abs, delim);
+                if (maxTableRows > 0 && index.rowCount > maxTableRows) {
+                    if (!quiet) {
+                        cliInfoLog(
+                            'dash',
+                            `${label}: lazy index, ${index.rowCount.toLocaleString()} rows`
+                        );
+                    }
+                    const preview = readPreviewPlotFileData(index, maxTableRows, columnsToInclude);
+                    const payload = plotFileDataToCliPayload(preview.data, 0);
+                    payload.totalRows = preview.totalRows;
+                    payload.truncated = preview.truncated;
+                    payload.rowCount = plotFileRowCount(preview.data);
+                    const key = path.basename(f).replace(/[^a-zA-Z0-9._-]/g, '_');
+                    const chunkDir = path.join(outDirForLazy, 'dash-grids', key);
+                    ensureDir(chunkDir);
+                    const chunkSize = 5000;
+                    const chunkCount = Math.ceil(index.rowCount / chunkSize) || 1;
+                    for (let c = 0; c < chunkCount; c++) {
+                        const rows = readCsvRowBlock(index, c * chunkSize, chunkSize, {
+                            convertNumericColumns: true,
+                            columnsToInclude
+                        });
+                        fs.writeFileSync(
+                            path.join(chunkDir, String(c).padStart(4, '0') + '.json'),
+                            JSON.stringify(rows),
+                            'utf8'
+                        );
+                    }
+                    payload.lazyGrid = {
+                        enabled: true,
+                        chunkBase: `./dash-grids/${key}/`,
+                        chunkSize,
+                        totalRows: index.rowCount,
+                        file: abs
+                    };
+                    if (payload.truncated) {
+                        truncatedFiles.push(abs);
+                    }
+                    byAbs.set(abs, payload);
+                    lazyIndexes.set(abs, index);
+                    parseCache.set(abs, preview.data);
+                    continue;
+                }
+                index.close();
             }
             data = await parseFile(f, {
                 convertNumericColumns: true,
@@ -212,8 +275,17 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
         byAbs: plotByAbs,
         htmlBody: htmlBody || undefined,
         htmlIncludes,
-        maxPlotPoints
+        maxPlotPoints,
+        lazyIndexes,
+        seriesOutDir: outDirForLazy
     });
+    for (const index of lazyIndexes.values()) {
+        try {
+            index.close();
+        } catch {
+            /* ignore */
+        }
+    }
     if (!quiet) {
         const n = Object.keys(plotCache).length;
         cliInfoLog('dash', n ? `plot cache ready (${n} chart${n === 1 ? '' : 's'})` : 'no plot widgets to prebuild');
