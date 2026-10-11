@@ -17,6 +17,7 @@ import { PlotSettings, PlotInfo, GridInfo, createPlotInfo, createCustomPlot, cre
          isValidPlotEnumMap,
          applyColumnTypesToPlotFileData,
          plotFileRowCount,
+         plotFileColumn,
          VS_OVERLAYS_CONFIG_KEY,
          VS_FORMATS_CONFIG_KEY,
          getFormatRegistry,
@@ -67,6 +68,7 @@ import {
 } from './lazyGridHost';
 import { isCsvLikePath, readCsvRowBlock, type CsvRowIndex } from './csvRowIndex';
 import { dashboardDefIsLazySafe, tryEvalStreamableExpr } from './lazyDashExpr';
+import { tryStreamDashboardCheck, type CheckLike } from './lazyDashChecks';
 import {
     plotUsesSourceColumns,
     decidePlotLoadMode,
@@ -117,6 +119,12 @@ import {
     shouldUseDashboardParseProgress,
     listDashboardExplorerMatches,
     shouldShowDashboardInFileExplorer,
+    evalLimitGate,
+    evalTimingGate,
+    evalWhenGate,
+    interpolateParamsInLimit,
+    resolveMatchedSource,
+    type WindowMeasureSpec,
 } from './dashboard';
 import {
     DashboardParseCache,
@@ -2397,6 +2405,123 @@ export async function activate(context: vscode.ExtensionContext) {
         };
     }
 
+    function dashboardSeries(data: PlotFileData, column: string): Array<number | null | undefined | string> {
+        return plotFileColumn(data, column) as Array<number | null | undefined | string>;
+    }
+
+    function dashboardXSeries(
+        data: PlotFileData,
+        xCol?: string
+    ): Array<number | null | undefined> {
+        const n = plotFileRowCount(data);
+        if (!xCol || !data.headers.includes(xCol)) {
+            return Array.from({ length: n }, (_, i) => i);
+        }
+        return plotFileColumn(data, xCol).map(v => {
+            if (v === null || v === undefined || v === '') {
+                return null;
+            }
+            const num = typeof v === 'number' ? v : Number(v);
+            return Number.isFinite(num) ? num : null;
+        });
+    }
+
+    async function parseDashboardFileFully(file: string, columns?: string[]): Promise<PlotFileData> {
+        const columnsToInclude = columns && columns.length ? columns : undefined;
+        return parseFile(file, dashboardParseOptions(file, {
+            convertNumericColumns: true,
+            quiet: true,
+            storeColumnar: true,
+            columnsToInclude
+        }));
+    }
+
+    async function evalDashboardCheckFull(
+        file: string,
+        widget: CheckLike,
+        allowedFiles: string[],
+        xName: string | undefined,
+        params: Record<string, number | string>
+    ): Promise<{ fullFile: true; state: string; detail: string | null }> {
+        const resolveSource = (source: string | undefined): string => {
+            if (!source) {
+                return file;
+            }
+            return resolveMatchedSource(source, allowedFiles, file) || file;
+        };
+        if (widget.when && typeof widget.when === 'object') {
+            const spec = widget.when as WindowMeasureSpec;
+            const winFile = resolveSource(spec.window && spec.window.source);
+            const measFile = resolveSource(spec.measure && spec.measure.source);
+            const winX = (spec.window && spec.window.x) || xName;
+            const measX = (spec.measure && spec.measure.x) || xName;
+            const winCols = [spec.window.column, winX].filter((c): c is string => !!c);
+            const measCols = [spec.measure.column, measX].filter((c): c is string => !!c);
+            const winData = await parseDashboardFileFully(winFile, winCols);
+            const measData = await parseDashboardFileFully(measFile, measCols);
+            const gate = evalWhenGate(
+                spec,
+                dashboardXSeries(winData, winX),
+                dashboardSeries(winData, spec.window.column),
+                dashboardXSeries(measData, measX),
+                dashboardSeries(measData, spec.measure.column)
+            );
+            return { fullFile: true, state: gate.status, detail: gate.detail };
+        }
+        if (widget.timing && widget.timing.column) {
+            const cols = [widget.timing.column, xName].filter((c): c is string => !!c);
+            const data = await parseDashboardFileFully(file, cols);
+            const gate = evalTimingGate(
+                widget.timing,
+                dashboardXSeries(data, xName),
+                dashboardSeries(data, widget.timing.column)
+            );
+            return { fullFile: true, state: gate.status, detail: gate.detail };
+        }
+        if (widget.limits && widget.limits.column) {
+            const limits = interpolateParamsInLimit(widget.limits, params);
+            const column = limits.column || widget.limits.column;
+            const data = await parseDashboardFileFully(file, [column]);
+            const gate = evalLimitGate({ ...limits, column }, dashboardSeries(data, column));
+            return { fullFile: true, state: gate.status, detail: gate.detail };
+        }
+        if (typeof widget.value === 'string' && widget.value.length) {
+            const data = await parseDashboardFileFully(file);
+            const tablesByAbs = new Map<string, ReturnType<typeof plotFileDataToExprTable>>();
+            const primary = plotFileDataToExprTable(path.resolve(file), data);
+            tablesByAbs.set(path.resolve(file), primary);
+            for (const peer of allowedFiles) {
+                if (normalizePanelFilePath(peer) === normalizePanelFilePath(file)) {
+                    continue;
+                }
+                try {
+                    const peerData = await parseDashboardFileFully(peer);
+                    tablesByAbs.set(path.resolve(peer), plotFileDataToExprTable(path.resolve(peer), peerData));
+                } catch {
+                    /* skip unloadable peers */
+                }
+            }
+            const ctx = buildDashExprCtx({
+                primary,
+                tablesByAbs,
+                dashboardX: xName,
+                params
+            });
+            const v = capEvalExprResult(evalDashExpr(widget.value, ctx));
+            let state: string;
+            if (v === 'pass' || v === 'warn' || v === 'fail') {
+                state = v;
+            } else if (v) {
+                state = 'pass';
+            } else {
+                state = widget.severity === 'warn' ? 'warn' : 'fail';
+            }
+            const detail = v === null || v === undefined ? null : String(v);
+            return { fullFile: true, state, detail };
+        }
+        throw new Error('Check has no when, timing, limits, or value to evaluate');
+    }
+
     async function handleDashboardRequest(
         panel: vscode.WebviewPanel,
         message: { requestId?: string; kind?: string; file?: string; files?: string[]; widget?: unknown },
@@ -2526,9 +2651,6 @@ export async function activate(context: vscode.ExtensionContext) {
                 }
                 case 'evalExpr': {
                     assertAllowed(message.file);
-                    if (loadMode.previewNote) {
-                        vscode.window.setStatusBarMessage(loadMode.previewNote, 4000);
-                    }
                     const exprEarly = (message as { expr?: string }).expr;
                     const lazyIndex = typeof exprEarly === 'string'
                         ? lazyIndexFor(cache, message.file as string)
@@ -2539,6 +2661,64 @@ export async function activate(context: vscode.ExtensionContext) {
                             result = streamed;
                             break;
                         }
+                        const maxRows = new UserSettings().dashboardMaxTableRows;
+                        const preview = readPreviewPlotFileData(
+                            lazyIndex,
+                            maxRows,
+                            columnsForDashboardFile(cache, message.file as string)
+                        );
+                        const tablesByAbs = new Map<string, ReturnType<typeof plotFileDataToExprTable>>();
+                        const primary = plotFileDataToExprTable(path.resolve(message.file as string), preview.data);
+                        tablesByAbs.set(path.resolve(message.file as string), primary);
+                        for (const f of allowedFiles) {
+                            if (normalizePanelFilePath(f) === normalizePanelFilePath(message.file as string)) {
+                                continue;
+                            }
+                            try {
+                                const peerIndex = lazyIndexFor(cache, f);
+                                if (peerIndex) {
+                                    const peerPreview = readPreviewPlotFileData(
+                                        peerIndex,
+                                        maxRows,
+                                        columnsForDashboardFile(cache, f)
+                                    );
+                                    tablesByAbs.set(
+                                        path.resolve(f),
+                                        plotFileDataToExprTable(path.resolve(f), peerPreview.data)
+                                    );
+                                } else {
+                                    const d = await loadDashboardFileData(f, cache, {
+                                        convertNumericColumns: true,
+                                        quiet: true
+                                    });
+                                    tablesByAbs.set(
+                                        path.resolve(f),
+                                        cache.getOrCreateExprTable(f, d, plotFileDataToExprTable)
+                                    );
+                                }
+                            } catch {
+                                /* skip unloadable peers */
+                            }
+                        }
+                        const ctx = buildDashExprCtx({
+                            primary,
+                            tablesByAbs,
+                            dashboardX: (message as { dashboardX?: string }).dashboardX,
+                            params: (message as { params?: Record<string, number | string> }).params
+                        });
+                        const value = capEvalExprResult(evalDashExpr(exprEarly, ctx));
+                        result = preview.truncated
+                            ? {
+                                __vsplotterPreview: true,
+                                value,
+                                previewRows: plotFileRowCount(preview.data),
+                                totalRows: preview.totalRows
+                            }
+                            : value;
+                        break;
+                    }
+                    if (loadMode.previewNote) {
+                        vscode.window.setStatusBarMessage(loadMode.previewNote, 4000);
                     }
                     const fileData = await loadDashboardFileData(
                         message.file as string,
@@ -2578,6 +2758,47 @@ export async function activate(context: vscode.ExtensionContext) {
                         params: (message as { params?: Record<string, number | string> }).params
                     });
                     result = capEvalExprResult(evalDashExpr(expr, ctx));
+                    break;
+                }
+                case 'evalCheck': {
+                    assertAllowed(message.file);
+                    const widget = (message as { widget?: CheckLike }).widget;
+                    if (!widget || typeof widget !== 'object') {
+                        throw new Error('evalCheck missing widget');
+                    }
+                    const params = (message as { params?: Record<string, number | string> }).params || {};
+                    const xName = (message as { dashboardX?: string }).dashboardX;
+                    const wantFull = (message as { full?: boolean }).full === true;
+                    const index = lazyIndexFor(cache, message.file as string);
+                    if (!wantFull && index) {
+                        const streamed = tryStreamDashboardCheck(index, widget, xName, params);
+                        if (streamed) {
+                            result = streamed;
+                            break;
+                        }
+                        const maxRows = new UserSettings().dashboardMaxTableRows;
+                        result = {
+                            preview: true,
+                            previewRows: Math.min(maxRows > 0 ? maxRows : index.rowCount, index.rowCount),
+                            totalRows: index.rowCount
+                        };
+                        break;
+                    }
+                    if (!wantFull) {
+                        result = { preview: true };
+                        break;
+                    }
+                    vscode.window.setStatusBarMessage(
+                        `Dashboard: evaluating “${widget.label || 'check'}” on the full file…`,
+                        8000
+                    );
+                    result = await evalDashboardCheckFull(
+                        message.file as string,
+                        widget,
+                        allowedFiles,
+                        xName,
+                        params
+                    );
                     break;
                 }
                 default:

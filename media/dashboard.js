@@ -192,6 +192,7 @@
     let currentFile = null;
     /** Rolling accumulation of check states for the verdict banner. */
     let checkRollup = [];
+    let previewEvalActions = [];
     /** Current dashboard parameter values (name → number|string). */
     let paramValues = {};
     /** Whether live refresh is enabled for this panel (mirrors the toolbar toggle). */
@@ -548,6 +549,7 @@
             syncLiveButton();
             syncEditorChrome();
             checkRollup = [];
+            previewEvalActions = [];
             // Immediate chrome feedback — do not wait for the first parse RPC.
             if (titleEl) {
                 titleEl.textContent = (payload && (payload.title || payload.name)) || 'Dashboard';
@@ -1128,6 +1130,40 @@
         return evalExpr(expr, ctx);
     }
 
+    function previewValueOf(raw) {
+        if (raw && typeof raw === 'object' && raw.__vsplotterPreview) {
+            return raw;
+        }
+        return null;
+    }
+
+    /** Same identity as `lazyCheckKey` in src/lazyDashChecks.ts. */
+    function lazyCheckKey(widget) {
+        return JSON.stringify({
+            label: widget.label || '',
+            value: widget.value || '',
+            limits: widget.limits || null,
+            timing: widget.timing || null,
+            when: widget.when || null,
+            severity: widget.severity || '',
+            format: widget.format || ''
+        });
+    }
+
+    function lookupPrecomputedCheck(file, widget) {
+        const map = payload && payload.checkResults;
+        if (!map || !file || !widget) {
+            return null;
+        }
+        return map[file + '\0' + lazyCheckKey(widget)] || null;
+    }
+
+    function previewNoteText(previewRows, totalRows) {
+        const n = Number(previewRows || 0).toLocaleString();
+        const m = Number(totalRows || previewRows || 0).toLocaleString();
+        return 'Preview of the first ' + n + ' of ' + m + ' rows.';
+    }
+
     function isCliOfflineMode() {
         return typeof window !== 'undefined' && !!window.__VSPLOTTER_CLI_KIND__;
     }
@@ -1483,12 +1519,18 @@
         card.appendChild(el('div', 'stat-label', widget.label));
         let valEl;
         try {
-            const v = await evalExprMaybeHost(widget.value, ctx, table);
+            const raw = await evalExprMaybeHost(widget.value, ctx, table);
+            const preview = previewValueOf(raw);
+            const v = preview ? preview.value : raw;
             valEl = el('div', 'stat-value', formatValue(v, widget.format));
+            card.appendChild(valEl);
+            if (preview) {
+                card.appendChild(el('div', 'check-preview-note', previewNoteText(preview.previewRows, preview.totalRows)));
+            }
         } catch (e) {
             valEl = el('div', 'stat-value error', 'err: ' + e.message);
+            card.appendChild(valEl);
         }
-        card.appendChild(valEl);
         w.appendChild(card);
         return w;
     }
@@ -2083,7 +2125,7 @@
         };
     }
 
-    async function evalCheck(widget, ctx) {
+    async function evalCheckLocal(widget, ctx) {
         const out = { state: 'fail', detail: null };
         // Resolve `{{params.name}}` string bounds against the current parameter values.
         const resolvedLimits = widget.limits && !Array.isArray(widget.limits)
@@ -2131,7 +2173,14 @@
                     }
                 }
             } else {
-                const v = await evalExprMaybeHost(widget.value, ctx, ctx && ctx._table);
+                const raw = await evalExprMaybeHost(widget.value, ctx, ctx && ctx._table);
+                const preview = previewValueOf(raw);
+                const v = preview ? preview.value : raw;
+                if (preview) {
+                    out.preview = true;
+                    out.previewRows = preview.previewRows;
+                    out.totalRows = preview.totalRows;
+                }
                 if (v === 'pass' || v === 'warn' || v === 'fail') {
                     out.state = v;
                 } else if (v) {
@@ -2163,6 +2212,82 @@
             }
         }
         return out;
+    }
+
+    async function evalCheck(widget, ctx, opts) {
+        opts = opts || {};
+        const table = ctx && ctx._table;
+        const file = (ctx && ctx.file && ctx.file.path) || (table && table.file);
+        const pre = !opts.full && lookupPrecomputedCheck(file, widget);
+        if (pre && pre.fullFile) {
+            return { state: pre.state, detail: pre.detail, fullFile: true };
+        }
+        if (
+            table &&
+            table.truncated &&
+            typeof request === 'function' &&
+            !isCliOfflineMode()
+        ) {
+            try {
+                const host = await request('evalCheck', {
+                    file: file,
+                    widget: {
+                        type: widget.type,
+                        label: widget.label,
+                        value: widget.value,
+                        limits: widget.limits,
+                        timing: widget.timing,
+                        when: widget.when,
+                        severity: widget.severity,
+                        format: widget.format,
+                        source: widget.source
+                    },
+                    dashboardX: payload.x,
+                    params: paramValues,
+                    full: !!opts.full
+                });
+                if (host && host.fullFile) {
+                    return { state: host.state, detail: host.detail, fullFile: true };
+                }
+                if (opts.full) {
+                    const local = await evalCheckLocal(widget, ctx);
+                    return Object.assign(local, {
+                        preview: true,
+                        previewRows: table.rowCount,
+                        totalRows: table.totalRows,
+                        fullError: 'Full-file evaluation did not finish'
+                    });
+                }
+                if (host && host.preview) {
+                    const local = await evalCheckLocal(widget, ctx);
+                    return Object.assign(local, {
+                        preview: true,
+                        previewRows: host.previewRows != null ? host.previewRows : table.rowCount,
+                        totalRows: host.totalRows != null ? host.totalRows : table.totalRows
+                    });
+                }
+            } catch (e) {
+                if (opts.full) {
+                    const local = await evalCheckLocal(widget, ctx);
+                    return Object.assign(local, {
+                        preview: true,
+                        previewRows: table.rowCount,
+                        totalRows: table.totalRows,
+                        fullError: e.message
+                    });
+                }
+            }
+        }
+        const local = await evalCheckLocal(widget, ctx);
+        if (table && table.truncated && table.totalRows > table.rowCount && !local.fullFile) {
+            return Object.assign(local, {
+                preview: local.preview !== false,
+                previewRows: local.previewRows != null ? local.previewRows : table.rowCount,
+                totalRows: local.totalRows != null ? local.totalRows : table.totalRows,
+                cliStatic: isCliOfflineMode()
+            });
+        }
+        return local;
     }
 
     function attrNum(node, name) {
@@ -2357,17 +2482,36 @@
         return 'FAIL';
     }
 
+    function paintCheckCard(w, card, badge, detailEl, rollupEntry, res) {
+        w.classList.remove('check-pass', 'check-warn', 'check-fail', 'check-err');
+        w.classList.add('check-' + res.state);
+        badge.className = 'check-badge badge-' + res.state;
+        badge.textContent = checkBadgeLabel(res.state);
+        if (detailEl) {
+            if (res.detail != null) {
+                detailEl.textContent = res.detail;
+                detailEl.style.display = '';
+            } else {
+                detailEl.style.display = 'none';
+            }
+        }
+        if (rollupEntry) {
+            rollupEntry.state = res.state;
+        }
+    }
+
     async function renderCheck(widget, ctx, table, nested, owner) {
         const w = widgetShell(widget, null, { nested: !!nested });
         const res = await evalCheck(widget, ctx);
         const scope = (owner && owner.includeScope) || widget.includeScope || null;
-        checkRollup.push({
+        const rollupEntry = {
             label: widget.label,
             state: res.state,
             ownerId: (owner && owner.id) || widget.id || '',
             includeOrigin: scope && scope.origin ? scope.origin : '',
             includeAncestors: scope && Array.isArray(scope.ancestors) ? scope.ancestors : []
-        });
+        };
+        checkRollup.push(rollupEntry);
         w.classList.add('check-' + res.state);
 
         // Optional link to a related plot: explicit widget.link, else auto-detect a plot
@@ -2396,10 +2540,66 @@
         const card = el('div', 'check-card');
         const head = el('div', 'check-head');
         head.appendChild(el('div', 'check-label', widget.label));
-        head.appendChild(el('span', 'check-badge badge-' + res.state, checkBadgeLabel(res.state)));
+        const badge = el('span', 'check-badge badge-' + res.state, checkBadgeLabel(res.state));
+        head.appendChild(badge);
         card.appendChild(head);
-        if (res.detail != null) {
-            card.appendChild(el('div', 'check-detail', res.detail));
+        const detailEl = el('div', 'check-detail', res.detail != null ? res.detail : '');
+        if (res.detail == null) {
+            detailEl.style.display = 'none';
+        }
+        card.appendChild(detailEl);
+        if (res.preview) {
+            const note = el('div', 'check-preview-note');
+            note.appendChild(document.createTextNode(previewNoteText(res.previewRows, res.totalRows) + ' '));
+            if (res.cliStatic || isCliOfflineMode()) {
+                note.appendChild(document.createTextNode('Full evaluation is available in VS Code.'));
+            } else {
+                let done = false;
+                const runFull = async () => {
+                    if (done) {
+                        return;
+                    }
+                    const next = await evalCheck(widget, ctx, { full: true });
+                    if (!next.fullFile) {
+                        let err = note.querySelector('.dash-error');
+                        if (!err) {
+                            err = el('div', 'dash-error');
+                            note.appendChild(err);
+                        }
+                        err.textContent = next.fullError || 'Full-file evaluation failed. The preview result is unchanged.';
+                        return;
+                    }
+                    done = true;
+                    paintCheckCard(w, card, badge, detailEl, rollupEntry, next);
+                    if (note.parentNode) {
+                        note.parentNode.removeChild(note);
+                    }
+                    updateVerdictBanner();
+                };
+                previewEvalActions.push(runFull);
+                const btn = el('button', 'link-btn', 'Evaluate on full file');
+                btn.type = 'button';
+                btn.addEventListener('click', () => {
+                    const label = widget.label || 'this check';
+                    const ok = window.confirm(
+                        'Evaluate “' + label + '” on the full file? This can exhaust memory in the extension host.'
+                    );
+                    if (!ok) {
+                        return;
+                    }
+                    btn.disabled = true;
+                    runFull().then(() => {
+                        if (!done) {
+                            btn.disabled = false;
+                        }
+                    });
+                });
+                note.appendChild(btn);
+            }
+            if (res.fullError) {
+                note.appendChild(el('div', 'dash-error', res.fullError));
+            }
+            card.appendChild(note);
         }
         w.appendChild(card);
         return w;
@@ -2466,7 +2666,12 @@
     async function renderEvents(widget, ctx, table) {
         const w = widgetShell(widget, widget.title);
         try {
-            const evs = (await evalExprMaybeHost(widget.value, ctx, table)) || [];
+            const rawEvents = await evalExprMaybeHost(widget.value, ctx, table);
+            const eventPreview = previewValueOf(rawEvents);
+            const evs = (eventPreview ? eventPreview.value : rawEvents) || [];
+            if (eventPreview) {
+                w.appendChild(el('div', 'check-preview-note', previewNoteText(eventPreview.previewRows, eventPreview.totalRows)));
+            }
             if (!Array.isArray(evs)) {
                 w.appendChild(el('div', 'dash-error', 'events expression did not return an array'));
             } else if (evs.length === 0) {
@@ -4201,7 +4406,12 @@
             for (const s of statWidgets) {
                 let cell;
                 try {
-                    cell = formatValue(await evalExprMaybeHost(s.value, ctx, tables[f]), s.format);
+                    const rawStat = await evalExprMaybeHost(s.value, ctx, tables[f]);
+                    const statPreview = previewValueOf(rawStat);
+                    cell = formatValue(statPreview ? statPreview.value : rawStat, s.format);
+                    if (statPreview) {
+                        cell = cell + ' (preview)';
+                    }
                 } catch (e) {
                     cell = 'err';
                 }
@@ -4211,6 +4421,9 @@
             for (const c of checkWidgets) {
                 const res = await evalCheck(c, ctx);
                 const td = el('td');
+                if (res.preview) {
+                    td.title = previewNoteText(res.previewRows, res.totalRows);
+                }
                 td.appendChild(el('span', 'check-cell badge-' + res.state, checkBadgeLabel(res.state)));
                 tr.appendChild(td);
                 const st = res.state === 'err' ? 'fail' : res.state;
@@ -5074,6 +5287,7 @@
         }
         // Verdict reflects the currently displayed file only.
         checkRollup = [];
+        previewEvalActions = [];
         const section = el('div', 'dash-section');
         section.appendChild(sectionHeading(disambiguatedLabelFor(file), { title: file }));
         if (payload.hook) {
@@ -5753,7 +5967,44 @@
     function finishRender() {
         hideDashStatus();
         restoreInfoText();
+        const oldPreviewBar = document.getElementById('dash-preview-eval');
+        if (oldPreviewBar && oldPreviewBar.parentNode) {
+            oldPreviewBar.parentNode.removeChild(oldPreviewBar);
+        }
         updateVerdictBanner();
+        if (previewEvalActions.length >= 2 && !isCliOfflineMode()) {
+            const bar = el('div', 'dash-preview-eval');
+            bar.id = 'dash-preview-eval';
+            const btn = el('button', 'link-btn', 'Evaluate all on the full file');
+            btn.type = 'button';
+            const actions = previewEvalActions.slice();
+            btn.addEventListener('click', () => {
+                const ok = window.confirm(
+                    'Evaluate ' + actions.length +
+                    ' preview checks on the full file? This can exhaust memory in the extension host.'
+                );
+                if (!ok) {
+                    return;
+                }
+                btn.disabled = true;
+                let chain = Promise.resolve();
+                for (let i = 0; i < actions.length; i++) {
+                    chain = chain.then(actions[i]);
+                }
+                chain.then(() => {
+                    btn.disabled = false;
+                    updateVerdictBanner();
+                });
+            });
+            bar.appendChild(el('span', null, 'Some checks are using a preview of the file. '));
+            bar.appendChild(btn);
+            const verdict = document.getElementById('dash-verdict');
+            if (verdict && verdict.parentNode) {
+                verdict.parentNode.insertBefore(bar, verdict.nextSibling);
+            } else {
+                rootEl.insertBefore(bar, rootEl.firstChild);
+            }
+        }
         refreshVerdictCards();
         decorateEditorWidgets();
         rememberEditSnapshots();
@@ -9616,6 +9867,7 @@
             }
         }
         checkRollup = [];
+        previewEvalActions = [];
         titleEl.textContent = payload.title || payload.name || 'Dashboard';
         const nFiles = payload.files ? payload.files.length : 0;
         // Cold start: paint into the live root so KPIs / section chrome appear as they

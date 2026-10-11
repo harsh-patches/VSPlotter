@@ -114,10 +114,15 @@ offset index as grids (`src/lazyPlotHost.ts`). The host keeps the envelope, not
 the series. Zoom calls `vsplotterPlotViewport` (IDE) or `POST /vsp/viewport`
 (`vsplotter serve`). CLI `plot` writes `plot-series/`; CLI `dash` writes
 `dash-grids/` plus per-widget `plot-series/`. A static HTML open shows the
-envelope. Dashboards whose widgets are only plots, grids, and single-pass
-`min`/`max`/`mean`/`std`/`count` expressions skip the size-gate prompt.
-`oversizeOpen: full`, `--max-points 0`, JSON, and custom formats stay eager.
-Computed formula columns skip the index and use a full parse.
+envelope. A JSON dashboard of plots, grids, stats, checks, and event tables
+skips the size-gate prompt. Limits, equals / latest, monotonic, uniform step,
+crossing counts, and timing gates scan the full CSV while the page is open.
+Percentile checks, `when` windows, and other expressions use the preview and
+show a badge; VS Code can evaluate that one check on the full file after a
+confirm. `vsplotter dash` stores the streamed results so the static page
+matches. `oversizeOpen: full`, `--max-points 0`, JSON, and custom formats stay
+eager. Computed formula columns skip the index and use a full parse. HTML and
+hook dashboards still use the size gate.
 
 ---
 

@@ -143,6 +143,8 @@ JSON declarative gate examples:
 
 `when` requires `mode: "composite"` (both CSVs in the matched set). HTML attribute forms are in [`<vsp-check>`](dashboard-html-templates.md#vsp-check--pass--warn--fail-gate).
 
+On a large CSV, a JSON dashboard still opens from the offset index. Limits, equals / latest, monotonic, uniform step, crossing counts, and timing gates scan every row. A percentile check, a `when` window, or any other expression uses the preview (first `dashboard.maxTableRows`) and shows how many rows that was. In VS Code, **Evaluate on full file** runs that check against the whole file after a confirm; if several checks are on the preview, **Evaluate all on the full file** does the same. A static page from `vsplotter dash` already contains the streamed results. `{{params.name}}` limits stay live in VS Code and are not baked into that page.
+
 ### `compare` — baseline delta table
 
 **JSON-only** (no `<vsp-compare>`). Renders in `mode: "aggregate"`, the aggregate half of `both`, and once above the stacked files in `sections`. In `per-file` / `composite` the widget is ignored (Edit layout shows a note). It is not repeated inside each file section. In **Edit layout**, select the table and use the stat recipes (**Add column**) the same way a KPI band adds items. Label and format edit in place; **Remove** drops a column (the last one stays). **Min** / **Max** / **Warn min** / **Warn max** write the shared `limits`.

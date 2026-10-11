@@ -194,38 +194,6 @@ export function streamableAggNames(): readonly string[] {
     return AGG_NAMES;
 }
 
-function detailsAreStreamable(widget: {
-    detail?: string;
-    detailPass?: string;
-    detailFail?: string;
-    detailWarn?: string;
-}): boolean {
-    const fields = [widget.detail, widget.detailPass, widget.detailFail, widget.detailWarn];
-    return fields.every(f => f === undefined || f.length === 0 || streamableDashExpr(f));
-}
-
-function checkIsLazySafe(widget: {
-    value?: string;
-    limits?: unknown;
-    timing?: unknown;
-    when?: unknown;
-    detail?: string;
-    detailPass?: string;
-    detailFail?: string;
-    detailWarn?: string;
-}): boolean {
-    if (widget.when || widget.timing) {
-        return false;
-    }
-    if (!detailsAreStreamable(widget)) {
-        return false;
-    }
-    if (widget.value && widget.value.length > 0) {
-        return streamableDashExpr(widget.value);
-    }
-    return !!widget.limits;
-}
-
 function widgetIsLazySafe(widget: DashboardWidget): boolean {
     switch (widget.type) {
         case 'markdown':
@@ -235,15 +203,15 @@ function widgetIsLazySafe(widget: DashboardWidget): boolean {
             return !widget.plotComputedColumns
                 && typeof widget.annotations !== 'string';
         case 'stat':
-            return streamableDashExpr(widget.value);
         case 'check':
-            return checkIsLazySafe(widget);
+        case 'events':
+        case 'compare':
+            return true;
         case 'kpis':
             return widget.items.every(item => widgetIsLazySafe(item));
         case 'gate':
             return typeof widget.annotations !== 'string'
-                && checkIsLazySafe(widget)
-                && (widget.checks || []).every(checkIsLazySafe);
+                && (widget.checks || []).every(check => widgetIsLazySafe(check));
         case 'verdict':
         case 'rollup':
             return true;
@@ -253,8 +221,10 @@ function widgetIsLazySafe(widget: DashboardWidget): boolean {
 }
 
 /**
- * True when every JSON widget can be served from an offset index (plots, grids,
- * and single-pass stats/checks). HTML/hook dashboards stay on the size-gate.
+ * True when a JSON dashboard can open from an offset index. Checks and stats
+ * that cannot stream still render from the preview and offer a full-file
+ * action. HTML/hook dashboards, formula plots, and string plot annotations
+ * stay on the size-gate.
  */
 export function dashboardDefIsLazySafe(def: Pick<DashboardDef, 'widgets' | 'html' | 'hook'>): boolean {
     if (def.html || def.hook) {

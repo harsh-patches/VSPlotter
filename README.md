@@ -107,7 +107,7 @@ Very large inputs used to crash both the IDE and the CLI. See
   rows exceed `vsplotter.largeFiles.maxClientSideRows`, offering a preview or
   lazy loading instead of a silent full load.
 - **IDE CSV/TSV plots** at or above the same threshold stream a min/max envelope and re-read the zoomed x-window from the offset index. The page does not hold every sample. `--max-points 0` / a point budget of 0 stays eager. Computed formula columns use a full parse.
-- **JSON dashboards** made of plots, grids, and single-pass `min`/`max`/`mean`/`std`/`count` checks open from that index (no size-gate prompt). Other expressions still use Preview / Load full. CLI `dash` writes `dash-grids/` and `plot-series/`; zoom refinement needs `vsplotter serve`.
+- **JSON dashboards** of plots, grids, stats, checks, and event tables open from that index (no size-gate prompt). Limits, equals / latest, monotonic, uniform step, crossing counts, and timing gates scan the full CSV. Percentile, `when`, and other expressions stay on the preview with a badge; VS Code can evaluate that check on the full file after a confirm. CLI `dash` writes `dash-grids/` and `plot-series/` and bakes streamed check results; zoom refinement needs `vsplotter serve`. HTML and hook dashboards still use Preview / Load full.
 - **Dashboards** cap table/grid **widget payloads** at `vsplotter.dashboard.maxTableRows` (100,000) and
   plots at `vsplotter.dashboard.maxPlotPoints` (50,000), with a visible note when
   a grid widget is truncated. Opening an IDE dashboard against a file at/above

@@ -22,8 +22,9 @@ import {
 import { collectCheckWidgets } from '../dashboardEditor';
 import { isCsvLikePath } from '../csvRowIndex';
 import { tryEvalStreamableExpr } from '../lazyDashExpr';
-import { openCsvIndex } from '../lazyPlotHost';
-import { parseFile, plotFileColumn, plotFileRowCount, type PlotFileData } from '../vsplotter';
+import { tryStreamDashboardCheck, type CheckLike } from '../lazyDashChecks';
+import { decidePlotLoadMode, openCsvIndex } from '../lazyPlotHost';
+import { parseFile, plotFileColumn, plotFileRowCount, UserSettings, type PlotFileData } from '../vsplotter';
 import {
     cliInfoLog,
     cliParseUsesProgress,
@@ -509,8 +510,12 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
         return undefined;
     };
 
-    // Prefetch all matched files so expr `src()` and when cross-file gates resolve.
+    // Prefetch files that are not lazy CSVs. Large CSV checks stream from the
+    // offset index; a full parse happens only when a check cannot stream.
     const tablesByAbs = new Map<string, ReturnType<typeof plotFileDataToExprTable>>();
+    const lazyThreshold = new UserSettings().lazyGridThresholdMb;
+    const isLazyCsv = (filePath: string): boolean =>
+        isCsvLikePath(filePath) && decidePlotLoadMode(filePath, lazyThreshold, 1) === 'lazy';
     if (!quiet && files.length) {
         cliInfoLog(
             'dash',
@@ -519,10 +524,28 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
     }
     for (let i = 0; i < files.length; i++) {
         const f = files[i];
+        if (isLazyCsv(f)) {
+            if (!quiet) {
+                cliInfoLog('dash', `${path.basename(f)}: lazy index (full parse only if a check needs it)`);
+            }
+            continue;
+        }
         const data = await loadTable(f, i);
         const abs = path.resolve(f);
         tablesByAbs.set(abs, plotFileDataToExprTable(abs, data));
     }
+
+    const streamLazyCheck = (filePath: string, widget: CheckLike) => {
+        if (!isLazyCsv(filePath)) {
+            return undefined;
+        }
+        const index = openCsvIndex(filePath);
+        try {
+            return tryStreamDashboardCheck(index, widget, xCol, params);
+        } finally {
+            index.close();
+        }
+    };
 
     const parsed = collectChecks(resolved);
     const checks: CheckItemResult[] = [];
@@ -587,6 +610,21 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
                     file: fileTag
                 };
             }
+            const streamedTiming = streamLazyCheck(file, {
+                type: 'check',
+                label: c.label,
+                timing: c.timing,
+                severity: c.severity
+            });
+            if (streamedTiming) {
+                return {
+                    label: c.label,
+                    status: streamedTiming.state === 'err' ? 'fail' : streamedTiming.state,
+                    kind: 'timing',
+                    detail: streamedTiming.detail || undefined,
+                    file: fileTag
+                };
+            }
             const data = await loadTable(file);
             const series = seriesFromTable(data, c.timing.column);
             const xs = xSeries(data, xCol);
@@ -608,6 +646,21 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
                     status: 'fail',
                     kind: 'limits',
                     detail: `source file not found (${c.source || 'default'})`,
+                    file: fileTag
+                };
+            }
+            const streamedLimits = streamLazyCheck(file, {
+                type: 'check',
+                label: c.label,
+                limits: c.limits,
+                severity: c.severity
+            });
+            if (streamedLimits) {
+                return {
+                    label: c.label,
+                    status: streamedLimits.state === 'err' ? 'fail' : streamedLimits.state,
+                    kind: 'limits',
+                    detail: streamedLimits.detail || undefined,
                     file: fileTag
                 };
             }
@@ -649,6 +702,23 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
                 const lazyIndex = openCsvIndex(file);
                 try {
                     const streamed = tryEvalStreamableExpr(lazyIndex, c.value);
+                    if (streamed === undefined && isLazyCsv(file)) {
+                        const structured = tryStreamDashboardCheck(lazyIndex, {
+                            type: 'check',
+                            label: c.label,
+                            value: c.value,
+                            severity: c.severity
+                        }, xCol, params);
+                        if (structured) {
+                            return {
+                                label: c.label,
+                                status: structured.state === 'err' ? 'fail' : structured.state,
+                                kind: 'expr',
+                                detail: structured.detail || undefined,
+                                file: fileTag
+                            };
+                        }
+                    }
                     if (streamed !== undefined) {
                         const status = exprResultToStatus(streamed, c.severity);
                         const detailExpr = resolveCheckDetailExpr(c, status);

@@ -11,6 +11,7 @@ import {
     openCsvIndex,
     readPreviewPlotFileData
 } from '../lazyPlotHost';
+import { precomputeLazyCheckResults, type CheckLike } from '../lazyDashChecks';
 import { parseFile, plotFileRowCount, UserSettings, type PlotFileData } from '../vsplotter';
 import {
     buildCliDashPlotCache
@@ -279,6 +280,31 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
         lazyIndexes,
         seriesOutDir: outDirForLazy
     });
+    const checkIndexes = new Map<string, CsvRowIndex>();
+    for (const f of files) {
+        const index = lazyIndexes.get(path.resolve(f));
+        if (index) {
+            checkIndexes.set(f, index);
+        }
+    }
+    const checkWidgets: CheckLike[] = [];
+    if (Array.isArray(defWithFiles.widgets)) {
+        checkWidgets.push(...(defWithFiles.widgets as CheckLike[]));
+    }
+    if (htmlIncludes) {
+        for (const included of Object.values(htmlIncludes)) {
+            if (Array.isArray(included)) {
+                checkWidgets.push(...(included as CheckLike[]));
+            }
+        }
+    }
+    const checkResults = precomputeLazyCheckResults(
+        checkWidgets,
+        checkIndexes,
+        files,
+        defWithFiles.x,
+        paramValues as Record<string, number | string>
+    );
     for (const index of lazyIndexes.values()) {
         try {
             index.close();
@@ -315,7 +341,8 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
         liveRefreshEnabled: false,
         enumLegendShowIndex: true,
         interactiveExportSizeThresholdBytes: 8 * 1024 * 1024,
-        toc: defWithFiles.toc
+        toc: defWithFiles.toc,
+        checkResults: Object.keys(checkResults).length ? checkResults : undefined
     };
 
     const outDir = path.resolve(opts.outDir);
