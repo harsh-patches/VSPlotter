@@ -21,8 +21,16 @@ import {
 } from '../dashboard';
 import { collectCheckWidgets } from '../dashboardEditor';
 import { isCsvLikePath } from '../csvRowIndex';
-import { tryEvalStreamableExpr } from '../lazyDashExpr';
-import { tryStreamDashboardCheck, type CheckLike } from '../lazyDashChecks';
+import { scanIndexSync } from '../csvScan';
+import { planStreamableExpr, type StreamableExprPlan } from '../lazyDashExpr';
+import {
+    isStructuredValueCheck,
+    lazyCheckKey,
+    planDashboardCheck,
+    type CheckLike,
+    type CheckPlan,
+    type LazyCheckResult
+} from '../lazyDashChecks';
 import { decidePlotLoadMode, openCsvIndex } from '../lazyPlotHost';
 import { parseFile, plotFileColumn, plotFileRowCount, UserSettings, type PlotFileData } from '../vsplotter';
 import {
@@ -535,18 +543,6 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
         tablesByAbs.set(abs, plotFileDataToExprTable(abs, data));
     }
 
-    const streamLazyCheck = (filePath: string, widget: CheckLike) => {
-        if (!isLazyCsv(filePath)) {
-            return undefined;
-        }
-        const index = openCsvIndex(filePath);
-        try {
-            return tryStreamDashboardCheck(index, widget, xCol, params);
-        } finally {
-            index.close();
-        }
-    };
-
     const parsed = collectChecks(resolved);
     const checks: CheckItemResult[] = [];
     let verdict: CheckDashResult['verdict'] = parsed.length ? 'PASS' : 'SKIP';
@@ -554,6 +550,99 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
     const mode = resolved.def.mode || 'per-file';
     const evaluatePerFile =
         (mode === 'sections' || mode === 'aggregate' || mode === 'both') && files.length > 1;
+
+    /** Load every matched file's table (src() and composite expressions read peers). */
+    const ensureAllTables = async () => {
+        for (let i = 0; i < files.length; i++) {
+            const abs = path.resolve(files[i]);
+            if (!tablesByAbs.has(abs)) {
+                tablesByAbs.set(abs, plotFileDataToExprTable(abs, await loadTable(files[i], i)));
+            }
+        }
+    };
+
+    const streamWidgetFor = (c: ParsedCheck): CheckLike | undefined => {
+        if (c.includeError || c.when) {
+            return undefined;
+        }
+        if (c.timing) {
+            return { type: 'check', label: c.label, timing: c.timing, severity: c.severity };
+        }
+        if (c.limits && c.limits.column) {
+            return { type: 'check', label: c.label, limits: c.limits, severity: c.severity };
+        }
+        if (c.value) {
+            return { type: 'check', label: c.label, value: c.value, severity: c.severity };
+        }
+        return undefined;
+    };
+
+    // Large CSVs: plan every streamable check (and streamable detail
+    // expressions) per file, then read each file once. Small files keep the
+    // full parse so their results are exactly what they were before.
+    const streamedChecks = new Map<string, LazyCheckResult>();
+    const streamedExprs = new Map<string, unknown>();
+    const contextsForPlan: Array<string | undefined> = evaluatePerFile ? files : [undefined];
+    const plansByFile = new Map<string, { checks: Map<string, CheckPlan>; exprs: Map<string, StreamableExprPlan> }>();
+    for (const ctxFile of contextsForPlan) {
+        for (const c of parsed) {
+            const widget = streamWidgetFor(c);
+            const file = widget ? resolveSource(c.source, ctxFile) : undefined;
+            if (!widget || !file || !fs.existsSync(file) || !isLazyCsv(file)) {
+                continue;
+            }
+            let entry = plansByFile.get(file);
+            if (!entry) {
+                entry = { checks: new Map(), exprs: new Map() };
+                plansByFile.set(file, entry);
+            }
+            const key = lazyCheckKey(widget);
+            if (!entry.checks.has(key)) {
+                const plan = planDashboardCheck(widget, xCol, params);
+                if (plan) {
+                    entry.checks.set(key, plan);
+                }
+            }
+            for (const expr of [c.detail, c.detailPass, c.detailWarn, c.detailFail]) {
+                if (typeof expr === 'string' && expr && !entry.exprs.has(expr)) {
+                    const plan = planStreamableExpr(expr);
+                    if (plan) {
+                        entry.exprs.set(expr, plan);
+                    }
+                }
+            }
+        }
+    }
+    for (const [file, entry] of plansByFile) {
+        if (!entry.checks.size) {
+            continue;
+        }
+        if (!quiet) {
+            cliInfoLog(
+                'dash',
+                `${path.basename(file)}: streaming ${entry.checks.size} check${entry.checks.size === 1 ? '' : 's'} in one pass…`
+            );
+        }
+        const index = openCsvIndex(file);
+        try {
+            scanIndexSync(index, [
+                ...Array.from(entry.checks.values(), p => p.scanner),
+                ...Array.from(entry.exprs.values(), p => p.scanner)
+            ]);
+        } finally {
+            index.close();
+        }
+        for (const [key, plan] of entry.checks) {
+            streamedChecks.set(file + '\0' + key, plan.finish());
+        }
+        for (const [expr, plan] of entry.exprs) {
+            streamedExprs.set(file + '\0' + expr, plan.result());
+        }
+    }
+    const streamedFor = (file: string, c: ParsedCheck): LazyCheckResult | undefined => {
+        const widget = streamWidgetFor(c);
+        return widget ? streamedChecks.get(file + '\0' + lazyCheckKey(widget)) : undefined;
+    };
 
     const evaluateOne = async (c: ParsedCheck, preferred?: string): Promise<CheckItemResult> => {
         const fileTag = preferred;
@@ -610,12 +699,7 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
                     file: fileTag
                 };
             }
-            const streamedTiming = streamLazyCheck(file, {
-                type: 'check',
-                label: c.label,
-                timing: c.timing,
-                severity: c.severity
-            });
+            const streamedTiming = streamedFor(file, c);
             if (streamedTiming) {
                 return {
                     label: c.label,
@@ -649,12 +733,7 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
                     file: fileTag
                 };
             }
-            const streamedLimits = streamLazyCheck(file, {
-                type: 'check',
-                label: c.label,
-                limits: c.limits,
-                severity: c.severity
-            });
+            const streamedLimits = streamedFor(file, c);
             if (streamedLimits) {
                 return {
                     label: c.label,
@@ -698,48 +777,35 @@ export async function checkDashboard(opts: CheckDashOptions): Promise<CheckDashR
                     file: fileTag
                 };
             }
-            if (isCsvLikePath(file)) {
-                const lazyIndex = openCsvIndex(file);
-                try {
-                    const streamed = tryEvalStreamableExpr(lazyIndex, c.value);
-                    if (streamed === undefined && isLazyCsv(file)) {
-                        const structured = tryStreamDashboardCheck(lazyIndex, {
-                            type: 'check',
-                            label: c.label,
-                            value: c.value,
-                            severity: c.severity
-                        }, xCol, params);
-                        if (structured) {
-                            return {
-                                label: c.label,
-                                status: structured.state === 'err' ? 'fail' : structured.state,
-                                kind: 'expr',
-                                detail: structured.detail || undefined,
-                                file: fileTag
-                            };
-                        }
-                    }
-                    if (streamed !== undefined) {
-                        const status = exprResultToStatus(streamed, c.severity);
-                        const detailExpr = resolveCheckDetailExpr(c, status);
-                        if (!detailExpr || tryEvalStreamableExpr(lazyIndex, detailExpr) !== undefined) {
-                            const detail = detailExpr
-                                ? formatExprDetail(tryEvalStreamableExpr(lazyIndex, detailExpr), c.format)
-                                : undefined;
-                            return {
-                                label: c.label,
-                                status,
-                                kind: 'expr',
-                                detail,
-                                file: fileTag
-                            };
-                        }
-                    }
-                } finally {
-                    lazyIndex.close();
+            const streamed = streamedFor(file, c);
+            if (streamed && isStructuredValueCheck(c.value)) {
+                return {
+                    label: c.label,
+                    status: streamed.state === 'err' ? 'fail' : streamed.state,
+                    kind: 'expr',
+                    detail: streamed.detail || undefined,
+                    file: fileTag
+                };
+            }
+            if (streamed) {
+                const status = streamed.state === 'err' ? 'fail' : streamed.state;
+                const detailExpr = resolveCheckDetailExpr(c, status);
+                const detailKey = detailExpr ? file + '\0' + detailExpr : '';
+                if (!detailExpr || streamedExprs.has(detailKey)) {
+                    return {
+                        label: c.label,
+                        status,
+                        kind: 'expr',
+                        detail: detailExpr ? formatExprDetail(streamedExprs.get(detailKey), c.format) : undefined,
+                        file: fileTag
+                    };
                 }
             }
             const abs = path.resolve(file);
+            const detailExprs = [c.detail, c.detailPass, c.detailWarn, c.detailFail];
+            if ([c.value, ...detailExprs].some(e => typeof e === 'string' && e.includes('src('))) {
+                await ensureAllTables();
+            }
             let primary = tablesByAbs.get(abs);
             if (!primary) {
                 const data = await loadTable(file);

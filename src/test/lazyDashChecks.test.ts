@@ -10,11 +10,13 @@ import {
 } from '../analysis';
 import { evalLimitGate, evalTimingGate } from '../dashboard';
 import {
+    checkTargetFiles,
     lazyCheckKey,
     parseCompareCheck,
     precomputeLazyCheckResults,
     tryStreamDashboardCheck
 } from '../lazyDashChecks';
+import { buildDashExprCtx, evalDashExpr, exprResultToStatus, plotFileDataToExprTable } from '../cli/evalDashExpr';
 import { openCsvIndex } from '../lazyPlotHost';
 import { plotFileColumn, parseFile } from '../vsplotter';
 
@@ -214,6 +216,57 @@ suite('lazyDashChecks', () => {
         } finally {
             index.close();
             fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+    test('crossings on a column typed text from a blank first row match the full parse', async () => {
+        const { dir, file } = tempCsv('t,v\n0,\n1,0\n2,9\n3,0\n4,9\n');
+        const index = openCsvIndex(file);
+        try {
+            const value = "crossings(col('v'), 5).length <= 1";
+            const parsed = await parseFile(file, { convertNumericColumns: true, allowPrompt: false, storeColumnar: true });
+            const primary = plotFileDataToExprTable(file, parsed);
+            const ctx = buildDashExprCtx({ primary, tablesByAbs: new Map([[primary.file, primary]]) });
+            const eager = exprResultToStatus(evalDashExpr(value, ctx), undefined);
+            const streamed = tryStreamDashboardCheck(index, { value }, 't');
+            assert.ok(streamed);
+            assert.strictEqual(streamed.state, eager);
+        } finally {
+            index.close();
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    test('precompute reads each file once and resolves source like the page', () => {
+        const a = tempCsv('x,y\n0,1\n1,4\n');
+        const bDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vsp-lazy-check-'));
+        const bFile = path.join(bDir, 'data.csv');
+        fs.writeFileSync(bFile, 'x,y\n0,100\n1,200\n');
+        const ia = openCsvIndex(a.file);
+        const ib = openCsvIndex(bFile);
+        try {
+            const files = [a.file, bFile];
+            assert.deepStrictEqual(checkTargetFiles({ source: 'data.csv' }, files), [bFile]);
+            // One best-tier match, like the page: run_001.csv is not also not_run_001.csv.
+            assert.deepStrictEqual(
+                checkTargetFiles({ source: 'run_001.csv' }, ['/r/not_run_001.csv', '/r/run_001.csv']),
+                ['/r/run_001.csv']
+            );
+            const widgets = [
+                { type: 'check' as const, label: 'peak', limits: { column: 'y', max: 5 } },
+                { type: 'check' as const, label: 'count', value: "count(col('y')) == 2" },
+                { type: 'check' as const, label: 'b only', source: 'data.csv', limits: { column: 'y', min: 50 } }
+            ];
+            const results = precomputeLazyCheckResults(widgets, new Map([[a.file, ia], [bFile, ib]]), files, 'x', {});
+            assert.strictEqual(results[a.file + '\0' + lazyCheckKey(widgets[0])].state, 'pass');
+            assert.strictEqual(results[bFile + '\0' + lazyCheckKey(widgets[0])].state, 'fail');
+            assert.strictEqual(results[a.file + '\0' + lazyCheckKey(widgets[1])].state, 'pass');
+            assert.strictEqual(results[bFile + '\0' + lazyCheckKey(widgets[2])].state, 'pass');
+            assert.strictEqual(results[a.file + '\0' + lazyCheckKey(widgets[2])], undefined);
+        } finally {
+            ia.close();
+            ib.close();
+            fs.rmSync(a.dir, { recursive: true, force: true });
+            fs.rmSync(bDir, { recursive: true, force: true });
         }
     });
 });

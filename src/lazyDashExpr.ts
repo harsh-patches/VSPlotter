@@ -3,7 +3,16 @@
  * retained column array: min/max/mean/std/count of col('…') and comparisons
  * of those aggregates joined by && or ||.
  */
-import { readCsvRowBlock, type CsvRowIndex } from './csvRowIndex';
+import type { CsvRowIndex } from './csvRowIndex';
+import {
+    emptyRunningStats,
+    pushRunningStat,
+    runningMean,
+    runningStd,
+    scanIndexSync,
+    type RowScanner,
+    type RunningStats
+} from './csvScan';
 import type { DashboardDef, DashboardWidget } from './dashboard';
 import { ROW_NUM_NAME } from './vsplotter';
 
@@ -85,30 +94,20 @@ export function streamableDashExpr(expr: string | undefined): boolean {
     return typeof expr === 'string' && expr.length > 0 && !!parseStreamableDashExpr(expr);
 }
 
-type ColStats = { count: number; min: number; max: number; sum: number; sumSq: number };
+/** A planned streaming evaluation: feed `scanner` one pass, then read `result()`. */
+export type StreamableExprPlan = { scanner: RowScanner; result(): unknown };
 
-function emptyStats(): ColStats {
-    return { count: 0, min: Infinity, max: -Infinity, sum: 0, sumSq: 0 };
-}
-
-function aggValue(stats: ColStats | undefined, agg: StreamAgg): number {
+function aggValue(stats: RunningStats | undefined, agg: StreamAgg): number {
     if (!stats || stats.count === 0) {
         return agg === 'count' ? 0 : NaN;
     }
-    if (agg === 'count') {
-        return stats.count;
+    switch (agg) {
+        case 'count': return stats.count;
+        case 'min': return stats.min;
+        case 'max': return stats.max;
+        case 'mean': return runningMean(stats);
+        default: return runningStd(stats);
     }
-    if (agg === 'min') {
-        return stats.min;
-    }
-    if (agg === 'max') {
-        return stats.max;
-    }
-    if (agg === 'mean') {
-        return stats.sum / stats.count;
-    }
-    const mean = stats.sum / stats.count;
-    return Math.sqrt(Math.max(0, stats.sumSq / stats.count - mean * mean));
 }
 
 function compare(left: number, op: CmpOp, right: number): boolean {
@@ -134,60 +133,60 @@ function atomsOf(parsed: Parsed): Atom[] {
 }
 
 /**
- * Evaluate `expr` with one column scan. Returns `undefined` when `expr` is
- * outside the whitelist (caller should parse the file).
+ * Plan `expr` as one scanner, or return `undefined` when it is outside the
+ * whitelist. Values follow `analysis.ts`: only finite numbers count, so blank
+ * cells and text are skipped exactly as `col()` sees them after a full parse.
  */
-export function tryEvalStreamableExpr(index: CsvRowIndex, expr: string): unknown | undefined {
+export function planStreamableExpr(expr: string): StreamableExprPlan | undefined {
     const parsed = parseStreamableDashExpr(expr);
     if (!parsed) {
         return undefined;
     }
     const atoms = atomsOf(parsed);
     const names = Array.from(new Set(atoms.map(a => a.col)));
-    const stats = new Map<string, ColStats>();
+    const stats = new Map<string, RunningStats>();
     for (const name of names) {
-        stats.set(name, emptyStats());
+        stats.set(name, emptyRunningStats());
     }
-    const physical = names.filter(n => n !== ROW_NUM_NAME);
-    const block = 8192;
-    for (let start = 0; start < index.rowCount; start += block) {
-        const rows = readCsvRowBlock(index, start, block, {
-            convertNumericColumns: true,
-            columnsToInclude: physical.length ? physical : undefined
-        });
-        for (let i = 0; i < rows.length; i++) {
-            const ordinal = start + i;
+    const scanner: RowScanner = {
+        columns: names.filter(n => n !== ROW_NUM_NAME),
+        visit(ordinal, row) {
             for (const name of names) {
-                const raw = name === ROW_NUM_NAME ? ordinal + 1 : rows[i][name];
-                const n = typeof raw === 'number' ? raw : Number(raw);
-                if (!Number.isFinite(n)) {
-                    continue;
+                const raw = name === ROW_NUM_NAME ? ordinal + 1 : row[name];
+                if (typeof raw === 'number' && Number.isFinite(raw)) {
+                    pushRunningStat(stats.get(name)!, raw);
                 }
-                const s = stats.get(name)!;
-                s.count++;
-                if (n < s.min) {
-                    s.min = n;
-                }
-                if (n > s.max) {
-                    s.max = n;
-                }
-                s.sum += n;
-                s.sumSq += n * n;
             }
         }
+    };
+    const result = (): unknown => {
+        const valueOf = (atom: Atom) => aggValue(stats.get(atom.col), atom.agg);
+        if (parsed.kind === 'atom') {
+            return valueOf(parsed.atom);
+        }
+        const cmpVal = (cmp: Cmp) => compare(valueOf(cmp.left), cmp.op, cmp.right);
+        if (parsed.kind === 'cmp') {
+            return cmpVal(parsed.cmp);
+        }
+        if (parsed.kind === 'and') {
+            return parsed.parts.every(cmpVal);
+        }
+        return parsed.parts.some(cmpVal);
+    };
+    return { scanner, result };
+}
+
+/**
+ * Evaluate `expr` with one column scan. Returns `undefined` when `expr` is
+ * outside the whitelist (caller should parse the file).
+ */
+export function tryEvalStreamableExpr(index: CsvRowIndex, expr: string): unknown | undefined {
+    const plan = planStreamableExpr(expr);
+    if (!plan) {
+        return undefined;
     }
-    const valueOf = (atom: Atom) => aggValue(stats.get(atom.col), atom.agg);
-    if (parsed.kind === 'atom') {
-        return valueOf(parsed.atom);
-    }
-    const cmpVal = (cmp: Cmp) => compare(valueOf(cmp.left), cmp.op, cmp.right);
-    if (parsed.kind === 'cmp') {
-        return cmpVal(parsed.cmp);
-    }
-    if (parsed.kind === 'and') {
-        return parsed.parts.every(cmpVal);
-    }
-    return parsed.parts.some(cmpVal);
+    scanIndexSync(index, [plan.scanner]);
+    return plan.result();
 }
 
 export function streamableAggNames(): readonly string[] {

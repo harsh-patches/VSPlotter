@@ -4,18 +4,20 @@
  * step, and crossing counts. Anything else stays on the preview.
  */
 import { forwardDelta, type MonoDirection } from './analysis';
-import { readCsvRowBlock, type CsvRowIndex } from './csvRowIndex';
+import type { CsvRowIndex } from './csvRowIndex';
+import { scanIndexSync, type RowScanner } from './csvScan';
 import {
     evalLimitGate,
     interpolateParamsInLimit,
     isValidLimitSpec,
     isValidTimingSpec,
+    resolveMatchedSource,
     type GateStatus,
     type LimitSpec,
     type TimingSpec
 } from './dashboard';
 import { exprResultToStatus } from './cli/evalDashExpr';
-import { tryEvalStreamableExpr } from './lazyDashExpr';
+import { planStreamableExpr } from './lazyDashExpr';
 import { ROW_NUM_NAME } from './vsplotter';
 
 export const CHECK_FAILURE_CAP = 10_000;
@@ -51,19 +53,18 @@ type CompareCheck = {
     latest: boolean;
 };
 
-const BLOCK = 8192;
+/** `analysis.ts` semantics: only values already typed as finite numbers count. */
+function typedNum(v: unknown): number | null {
+    return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
 
-function finiteNum(v: unknown): number | null {
-    if (typeof v === 'number' && Number.isFinite(v)) {
-        return v;
+/** `evalLimitGate` semantics: skip blanks, then `Number()` (numeric text counts). */
+function limitNum(v: unknown): number | null {
+    if (v === null || v === undefined || v === '') {
+        return null;
     }
-    if (typeof v === 'string' && v.trim() !== '') {
-        const n = Number(v);
-        if (Number.isFinite(n)) {
-            return n;
-        }
-    }
-    return null;
+    const n = typeof v === 'number' ? v : Number(v);
+    return Number.isFinite(n) ? n : null;
 }
 
 function xAt(x: number | null, index: number): number {
@@ -240,24 +241,10 @@ function kmpFail(seq: Array<string | number>): number[] {
     return fail;
 }
 
-type ScanRow = Record<string, string | number | null | undefined>;
+type ScanRow = Record<string, unknown>;
 
-function forEachRow(
-    index: CsvRowIndex,
-    columns: string[],
-    visit: (ordinal: number, row: ScanRow) => void
-): void {
-    const physical = columns.filter(c => c && c !== ROW_NUM_NAME);
-    for (let start = 0; start < index.rowCount; start += BLOCK) {
-        const rows = readCsvRowBlock(index, start, BLOCK, {
-            convertNumericColumns: true,
-            columnsToInclude: physical.length ? physical : undefined
-        });
-        for (let i = 0; i < rows.length; i++) {
-            visit(start + i, rows[i] as ScanRow);
-        }
-    }
-}
+/** One streamed check: feed `scanner` a pass over the file, then call `finish`. */
+export type CheckPlan = { scanner: RowScanner; finish(): LazyCheckResult };
 
 function cell(row: ScanRow, name: string, ordinal: number): unknown {
     if (name === ROW_NUM_NAME) {
@@ -266,149 +253,164 @@ function cell(row: ScanRow, name: string, ordinal: number): unknown {
     return row[name];
 }
 
-function streamLimits(
-    index: CsvRowIndex,
-    limit: LimitSpec,
-    params: Record<string, number | string>
-): LazyCheckResult {
+function planLimits(limit: LimitSpec, params: Record<string, number | string>): CheckPlan {
     const resolved = interpolateParamsInLimit(limit, params);
     const column = resolved.column || '';
     let seriesMin = Infinity;
     let seriesMax = -Infinity;
     let count = 0;
-    forEachRow(index, [column], (_ord, row) => {
-        const n = finiteNum(row[column]);
-        if (n === null) {
-            return;
-        }
-        count++;
-        if (n < seriesMin) {
-            seriesMin = n;
-        }
-        if (n > seriesMax) {
-            seriesMax = n;
-        }
-    });
-    const gate = evalLimitGate(resolved, count ? [seriesMin, seriesMax] : []);
-    return { fullFile: true, state: gate.status, detail: gate.detail };
-}
-
-function streamCompare(index: CsvRowIndex, spec: CompareCheck): LazyCheckResult {
-    let matched = 0;
-    let last: unknown = undefined;
-    const n = index.rowCount;
-    forEachRow(index, [spec.column], (ordinal, row) => {
-        const v = cell(row, spec.column, ordinal);
-        last = v === undefined ? null : v;
-        if (compare(v === undefined ? null : v, spec.op, spec.literal)) {
-            matched++;
-        }
-    });
-    if (spec.latest) {
-        const ok = n > 0 && compare(last === undefined ? null : last, spec.op, spec.literal);
-        return {
-            fullFile: true,
-            state: ok ? 'pass' : 'fail',
-            detail: n > 0 ? String(last) : 'empty'
-        };
-    }
-    const ok = n > 0 && matched === n;
     return {
-        fullFile: true,
-        state: ok ? 'pass' : 'fail',
-        detail: `${matched}/${n}`
+        scanner: {
+            columns: [column],
+            visit: (ordinal, row) => {
+                const n = limitNum(cell(row, column, ordinal));
+                if (n === null) {
+                    return;
+                }
+                count++;
+                if (n < seriesMin) {
+                    seriesMin = n;
+                }
+                if (n > seriesMax) {
+                    seriesMax = n;
+                }
+            }
+        },
+        finish: () => {
+            const gate = evalLimitGate(resolved, count ? [seriesMin, seriesMax] : []);
+            return { fullFile: true, state: gate.status, detail: gate.detail };
+        }
     };
 }
 
-function streamMonotonic(index: CsvRowIndex, column: string, opts: MonoOpts, xName?: string): LazyCheckResult {
+function planCompare(spec: CompareCheck): CheckPlan {
+    let matched = 0;
+    let seen = 0;
+    let last: unknown = undefined;
+    return {
+        scanner: {
+            columns: [spec.column],
+            visit: (ordinal, row) => {
+                const raw = cell(row, spec.column, ordinal);
+                const v = raw === undefined ? null : raw;
+                seen++;
+                last = v;
+                if (compare(v, spec.op, spec.literal)) {
+                    matched++;
+                }
+            }
+        },
+        finish: () => {
+            if (spec.latest) {
+                const ok = seen > 0 && compare(last === undefined ? null : last, spec.op, spec.literal);
+                return {
+                    fullFile: true,
+                    state: ok ? 'pass' : 'fail',
+                    detail: seen > 0 ? String(last) : 'empty'
+                };
+            }
+            const ok = seen > 0 && matched === seen;
+            return { fullFile: true, state: ok ? 'pass' : 'fail', detail: `${matched}/${seen}` };
+        }
+    };
+}
+
+function planMonotonic(column: string, opts: MonoOpts): CheckPlan {
     let prev: number | null = null;
     let breaks = 0;
-    const cols = xName && xName !== column ? [column, xName] : [column];
-    forEachRow(index, cols, (ordinal, row) => {
-        const y = finiteNum(cell(row, column, ordinal));
-        if (y === null) {
-            return;
-        }
-        if (prev !== null) {
-            const d = forwardDelta(prev, y, opts.modulus);
-            if (!monoOk(d, opts.direction, opts.modulus, opts.tol)) {
-                breaks++;
-            }
-        }
-        prev = y;
-    });
-    const truncated = breaks > CHECK_FAILURE_CAP;
     return {
-        fullFile: true,
-        state: breaks === 0 ? 'pass' : 'fail',
-        detail: `${breaks} breaks`,
-        failuresTruncated: truncated || undefined
+        scanner: {
+            columns: [column],
+            visit: (ordinal, row) => {
+                const y = typedNum(cell(row, column, ordinal));
+                if (y === null) {
+                    return;
+                }
+                if (prev !== null) {
+                    const d = forwardDelta(prev, y, opts.modulus);
+                    if (!monoOk(d, opts.direction, opts.modulus, opts.tol)) {
+                        breaks++;
+                    }
+                }
+                prev = y;
+            }
+        },
+        finish: () => ({
+            fullFile: true,
+            state: breaks === 0 ? 'pass' : 'fail',
+            detail: `${breaks} breaks`,
+            failuresTruncated: breaks > CHECK_FAILURE_CAP || undefined
+        })
     };
 }
 
-function streamStep(index: CsvRowIndex, column: string, opts: StepOpts): LazyCheckResult {
+function planStep(column: string, opts: StepOpts): CheckPlan | undefined {
+    if (!Number.isFinite(opts.step)) {
+        return undefined;
+    }
     let prev: number | null = null;
     let bad = 0;
-    if (!Number.isFinite(opts.step)) {
-        return { fullFile: true, state: 'fail', detail: '0 bad steps' };
-    }
-    forEachRow(index, [column], (ordinal, row) => {
-        const y = finiteNum(cell(row, column, ordinal));
-        if (y === null) {
-            return;
-        }
-        if (prev !== null) {
-            const d = forwardDelta(prev, y, opts.modulus);
-            if (Math.abs(d - opts.step) > opts.tol) {
-                bad++;
-            }
-        }
-        prev = y;
-    });
     return {
-        fullFile: true,
-        state: bad === 0 ? 'pass' : 'fail',
-        detail: `${bad} bad steps`,
-        failuresTruncated: bad > CHECK_FAILURE_CAP || undefined
+        scanner: {
+            columns: [column],
+            visit: (ordinal, row) => {
+                const y = typedNum(cell(row, column, ordinal));
+                if (y === null) {
+                    return;
+                }
+                if (prev !== null) {
+                    const d = forwardDelta(prev, y, opts.modulus);
+                    if (Math.abs(d - opts.step) > opts.tol) {
+                        bad++;
+                    }
+                }
+                prev = y;
+            }
+        },
+        finish: () => ({
+            fullFile: true,
+            state: bad === 0 ? 'pass' : 'fail',
+            detail: `${bad} bad steps`,
+            failuresTruncated: bad > CHECK_FAILURE_CAP || undefined
+        })
     };
 }
 
-function streamCrossings(index: CsvRowIndex, spec: CrossOpts, xName?: string): LazyCheckResult {
-    let prev: { x: number; y: number } | null = null;
+function planCrossings(spec: CrossOpts): CheckPlan {
+    let prev: number | null = null;
     let count = 0;
-    const cols = xName && xName !== spec.column ? [spec.column, xName] : [spec.column];
-    if (!Number.isFinite(spec.level)) {
-        return { fullFile: true, state: spec.max >= 0 ? 'pass' : 'fail', detail: '0 crossings' };
-    }
-    forEachRow(index, cols, (ordinal, row) => {
-        const y = finiteNum(cell(row, spec.column, ordinal));
-        if (y === null) {
-            return;
-        }
-        const x = xName ? finiteNum(cell(row, xName, ordinal)) : null;
-        const pt = { x: xAt(x, ordinal), y };
-        if (prev) {
-            const rising = prev.y < spec.level && y >= spec.level && (spec.dir === 'rising' || spec.dir === 'both');
-            const falling = prev.y > spec.level && y <= spec.level && (spec.dir === 'falling' || spec.dir === 'both');
-            if (rising || falling) {
-                count++;
-            }
-        }
-        prev = pt;
-    });
+    const levelOk = Number.isFinite(spec.level);
     return {
-        fullFile: true,
-        state: count <= spec.max ? 'pass' : 'fail',
-        detail: `${count} crossings`,
-        failuresTruncated: count > CHECK_FAILURE_CAP || undefined
+        scanner: {
+            columns: levelOk ? [spec.column] : [],
+            visit: (ordinal, row) => {
+                if (!levelOk) {
+                    return;
+                }
+                const y = typedNum(cell(row, spec.column, ordinal));
+                if (y === null) {
+                    return;
+                }
+                if (prev !== null) {
+                    const rising = prev < spec.level && y >= spec.level && (spec.dir === 'rising' || spec.dir === 'both');
+                    const falling = prev > spec.level && y <= spec.level && (spec.dir === 'falling' || spec.dir === 'both');
+                    if (rising || falling) {
+                        count++;
+                    }
+                }
+                prev = y;
+            }
+        },
+        finish: () => ({
+            fullFile: true,
+            state: count <= spec.max ? 'pass' : 'fail',
+            detail: `${count} crossings`,
+            failuresTruncated: count > CHECK_FAILURE_CAP || undefined
+        })
     };
 }
 
-function streamTiming(
-    index: CsvRowIndex,
-    spec: TimingSpec,
-    xName: string | undefined
-): LazyCheckResult {
+function planTiming(spec: TimingSpec, xName: string | undefined): CheckPlan {
     const column = spec.column;
     const cols = [column];
     if (xName && xName !== column) {
@@ -444,8 +446,8 @@ function streamTiming(
         Number.isFinite(spec.gapMax as number) || Number.isFinite(spec.warnGapMax as number)
     );
 
-    forEachRow(index, cols, (ordinal, row) => {
-        const rawX = xName ? finiteNum(cell(row, xName, ordinal)) : null;
+    const visit = (ordinal: number, row: ScanRow) => {
+        const rawX = xName ? limitNum(cell(row, xName, ordinal)) : null;
         const x = xAt(rawX, ordinal);
         if (x0 === null && rawX !== null) {
             x0 = rawX;
@@ -499,121 +501,149 @@ function streamTiming(
             prevState = token;
             haveState = true;
         }
-    });
-
-    if (trackHold && inHold && lastOrd >= 0) {
-        const width = lastX - holdStartX;
-        if (width > bestHold) {
-            bestHold = width;
-        }
-    }
-
-    let status: GateStatus = 'pass';
-    const parts: string[] = [];
-    const xOrigin = x0 === null ? 0 : x0;
-    if (spec.enter !== undefined && (Number.isFinite(spec.within as number) || Number.isFinite(spec.warnWithin as number))) {
-        if (!enterSeen || enterX === null) {
-            status = worse(status, 'fail');
-            parts.push(`enter ${String(spec.enter)}: missing`);
-        } else {
-            const elapsed = enterX - xOrigin;
-            parts.push(`enter@${elapsed}`);
-            if (Number.isFinite(spec.within as number) && elapsed > (spec.within as number)) {
-                status = worse(status, 'fail');
-            } else if (Number.isFinite(spec.warnWithin as number) && elapsed > (spec.warnWithin as number)) {
-                status = worse(status, 'warn');
-            }
-        }
-    }
-    if (trackHold) {
-        parts.push(`hold(${String(holdValue)})=${bestHold}`);
-        if (Number.isFinite(spec.holdMin as number) && bestHold < (spec.holdMin as number)) {
-            status = worse(status, 'fail');
-        } else if (Number.isFinite(spec.warnHoldMin as number) && bestHold < (spec.warnHoldMin as number)) {
-            status = worse(status, 'warn');
-        }
-        if (Number.isFinite(spec.holdMax as number) && bestHold > (spec.holdMax as number)) {
-            status = worse(status, 'fail');
-        }
-    }
-    if (seq.length) {
-        parts.push(seqOk ? 'sequence ok' : 'sequence miss');
-        if (!seqOk) {
-            status = worse(status, 'fail');
-        }
-    }
-    if (trackGap) {
-        if (gap === null) {
-            status = worse(status, 'fail');
-            parts.push(`gap ${String(spec.from)}→${String(spec.to)}: n/a`);
-        } else {
-            parts.push(`gap=${gap}`);
-            if (Number.isFinite(spec.gapMax as number) && gap > (spec.gapMax as number)) {
-                status = worse(status, 'fail');
-            } else if (Number.isFinite(spec.warnGapMax as number) && gap > (spec.warnGapMax as number)) {
-                status = worse(status, 'warn');
-            }
-        }
-    }
-    return {
-        fullFile: true,
-        state: status,
-        detail: parts.length ? parts.join('; ') : (spec.label || 'timing')
     };
+
+    const finish = (): LazyCheckResult => {
+        if (trackHold && inHold && lastOrd >= 0) {
+            const width = lastX - holdStartX;
+            if (width > bestHold) {
+                bestHold = width;
+            }
+        }
+
+        let status: GateStatus = 'pass';
+        const parts: string[] = [];
+        const xOrigin = x0 === null ? 0 : x0;
+        if (spec.enter !== undefined && (Number.isFinite(spec.within as number) || Number.isFinite(spec.warnWithin as number))) {
+            if (!enterSeen || enterX === null) {
+                status = worse(status, 'fail');
+                parts.push(`enter ${String(spec.enter)}: missing`);
+            } else {
+                const elapsed = enterX - xOrigin;
+                parts.push(`enter@${elapsed}`);
+                if (Number.isFinite(spec.within as number) && elapsed > (spec.within as number)) {
+                    status = worse(status, 'fail');
+                } else if (Number.isFinite(spec.warnWithin as number) && elapsed > (spec.warnWithin as number)) {
+                    status = worse(status, 'warn');
+                }
+            }
+        }
+        if (trackHold) {
+            parts.push(`hold(${String(holdValue)})=${bestHold}`);
+            if (Number.isFinite(spec.holdMin as number) && bestHold < (spec.holdMin as number)) {
+                status = worse(status, 'fail');
+            } else if (Number.isFinite(spec.warnHoldMin as number) && bestHold < (spec.warnHoldMin as number)) {
+                status = worse(status, 'warn');
+            }
+            if (Number.isFinite(spec.holdMax as number) && bestHold > (spec.holdMax as number)) {
+                status = worse(status, 'fail');
+            }
+        }
+        if (seq.length) {
+            parts.push(seqOk ? 'sequence ok' : 'sequence miss');
+            if (!seqOk) {
+                status = worse(status, 'fail');
+            }
+        }
+        if (trackGap) {
+            if (gap === null) {
+                status = worse(status, 'fail');
+                parts.push(`gap ${String(spec.from)}→${String(spec.to)}: n/a`);
+            } else {
+                parts.push(`gap=${gap}`);
+                if (Number.isFinite(spec.gapMax as number) && gap > (spec.gapMax as number)) {
+                    status = worse(status, 'fail');
+                } else if (Number.isFinite(spec.warnGapMax as number) && gap > (spec.warnGapMax as number)) {
+                    status = worse(status, 'warn');
+                }
+            }
+        }
+        return {
+            fullFile: true,
+            state: status,
+            detail: parts.length ? parts.join('; ') : (spec.label || 'timing')
+        };
+    };
+    return { scanner: { columns: cols, visit }, finish };
 }
 
-function streamExpr(index: CsvRowIndex, expr: string, severity?: 'error' | 'warn'): LazyCheckResult | undefined {
-    const streamed = tryEvalStreamableExpr(index, expr);
-    if (streamed === undefined) {
+function planExpr(expr: string, severity?: 'error' | 'warn'): CheckPlan | undefined {
+    const plan = planStreamableExpr(expr);
+    if (!plan) {
         return undefined;
     }
     return {
-        fullFile: true,
-        state: exprResultToStatus(streamed, severity),
-        detail: typeof streamed === 'number' ? String(streamed) : null
+        scanner: plan.scanner,
+        finish: () => {
+            const streamed = plan.result();
+            return {
+                fullFile: true,
+                state: exprResultToStatus(streamed, severity),
+                detail: typeof streamed === 'number' ? String(streamed) : null
+            };
+        }
     };
 }
 
+/** True for value expressions the editor writes as structured checks (equals, monotonic, step, crossings). */
+export function isStructuredValueCheck(value: string): boolean {
+    return !!(parseCompareCheck(value) || parseMonotonic(value) || parseStep(value) || parseCrossings(value));
+}
+
 /**
- * Full-file result for a structured check, or undefined when the check has to
+ * Plan a structured check as one scanner, or return undefined when it has to
  * stay on the preview (percentile, when, arbitrary expressions, hooks).
  * Precedence matches the page: when, then timing, then limits, then value.
  */
+export function planDashboardCheck(
+    widget: CheckLike,
+    xName: string | undefined,
+    params: Record<string, number | string> = {}
+): CheckPlan | undefined {
+    if (widget.when) {
+        return undefined;
+    }
+    if (widget.timing && isValidTimingSpec(widget.timing)) {
+        return planTiming(widget.timing, xName);
+    }
+    if (widget.limits && isValidLimitSpec(widget.limits, true)) {
+        return planLimits(widget.limits, params);
+    }
+    if (typeof widget.value === 'string' && widget.value.length) {
+        const cmp = parseCompareCheck(widget.value);
+        if (cmp) {
+            return planCompare(cmp);
+        }
+        const mono = parseMonotonic(widget.value);
+        if (mono) {
+            return planMonotonic(mono.column, mono.opts);
+        }
+        const step = parseStep(widget.value);
+        if (step) {
+            return planStep(step.column, step.opts);
+        }
+        const cross = parseCrossings(widget.value);
+        if (cross) {
+            return planCrossings(cross);
+        }
+        return planExpr(widget.value, widget.severity);
+    }
+    return undefined;
+}
+
+/** Full-file result for one check (one pass), or undefined when it cannot stream. */
 export function tryStreamDashboardCheck(
     index: CsvRowIndex,
     widget: CheckLike,
     xName: string | undefined,
     params: Record<string, number | string> = {}
 ): LazyCheckResult | undefined {
-    if (widget.when) {
+    const plan = planDashboardCheck(widget, xName, params);
+    if (!plan) {
         return undefined;
     }
-    if (widget.timing && isValidTimingSpec(widget.timing)) {
-        return streamTiming(index, widget.timing, xName);
-    }
-    if (widget.limits && isValidLimitSpec(widget.limits, true)) {
-        return streamLimits(index, widget.limits, params);
-    }
-    if (typeof widget.value === 'string' && widget.value.length) {
-        const cmp = parseCompareCheck(widget.value);
-        if (cmp) {
-            return streamCompare(index, cmp);
-        }
-        const mono = parseMonotonic(widget.value);
-        if (mono) {
-            return streamMonotonic(index, mono.column, mono.opts, xName);
-        }
-        const step = parseStep(widget.value);
-        if (step) {
-            return streamStep(index, step.column, step.opts);
-        }
-        const cross = parseCrossings(widget.value);
-        if (cross) {
-            return streamCrossings(index, cross, xName);
-        }
-        return streamExpr(index, widget.value, widget.severity);
-    }
-    return undefined;
+    scanIndexSync(index, [plan.scanner]);
+    return plan.finish();
 }
 
 /** Stable identity for a precomputed check result. Keep in sync with dashboard.js. */
@@ -642,35 +672,17 @@ function limitsUseParamRef(limit: LimitSpec | undefined): boolean {
 }
 
 /**
- * Map `absoluteFile + '\\0' + lazyCheckKey(widget)` → streamed result.
- * Param-bound limits are omitted so a live parameter change is not stale.
+ * Flatten the check widgets a dashboard can precompute: top-level checks, KPI
+ * items, gate primaries, and gate children. Param-bound limits are left out so
+ * a live parameter change is never answered from a stale result.
  */
-export function precomputeLazyCheckResults(
-    widgets: CheckLike[] | undefined,
-    indexes: Map<string, CsvRowIndex>,
-    files: string[],
-    xName: string | undefined,
-    params: Record<string, number | string>
-): Record<string, LazyCheckResult> {
-    const out: Record<string, LazyCheckResult> = {};
+export function collectPrecomputableChecks(widgets: CheckLike[] | undefined): CheckLike[] {
+    const out: CheckLike[] = [];
     const record = (widget: CheckLike) => {
         const checkish = widget.type === 'check'
             || widget.limits || widget.timing || widget.value;
-        if (!checkish || limitsUseParamRef(widget.limits)) {
-            return;
-        }
-        const targets = widget.source
-            ? files.filter(f => f === widget.source || f.endsWith(widget.source as string))
-            : files;
-        for (const file of targets) {
-            const index = indexes.get(file);
-            if (!index) {
-                continue;
-            }
-            const streamed = tryStreamDashboardCheck(index, widget, xName, params);
-            if (streamed) {
-                out[file + '\0' + lazyCheckKey(widget)] = streamed;
-            }
+        if (checkish && !limitsUseParamRef(widget.limits)) {
+            out.push(widget);
         }
     };
     const visit = (list: CheckLike[] | undefined) => {
@@ -702,5 +714,66 @@ export function precomputeLazyCheckResults(
         }
     };
     visit(widgets);
+    return out;
+}
+
+/** The files a check reads: its resolved `source`, or every dashboard file. */
+export function checkTargetFiles(widget: CheckLike, files: string[]): string[] {
+    if (!widget.source) {
+        return files;
+    }
+    const hit = resolveMatchedSource(widget.source, files);
+    return hit ? [hit] : [];
+}
+
+/** Plans for every streamable check on one file, keyed like {@link precomputeLazyCheckResults}. */
+export function planChecksForFile(
+    checks: CheckLike[],
+    file: string,
+    files: string[],
+    xName: string | undefined,
+    params: Record<string, number | string>
+): Map<string, CheckPlan> {
+    const plans = new Map<string, CheckPlan>();
+    for (const widget of checks) {
+        if (!checkTargetFiles(widget, files).includes(file)) {
+            continue;
+        }
+        const key = file + '\0' + lazyCheckKey(widget);
+        if (plans.has(key)) {
+            continue;
+        }
+        const plan = planDashboardCheck(widget, xName, params);
+        if (plan) {
+            plans.set(key, plan);
+        }
+    }
+    return plans;
+}
+
+/**
+ * Map `file + '\\0' + lazyCheckKey(widget)` → streamed result. Each indexed
+ * file is read once for all of its checks.
+ */
+export function precomputeLazyCheckResults(
+    widgets: CheckLike[] | undefined,
+    indexes: Map<string, CsvRowIndex>,
+    files: string[],
+    xName: string | undefined,
+    params: Record<string, number | string>
+): Record<string, LazyCheckResult> {
+    const out: Record<string, LazyCheckResult> = {};
+    const checks = collectPrecomputableChecks(widgets);
+    for (const file of files) {
+        const index = indexes.get(file);
+        if (!index) {
+            continue;
+        }
+        const plans = planChecksForFile(checks, file, files, xName, params);
+        scanIndexSync(index, Array.from(plans.values(), p => p.scanner));
+        for (const [key, plan] of plans) {
+            out[key] = plan.finish();
+        }
+    }
     return out;
 }
