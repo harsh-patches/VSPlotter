@@ -1,12 +1,13 @@
 # VSPlotter documentation
 
-Navigation index for authoring guides and contributor docs. Product overview and commands live in the root [`README.md`](../README.md).
+Navigation index for authoring guides and contributor docs. The product tour is the root [`README.md`](../README.md). Commands, shortcuts, and examples are in [usage.md](usage.md).
 
 ## Getting started
 
-- [README — Features & Quick Start](../README.md)
-- [README — Dashboards](../README.md#dashboards)
-- [README — Custom file formats](../README.md#custom-file-formats)
+- [README](../README.md) — overview and screenshots
+- [Usage](usage.md) — commands, shortcuts, plot settings, dashboards, and custom formats
+- [Dashboards](html-dashboards.md)
+- [Custom file formats](custom-formats.md)
 
 ## Data ingestion
 
