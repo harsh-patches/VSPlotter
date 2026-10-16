@@ -62,7 +62,8 @@
             rows: raw.rows || null,
             rowCount: rowCount,
             totalRows: raw.totalRows != null ? raw.totalRows : rowCount,
-            truncated: !!raw.truncated
+            truncated: !!raw.truncated,
+            lazyGrid: raw.lazyGrid && raw.lazyGrid.enabled ? raw.lazyGrid : null
         };
     }
 
@@ -415,9 +416,13 @@
             userOptions: (widget && widget.userOptions) || {},
             filename: file,
             rowCount: fileData.rowCount,
-            totalRows: table.totalRows != null ? table.totalRows : fileData.rowCount
+            totalRows: table.totalRows != null ? table.totalRows : fileData.rowCount,
+            truncated: !!table.truncated
         };
-        if (table.lazyGrid && table.lazyGrid.enabled) {
+        // Chunk sidecars load with fetch(), which browsers refuse on file://.
+        // A static open keeps the embedded preview (and its "first N of M" note).
+        var canFetch = typeof location === 'undefined' || location.protocol !== 'file:';
+        if (table.lazyGrid && canFetch) {
             grid.lazyGrid = table.lazyGrid;
             grid.data = {
                 headers: fileData.headers,
@@ -426,6 +431,11 @@
             };
             grid.rowCount = 0;
             grid.totalRows = table.lazyGrid.totalRows;
+            grid.truncated = false;
+        } else if (table.lazyGrid) {
+            grid.truncated = true;
+            grid.totalRows = table.lazyGrid.totalRows;
+            grid.staticChunksHint = true;
         }
         return grid;
     }

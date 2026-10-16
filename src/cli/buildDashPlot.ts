@@ -14,11 +14,13 @@ import {
 } from '../plotDecimate';
 import type { CsvRowIndex } from '../csvRowIndex';
 import {
-    plotUsesSourceColumns,
+    createPlotSeriesWriter,
     lazyPlotWorthIndexing,
-    plotFileDataFromRows,
+    planLazyPlot,
+    plotInfoFromEnvelope,
+    stableDirKey,
     streamPlotEnvelope,
-    writePlotSeriesDir
+    type StreamPlotEnvelope
 } from '../lazyPlotHost';
 import {
     createOverlayPlotInfo,
@@ -428,6 +430,10 @@ export async function buildCliDashPlotCache(
     const dashboardX = def.x;
     const widgets = collectCliDashPlotWidgets(def, htmlBody, htmlIncludes);
     const cache: CliDashPlotCache = {};
+    const userSettings = new UserSettings();
+    const decimMode = parseDecimationMode(userSettings.decimationMode);
+    /** One envelope (and one `plot-series/` dir) per file + column set, shared by widgets. */
+    const envelopes = new Map<string, StreamPlotEnvelope>();
 
     const putPlot = async (file: string, widget: PlotWidgetLike) => {
         const abs = path.resolve(file);
@@ -445,45 +451,55 @@ export async function buildCliDashPlotCache(
             return;
         }
         try {
-            const columns = {
-                x: sanitized.x || ROW_NUM_NAME,
-                y: asYList(sanitized.y)
-            };
-            const hasComputed = !!sanitized.plotComputedColumns
-                && Object.keys(sanitized.plotComputedColumns).length > 0;
-            if (
-                lazyIndex
-                && !hasComputed
-                && lazyPlotWorthIndexing(lazyIndex, maxPlotPoints)
-                && plotUsesSourceColumns(lazyIndex, columns)
-            ) {
-                const mode = parseDecimationMode(new UserSettings().decimationMode);
-                const streamed = streamPlotEnvelope(lazyIndex, columns, maxPlotPoints, mode);
-                const envelope = plotFileDataFromRows(
-                    lazyIndex.headers,
-                    streamed.rows,
-                    lazyIndex.columnTypes
+            const settings = dashboardPlotSettingsFromWidget(sanitized);
+            const plan = lazyIndex && lazyPlotWorthIndexing(lazyIndex, maxPlotPoints)
+                ? planLazyPlot(lazyIndex, settings, {
+                    datetimeColumnsEnabled: userSettings.datetimeColumnsEnabled,
+                    decimationMode: decimMode
+                })
+                : undefined;
+            if (lazyIndex && plan && plan.ok) {
+                const seriesKey = stableDirKey(
+                    path.basename(abs),
+                    JSON.stringify([abs, plan.columns.x, plan.columns.y, plan.columns.xAxis, maxPlotPoints, decimMode])
                 );
-                const built = await buildCliDashboardPlot(file, sanitized, envelope, maxPlotPoints);
+                let streamed = envelopes.get(seriesKey);
+                if (!streamed) {
+                    const writer = opts.seriesOutDir
+                        ? createPlotSeriesWriter(
+                            lazyIndex,
+                            plan.columns,
+                            path.join(opts.seriesOutDir, 'plot-series', seriesKey)
+                        )
+                        : undefined;
+                    streamed = streamPlotEnvelope(lazyIndex, plan.columns, maxPlotPoints, decimMode, {
+                        sink: writer?.sink
+                    });
+                    writer?.finish({ ...streamed, maxPoints: maxPlotPoints, mode: decimMode, home: streamed.envelope.data });
+                    envelopes.set(seriesKey, streamed);
+                }
+                const info = await plotInfoFromEnvelope(
+                    file,
+                    settings,
+                    userSettings.enumerateStrings,
+                    lazyIndex,
+                    plan,
+                    streamed,
+                    { skipTreeAdd: true }
+                );
+                const built = serializeDashPlotInfo(info, maxPlotPoints, decimMode);
                 built.downsampled = true;
                 built.totalPoints = lazyIndex.rowCount;
                 built.hostViewportDecimate = true;
                 built.lazyFile = abs;
                 if (opts.seriesOutDir) {
-                    const seriesRel = path.posix.join('plot-series', key.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80));
-                    writePlotSeriesDir(
-                        lazyIndex,
-                        columns,
-                        streamed,
-                        path.join(opts.seriesOutDir, seriesRel)
-                    );
-                    built.seriesDir = seriesRel;
+                    built.seriesDir = path.posix.join('plot-series', seriesKey);
                 }
                 cache[key] = built;
                 return;
             }
             let plotData = data;
-            if (lazyIndex && (hasComputed || !plotUsesSourceColumns(lazyIndex, columns))) {
+            if (lazyIndex) {
                 plotData = await parseFile(file, {
                     convertNumericColumns: true,
                     allowPrompt: false,

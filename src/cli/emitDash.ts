@@ -9,7 +9,8 @@ import { isCsvLikePath, readCsvRowBlock, type CsvRowIndex } from '../csvRowIndex
 import {
     decidePlotLoadMode,
     openCsvIndex,
-    readPreviewPlotFileData
+    readPreviewPlotFileData,
+    stableDirKey
 } from '../lazyPlotHost';
 import { precomputeLazyCheckResults, type CheckLike } from '../lazyDashChecks';
 import { parseFile, plotFileRowCount, UserSettings, type PlotFileData } from '../vsplotter';
@@ -138,6 +139,9 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
     const lazyPlotCap = opts.maxPlotPoints ?? (lazySettings.dashboardMaxPlotPoints || 50000);
     const outDirForLazy = path.resolve(opts.outDir);
     const lazyIndexes = new Map<string, CsvRowIndex>();
+    // A re-used output folder must not keep sidecars from an earlier emit.
+    fs.rmSync(path.join(outDirForLazy, 'dash-grids'), { recursive: true, force: true });
+    fs.rmSync(path.join(outDirForLazy, 'plot-series'), { recursive: true, force: true });
 
     for (let i = 0; i < files.length; i++) {
         const f = files[i];
@@ -172,7 +176,7 @@ export async function emitDashboardDetailed(opts: EmitDashOptions): Promise<Emit
                     payload.totalRows = preview.totalRows;
                     payload.truncated = preview.truncated;
                     payload.rowCount = plotFileRowCount(preview.data);
-                    const key = path.basename(f).replace(/[^a-zA-Z0-9._-]/g, '_');
+                    const key = stableDirKey(path.basename(f), abs);
                     const chunkDir = path.join(outDirForLazy, 'dash-grids', key);
                     ensureDir(chunkDir);
                     const chunkSize = 5000;

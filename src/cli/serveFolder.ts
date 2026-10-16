@@ -8,13 +8,20 @@ import * as http from 'http';
 import * as path from 'path';
 import { extractLazyPlotFileData, openLazyIndex } from '../lazyGridHost';
 import {
+    chunkXReader,
     coarseFromJson,
+    indexXReader,
+    lazyIndexIsStale,
+    manifestMatchesIndex,
     openCsvIndex,
+    readPlotSeriesHome,
     readPlotSeriesManifest,
-    readPlotWindow,
+    readPlotWindowAsync,
     readPlotWindowFromChunks,
+    refineRangeToXWindow,
     rowRangeForXWindow,
-    streamPlotEnvelope,
+    streamPlotEnvelopeAsync,
+    subplotDataFor,
     type PlotSeriesManifest
 } from '../lazyPlotHost';
 import type { CsvRowIndex } from '../csvRowIndex';
@@ -367,7 +374,24 @@ export function startServeFolder(opts: ServeFolderOptions): Promise<ServeFolderH
     const userOptions = info?.userOptions;
     const maxPoints = userSettings.plotMaxRenderPoints ?? 100000;
     const decimMode = parseDecimationMode(userSettings.decimationMode);
-    const plotSeriesDirs = new Map<string, { dir: string; manifest: PlotSeriesManifest; index?: CsvRowIndex }>();
+    type SeriesEntry = {
+        dir: string;
+        manifest: PlotSeriesManifest;
+        index?: CsvRowIndex;
+        /** Full-range answer, computed once ("home" and covering zooms). */
+        home?: { data: (number | null)[][]; drawn: number };
+    };
+    const plotSeriesDirs = new Map<string, SeriesEntry>();
+    const dropIndex = (entry: SeriesEntry, rel: string, why: string) => {
+        try {
+            entry.index?.close();
+        } catch {
+            /* already closed */
+        }
+        entry.index = undefined;
+        entry.home = undefined;
+        cliInfoLog('serve', `${rel}: ${why}; zoom reads ${rel}/ chunks`);
+    };
     const registerPlotSeries = (rel: string) => {
         const dir = path.resolve(root, rel);
         if (!dir.startsWith(root)) {
@@ -377,21 +401,28 @@ export function startServeFolder(opts: ServeFolderOptions): Promise<ServeFolderH
         if (!manifest) {
             return;
         }
-        let index: CsvRowIndex | undefined;
-        if (manifest.sourcePath && fs.existsSync(manifest.sourcePath)) {
-            try {
-                index = openCsvIndex(manifest.sourcePath);
-                cliInfoLog(
-                    'serve',
-                    `plot viewport indexed ${index.rowCount.toLocaleString()} rows from ` +
-                    path.basename(manifest.sourcePath)
-                );
-            } catch {
-                index = undefined;
-                cliInfoLog('serve', `plot viewport will use ${rel}/ chunks`);
-            }
+        const key = rel.replace(/\\/g, '/');
+        const entry: SeriesEntry = { dir, manifest };
+        plotSeriesDirs.set(key, entry);
+        if (!manifest.sourcePath || !fs.existsSync(manifest.sourcePath)) {
+            cliInfoLog('serve', `plot viewport will use ${rel}/ chunks`);
+            return;
         }
-        plotSeriesDirs.set(rel.replace(/\\/g, '/'), { dir, manifest, index });
+        try {
+            entry.index = openCsvIndex(manifest.sourcePath);
+        } catch {
+            cliInfoLog('serve', `plot viewport will use ${rel}/ chunks`);
+            return;
+        }
+        if (!manifestMatchesIndex(manifest, entry.index)) {
+            dropIndex(entry, key, `${path.basename(manifest.sourcePath)} changed since the folder was written`);
+            return;
+        }
+        cliInfoLog(
+            'serve',
+            `plot viewport indexed ${entry.index.rowCount.toLocaleString()} rows from ` +
+            path.basename(manifest.sourcePath)
+        );
     };
     registerPlotSeries('plot-series');
     const dashSeriesRoot = path.join(root, 'plot-series');
@@ -553,53 +584,63 @@ export function startServeFolder(opts: ServeFolderOptions): Promise<ServeFolderH
             throw new Error('Viewport xmin and xmax must be numbers');
         }
         const rel = typeof req.seriesDir === 'string' && req.seriesDir.length
-            ? req.seriesDir.replace(/\\/g, '/').replace(/^\.\//, '')
+            ? req.seriesDir.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '')
             : 'plot-series';
         const entry = plotSeriesDirs.get(rel);
         if (!entry) {
             throw new Error(`No lazy plot series at ${rel}`);
         }
-        const { manifest, index, dir } = entry;
-        const columns = { x: manifest.x, y: manifest.y };
+        if (entry.index && lazyIndexIsStale(entry.index)) {
+            dropIndex(entry, rel, `${path.basename(entry.manifest.sourcePath)} changed on disk`);
+        }
+        const { manifest, dir } = entry;
+        const budget = manifest.maxPoints && manifest.maxPoints > 0 ? manifest.maxPoints : maxPoints;
+        const mode = manifest.mode ?? decimMode;
+        const columns = { x: manifest.x, y: manifest.y, xAxis: manifest.xAxis };
         const coarse = coarseFromJson(manifest.coarse);
-        const range = rowRangeForXWindow(
-            coarse,
-            manifest.rowCount,
-            xmin,
-            xmax,
-            manifest.monotonic
-        );
-        const whole = range.start === 0 && range.end >= manifest.rowCount;
+        const coarseRange = rowRangeForXWindow(coarse, manifest.rowCount, xmin, xmax, manifest.monotonic);
+        const whole = coarseRange.start === 0 && coarseRange.end >= manifest.rowCount;
         const lo = Math.min(xmin, xmax);
         const hi = Math.max(xmin, xmax);
         const covers = lo <= manifest.xMin && hi >= manifest.xMax;
         let data: (number | null)[][];
-        let drawn = 0;
-        if (index && (whole || covers)) {
-            const streamed = streamPlotEnvelope(index, columns, maxPoints, decimMode);
-            data = streamed.envelope.data;
-            drawn = streamed.envelope.drawnPoints;
-        } else if (index) {
-            const win = readPlotWindow(index, columns, range, maxPoints, decimMode);
+        let drawn: number;
+        if (whole || covers) {
+            if (!entry.home) {
+                // Written at emit time from the same pass as the chunks: no scan needed.
+                const stored = readPlotSeriesHome(dir);
+                if (stored) {
+                    entry.home = { data: stored, drawn: stored[0]?.length ?? 0 };
+                }
+            }
+            if (!entry.home) {
+                const full = { start: 0, end: manifest.rowCount };
+                const res = entry.index
+                    ? (await streamPlotEnvelopeAsync(entry.index, columns, budget, mode)).envelope
+                    : readPlotWindowFromChunks(dir, manifest, full, budget, mode).envelope;
+                entry.home = { data: res.data, drawn: res.drawnPoints };
+            }
+            data = entry.home.data;
+            drawn = entry.home.drawn;
+        } else if (entry.index) {
+            const range = manifest.monotonic
+                ? refineRangeToXWindow(indexXReader(entry.index, columns), coarseRange, lo, hi, coarse.stride)
+                : coarseRange;
+            const win = await readPlotWindowAsync(entry.index, columns, range, budget, mode);
             data = win.data;
             drawn = win.drawnPoints;
-        } else if (whole || covers) {
-            const from = readPlotWindowFromChunks(
-                dir,
-                manifest,
-                { start: 0, end: manifest.rowCount },
-                maxPoints,
-                decimMode
-            );
-            data = from.envelope.data;
-            drawn = from.envelope.drawnPoints;
         } else {
-            const from = readPlotWindowFromChunks(dir, manifest, range, maxPoints, decimMode);
-            data = from.envelope.data;
-            drawn = from.envelope.drawnPoints;
+            const range = manifest.monotonic
+                ? refineRangeToXWindow(chunkXReader(dir, manifest), coarseRange, lo, hi, coarse.stride)
+                : coarseRange;
+            const win = readPlotWindowFromChunks(dir, manifest, range, budget, mode).envelope;
+            data = win.data;
+            drawn = win.drawnPoints;
         }
+        const subplots = subplotDataFor(manifest, data);
         return {
             data,
+            ...(subplots ? { subplots } : {}),
             drawnPoints: drawn,
             totalPoints: manifest.rowCount,
             downsampled: drawn < manifest.rowCount,

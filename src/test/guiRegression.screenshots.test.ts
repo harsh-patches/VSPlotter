@@ -1094,6 +1094,63 @@ suite('GUI regression screenshots', function () {
         }
     });
 
+    test('plot — lazy open from the offset index (spike, σ band, epoch-ms axis)', async () => {
+        const cfg = vscode.workspace.getConfiguration('vsplotter');
+        const prevThreshold = cfg.inspect('largeFiles.lazyGridThresholdMb')?.globalValue;
+        const prevBudget = cfg.inspect('plot.maxRenderPoints')?.globalValue;
+        await cfg.update('largeFiles.lazyGridThresholdMb', 0, vscode.ConfigurationTarget.Global);
+        await cfg.update('plot.maxRenderPoints', 2000, vscode.ConfigurationTarget.Global);
+        try {
+            const spikeCsv = path.join(EXPORTS, 'lazy-spike.csv');
+            writeSpikeCsv(spikeCsv, 20000, 10000, 42);
+            const settings = PlotSettings.fromJSON({
+                x: 'Time',
+                y: ['Signal'],
+                opts: { title: 'Lazy: spike and whole-file ±2σ band' } as any,
+                decor: { sigmaBounds: { column: 'Signal', k: 2 } }
+            });
+            await withTimeout(
+                Promise.resolve(vscode.commands.executeCommand(
+                    'vsplotter.createChart', vscode.Uri.file(spikeCsv), settings
+                )),
+                25000,
+                'createChart(lazy spike)'
+            );
+            await vscode.commands.executeCommand('workbench.action.closeOtherEditors').then(
+                () => undefined, () => undefined
+            );
+            await shotUntilPainted('29-plot-lazy-open-spike-sigma', { maxMean: 0.32, attempts: 6, settleMs: 2000 });
+
+            const msCsv = path.join(EXPORTS, 'lazy-epoch-ms.csv');
+            const lines = ['timestamp_ms,Signal'];
+            for (let i = 0; i < 20000; i++) {
+                lines.push(`${1700000000000 + i * 1000},${Math.sin(i / 500)}`);
+            }
+            fs.mkdirSync(path.dirname(msCsv), { recursive: true });
+            fs.writeFileSync(msCsv, lines.join('\n') + '\n');
+            await withTimeout(
+                Promise.resolve(vscode.commands.executeCommand(
+                    'vsplotter.createChart',
+                    vscode.Uri.file(msCsv),
+                    PlotSettings.fromJSON({
+                        x: 'timestamp_ms',
+                        y: ['Signal'],
+                        opts: { title: 'Lazy: epoch-ms time axis (Nov 2023)' } as any
+                    })
+                )),
+                25000,
+                'createChart(lazy epoch ms)'
+            );
+            await vscode.commands.executeCommand('workbench.action.closeOtherEditors').then(
+                () => undefined, () => undefined
+            );
+            await shotUntilPainted('30-plot-lazy-datetime-ms', { maxMean: 0.32, attempts: 6, settleMs: 2000 });
+        } finally {
+            await cfg.update('largeFiles.lazyGridThresholdMb', prevThreshold, vscode.ConfigurationTarget.Global);
+            await cfg.update('plot.maxRenderPoints', prevBudget, vscode.ConfigurationTarget.Global);
+        }
+    });
+
     // Pack: grid  (matches --grep 'GUI regression.*(plot|grid)')
     test('grid — sample grid and grid from file', async () => {
         await withTimeout(

@@ -3074,6 +3074,7 @@
                         clearTimeout(resolvedLike._lazyTimer);
                     }
                     resolvedLike._lazyTimer = setTimeout(function () {
+                        const seq = (resolvedLike._lazySeq = (resolvedLike._lazySeq || 0) + 1);
                         request('plotViewport', {
                             file: resolvedLike.lazyFile,
                             widget: resolvedLike.lazyWidget,
@@ -3082,10 +3083,28 @@
                             seriesDir: resolvedLike.seriesDir
                         }).then(function (res) {
                             const charts = resolvedLike._lazyCharts || [];
-                            if (!res) {
+                            // A slower answer for an older zoom must not overwrite a newer one.
+                            if (!res || seq !== resolvedLike._lazySeq) {
                                 return;
                             }
-                            if (res.subplots && res.subplots.length && charts.length === res.subplots.length) {
+                            let parts = res.subplots;
+                            if ((!parts || !parts.length) && charts.length > 1 && res.data
+                                && Array.isArray(resolvedLike.subplots) && resolvedLike.lazyWidget) {
+                                // `vsplotter serve` answers [x, ...y]; split it into the panels here.
+                                const lw = resolvedLike.lazyWidget;
+                                const ys = [].concat(lw.y || []).filter(function (y) { return y && y !== lw.x; });
+                                const split = resolvedLike.subplots.map(function (sp) {
+                                    const cols = (sp && sp.yColumns) || [];
+                                    const series = cols.map(function (n) {
+                                        const i = ys.indexOf(n);
+                                        return i >= 0 ? res.data[i + 1] : undefined;
+                                    });
+                                    return series.every(Boolean) && cols.length ? { data: [res.data[0]].concat(series) } : null;
+                                });
+                                parts = split.every(Boolean) ? split : null;
+                            }
+                            if (parts && parts.length && charts.length === parts.length) {
+                                res = Object.assign({}, res, { subplots: parts });
                                 for (let i = 0; i < charts.length; i++) {
                                     if (charts[i] && res.subplots[i] && res.subplots[i].data) {
                                         charts[i].setData(res.subplots[i].data, false);
@@ -3094,7 +3113,7 @@
                                         }
                                     }
                                 }
-                            } else if (charts[0] && res.data) {
+                            } else if (charts.length === 1 && res.data) {
                                 charts[0].setData(res.data, false);
                                 if (typeof charts[0].redraw === 'function') {
                                     charts[0].redraw();
@@ -3802,7 +3821,9 @@
             note.textContent =
                 `Showing first ${(gridInfo.rowCount != null ? gridInfo.rowCount : (gridInfo.data && gridInfo.data.rowData ? gridInfo.data.rowData.length : 0)).toLocaleString()} ` +
                 `of ${Number(gridInfo.totalRows).toLocaleString()} rows ` +
-                `(vsplotter.dashboard.maxTableRows)`;
+                (gridInfo.staticChunksHint
+                    ? '(open this folder with vsplotter serve to scroll every row)'
+                    : '(vsplotter.dashboard.maxTableRows)');
             note.style.cssText =
                 'font-size:12px;opacity:0.85;padding:4px 8px;margin:0 0 4px;' +
                 'border-left:3px solid var(--vscode-editorWarning-foreground,#cca700);';
@@ -3896,9 +3917,17 @@
                     });
                 }
             };
+            // The block datasource reads file order; it cannot sort or filter.
             if (options.defaultColDef) {
                 options.defaultColDef.filter = false;
+                options.defaultColDef.sortable = false;
             }
+            (options.columnDefs || []).forEach(function (cd) {
+                if (cd && typeof cd === 'object') {
+                    cd.sortable = false;
+                    cd.filter = false;
+                }
+            });
         }
         const tracked = { host: host, api: null, timer: null, options: options };
         gridInstances.push(tracked);
@@ -5989,9 +6018,14 @@
                 btn.disabled = true;
                 let chain = Promise.resolve();
                 for (let i = 0; i < actions.length; i++) {
-                    chain = chain.then(actions[i]);
+                    // One failed check must not skip the rest.
+                    chain = chain.then(actions[i]).catch(function (e) {
+                        console.error('Full-file evaluation failed:', e);
+                    });
                 }
-                chain.then(() => {
+                chain.catch(function (e) {
+                    console.error('Evaluate all on the full file:', e);
+                }).then(() => {
                     btn.disabled = false;
                     updateVerdictBanner();
                 });

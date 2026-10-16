@@ -1,7 +1,7 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import type { CsvRowIndex } from './csvRowIndex';
-import type { CoarseXIndex, PlotColumns } from './lazyPlotHost';
+import type { CoarseXIndex, LazyPlotPlan, PlotColumns, SeriesStats } from './lazyPlotHost';
 import type { DecimationMode } from './plotDecimate';
 import type { GridSettings, PlotInfo, UserSettings } from './vsplotter';
 
@@ -21,6 +21,12 @@ export type LazyPlotState = {
     xMax: number;
     maxPoints: number;
     mode: DecimationMode;
+    /** How the stream converted this plot (X mode, columns). */
+    plan: Extract<LazyPlotPlan, { ok: true }>;
+    /** Whole-file Y statistics (σ bands and reference lines on every zoom). */
+    stats: Record<string, SeriesStats>;
+    /** Bumped per zoom request so a slow answer cannot overwrite a newer one. */
+    viewportSeq?: number;
 };
 
 export type ChartPanelState = {
