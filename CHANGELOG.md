@@ -11,6 +11,9 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **CLI plot sidecars**: `vsplotter plot` on a large CSV writes `plot-series/` plus a small `index.html`. Opening the file shows the envelope. `vsplotter serve` answers `POST /vsp/viewport` from the original CSV when it is still on disk, otherwise from the chunks. `--max-points 0` still embeds every point.
 - **Lazy dashboards**: A JSON dashboard whose widgets are plots, grids, stats, checks, and event tables opens from the offset index without the Preview / Load full prompt. Grids scroll with the infinite row model. Plot zoom uses the same window read. Limits, equals / latest, monotonic, uniform step, crossing counts, and timing gates (enter, hold, sequence, gap) scan the whole CSV in constant memory. Percentile checks, `when` windows, and other expressions render from the preview and show a badge; in VS Code, **Evaluate on full file** loads that check after a confirm. `vsplotter dash` writes `dash-grids/` and `plot-series/` and bakes the streamed check results into the static page. `dash --check` uses the same scan and parses the file only when a check cannot stream.
 
+### Changed
+- **README**: The root README is a short overview with dashboard and chart screenshots. Commands, shortcuts, and examples moved to [`docs/usage.md`](docs/usage.md).
+
 ## [1.10.9] - 2026-09-30
 
 ### Added
