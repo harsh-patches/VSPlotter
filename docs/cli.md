@@ -178,7 +178,7 @@ vsplotter grid /data/telemetry-300mb.csv --max-rows 500000 --out out/telemetry-g
 vsplotter serve <dir> [--port 7788] [--host 127.0.0.1]
 ```
 
-Host an emitted folder (`index.html` required) with Node's built-in HTTP server — no extra packages. Default bind is **127.0.0.1** (not the LAN); pass `--host 0.0.0.0` to opt in. Prints `http://127.0.0.1:<port>/` and runs until Ctrl-C. On start it logs whether **Plot Selected** will read the original CSV (row count) or fall back to `grid-chunks/`. **Plot Selected** logs column-read progress and the drawn/total point count. A lazy plot folder (`plot-series/manifest.json`) also answers `POST /vsp/viewport` with `{ xmin, xmax }` so zoom can reload detail; a static open keeps the embedded envelope.
+Host an emitted folder (`index.html` required) with Node's built-in HTTP server — no extra packages. Default bind is **127.0.0.1** (not the LAN); pass `--host 0.0.0.0` to opt in. Prints `http://127.0.0.1:<port>/` and runs until Ctrl-C. On start it logs whether **Plot Selected** will read the original CSV (row count) or fall back to `grid-chunks/`. **Plot Selected** logs column-read progress and the drawn/total point count. A lazy plot folder (`plot-series/manifest.json`) also answers `POST /vsp/viewport` with `{ xmin, xmax }` so zoom can reload detail; a static open keeps the embedded envelope. The server reads the original CSV only while its size, modification time, and row count still match the manifest; otherwise it answers from the chunks and logs why. A full-range (home) answer is computed once per folder and then reused.
 
 For **sidecar** grids (`grid-chunks/` + empty `rowData`), this is the CLI analogue of the IDE host:
 
@@ -414,8 +414,8 @@ Guidance by command:
 | Command | Default | Knob | Notes |
 |---|---|---|---|
 | `grid` | CSV ≥ lazy threshold → chunked sidecars; else embed up to `maxClientSideRows` | `--max-rows <n>` | `--max-rows N` embeds a preview. JSON still refuses above `maxClientSideRows` unless `--max-rows` is set. Use `vsplotter serve <dir>` so chunk `fetch` and Plot Selected work. |
-| `plot` | CSV ≥ lazy threshold and more points than `plot.maxRenderPoints` → `plot-series/` envelope; else embed the budget | `--max-points <n>` | `0` embeds every point. `vsplotter serve` refines zoom (`POST /vsp/viewport`) from the CSV or the chunks. |
-| `dash` | 100,000 rows / 50,000 points; large CSV tables also get `dash-grids/` and plot `plot-series/` | `--max-rows`, `--max-points` | Streamable checks (`min`/`max`/`mean`/`std`/`count` of `col()`) do not parse the whole file. Other expressions still do. |
+| `plot` | CSV ≥ lazy threshold, more points than `plot.maxRenderPoints`, numeric Y, numeric or datetime X → `plot-series/` envelope; else a full parse that embeds the budget | `--max-points <n>` | `0` embeds every point. Text (enum) columns, computed columns, rolling σ, and `median` reference lines use the full parse. `vsplotter serve` refines zoom (`POST /vsp/viewport`) from the CSV or the chunks. |
+| `dash` | 100,000 rows / 50,000 points; large CSV tables also get `dash-grids/` and plot `plot-series/` (one directory per file and column set) | `--max-rows`, `--max-points` | Grids scroll every row under `vsplotter serve`; a `file://` open shows the first `--max-rows` rows. On CSVs at or above the lazy threshold, streamable checks (limits, timing, equals, monotonic, step, crossings, and `min`/`max`/`mean`/`std`/`count` of `col()`) are read in one pass per file with full-parse semantics (blank cells are skipped). Smaller files and other expressions use the full parse. |
 
 IDE CSV grids above `vsplotter.largeFiles.lazyGridThresholdMb` use lazy
 (infinite) loading instead of embedding — see [`docs/large-files.md`](large-files.md).

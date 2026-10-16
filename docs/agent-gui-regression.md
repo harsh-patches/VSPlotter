@@ -227,6 +227,7 @@ Fixture quick reference:
 | PD1 minmax spike | generated spike CSV (20k rows, spike=42) | set `plot.maxRenderPoints=2000`, `decimationMode=minmax`; `createChart(uri, {x:'Time',y:['Signal']})` | spike visible at full zoom-out; file-info bar `20,000 (drawn N)` | `18-plot-decimation-spike-visible`, `19-plot-decimation-row-count-note` | flat sine / no `(drawn N)` |
 | PD2 zoom restore | same fixture (or 1M-row `/tmp` file) | after PD1, drag-zoom into the spike neighborhood; double-click to reset | trace sharpens; drawn-count rises toward local samples; double-click restores the full envelope | `plot-decimation-zoomed-detail` (**ad-hoc** — needs drag-zoom) | envelope stays coarse; double-click stays zoomed |
 | PD3 stride hatch | same fixture | `decimationMode=stride`; reopen | spike **absent** (contrast with PD1) | — (ad-hoc) | spike still visible (still on minmax) |
+| PD4 lazy plot open | generated spike CSV (20k rows, spike=42, `sigmaBounds` k=2) and an epoch-ms CSV | set `largeFiles.lazyGridThresholdMb=0`, `plot.maxRenderPoints=2000`; `createChart` on each | spike visible; σ band at about ±1.5 (whole-file 2σ = 1.54, spike included); time axis in Nov 2023, not year 55,000 | `29-plot-lazy-open-spike-sigma`, `30-plot-lazy-datetime-ms` | flat sine / band near ±2.4 (σ from envelope rows) / empty or far-future time axis |
 | O1 overlay | `overlay_align_{dense,sparse}.csv` | `executeCommand('vsplotter.overlayPlot')` opens picker → seed via saved `__overlays__` instead | multi-file series | `overlay` | quick-pick hang |
 | O2 align interpolate/index | overlay files | saved overlay JSON with `overlayAlignMode` | alignment matches mode | — | misaligned |
 
@@ -436,7 +437,7 @@ Minimum viable GUI proof. Run:
 xvfb-run -a -s '-screen 0 1600x900x24' npm run test -- --grep 'GUI regression screenshots'
 ```
 
-Scenarios: PL1 sample plot, PL7 decorations, PD1 decimation spike, G1 sample grid,
+Scenarios: PL1 sample plot, PL7 decorations, PD1 decimation spike, PD4 lazy plot open, G1 sample grid,
 G2 grid from file, G7 lazy grid, E1/E2 tree+refresh, D1 sample dashboard (HTML),
 D8 HTML template, D16 truncation note, F2/F3 custom format convert+plot.
 **Gate:** run exits 0; each smoke shot exists and is > ~5 KB.

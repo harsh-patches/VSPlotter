@@ -108,8 +108,8 @@ Very large inputs used to crash both the IDE and the CLI. See
 - **Oversized client-side opens** (JSON, or CSV under the threshold) refuse when
   rows exceed `vsplotter.largeFiles.maxClientSideRows`, offering a preview or
   lazy loading instead of a silent full load.
-- **IDE CSV/TSV plots** at or above the same threshold stream a min/max envelope and re-read the zoomed x-window from the offset index. The page does not hold every sample. `--max-points 0` / a point budget of 0 stays eager. Computed formula columns use a full parse.
-- **JSON dashboards** of plots, grids, stats, checks, and event tables open from that index (no size-gate prompt). Limits, equals / latest, monotonic, uniform step, crossing counts, and timing gates scan the full CSV. Percentile, `when`, and other expressions stay on the preview with a badge; VS Code can evaluate that check on the full file after a confirm. CLI `dash` writes `dash-grids/` and `plot-series/` and bakes streamed check results; zoom refinement needs `vsplotter serve`. HTML and hook dashboards still use Preview / Load full.
+- **IDE CSV/TSV plots** at or above the same threshold stream a min/max envelope and re-read the zoomed x-window from the offset index, with a progress notification while the file is read. The page does not hold every sample. Numeric Y and a numeric or datetime X stream; text (enum) columns, computed formula columns, rolling σ bands, `median` reference lines, and expression annotations use a full parse. σ bands and reference lines use whole-file statistics. **Save CSV** writes the rows inside the visible x window. `--max-points 0` / a point budget of 0 stays eager.
+- **JSON dashboards** of plots, grids, stats, checks, and event tables open from that index (no size-gate prompt). Limits, equals / latest, monotonic, uniform step, crossing counts, timing gates, and `min` / `max` / `mean` / `std` / `count` aggregates scan the full CSV in one background pass per file (blank cells are skipped, as in a full parse). Percentile, `when`, and other expressions stay on the preview with a badge; VS Code can evaluate that check on the full file after a confirm. CLI `dash` writes `dash-grids/` and `plot-series/` and bakes streamed check results; grid scrolling and zoom refinement need `vsplotter serve` (a `file://` open shows the first `maxTableRows` rows). HTML and hook dashboards still use Preview / Load full.
 - **Dashboards** cap table/grid **widget payloads** at `vsplotter.dashboard.maxTableRows` (100,000) and
   plots at `vsplotter.dashboard.maxPlotPoints` (50,000), with a visible note when
   a grid widget is truncated. Opening an IDE dashboard against a file at/above
@@ -539,7 +539,7 @@ VSPlotter supports CSV files with different delimiters:
 
 ## Known Issues
 
-- Lazy (large-file) CSV/TSV grids keep header column filters off and skip computed formula columns when plotting. Plot the source columns, or open the file below `vsplotter.largeFiles.lazyGridThresholdMb`. Chunked CLI sidecar grids also disable **Filter rows…** (file-order slices only). See [Current limits](#current-limits).
+- Lazy (large-file) CSV/TSV grids keep header column filters off and skip computed formula columns when plotting. Lazy dashboard grids also turn column sorting off (they read file order). Plot the source columns, or open the file below `vsplotter.largeFiles.lazyGridThresholdMb`. Chunked CLI sidecar grids also disable **Filter rows…** (file-order slices only). See [Current limits](#current-limits).
 
 ## Release Notes
 

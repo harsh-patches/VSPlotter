@@ -112,17 +112,59 @@ sample. Plot/dashboard parses store columns, not row objects.
 CSV/TSV plots and JSON dashboards above `lazyGridThresholdMb` use the same
 offset index as grids (`src/lazyPlotHost.ts`). The host keeps the envelope, not
 the series. Zoom calls `vsplotterPlotViewport` (IDE) or `POST /vsp/viewport`
-(`vsplotter serve`). CLI `plot` writes `plot-series/`; CLI `dash` writes
-`dash-grids/` plus per-widget `plot-series/`. A static HTML open shows the
-envelope. A JSON dashboard of plots, grids, stats, checks, and event tables
-skips the size-gate prompt. Limits, equals / latest, monotonic, uniform step,
-crossing counts, and timing gates scan the full CSV while the page is open.
-Percentile checks, `when` windows, and other expressions use the preview and
-show a badge; VS Code can evaluate that one check on the full file after a
-confirm. `vsplotter dash` stores the streamed results so the static page
-matches. `oversizeOpen: full`, `--max-points 0`, JSON, and custom formats stay
-eager. Computed formula columns skip the index and use a full parse. HTML and
-hook dashboards still use the size gate.
+(`vsplotter serve`) and decimates only the rows inside the x window. A static
+HTML open shows the envelope.
+
+**Which plots stream.** A plot reads from the index when every value converts
+row by row, so the chart matches a full parse: numeric Y columns, and a numeric
+or datetime X (epoch seconds or milliseconds, ISO strings, `datetimeFormat`).
+σ bands and `min` / `max` / `mean` reference lines use whole-file statistics
+from the same pass, not the envelope. These parse the file in full instead:
+text (enum) Y or X columns, computed formula columns, rolling σ (`window`),
+`median` reference lines, expression annotations, and limits under `stride`
+decimation. The status bar says which reason applied.
+
+**Zoom correctness.** X is checked for order on every row. A non-monotonic X
+(merged logs, retransmits) makes each zoom scan the file instead of using the
+coarse samples, so no row in the window is skipped.
+
+**IDE responsiveness.** The envelope, zoom reads, chart **Save CSV**, and
+dashboard checks run asynchronously and report progress; the extension host
+is not blocked. All streamable checks and stats on one dashboard file share a
+single pass. Chart **Save CSV** writes only the rows inside the visible x
+window.
+
+**Files that change.** If a CSV is truncated or rewritten while a chart,
+dashboard, or `serve` holds its index, reads stop with "changed on disk"
+instead of returning wrong rows. Refresh (or live refresh) re-indexes it.
+`vsplotter serve` compares the source size, modification time, and row count
+with `plot-series/manifest.json` and falls back to the chunks when they differ.
+
+**CLI sidecars.** `plot` writes columnar `plot-series/` chunks during the same
+pass that builds the envelope. `dash` writes `dash-grids/<file>-<hash>/` and
+one `plot-series/<file>-<hash>/` per file and column set, so same-named files in
+different folders and different plots on one file never share a directory.
+Grid widgets scroll every row through `vsplotter serve` (or any HTTP server);
+opened as `file://`, the page shows the embedded first `maxTableRows` rows with
+a note, because browsers block `fetch` of local chunk files.
+
+**Checks.** Limits, equals / latest, monotonic, uniform step, crossing counts,
+timing gates, and `min` / `max` / `mean` / `std` / `count` aggregates scan the
+full CSV in constant memory, with the same rules as a full parse (blank cells
+are not numbers). Percentile checks, `when` windows, and other expressions use
+the preview and show a badge; VS Code can evaluate that one check on the full
+file after a confirm. `vsplotter dash` stores the streamed results so the
+static page matches. `dash --check` streams only files at or above the lazy
+threshold, reads each file once, and still loads every peer table that a
+`src()` expression needs. Smaller files keep the full parse.
+
+`oversizeOpen: full`, `--max-points 0`, JSON, and custom formats stay eager.
+HTML and hook dashboards still use the size gate.
+
+**Measured** (364 MB, 8M rows, 5 Y columns, CLI `plot`): 29 s and 387 MB peak
+RSS, 327 MB folder; the first lazy build took 54 s, 496 MB, and 646 MB. The
+IDE envelope pass now yields every block (longest event-loop stall 49 ms,
+previously 14 s).
 
 ---
 
