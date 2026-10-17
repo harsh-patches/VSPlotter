@@ -3,10 +3,19 @@
  * Mirrors media/dashboard.js buildCtx / evalExpr over src/analysis.ts.
  */
 import * as path from 'path';
+import * as vm from 'vm';
 import * as A from '../analysis';
 import { resolveMatchedSource } from '../dashboard';
 import { plotFileColumn, plotFileRowCount, type PlotFileData } from '../vsplotter';
 import { rowsToCols } from './cliTables';
+
+/**
+ * Wall-clock cap for a single dashboard/annotation expression. Expressions operate
+ * on already-materialized arrays, so legitimate ones finish in milliseconds; the cap
+ * stops a runaway (e.g. an infinite loop) from hanging `dash --check` or the host.
+ * NOTE: this bounds CPU time, not memory — a huge allocation still needs a worker.
+ */
+export const DASH_EXPR_TIMEOUT_MS = 5000;
 
 export type ExprTable = {
     file: string;
@@ -242,11 +251,32 @@ export function buildDashExprCtx(opts: BuildDashExprCtxOptions): Record<string, 
     return ctx;
 }
 
-/** Evaluate a dashboard expression in a Node sandbox (trusted CLI workspace). */
+/**
+ * Evaluate a dashboard expression. This is a trusted-workspace evaluator with full
+ * Node reach (NOT a security sandbox — callers gate it on workspace trust). It runs
+ * inside a `vm` context so a wall-clock {@link DASH_EXPR_TIMEOUT_MS} timeout can
+ * interrupt a runaway expression. The ctx object is the sandbox, so free identifiers
+ * resolve through it exactly as the previous `with (__ctx)` form did; host values in
+ * ctx (arrays from `col()`, `Math`, …) keep their identity.
+ */
+const _dashExprScriptCache = new Map<string, vm.Script>();
+
+function compileDashExpr(expr: string): vm.Script {
+    let script = _dashExprScriptCache.get(expr);
+    if (!script) {
+        script = new vm.Script('with (__ctx) { (' + expr + '); }', {
+            filename: 'vsplotter-dash-expr'
+        });
+        _dashExprScriptCache.set(expr, script);
+    }
+    return script;
+}
+
 export function evalDashExpr(expr: string, ctx: Record<string, unknown>): unknown {
-    // eslint-disable-next-line no-new-func
-    const fn = new Function('__ctx', 'with (__ctx) { return (' + expr + '); }');
-    return fn(ctx);
+    const sandbox: Record<string, unknown> = { __ctx: ctx };
+    // Compiled Script is cached per expression (repeated src()/baseline/annotation
+    // evaluations reuse it); a fresh context per call keeps evaluations isolated.
+    return compileDashExpr(expr).runInNewContext(sandbox, { timeout: DASH_EXPR_TIMEOUT_MS });
 }
 
 /** Format a detail value the way the webview roughly does for checks. */

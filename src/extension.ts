@@ -2694,6 +2694,12 @@ export async function activate(context: vscode.ExtensionContext) {
             return { fullFile: true, state: gate.status, detail: gate.detail };
         }
         if (typeof widget.value === 'string' && widget.value.length) {
+            // `value` is an arbitrary-JS expression evaluated in the full-Node host.
+            // when/timing/limits above are declarative and still run untrusted; a
+            // free-form expression must not, so a large file cannot bypass Restricted Mode.
+            if (!vscode.workspace.isTrusted) {
+                throw new Error('Workspace is untrusted — expression checks are restricted');
+            }
             const data = await parseDashboardFileFully(file);
             const tablesByAbs = new Map<string, ReturnType<typeof plotFileDataToExprTable>>();
             const primary = plotFileDataToExprTable(path.resolve(file), data);
@@ -2854,6 +2860,12 @@ export async function activate(context: vscode.ExtensionContext) {
                 }
                 case 'evalExpr': {
                     assertAllowed(message.file);
+                    // Expressions are arbitrary JS; the host evaluator is full-Node (not a
+                    // sandbox). Refuse in Restricted Mode so a large/truncated table cannot
+                    // route an untrusted expression here (the webview already refuses locally).
+                    if (!vscode.workspace.isTrusted) {
+                        throw new Error('Workspace is untrusted — expressions are restricted');
+                    }
                     const exprEarly = (message as { expr?: string }).expr;
                     // maxTableRows 0 asks for every row: use the columnar full parse, not a row-object preview.
                     const lazyIndex = typeof exprEarly === 'string' && new UserSettings().dashboardMaxTableRows > 0

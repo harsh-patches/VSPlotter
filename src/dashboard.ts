@@ -2662,22 +2662,62 @@ export const EXPORT_PAYLOAD_MARKER = 'application/vnd.vsplotter.export+json';
 export const INTERACTIVE_EXPORT_SIZE_THRESHOLD_BYTES = 8 * 1024 * 1024;
 
 /**
- * Strip `<script>` tags and inline event-handler attributes from HTML so it is safer
- * to inject in Restricted Mode (expressions/hooks already refuse to run).
- * Does not attempt a full HTML sanitizer — removes the highest-risk vectors only.
+ * Strip `<script>` tags, high-risk elements, inline event-handler attributes, and
+ * dangerous URL schemes from HTML so it is safer to inject in Restricted Mode
+ * (expressions/hooks already refuse to run).
+ *
+ * This is a best-effort regex scrubber, not a full HTML parser: it is hardened to
+ * close the known obfuscation vectors (`<img/onerror>`, `</script >`, nested
+ * `<scr<script></script>ipt>`, entity-encoded `javascript:`, `<meta refresh>`,
+ * `<iframe>`/`<object>`/`<embed>`), but a parser/allowlist sanitizer remains the
+ * recommended long-term defense. The webview mirror in `media/dashboard.js`
+ * (`sanitizeHtmlForUntrustedLocal`) must stay behavior-compatible with this.
  */
 export function sanitizeHtmlForUntrusted(html: string): string {
     if (!html) {
         return html;
     }
-    let out = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
-    out = out.replace(/<script\b[^>]*\/>/gi, '');
-    // Remove on*="..." / on*='...' / on*=unquoted
-    out = out.replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
-    // Neutralize javascript: URLs in href/src
+    let out = String(html);
+    let prev: string;
+    // Remove <script> elements (tolerant of whitespace in the close tag) and any
+    // stray/self-closing/opening script tags, iterating to a fixpoint so that
+    // nested splits like `<scr<script></script>ipt>` cannot re-form a live tag.
+    do {
+        prev = out;
+        out = out.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '');
+        out = out.replace(/<script\b[^>]*\/?>/gi, '');
+        out = out.replace(/<\/script\s*>/gi, '');
+    } while (out !== prev);
+    // Remove other high-risk elements whole (iterate for nesting), then any
+    // remaining open/close/void tags for those plus meta/base/link/form.
+    do {
+        prev = out;
+        out = out.replace(
+            /<(iframe|object|embed|noscript|template|frame|frameset)\b[\s\S]*?<\/\1\s*>/gi,
+            ''
+        );
+        out = out.replace(
+            /<\/?(iframe|object|embed|noscript|template|frame|frameset|meta|base|link|form)\b[^>]*>/gi,
+            ''
+        );
+    } while (out !== prev);
+    // Remove inline event-handler attributes. `on…=` is matched when preceded by
+    // whitespace, `/`, or a quote so `<img/onerror=…>` and `foo"onerror=…` are caught.
+    out = out.replace(/[\s/"']on[a-z0-9_-]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, ' ');
+    // Neutralize dangerous URL schemes (incl. entity-encoded/whitespace-obfuscated)
+    // in attributes that can navigate or submit.
     out = out.replace(
-        /\s(href|src|xlink:href)\s*=\s*(["'])\s*javascript:[\s\S]*?\2/gi,
-        ' $1=$2#$2'
+        /\s(href|src|xlink:href|action|formaction|data|poster)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+        (match, attr: string, _q: string, dq?: string, sq?: string, uq?: string) => {
+            const raw = dq !== undefined ? dq : sq !== undefined ? sq : uq || '';
+            const decoded = raw
+                .replace(/&#x([0-9a-f]+);?/gi, (_m, h: string) =>
+                    String.fromCharCode(parseInt(h, 16))
+                )
+                .replace(/&#(\d+);?/g, (_m, d: string) => String.fromCharCode(parseInt(d, 10)));
+            const scheme = decoded.replace(/[\s\u0000-\u001f]/g, '').toLowerCase();
+            return /^(?:javascript|vbscript|data):/.test(scheme) ? ` ${attr}="#"` : match;
+        }
     );
     return out;
 }

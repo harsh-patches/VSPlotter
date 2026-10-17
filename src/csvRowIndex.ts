@@ -127,6 +127,19 @@ export function buildCsvRowIndex(
     let inQuotes = false;
     let headerEnd = -1;
     let recordStart = 0;
+    // Carried across bytes and chunk reads: the previous terminator was a lone CR,
+    // so a following LF is the second half of a CRLF and must not open a new record.
+    let prevCR = false;
+
+    const boundary = (absOff: number) => {
+        if (headerEnd < 0) {
+            headerEnd = absOff;
+        } else if (absOff > recordStart) {
+            // Skip blank lines (consecutive newlines / CR-only gaps).
+            push(recordStart);
+        }
+        recordStart = absOff + 1;
+    };
 
     while (pos < size) {
         const n = fs.readSync(fd, buf, 0, chunkSize, pos);
@@ -135,23 +148,33 @@ export function buildCsvRowIndex(
         }
         for (let i = 0; i < n; i++) {
             const c = buf[i];
+            const absOff = pos + i;
             if (c === QUOTE) {
                 inQuotes = !inQuotes;
+                prevCR = false;
                 continue;
             }
-            if (c !== LF || inQuotes) {
+            if (inQuotes) {
+                prevCR = false;
                 continue;
             }
-            const absOff = pos + i;
-            if (headerEnd < 0) {
-                headerEnd = absOff;
-            } else {
-                // Skip blank lines (consecutive newlines / CR-only gaps).
-                if (absOff > recordStart) {
-                    push(recordStart);
+            if (c === LF) {
+                if (prevCR) {
+                    // LF half of a CRLF: the CR already ended the record.
+                    recordStart = absOff + 1;
+                    prevCR = false;
+                    continue;
                 }
+                boundary(absOff);
+                continue;
             }
-            recordStart = absOff + 1;
+            if (c === CR) {
+                // CR terminates a record (classic-Mac CR-only, or the CR of a CRLF).
+                boundary(absOff);
+                prevCR = true;
+                continue;
+            }
+            prevCR = false;
         }
         pos += n;
     }

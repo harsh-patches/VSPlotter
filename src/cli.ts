@@ -27,7 +27,19 @@ function loadConfigFlag(configPath: string | undefined): void {
         return;
     }
     const abs = path.resolve(configPath);
-    const raw = JSON.parse(fs.readFileSync(abs, 'utf8')) as Record<string, unknown>;
+    let text: string;
+    try {
+        text = fs.readFileSync(abs, 'utf8');
+    } catch {
+        throw new Error(`--config file not found: ${abs}\n`);
+    }
+    let raw: Record<string, unknown>;
+    try {
+        raw = JSON.parse(text) as Record<string, unknown>;
+    } catch (err) {
+        const why = err instanceof Error ? err.message : String(err);
+        throw new Error(`--config is not valid JSON (${abs}): ${why}\n`);
+    }
     setCliConfigOverrides(raw);
 }
 

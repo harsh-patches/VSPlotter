@@ -67,6 +67,40 @@ suite('csvRowIndex', () => {
         }
     });
 
+    // C1: the lazy byte-offset index must split CR-only (classic-Mac) files too.
+    test('CR-only (\\r) line endings are indexed (lazy path)', () => {
+        const file = path.join(tmp, 'cr-only.csv');
+        fs.writeFileSync(file, 'A,B\r1,2\r3,4\r');
+        const index = buildCsvRowIndex(file);
+        try {
+            assert.strictEqual(index.rowCount, 2);
+            assert.deepStrictEqual(index.fileHeaders, ['A', 'B']);
+            const all = readCsvRowBlock(index, 0, 10, { convertNumericColumns: true });
+            assert.strictEqual(all.length, 2);
+            assert.strictEqual(all[0].A, 1);
+            assert.strictEqual(all[0].B, 2);
+            assert.strictEqual(all[1].A, 3);
+            assert.strictEqual(all[1].B, 4);
+        } finally {
+            index.close();
+        }
+    });
+
+    test('CRLF (\\r\\n) line endings stay correct (lazy path)', () => {
+        const file = path.join(tmp, 'crlf-lazy.csv');
+        fs.writeFileSync(file, 'A,B\r\n1,2\r\n3,4\r\n');
+        const index = buildCsvRowIndex(file);
+        try {
+            assert.strictEqual(index.rowCount, 2);
+            assert.deepStrictEqual(index.fileHeaders, ['A', 'B']);
+            const all = readCsvRowBlock(index, 0, 10, { convertNumericColumns: true });
+            assert.strictEqual(all.length, 2);
+            assert.strictEqual(all[1].B, 4);
+        } finally {
+            index.close();
+        }
+    });
+
     test('trailing record without final newline is indexed', () => {
         const file = path.join(tmp, 'no-nl.csv');
         fs.writeFileSync(file, 'A,B\n1,2\n3,4');

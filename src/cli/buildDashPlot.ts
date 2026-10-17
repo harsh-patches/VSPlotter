@@ -330,7 +330,7 @@ export function collectPlotWidgetsFromHtml(html: string): PlotWidgetLike[] {
                 .filter(Boolean);
         }
         const precisionRaw = htmlAttr(attrs, 'precision');
-        if (precisionRaw != null && precisionRaw !== '') {
+        if (precisionRaw !== null && precisionRaw !== undefined && precisionRaw !== '') {
             const n = parseInt(precisionRaw.trim(), 10);
             if (Number.isFinite(n) && n >= 1 && n <= 12) {
                 widget.opts = {

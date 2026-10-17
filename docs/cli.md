@@ -224,7 +224,7 @@ and `vsplotter.dashboard.maxPlotPoints` (50,000) for this emit; `0` means unlimi
 - Without `--files`: uses `files` on the def, else scans cwd + extension `media/data` for paths matching `match` (CLI does not resolve `glob` — pass `--files` instead)
 - `--check` evaluates gates with the same precedence as the IDE: **`when` > `timing` > `limits` > `expr`/`value`**
   - **limits** / **timing** / **when** use the shared evaluators in `dashboard.ts` (`evalLimitGate` / `evalTimingGate` / `evalWhenGate`)
-  - **expr** runs in a Node sandbox mirroring the webview (`col`, `src()`, stats/detectors from `analysis.ts`, `params` defaults). HTML entities in `expr=` attributes are decoded
+  - **expr** runs in the Node process with the same *context* as the webview (`col`, `src()`, stats/detectors from `analysis.ts`, `params` defaults), under a 5-second CPU timeout. This is **not** a security sandbox: `dash` treats the dashboard — like any workspace file — as trusted code with full Node reach, so do not run `dash --check` on dashboards you do not trust. HTML entities in `expr=` attributes are decoded
   - Parameterized limit bounds (`{{params.name}}`) resolve via `paramDefaults` + `interpolateParamsInLimit`
   - For **`sections` / `aggregate` / `both`**, the check set is evaluated **once per matched file**. Rows print as `label @ file`. The overall verdict is the worst result (FAIL > WARN > SKIP > PASS), matching the IDE. `per-file` and `composite` still use a single default file (or explicit `source`)
 - Checks with no evaluable gate remain **SKIP**; use `--strict` to fail on SKIP

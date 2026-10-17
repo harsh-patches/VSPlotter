@@ -10,6 +10,7 @@ import {
     plotFileRowCount,
     ROW_NUM_NAME,
     UserSettings,
+    validateData,
     type PlotFileData
 } from '../vsplotter';
 import { applyPlotPointBudget, parseDecimationMode } from '../plotDecimate';
@@ -116,7 +117,21 @@ export async function emitPlot(opts: EmitPlotOptions): Promise<string> {
 
     let settings: PlotSettings;
     if (opts.settingsJson) {
-        const raw = JSON.parse(fs.readFileSync(path.resolve(opts.settingsJson), 'utf8'));
+        const settingsAbs = path.resolve(opts.settingsJson);
+        let settingsText: string;
+        try {
+            settingsText = fs.readFileSync(settingsAbs, 'utf8');
+        } catch {
+            throw new Error(`--settings file not found: ${settingsAbs}`);
+        }
+        let raw: ReturnType<typeof JSON.parse>;
+        try {
+            raw = JSON.parse(settingsText);
+        } catch (err) {
+            throw new Error(
+                `--settings is not valid JSON (${settingsAbs}): ${err instanceof Error ? err.message : String(err)}`
+            );
+        }
         settings = PlotSettings.fromJSON(raw);
     } else if (files.length >= 2) {
         settings = new PlotSettings(opts.x, opts.y, opts.title ? { title: opts.title } as never : undefined, undefined, undefined, files);
@@ -231,6 +246,16 @@ export async function emitPlot(opts: EmitPlotOptions): Promise<string> {
                 true
             );
         })();
+    }
+
+    // Fail loudly (non-zero exit) when the requested columns produced no valid plot
+    // data — e.g. a nonexistent --x/--y. validateData logs the specific reason; the
+    // IDE tolerates partial data, but the CLI must not write a broken plot and exit 0.
+    if (info && Array.isArray(info.data) && !validateData(files[0] ?? 'plot', info.data)) {
+        throw new Error(
+            'No valid plot data for the requested columns — check the --x / --y column names ' +
+                `against the file headers (${path.basename(files[0] ?? 'input')}).`
+        );
     }
 
     const media = mediaDir(opts.extensionRoot);

@@ -47,4 +47,30 @@ suite('csv columnar parse', () => {
         assert.strictEqual(data.rowData.length, 0);
         assert.deepStrictEqual(data.cols!.A, [10, 20]);
     });
+
+    // C1: classic-Mac CR-only line endings must split into rows (was silent 0 rows).
+    test('parses CR-only (\\r) line endings without data loss', async () => {
+        const file = path.join(tmp, 'cr-only.csv');
+        fs.writeFileSync(file, 'a,b\r1,2\r3,4\r');
+        const data = await parseFile(file, { convertNumericColumns: true, allowPrompt: false });
+        assert.ok(data.headers.includes('a') && data.headers.includes('b'));
+        assert.strictEqual(plotFileRowCount(data), 2);
+        assert.deepStrictEqual(plotFileColumn(data, 'a'), [1, 3]);
+        assert.deepStrictEqual(plotFileColumn(data, 'b'), [2, 4]);
+    });
+
+    // Regression guard: CRLF and LF must stay correct alongside the CR-only fix.
+    test('parses CRLF and LF line endings the same way', async () => {
+        const crlf = path.join(tmp, 'crlf.csv');
+        fs.writeFileSync(crlf, 'a,b\r\n1,2\r\n3,4\r\n');
+        const d1 = await parseFile(crlf, { convertNumericColumns: true, allowPrompt: false });
+        assert.strictEqual(plotFileRowCount(d1), 2);
+        assert.deepStrictEqual(plotFileColumn(d1, 'b'), [2, 4]);
+
+        const lf = path.join(tmp, 'lf.csv');
+        fs.writeFileSync(lf, 'a,b\n1,2\n3,4\n');
+        const d2 = await parseFile(lf, { convertNumericColumns: true, allowPrompt: false });
+        assert.strictEqual(plotFileRowCount(d2), 2);
+        assert.deepStrictEqual(plotFileColumn(d2, 'b'), [2, 4]);
+    });
 });

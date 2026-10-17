@@ -11,12 +11,22 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **CLI plot sidecars**: `vsplotter plot` on a large CSV writes columnar `plot-series/` chunks plus a small `index.html` in one pass over the file. Opening the file shows the envelope. `vsplotter serve` answers `POST /vsp/viewport` from the original CSV while it still matches the manifest (size, modification time, rows), otherwise from the chunks, and fills subplot panels. `--max-points 0` still embeds every point.
 - **Lazy dashboards**: A JSON dashboard whose widgets are plots, grids, stats, checks, and event tables opens from the offset index without the Preview / Load full prompt. Grids scroll with the infinite row model. Plot zoom uses the same window read. Limits, equals / latest, monotonic, uniform step, crossing counts, timing gates (enter, hold, sequence, gap), and `min` / `max` / `mean` / `std` / `count` aggregates scan the whole CSV in constant memory, one background pass per file, with full-parse semantics (blank cells are skipped). Percentile checks, `when` windows, and other expressions render from the preview and show a badge; in VS Code, **Evaluate on full file** loads that check after a confirm. `vsplotter dash` writes `dash-grids/` and `plot-series/` (one directory per file and column set) and bakes the streamed check results into the static page; grids scroll every row under `vsplotter serve`. `dash --check` streams only CSVs at or above the lazy threshold, reads each once, loads peer tables for `src()`, and parses a file only when a check cannot stream.
 
+### Security
+- **Restricted Mode: untrusted HTML dashboards.** Hardened the untrusted-workspace HTML scrubber (`sanitizeHtmlForUntrusted` and its webview mirror) to close known bypasses — `<img/onerror=…>` (no space before the handler), `</script >` with trailing space, nested `<scr<script></script>ipt>`, entity-/whitespace-obfuscated `javascript:`, and `<iframe>` / `<object>` / `<embed>` / `<meta refresh>` / `<form action>` vectors — so a script can no longer execute from an untrusted HTML dashboard.
+- **Restricted Mode: host expression evaluation.** Dashboard `expr` / `value` checks on a large (truncated) file are now refused in untrusted workspaces instead of being evaluated as full-Node code in the extension host; the webview no longer routes them to the host when untrusted. Declarative `when` / `timing` / `limits` gates still run.
+
 ### Fixed
 - **Files that change under an index**: A lazy grid (and now a lazy plot or dashboard) whose CSV is truncated or rewritten stops with "changed on disk" instead of reading leftover memory as cells.
 - **CLI dashboard grids**: A truncated table now shows "Showing first N of M rows".
+- **CR-only line endings**: CSV/TSV files that use classic-Mac `\r` line endings now parse into rows (eager and lazy paths) instead of silently reading as zero rows.
+- **`vsplotter plot` exit code**: A nonexistent `--x` / `--y` column now fails with a clear message and a non-zero exit instead of writing a broken empty-series plot and exiting 0.
+- **Runaway dashboard expressions**: Expression evaluation is wrapped in a 5-second CPU timeout, so an accidental or hostile infinite loop can no longer hang `dash --check` or the extension host (compiled expressions are cached per expression).
+- **Grid column resize default**: Fixed a copy-paste in the grid default options where `resizable` fell back to the `sortable` default.
 
 ### Changed
 - **README**: The root README is a short overview with dashboard and chart screenshots. Commands, shortcuts, and examples moved to [`docs/usage.md`](docs/usage.md).
+- **CLI errors**: `--config` / `--settings` now report a missing file or invalid JSON with a clear message instead of a raw stack, and the `--max-points` / `--max-rows` error notes that a leading `-` is read as the next flag.
+- **Docs**: `docs/cli.md` no longer calls the Node expression evaluator a "sandbox" (it is trusted-code evaluation); `docs/usage.md` gains a settings reference table; the README quick-start no longer uses a repo-relative sample path.
 
 ## [1.10.9] - 2026-09-30
 
