@@ -38,9 +38,12 @@ Drag to zoom. Double-click to reset. Spec bands and reference lines come from ch
 **VSPlotter: Show Sample Plot** and **VSPlotter: Show Sample Dashboard** open the bundled demos.
 
 ```bash
-npx vsplotter plot media/data/sampledata.csv --x X --y "Sin(x)" "Cos(x)" --out out/sample-plot
-npx vsplotter dash gate-card --out out/gate-card
+# Point --x / --y at columns in your own CSV; the folder opens in any browser.
+npx vsplotter plot your-data.csv --x time --y value --out ./vsplotter-out
+npx vsplotter dash gate-card --out ./gate-card
 ```
+
+> The `media/data/sampledata.csv` used elsewhere in these docs ships inside the repo; from an `npx` install, use a file of your own.
 
 Visual Studio Code 1.60 or newer. The CLI needs Node.js 18 or newer.
 

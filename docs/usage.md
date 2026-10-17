@@ -79,6 +79,28 @@ All shortcuts use `Ctrl+Alt` (`⌃⌥` on Mac) to avoid conflicts with VS Code d
 | `Ctrl+Alt+B` | Open Dashboard | Any |
 | `Ctrl+Alt+R` | Refresh File Explorer | Any |
 
+## Settings reference
+
+All settings live under the `vsplotter.*` namespace (Settings UI → search "VSPlotter", or edit `settings.json`). The large-file, dashboard, live-refresh, format, and grid-option settings are described in their own sections above and below. The appearance and file-explorer settings are:
+
+| Setting | Default | Description |
+|---|---|---|
+| `tickFont` | `"12px Arial"` | Font used for tick labels. |
+| `gridStroke` | `"#333"` | Color of the grid lines. |
+| `plotWidth` | `null` | Width of the plot window. 0 or null fills the panel automatically. |
+| `plotHeight` | `null` | Height of the plot window. 0 or null fills the panel automatically. |
+| `seriesWidth` | `2` | Width of the plot series lines. |
+| `seriesColors` | *(palette)* | Default colors for plot series (line color name + fill RGBA). |
+| `enumerateStrings` | `true` | Enumerate non-numeric data so string columns can plot. Disabling skips string plotting. |
+| `computeColumnStatistics` | `true` | Compute column statistics (count/min/max/mean/median/std) for the grid. Disable for speed on large files. |
+| `autoRefreshFileExplorer` | `false` | Auto-refresh the file explorer when supported files change (else manual refresh). |
+| `fileExplorerIncludePattern` | `""` | Regex; only matching files show in the explorer. Empty = all files. |
+| `fileExplorerExcludePattern` | `""` | Regex; matching files are hidden from the explorer. Empty = exclude none. |
+| `retainPlotContextWhenHidden` | `true` | Keep the plot webview alive when hidden. False destroys it to save resources. |
+| `retainGridContextWhenHidden` | `true` | Keep the grid webview alive when hidden. False destroys it to save resources. |
+| `defaultOpenAllPlotsMax` | `4` | Max saved plots to open without prompting; more than this shows a selection dialog. |
+| `autoOpenAfterEdit` | `true` | Open a new plot window automatically after editing saved plot settings. |
+
 ## Performance
 
 VSPlotter is built on top of the [uPlot](https://github.com/leeoniya/uPlot) charting library, known for its exceptional performance and small footprint. This ensures that VSPlotter can handle large datasets with ease, providing a smooth and responsive plotting experience even for complex visualizations.

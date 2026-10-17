@@ -220,7 +220,10 @@ export function parseCountFlag(
     // `--max-rows -5` arrives as `true`. Reject rather than silently uncapping.
     const raw = flagString(flags, name);
     if (raw === undefined) {
-        throw new Error(`Missing value for --${name} (expected a non-negative integer; 0 = unlimited)\n`);
+        throw new Error(
+            `Missing or negative value for --${name} (expected a non-negative integer; ` +
+                `0 = unlimited). Note: a leading '-' (e.g. --${name} -5) is read as the next flag.\n`
+        );
     }
     const n = Number(raw);
     if (!Number.isInteger(n) || n < 0) {

@@ -1854,6 +1854,35 @@ suite('dashboard: report, params, baseline, compare', () => {
         assert.ok(clean.includes('<div'));
         assert.ok(clean.includes('>x</a>'));
     });
+
+    test('sanitizeHtmlForUntrusted closes known obfuscation bypasses (S1)', () => {
+        const vectors = [
+            '<img src="x"/onerror="pwn()">',            // no whitespace before on-handler
+            '<img src=x onerror=pwn()>',                 // unquoted handler
+            '<img src=x ONERROR=pwn()>',                 // uppercase handler
+            '<details open ontoggle=pwn()>',             // non-img handler
+            '<svg><animate onbegin=pwn() dur=1s></svg>', // svg animation handler
+            '<script>pwn()</script >',                   // trailing space in close tag
+            '<scr<script></script>ipt>pwn()</script>',   // nested split that re-forms a tag
+            '<a href="&#106;avascript:pwn()">x</a>',     // entity-encoded scheme
+            '<a href="java\tscript:pwn()">y</a>',        // whitespace-obfuscated scheme
+            '<form action="javascript:pwn()"><button>go</button></form>',
+            '<meta http-equiv="refresh" content="0;url=javascript:pwn()">',
+            '<object data="data:text/html,<script>pwn()</script>"></object>',
+            '<iframe srcdoc="&lt;script&gt;pwn()&lt;/script&gt;"></iframe>'
+        ];
+        for (const v of vectors) {
+            const clean = sanitizeHtmlForUntrusted(v);
+            assert.ok(!/<script/i.test(clean), `script survived: ${v} -> ${clean}`);
+            assert.ok(!/\bon[a-z0-9_-]+\s*=/i.test(clean), `handler survived: ${v} -> ${clean}`);
+            assert.ok(!/javascript:/i.test(clean), `js scheme survived: ${v} -> ${clean}`);
+            assert.ok(!/<(iframe|object|embed|meta|form)\b/i.test(clean), `risky tag survived: ${v} -> ${clean}`);
+        }
+        // Benign content is preserved.
+        const ok = sanitizeHtmlForUntrusted('<div class="x"><b>bold</b> <a href="#top">link</a></div>');
+        assert.ok(ok.includes('<b>bold</b>'));
+        assert.ok(ok.includes('href="#top"'));
+    });
 });
 
 suite('dashboard: parse status bar progress', () => {

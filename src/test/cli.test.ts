@@ -12,7 +12,7 @@ import {
 } from '../cli/serialize';
 import { checkDashboard, checkExitCode, parseJsonChecks } from '../cli/checkDash';
 import { listCatalog, parseListKind, formatListCatalogText } from '../cli/listCatalog';
-import { evalDashExpr, buildDashExprCtx, plotFileDataToExprTable, capEvalExprResult, EVAL_EXPR_MAX_EVENTS } from '../cli/evalDashExpr';
+import { evalDashExpr, buildDashExprCtx, plotFileDataToExprTable, capEvalExprResult, EVAL_EXPR_MAX_EVENTS, DASH_EXPR_TIMEOUT_MS } from '../cli/evalDashExpr';
 import { emitPlot } from '../cli/emitPlot';
 import { emitGrid } from '../cli/emitGrid';
 import {
@@ -972,6 +972,26 @@ suite('VSPlotter CLI', () => {
         assert.strictEqual(evalDashExpr('max(col("Temp")) <= 25', ctx), true);
     });
 
+    test('evalDashExpr interrupts a runaway expression (timeout, not hang)', function () {
+        // D1: a runaway expression must terminate, not hang dash --check / the host.
+        this.timeout(DASH_EXPR_TIMEOUT_MS + 10000);
+        const table = plotFileDataToExprTable('/tmp/t.csv', {
+            headers: ['Temp'],
+            rowData: [{ Temp: 1 }],
+            columnTypes: { Temp: 'number' }
+        });
+        const ctx = buildDashExprCtx({ primary: table, tablesByAbs: new Map([[table.file, table]]) });
+        const started = Date.now();
+        assert.throws(() => evalDashExpr('(function(){ while (true) {} })()', ctx));
+        const elapsed = Date.now() - started;
+        assert.ok(
+            elapsed < DASH_EXPR_TIMEOUT_MS + 5000,
+            `expected timeout near ${DASH_EXPR_TIMEOUT_MS}ms, took ${elapsed}ms`
+        );
+        // A normal expression still evaluates after the timeout path.
+        assert.strictEqual(evalDashExpr('max(col("Temp"))', ctx), 1);
+    });
+
     test('evalDashExpr src() does not false-match path suffixes', () => {
         const good = plotFileDataToExprTable('/data/run_001.csv', {
             headers: ['Temp'],
@@ -1188,6 +1208,22 @@ suite('VSPlotter CLI', () => {
         assert.ok(fs.existsSync(path.join(outDir, 'plot-info.json')));
     });
 
+    test('emitPlot rejects a nonexistent --y column (no silent exit 0)', async function () {
+        // C2: a bad column must fail, not write a broken empty-series plot and exit 0.
+        this.timeout(20000);
+        await assert.rejects(
+            emitPlot({
+                extensionRoot: root,
+                files: [path.join(root, 'media/data/sampledata.csv')],
+                x: 'X',
+                y: ['NoSuchColumn'],
+                outDir: path.join(tmpRoot, 'plot-badcol'),
+                quiet: true
+            }),
+            /No valid plot data|--x \/ --y/
+        );
+    });
+
     test('emitPlot copies plot-decor.js and embeds decor bundle', async function () {
         this.timeout(20000);
         const outDir = path.join(tmpRoot, 'plot-decor');
@@ -1287,7 +1323,7 @@ suite('VSPlotter CLI', () => {
         // silently would run the very load the user asked to bound.
         assert.throws(
             () => parseCountFlag(parseArgs(['grid', 'a.csv', '--max-rows', '-5']).flags, 'max-rows'),
-            /Missing value for --max-rows/
+            /Missing or negative value for --max-rows/
         );
     });
 

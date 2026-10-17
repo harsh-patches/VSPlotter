@@ -1117,6 +1117,7 @@
         if (
             table &&
             table.truncated &&
+            isTrusted() &&
             typeof request === 'function' &&
             !isCliOfflineMode()
         ) {
@@ -1231,16 +1232,48 @@
      * Strip scripts / inline handlers when the workspace is untrusted.
      * Mirrors host sanitizeHtmlForUntrusted.
      */
+    // Behavior-compatible mirror of sanitizeHtmlForUntrusted in src/dashboard.ts.
+    // Best-effort regex scrubber (not a parser): closes <img/onerror>, </script >,
+    // nested <scr<script></script>ipt>, entity-encoded javascript:, <meta refresh>,
+    // <iframe>/<object>/<embed>. Keep in sync with the host.
     function sanitizeHtmlForUntrustedLocal(html) {
         if (!html) {
             return html;
         }
-        let out = String(html).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
-        out = out.replace(/<script\b[^>]*\/>/gi, '');
-        out = out.replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+        let out = String(html);
+        let prev;
+        do {
+            prev = out;
+            out = out.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '');
+            out = out.replace(/<script\b[^>]*\/?>/gi, '');
+            out = out.replace(/<\/script\s*>/gi, '');
+        } while (out !== prev);
+        do {
+            prev = out;
+            out = out.replace(
+                /<(iframe|object|embed|noscript|template|frame|frameset)\b[\s\S]*?<\/\1\s*>/gi,
+                ''
+            );
+            out = out.replace(
+                /<\/?(iframe|object|embed|noscript|template|frame|frameset|meta|base|link|form)\b[^>]*>/gi,
+                ''
+            );
+        } while (out !== prev);
+        out = out.replace(/[\s/"']on[a-z0-9_-]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, ' ');
         out = out.replace(
-            /\s(href|src|xlink:href)\s*=\s*(["'])\s*javascript:[\s\S]*?\2/gi,
-            ' $1=$2#$2'
+            /\s(href|src|xlink:href|action|formaction|data|poster)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+            function (match, attr, _q, dq, sq, uq) {
+                const raw = dq !== undefined ? dq : sq !== undefined ? sq : uq || '';
+                const decoded = raw
+                    .replace(/&#x([0-9a-f]+);?/gi, function (_m, h) {
+                        return String.fromCharCode(parseInt(h, 16));
+                    })
+                    .replace(/&#(\d+);?/g, function (_m, d) {
+                        return String.fromCharCode(parseInt(d, 10));
+                    });
+                const scheme = decoded.replace(/[\s\u0000-\u001f]/g, '').toLowerCase();
+                return /^(?:javascript|vbscript|data):/.test(scheme) ? ' ' + attr + '="#"' : match;
+            }
         );
         return out;
     }
