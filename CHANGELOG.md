@@ -27,7 +27,8 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ### Changed
 - **README**: The root README is a short overview with dashboard and chart screenshots. Commands, shortcuts, and examples moved to [`docs/usage.md`](docs/usage.md).
 - **CLI errors**: `--config` / `--settings` now report a missing file or invalid JSON with a clear message instead of a raw stack, and the `--max-points` / `--max-rows` error notes that a leading `-` is read as the next flag.
-- **Docs**: `docs/cli.md` no longer calls the Node expression evaluator a "sandbox" (it is trusted-code evaluation); `docs/usage.md` gains a settings reference table; the README quick-start no longer uses a repo-relative sample path.
+- **Docs**: `docs/cli.md` no longer calls the Node expression evaluator a "sandbox" (it is trusted-code evaluation); the README quick-start no longer uses a repo-relative sample path.
+- **User guide**: `docs/usage.md` is restructured as an illustrated feature walkthrough (plots, grids, overlays, subplots, enums, computed columns, decorations, dashboards, large files, CLI) with per-feature screenshots, trimmed from a dense reference into a scannable guide; a Reference section keeps the commands, shortcuts, and settings tables.
 
 ## [1.10.9] - 2026-09-30
 
