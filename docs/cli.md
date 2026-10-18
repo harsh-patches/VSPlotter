@@ -4,6 +4,8 @@ Lightweight **Node.js** command-line tool that reuses the extension’s TypeScri
 
 > Requires **Node.js 18+**. Does **not** require VS Code to run. Does **not** ship platform-specific binaries in v1 — you run `node out/cli.js` or the `vsplotter` bin after compile/install.
 
+**Commands:** [`plot`](#vsplotter-plot) · [`grid`](#vsplotter-grid) · [`serve`](#vsplotter-serve) · [`dash`](#vsplotter-dash) · [`list`](#vsplotter-list) · [`doctor`](#vsplotter-doctor) — also [Install & run](#install--run) · [What it generates](#what-it-generates) · [Config overrides](#configuration-overrides) · [Format converters](#format-converters) · [Large inputs](#large-inputs) · [Exit codes](#exit-codes).
+
 ## Install / run
 
 ### From a clone (development)
@@ -111,7 +113,14 @@ For a local dry-run before publish: `npm run compile && npm pack`, then `npm ins
 | `list` | Discover dashboards, format converters, and HTML templates |
 | `doctor` | Diagnose install root, Node, Chrome (PDF), catalogs, and formats |
 
-Open `index.html` in a browser (`file://` or any static file server). CLI **plots** hide IDE-only toolbar actions (Settings / Refresh / Live). On a narrow window the remaining buttons collapse to icons and stay on one row. **Copy** writes a PNG via the browser clipboard (needs a [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Secure_Contexts) — `http://127.0.0.1` from `vsplotter serve` is reliable; some browsers block image writes on `file://`) and **Save as PNG** downloads in the browser. **Copy data (CSV)** / **Save data as CSV** use `writeText` / download `${basename}-export.csv` the same way (offline export can only include points embedded in the page — use `--max-points 0` if you need every sample). CLI **dashboards** hide the IDE toolbar. CLI **grids** support in-browser Plot with enum/string axis labels (same path as `plot-standalone` — opens a popup window; allow popups for the site if the browser blocks it) and the same CSV copy/download as the IDE grid (filter + sort + displayed columns). **Sidecar** (large-CSV) grids need `vsplotter serve <dir>` for Plot Selected — a static server such as `npx serve` can scroll chunks but has no plot host.
+Open `index.html` in a browser (`file://` or any static file server). How the offline pages differ from the IDE:
+
+- **Plots** — hide the IDE-only toolbar actions (Settings / Refresh / Live); on a narrow window the rest collapse to icons on one row.
+  - **Copy** writes a PNG via the browser clipboard (needs a [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Secure_Contexts) — `http://127.0.0.1` from `vsplotter serve` is reliable; some browsers block image writes on `file://`); **Save as PNG** downloads.
+  - **Copy / Save data as CSV** use the browser clipboard / `${basename}-export.csv`. Offline export only includes points embedded in the page — use `--max-points 0` for every sample.
+- **Dashboards** — hide the IDE toolbar.
+- **Grids** — support in-browser **Plot** with enum/string axis labels (opens a popup; allow popups if blocked) and the same CSV copy/download as the IDE grid (filter + sort + displayed columns).
+  - **Sidecar** (large-CSV) grids need `vsplotter serve <dir>` for Plot Selected; a static server (`npx serve`) can scroll chunks but has no plot host.
 
 ## Commands
 
