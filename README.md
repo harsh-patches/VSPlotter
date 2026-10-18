@@ -6,9 +6,9 @@ VSPlotter turns CSV, TSV, JSON, and Parquet into interactive charts, spreadsheet
 
 ## Dashboards
 
-Pass, warn, and fail sit next to the series they judge.
+Acceptance checks sit next to the series they judge — pass, warn, or fail at a glance.
 
-![Gate cards: a thermal limit, a pressure limit, and the traces beside them](docs/images/readme/dashboard-gates.png)
+![Gate cards: a passing temperature limit and pressure limit, with the traces beside them](docs/images/readme/dashboard-gates.png)
 
 A run becomes a report: headline numbers, acceptance checks, and the trace.
 
