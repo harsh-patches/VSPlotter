@@ -2,9 +2,9 @@
 
 **VSPlotter dashboards** summarize one or many CSV files into a single panel — stats, pass/warn/fail checks, annotated plots, event tables, and grids. Author them three ways: **HTML templates**, **JSON widgets**, or **JS hooks**.
 
-![A full dashboard: parameter bar, verdict banner, report header, KPI cards, and a gate card](images/readme/dashboard-feature-showcase.png)
+![A passing run report: PASS verdict, KPI cards, all-green acceptance checks, and the trace](images/readme/dashboard-report.png)
 
-> **See one in 10 seconds:** run **VSPlotter: Show Sample Dashboard** and pick **Feature Showcase** (the gallery above). Other good starts: **Runs (HTML report)** (per-file report), **Market Comparison** (aggregate with risk gates), or **Live Refresh Dashboard** (edit a CSV while the panel is open). Samples live in [`media/data/dashboards/`](../media/data/dashboards/).
+> **See one in 10 seconds:** run **VSPlotter: Show Sample Dashboard**. The bundled **Run Report** (above) turns a CSV into a verdict, KPI cards, and acceptance checks; **Feature Showcase** is a full `<vsp-*>` gallery; **Market Comparison** is an aggregate with risk gates; **Live Refresh Dashboard** updates as you edit a CSV. Samples live in [`media/data/dashboards/`](../media/data/dashboards/).
 
 This page is the orientation hub. Detailed chapters:
 
