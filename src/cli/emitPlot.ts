@@ -10,9 +10,20 @@ import {
     plotFileRowCount,
     ROW_NUM_NAME,
     UserSettings,
+    validateData,
     type PlotFileData
 } from '../vsplotter';
 import { applyPlotPointBudget, parseDecimationMode } from '../plotDecimate';
+import {
+    createPlotSeriesWriter,
+    decidePlotLoadMode,
+    lazyPlotWorthIndexing,
+    openCsvIndex,
+    planLazyPlot,
+    plotInfoFromEnvelope,
+    streamPlotEnvelope,
+    subplotGroupsOf
+} from '../lazyPlotHost';
 import {
     cliInfoLog,
     cliParseProgressForFile,
@@ -106,7 +117,21 @@ export async function emitPlot(opts: EmitPlotOptions): Promise<string> {
 
     let settings: PlotSettings;
     if (opts.settingsJson) {
-        const raw = JSON.parse(fs.readFileSync(path.resolve(opts.settingsJson), 'utf8'));
+        const settingsAbs = path.resolve(opts.settingsJson);
+        let settingsText: string;
+        try {
+            settingsText = fs.readFileSync(settingsAbs, 'utf8');
+        } catch {
+            throw new Error(`--settings file not found: ${settingsAbs}`);
+        }
+        let raw: ReturnType<typeof JSON.parse>;
+        try {
+            raw = JSON.parse(settingsText);
+        } catch (err) {
+            throw new Error(
+                `--settings is not valid JSON (${settingsAbs}): ${err instanceof Error ? err.message : String(err)}`
+            );
+        }
         settings = PlotSettings.fromJSON(raw);
     } else if (files.length >= 2) {
         settings = new PlotSettings(opts.x, opts.y, opts.title ? { title: opts.title } as never : undefined, undefined, undefined, files);
@@ -120,7 +145,83 @@ export async function emitPlot(opts: EmitPlotOptions): Promise<string> {
 
     const quiet = opts.quiet === true;
     const userSettings = new UserSettings();
-    const info = PlotSettings.isOverlay(settings)
+    const settingsCap = userSettings.plotMaxRenderPoints;
+    const maxPoints =
+        opts.maxPoints !== undefined
+            ? opts.maxPoints
+            : (settingsCap ?? 100000);
+    const mode = parseDecimationMode(userSettings.decimationMode);
+    const outDir = path.resolve(opts.outDir);
+    ensureDir(outDir);
+
+    let lazyTotal = 0;
+    let info;
+    const canLazySingle = !PlotSettings.isOverlay(settings)
+        && files.length === 1
+        && decidePlotLoadMode(files[0], userSettings.lazyGridThresholdMb, maxPoints) === 'lazy';
+    if (canLazySingle) {
+        const delim = userSettings.csvDelimiter && userSettings.csvDelimiter !== 'auto'
+            ? userSettings.csvDelimiter
+            : undefined;
+        let index: ReturnType<typeof openCsvIndex> | undefined;
+        try {
+            index = openCsvIndex(files[0], delim);
+            const plan = lazyPlotWorthIndexing(index, maxPoints)
+                ? planLazyPlot(index, settings, {
+                    datetimeColumnsEnabled: userSettings.datetimeColumnsEnabled,
+                    decimationMode: mode
+                })
+                : undefined;
+            if (plan && !plan.ok && !quiet) {
+                cliInfoLog('plot', `full parse (${plan.reason})`);
+            }
+            if (plan && plan.ok) {
+                if (!quiet) {
+                    cliInfoLog(
+                        'plot',
+                        `indexing ${path.basename(files[0])} (${index.rowCount.toLocaleString()} rows)…`
+                    );
+                }
+                const writer = createPlotSeriesWriter(index, plan.columns, path.join(outDir, 'plot-series'));
+                const streamed = streamPlotEnvelope(index, plan.columns, maxPoints, mode, { sink: writer.sink });
+                info = await plotInfoFromEnvelope(
+                    files[0],
+                    settings,
+                    userSettings.enumerateStrings,
+                    index,
+                    plan,
+                    streamed,
+                    { skipTreeAdd: true }
+                );
+                writer.finish({ ...streamed, maxPoints, mode, subplots: subplotGroupsOf(info), home: streamed.envelope.data });
+                lazyTotal = index.rowCount;
+                if (!quiet) {
+                    cliInfoLog(
+                        'plot',
+                        `lazy envelope: ${streamed.rows.length.toLocaleString()} of ` +
+                        `${index.rowCount.toLocaleString()} points (plot-series/)`
+                    );
+                }
+            }
+        } catch (err) {
+            info = undefined;
+            lazyTotal = 0;
+            fs.rmSync(path.join(outDir, 'plot-series'), { recursive: true, force: true });
+            const reason = err instanceof Error ? err.message : String(err);
+            if (!quiet) {
+                cliInfoLog('plot', `index skipped (${reason}); loading the file`);
+            }
+        } finally {
+            index?.close();
+        }
+    }
+    if (!lazyTotal) {
+        // A folder re-used from an earlier lazy emit must not advertise stale zoom data.
+        fs.rmSync(path.join(outDir, 'plot-series'), { recursive: true, force: true });
+    }
+
+    if (!info) {
+        info = PlotSettings.isOverlay(settings)
         ? await createOverlayPlotInfo(settings, filePath => {
             const abs = path.resolve(filePath);
             if (!quiet) {
@@ -145,9 +246,18 @@ export async function emitPlot(opts: EmitPlotOptions): Promise<string> {
                 true
             );
         })();
+    }
 
-    const outDir = path.resolve(opts.outDir);
-    ensureDir(outDir);
+    // Fail loudly (non-zero exit) when the requested columns produced no valid plot
+    // data — e.g. a nonexistent --x/--y. validateData logs the specific reason; the
+    // IDE tolerates partial data, but the CLI must not write a broken plot and exit 0.
+    if (info && Array.isArray(info.data) && !validateData(files[0] ?? 'plot', info.data)) {
+        throw new Error(
+            'No valid plot data for the requested columns — check the --x / --y column names ' +
+                `against the file headers (${path.basename(files[0] ?? 'input')}).`
+        );
+    }
+
     const media = mediaDir(opts.extensionRoot);
     copyDirContents(media, outDir, PLOT_MEDIA_ROOT);
     copyDirContents(path.join(media, 'lib'), path.join(outDir, 'lib'), PLOT_MEDIA_LIB);
@@ -164,13 +274,20 @@ export async function emitPlot(opts: EmitPlotOptions): Promise<string> {
     if (userSettings.csvDelimiter && userSettings.csvDelimiter !== 'auto') {
         payload.csvDelimiter = userSettings.csvDelimiter;
     }
-    const settingsCap = userSettings.plotMaxRenderPoints;
-    const maxPoints =
-        opts.maxPoints !== undefined
-            ? opts.maxPoints
-            : (settingsCap ?? 100000);
-    const mode = parseDecimationMode(userSettings.decimationMode);
-    if (maxPoints > 0) {
+    if (lazyTotal > 0) {
+        payload.downsampled = true;
+        payload.totalPoints = lazyTotal;
+        payload.drawnPoints = Array.isArray(payload.data) && payload.data[0]
+            ? (payload.data[0] as unknown[]).length
+            : payload.drawnPoints;
+        payload.hostViewportDecimate = true;
+        payload.lazyPlot = {
+            enabled: true,
+            chunkBase: './plot-series/',
+            totalPoints: lazyTotal,
+            sourcePath: files[0]
+        };
+    } else if (maxPoints > 0) {
         if (!quiet) {
             cliInfoLog('plot', 'applying point budget…');
         }

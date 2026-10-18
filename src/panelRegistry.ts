@@ -1,12 +1,33 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import type { CsvRowIndex } from './csvRowIndex';
+import type { CoarseXIndex, LazyPlotPlan, PlotColumns, SeriesStats } from './lazyPlotHost';
+import type { DecimationMode } from './plotDecimate';
 import type { GridSettings, PlotInfo, UserSettings } from './vsplotter';
 
 /** Normalize paths for registry lookups (absolute, platform separators). */
 export function normalizePanelFilePath(filePath: string): string {
     return path.normalize(path.resolve(filePath));
 }
+
+/** Host-side state for a threshold-switched lazy plot (offset index, not the series). */
+export type LazyPlotState = {
+    index: CsvRowIndex;
+    columns: PlotColumns;
+    coarseX: CoarseXIndex;
+    monotonic: boolean;
+    totalPoints: number;
+    xMin: number;
+    xMax: number;
+    maxPoints: number;
+    mode: DecimationMode;
+    /** How the stream converted this plot (X mode, columns). */
+    plan: Extract<LazyPlotPlan, { ok: true }>;
+    /** Whole-file Y statistics (σ bands and reference lines on every zoom). */
+    stats: Record<string, SeriesStats>;
+    /** Bumped per zoom request so a slow answer cannot overwrite a newer one. */
+    viewportSeq?: number;
+};
 
 export type ChartPanelState = {
     plotInfo?: PlotInfo;
@@ -15,6 +36,8 @@ export type ChartPanelState = {
     dataSource: 'file' | 'grid';
     /** Per-panel live refresh; undefined follows workspace `liveRefresh.enabled`. */
     liveRefreshEnabled?: boolean;
+    /** Present when the chart is backed by an offset index instead of a full series. */
+    lazyPlot?: LazyPlotState;
 };
 
 export type RegisteredChart = {
@@ -88,6 +111,14 @@ export class OpenPanelRegistry {
         this._charts.add(entry);
         entry.panel.onDidDispose(() => {
             this._charts.delete(entry);
+            if (entry.state.lazyPlot) {
+                try {
+                    entry.state.lazyPlot.index.close();
+                } catch {
+                    /* ignore */
+                }
+                entry.state.lazyPlot = undefined;
+            }
         });
     }
 

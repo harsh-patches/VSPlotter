@@ -28,6 +28,8 @@ export type CsvRowIndex = {
     /** Headers as they appear on disk (no {@link ROW_NUM_NAME}). */
     fileHeaders: string[];
     rowCount: number;
+    /** File modification time when the index was built (ms since epoch). */
+    mtimeMs: number;
     /** Absolute byte offset of each data record start. */
     offsets: Float64Array;
     indexBytes: number;
@@ -53,6 +55,43 @@ export type ReadCsvRowBlockOptions = {
 
 const CSV_LIKE = new Set(['.csv', '.tsv', '.txt']);
 
+/** The file was truncated or rewritten after it was indexed; offsets no longer match its bytes. */
+export class CsvIndexStaleError extends Error {
+    constructor(file: string) {
+        super(`${path.basename(file)} changed on disk after it was indexed. Reload to read it again.`);
+        this.name = 'CsvIndexStaleError';
+    }
+}
+
+/** Read exactly `len` bytes at `position`, or throw when the file is now shorter. */
+function readExactly(fd: number, file: string, len: number, position: number): Buffer {
+    const buf = Buffer.alloc(len);
+    let done = 0;
+    while (done < len) {
+        const n = fs.readSync(fd, buf, done, len - done, position + done);
+        if (n <= 0) {
+            throw new CsvIndexStaleError(file);
+        }
+        done += n;
+    }
+    return buf;
+}
+
+/**
+ * True when the file on disk no longer matches the index: it shrank, was
+ * replaced, or was modified after the index was built. Appends that keep the
+ * indexed prefix intact still report true (mtime moves); callers decide whether
+ * to rebuild.
+ */
+export function csvIndexChanged(index: Pick<CsvRowIndex, 'file' | 'size' | 'mtimeMs'>): boolean {
+    try {
+        const st = fs.statSync(index.file);
+        return st.size !== index.size || st.mtimeMs !== index.mtimeMs;
+    } catch {
+        return true;
+    }
+}
+
 /** True when `file` is a CSV-like path we can offset-index (not JSON). */
 export function isCsvLikePath(file: string): boolean {
     return CSV_LIKE.has(path.extname(file).toLowerCase());
@@ -69,7 +108,8 @@ export function buildCsvRowIndex(
     const abs = path.resolve(file);
     const chunkSize = opts.chunkSize && opts.chunkSize > 0 ? opts.chunkSize : 1 << 20;
     const fd = fs.openSync(abs, 'r');
-    const size = fs.fstatSync(fd).size;
+    const st = fs.fstatSync(fd);
+    const size = st.size;
     const buf = Buffer.allocUnsafe(chunkSize);
 
     let offsets = new Float64Array(Math.max(1024, Math.min(1 << 20, Math.ceil(size / 32))));
@@ -87,6 +127,19 @@ export function buildCsvRowIndex(
     let inQuotes = false;
     let headerEnd = -1;
     let recordStart = 0;
+    // Carried across bytes and chunk reads: the previous terminator was a lone CR,
+    // so a following LF is the second half of a CRLF and must not open a new record.
+    let prevCR = false;
+
+    const boundary = (absOff: number) => {
+        if (headerEnd < 0) {
+            headerEnd = absOff;
+        } else if (absOff > recordStart) {
+            // Skip blank lines (consecutive newlines / CR-only gaps).
+            push(recordStart);
+        }
+        recordStart = absOff + 1;
+    };
 
     while (pos < size) {
         const n = fs.readSync(fd, buf, 0, chunkSize, pos);
@@ -95,23 +148,33 @@ export function buildCsvRowIndex(
         }
         for (let i = 0; i < n; i++) {
             const c = buf[i];
+            const absOff = pos + i;
             if (c === QUOTE) {
                 inQuotes = !inQuotes;
+                prevCR = false;
                 continue;
             }
-            if (c !== LF || inQuotes) {
+            if (inQuotes) {
+                prevCR = false;
                 continue;
             }
-            const absOff = pos + i;
-            if (headerEnd < 0) {
-                headerEnd = absOff;
-            } else {
-                // Skip blank lines (consecutive newlines / CR-only gaps).
-                if (absOff > recordStart) {
-                    push(recordStart);
+            if (c === LF) {
+                if (prevCR) {
+                    // LF half of a CRLF: the CR already ended the record.
+                    recordStart = absOff + 1;
+                    prevCR = false;
+                    continue;
                 }
+                boundary(absOff);
+                continue;
             }
-            recordStart = absOff + 1;
+            if (c === CR) {
+                // CR terminates a record (classic-Mac CR-only, or the CR of a CRLF).
+                boundary(absOff);
+                prevCR = true;
+                continue;
+            }
+            prevCR = false;
         }
         pos += n;
     }
@@ -161,6 +224,7 @@ export function buildCsvRowIndex(
         headers,
         fileHeaders,
         rowCount: count,
+        mtimeMs: st.mtimeMs,
         offsets: trimmed,
         indexBytes: count * 8,
         columnTypes,
@@ -184,7 +248,7 @@ function readRawRecord(fd: number, from: number, to: number): string {
     if (len === 0) {
         return '';
     }
-    const buf = Buffer.allocUnsafe(len);
+    const buf = Buffer.alloc(len);
     fs.readSync(fd, buf, 0, len, from);
     // Drop trailing CR/LF that belong to the record terminator of the *previous*
     // boundary (we start at the first byte of the record).
@@ -248,9 +312,12 @@ export function readCsvRowBlock(
     const end = Math.min(start + limit, index.rowCount);
     const from = index.offsets[start];
     const to = end < index.rowCount ? index.offsets[end] : index.size;
-    const buf = Buffer.allocUnsafe(to - from);
-    fs.readSync(index._fd, buf, 0, to - from, from);
-    const text = buf.toString('utf8');
+    // Short reads mean the file shrank under the index: refuse rather than parse
+    // whatever bytes happen to sit in an uninitialized buffer.
+    if (fs.fstatSync(index._fd).size < to) {
+        throw new CsvIndexStaleError(index.file);
+    }
+    const text = readExactly(index._fd, index.file, to - from, from).toString('utf8');
 
     const convert = !!opts.convertNumericColumns;
     const types = opts.columnTypes || index.columnTypes || {};

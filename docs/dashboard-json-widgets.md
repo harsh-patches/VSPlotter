@@ -4,6 +4,8 @@ Use `widgets: […]` for fast grid layouts without writing HTML. The same [expre
 
 Hub: [Dashboards](html-dashboards.md) · Cookbook: [dashboard-cookbook.md](dashboard-cookbook.md)
 
+**On this page:** [Widget types](#widget-types) · [Axis window](#axis-window) · [Edit layout](#edit-layout-json) · [Includes](#includes) · [`compare`](#compare--baseline-delta-table) · [HTML ↔ JSON mapping](#html--json-mapping) · [Aggregate](#aggregate-friendly-json) · [Composite](#composite-one-run-multiple-csvs-no-join) · [JSON vs HTML](#when-to-prefer-json-over-html)
+
 ```json
 {
   "__dashboards__": {
@@ -142,6 +144,8 @@ JSON declarative gate examples:
 ```
 
 `when` requires `mode: "composite"` (both CSVs in the matched set). HTML attribute forms are in [`<vsp-check>`](dashboard-html-templates.md#vsp-check--pass--warn--fail-gate).
+
+On a large CSV, a JSON dashboard still opens from the offset index. Limits, equals / latest, monotonic, uniform step, crossing counts, timing gates, and `min` / `max` / `mean` / `std` / `count` of a column scan every row, in one pass per file, with the same rules as a full parse (blank cells are skipped). A percentile check, a `when` window, or any other expression uses the preview (first `dashboard.maxTableRows`) and shows how many rows that was. In VS Code, **Evaluate on full file** runs that check against the whole file after a confirm; if several checks are on the preview, **Evaluate all on the full file** does the same. A static page from `vsplotter dash` already contains the streamed results. `{{params.name}}` limits stay live in VS Code and are not baked into that page.
 
 ### `compare` — baseline delta table
 

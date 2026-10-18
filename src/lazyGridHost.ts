@@ -475,9 +475,15 @@ export async function promptClientSideRefuse(
  */
 export async function promptDashboardFullEvalGate(
     userSettings: UserSettings,
-    info: { files: string[]; thresholdMb: number },
+    info: {
+        files: string[];
+        thresholdMb: number;
+        lazySafe?: boolean;
+        /** `largeFiles.lazyGridThresholdMb`: files below it are parsed in full even in lazy mode. */
+        lazyThresholdMb?: number;
+    },
     memory?: DashboardOversizeMemory
-): Promise<'full' | { previewRows: number } | undefined> {
+): Promise<'full' | 'lazy' | { previewRows: number } | undefined> {
     const thresholdMb = info.thresholdMb;
     const oversized = thresholdMb > 0
         ? info.files.filter(f => fileSizeMb(f) >= thresholdMb)
@@ -494,6 +500,13 @@ export async function promptDashboardFullEvalGate(
     }
     if (decision === 'full') {
         return 'full';
+    }
+    // Open lazily only when every oversized source would really be indexed;
+    // otherwise a file between the two thresholds would be parsed in full with no prompt.
+    const lazyThreshold = info.lazyThresholdMb ?? 0;
+    const allIndexed = oversized.every(f => isCsvLikePath(f) && (lazyThreshold <= 0 || fileSizeMb(f) >= lazyThreshold));
+    if (info.lazySafe && allIndexed) {
+        return 'lazy';
     }
 
     const labels = oversized

@@ -35,7 +35,7 @@ After implementing a feature and running regression tests that produce PNG scree
 
 ### Documentation
 
-When adding user-facing features, update `README.md` with documentation (commands, settings, keyboard shortcuts, etc.). For dashboards, update the hub [`docs/html-dashboards.md`](docs/html-dashboards.md) and the relevant chapter under `docs/dashboard-*.md` (see [`docs/README.md`](docs/README.md)). For custom formats, update [`docs/custom-formats.md`](docs/custom-formats.md).
+When adding user-facing features, document commands, settings, and keyboard shortcuts in [`docs/usage.md`](docs/usage.md) (the root `README.md` is a short feature overview; add a line there only for a headline feature). For dashboards, update the hub [`docs/html-dashboards.md`](docs/html-dashboards.md) and the relevant chapter under `docs/dashboard-*.md` (see [`docs/README.md`](docs/README.md)). For custom formats, update [`docs/custom-formats.md`](docs/custom-formats.md).
 
 ### Commit messages
 

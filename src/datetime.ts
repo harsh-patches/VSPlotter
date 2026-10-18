@@ -102,7 +102,7 @@ export function inferDatetimeColumn(
     return { kind: 'text' };
 }
 
-function detectEpochUnit(values: (string | number | null | undefined)[]): 's' | 'ms' {
+export function detectEpochUnit(values: (string | number | null | undefined)[]): 's' | 'ms' {
     for (const v of values) {
         if (typeof v === 'number' && !isNaN(v) && looksLikeEpochNumber(v)) {
             return Math.abs(v) > 1e11 ? 'ms' : 's';

@@ -4,6 +4,8 @@ Lightweight **Node.js** command-line tool that reuses the extension’s TypeScri
 
 > Requires **Node.js 18+**. Does **not** require VS Code to run. Does **not** ship platform-specific binaries in v1 — you run `node out/cli.js` or the `vsplotter` bin after compile/install.
 
+**Commands:** [`plot`](#vsplotter-plot) · [`grid`](#vsplotter-grid) · [`serve`](#vsplotter-serve) · [`dash`](#vsplotter-dash) · [`list`](#vsplotter-list) · [`doctor`](#vsplotter-doctor) — also [Install & run](#install--run) · [What it generates](#what-it-generates) · [Config overrides](#configuration-overrides) · [Format converters](#format-converters) · [Large inputs](#large-inputs) · [Exit codes](#exit-codes).
+
 ## Install / run
 
 ### From a clone (development)
@@ -111,7 +113,14 @@ For a local dry-run before publish: `npm run compile && npm pack`, then `npm ins
 | `list` | Discover dashboards, format converters, and HTML templates |
 | `doctor` | Diagnose install root, Node, Chrome (PDF), catalogs, and formats |
 
-Open `index.html` in a browser (`file://` or any static file server). CLI **plots** hide IDE-only toolbar actions (Settings / Refresh / Live). On a narrow window the remaining buttons collapse to icons and stay on one row. **Copy** writes a PNG via the browser clipboard (needs a [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Secure_Contexts) — `http://127.0.0.1` from `vsplotter serve` is reliable; some browsers block image writes on `file://`) and **Save as PNG** downloads in the browser. **Copy data (CSV)** / **Save data as CSV** use `writeText` / download `${basename}-export.csv` the same way (offline export can only include points embedded in the page — use `--max-points 0` if you need every sample). CLI **dashboards** hide the IDE toolbar. CLI **grids** support in-browser Plot with enum/string axis labels (same path as `plot-standalone` — opens a popup window; allow popups for the site if the browser blocks it) and the same CSV copy/download as the IDE grid (filter + sort + displayed columns). **Sidecar** (large-CSV) grids need `vsplotter serve <dir>` for Plot Selected — a static server such as `npx serve` can scroll chunks but has no plot host.
+Open `index.html` in a browser (`file://` or any static file server). How the offline pages differ from the IDE:
+
+- **Plots** — hide the IDE-only toolbar actions (Settings / Refresh / Live); on a narrow window the rest collapse to icons on one row.
+  - **Copy** writes a PNG via the browser clipboard (needs a [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Secure_Contexts) — `http://127.0.0.1` from `vsplotter serve` is reliable; some browsers block image writes on `file://`); **Save as PNG** downloads.
+  - **Copy / Save data as CSV** use the browser clipboard / `${basename}-export.csv`. Offline export only includes points embedded in the page — use `--max-points 0` for every sample.
+- **Dashboards** — hide the IDE toolbar.
+- **Grids** — support in-browser **Plot** with enum/string axis labels (opens a popup; allow popups if blocked) and the same CSV copy/download as the IDE grid (filter + sort + displayed columns).
+  - **Sidecar** (large-CSV) grids need `vsplotter serve <dir>` for Plot Selected; a static server (`npx serve`) can scroll chunks but has no plot host.
 
 ## Commands
 
@@ -178,7 +187,7 @@ vsplotter grid /data/telemetry-300mb.csv --max-rows 500000 --out out/telemetry-g
 vsplotter serve <dir> [--port 7788] [--host 127.0.0.1]
 ```
 
-Host an emitted folder (`index.html` required) with Node's built-in HTTP server — no extra packages. Default bind is **127.0.0.1** (not the LAN); pass `--host 0.0.0.0` to opt in. Prints `http://127.0.0.1:<port>/` and runs until Ctrl-C. On start it logs whether **Plot Selected** will read the original CSV (row count) or fall back to `grid-chunks/`. **Plot Selected** logs column-read progress and the drawn/total point count.
+Host an emitted folder (`index.html` required) with Node's built-in HTTP server — no extra packages. Default bind is **127.0.0.1** (not the LAN); pass `--host 0.0.0.0` to opt in. Prints `http://127.0.0.1:<port>/` and runs until Ctrl-C. On start it logs whether **Plot Selected** will read the original CSV (row count) or fall back to `grid-chunks/`. **Plot Selected** logs column-read progress and the drawn/total point count. A lazy plot folder (`plot-series/manifest.json`) also answers `POST /vsp/viewport` with `{ xmin, xmax }` so zoom can reload detail; a static open keeps the embedded envelope. The server reads the original CSV only while its size, modification time, and row count still match the manifest; otherwise it answers from the chunks and logs why. A full-range (home) answer is computed once per folder and then reused.
 
 For **sidecar** grids (`grid-chunks/` + empty `rowData`), this is the CLI analogue of the IDE host:
 
@@ -224,7 +233,7 @@ and `vsplotter.dashboard.maxPlotPoints` (50,000) for this emit; `0` means unlimi
 - Without `--files`: uses `files` on the def, else scans cwd + extension `media/data` for paths matching `match` (CLI does not resolve `glob` — pass `--files` instead)
 - `--check` evaluates gates with the same precedence as the IDE: **`when` > `timing` > `limits` > `expr`/`value`**
   - **limits** / **timing** / **when** use the shared evaluators in `dashboard.ts` (`evalLimitGate` / `evalTimingGate` / `evalWhenGate`)
-  - **expr** runs in a Node sandbox mirroring the webview (`col`, `src()`, stats/detectors from `analysis.ts`, `params` defaults). HTML entities in `expr=` attributes are decoded
+  - **expr** runs in the Node process with the same *context* as the webview (`col`, `src()`, stats/detectors from `analysis.ts`, `params` defaults), under a 5-second CPU timeout. This is **not** a security sandbox: `dash` treats the dashboard — like any workspace file — as trusted code with full Node reach, so do not run `dash --check` on dashboards you do not trust. HTML entities in `expr=` attributes are decoded
   - Parameterized limit bounds (`{{params.name}}`) resolve via `paramDefaults` + `interpolateParamsInLimit`
   - For **`sections` / `aggregate` / `both`**, the check set is evaluated **once per matched file**. Rows print as `label @ file`. The overall verdict is the worst result (FAIL > WARN > SKIP > PASS), matching the IDE. `per-file` and `composite` still use a single default file (or explicit `source`)
 - Checks with no evaluable gate remain **SKIP**; use `--strict` to fail on SKIP
@@ -414,8 +423,8 @@ Guidance by command:
 | Command | Default | Knob | Notes |
 |---|---|---|---|
 | `grid` | CSV ≥ lazy threshold → chunked sidecars; else embed up to `maxClientSideRows` | `--max-rows <n>` | `--max-rows N` embeds a preview. JSON still refuses above `maxClientSideRows` unless `--max-rows` is set. Use `vsplotter serve <dir>` so chunk `fetch` and Plot Selected work. |
-| `plot` | `plot.maxRenderPoints` (100,000), minmax | `--max-points <n>` | `0` embeds every point. Only the X/Y columns are parsed. |
-| `dash` | 100,000 rows / 50,000 points | `--max-rows`, `--max-points` | Tables stay truncated; plots use the full file then minmax. `--check` evaluates the full file. |
+| `plot` | CSV ≥ lazy threshold, more points than `plot.maxRenderPoints`, numeric Y, numeric or datetime X → `plot-series/` envelope; else a full parse that embeds the budget | `--max-points <n>` | `0` embeds every point. Text (enum) columns, computed columns, rolling σ, and `median` reference lines use the full parse. `vsplotter serve` refines zoom (`POST /vsp/viewport`) from the CSV or the chunks. |
+| `dash` | 100,000 rows / 50,000 points; large CSV tables also get `dash-grids/` and plot `plot-series/` (one directory per file and column set) | `--max-rows`, `--max-points` | Grids scroll every row under `vsplotter serve`; a `file://` open shows the first `--max-rows` rows. On CSVs at or above the lazy threshold, streamable checks (limits, timing, equals, monotonic, step, crossings, and `min`/`max`/`mean`/`std`/`count` of `col()`) are read in one pass per file with full-parse semantics (blank cells are skipped). Smaller files and other expressions use the full parse. |
 
 IDE CSV grids above `vsplotter.largeFiles.lazyGridThresholdMb` use lazy
 (infinite) loading instead of embedding — see [`docs/large-files.md`](large-files.md).

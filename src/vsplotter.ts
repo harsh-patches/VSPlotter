@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import uPlot from '../media/lib/uPlot';
+import { assertExpressionsAllowed } from './exprTrust';
 import {
     type DatetimeTimezone,
     type ResolvedXColumnMode,
@@ -1193,6 +1194,9 @@ export function evaluateAndMergePlotComputedColumns(
         const def = comp[id];
         const ex = def.expr?.trim();
         if (ex) {
+            // Restricted Mode: an `expr` is arbitrary JS run in the host. `source`/
+            // `transform` columns are declarative and still work untrusted.
+            assertExpressionsAllowed('plot computed column expressions');
             try {
                 fns.set(id, getCompiledPlotComputed(ex));
             } catch (e) {
@@ -2018,7 +2022,7 @@ export function enumTickLabelFromConfig(
     config: Pick<EnumAxisConfig, 'labels' | 'valueLabels' | 'defaultLabel'>,
     v: unknown
 ): string {
-    if (v == null || v === undefined) {
+    if (v === null || v === undefined) {
         return '';
     }
     const num = typeof v === 'number' ? v : Number(v);
@@ -2030,11 +2034,11 @@ export function enumTickLabelFromConfig(
         if (Object.prototype.hasOwnProperty.call(config.valueLabels, key)) {
             return config.valueLabels[key];
         }
-        return config.defaultLabel != null ? config.defaultLabel : key;
+        return config.defaultLabel !== null && config.defaultLabel !== undefined ? config.defaultLabel : key;
     }
     const i = Math.round(num);
     const label = config.labels[i];
-    return label != null && label !== '' ? label : '';
+    return label !== null && label !== undefined && label !== '' ? label : '';
 }
 
 /** Finite min/max for a series; degenerate → `[min, min+1]` or `[0,1]` when empty. */
@@ -2713,7 +2717,7 @@ export function isExplorerFolderTreeItem(
  * (Uri) or a Plots tree folder node. Returns undefined for dashboard leaves / name strings.
  */
 export function folderFilterFromOpenDashboardArg(arg: unknown): string | undefined {
-    if (arg == null || typeof arg === 'string') {
+    if ((arg === null || arg === undefined) || typeof arg === 'string') {
         return undefined;
     }
     if (isExplorerFolderTreeItem(arg as PlotTreeItem)) {
@@ -5602,7 +5606,7 @@ export class UserSettings {
             defaultColDef: {
                 width: this.getConfigurationValue(vscode, 'gridOptions.defaultColDef.width', d.defaultColDef.width),
                 sortable: this.getConfigurationValue(vscode, 'gridOptions.defaultColDef.sortable', d.defaultColDef.sortable),
-                resizable: this.getConfigurationValue(vscode, 'gridOptions.defaultColDef.resizable', d.defaultColDef.sortable),
+                resizable: this.getConfigurationValue(vscode, 'gridOptions.defaultColDef.resizable', d.defaultColDef.resizable),
                 filter: this.getConfigurationValue(vscode, 'gridOptions.defaultColDef.filter', d.defaultColDef.filter),
                 editable: this.getConfigurationValue(vscode, 'gridOptions.defaultColDef.editable', d.defaultColDef.editable),
             },
@@ -5701,6 +5705,10 @@ export class UserSettings {
      * @param defaultValue - The value to return if the key is not found or is invalid.
      * @returns The configuration value if valid; otherwise, the default value.
      */
+    // NOTE: this coerces a few "empty" values back to the default — an empty string,
+    // an empty array, a `gridOptions` object missing `pagination`, or an invalid
+    // `seriesColors` — so a user cannot intentionally set those settings empty from
+    // config. Numeric 0 and false are preserved. Keep this in mind when adding keys.
     getConfigurationValue(vscode : any, key : string, defaultValue : any) {
         const value = vscode.workspace.getConfiguration('vsplotter').get(key, defaultValue);
         if (value === undefined || value === null ||
@@ -5983,7 +5991,7 @@ function applySideFromPick(ax: uPlot.Axis, pick: uPlot.Axis): uPlot.Axis {
  * Mirror of `normalizePrecision` in `media/plot-axis-format.js`.
  */
 export function normalizeAxisPrecision(v: unknown): number | null {
-    if (v == null || v === '') {
+    if (v === null || v === undefined || v === '') {
         return null;
     }
     const n = typeof v === 'number' ? v : Number(v);
@@ -6051,7 +6059,7 @@ export function mergeSavedGroupedSubplotAxesOntoComputed(
             out = { ...out, label: pick.label.trim() } as uPlot.Axis;
         }
         const prec = normalizeAxisPrecision((pick as { precision?: unknown }).precision);
-        if (prec != null) {
+        if (prec !== null && prec !== undefined) {
             (out as { precision?: number }).precision = prec;
         }
         return out;
@@ -6563,11 +6571,16 @@ export function parseCSVRows(content: string, headers: string[], convertNumericC
 	let lineIndex = 0;
 	let i = 0;
 
-	// Skip header line
-	while (i < content.length && content[i] !== '\n') {
+	// Skip header line. Stop at LF, CR, or CRLF so classic-Mac (CR-only) files are
+	// split into rows too (the row scanner below already treats \r as a terminator).
+	while (i < content.length && content[i] !== '\n' && content[i] !== '\r') {
 		i++;
 	}
-	i++;
+	if (content[i] === '\r' && content[i + 1] === '\n') {
+		i += 2;
+	} else {
+		i++;
+	}
 
 	for (; i < content.length; i++) {
 		const char = content[i];

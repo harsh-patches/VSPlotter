@@ -12,7 +12,7 @@ import {
 } from '../cli/serialize';
 import { checkDashboard, checkExitCode, parseJsonChecks } from '../cli/checkDash';
 import { listCatalog, parseListKind, formatListCatalogText } from '../cli/listCatalog';
-import { evalDashExpr, buildDashExprCtx, plotFileDataToExprTable, capEvalExprResult, EVAL_EXPR_MAX_EVENTS } from '../cli/evalDashExpr';
+import { evalDashExpr, buildDashExprCtx, plotFileDataToExprTable, capEvalExprResult, EVAL_EXPR_MAX_EVENTS, DASH_EXPR_TIMEOUT_MS } from '../cli/evalDashExpr';
 import { emitPlot } from '../cli/emitPlot';
 import { emitGrid } from '../cli/emitGrid';
 import {
@@ -972,6 +972,26 @@ suite('VSPlotter CLI', () => {
         assert.strictEqual(evalDashExpr('max(col("Temp")) <= 25', ctx), true);
     });
 
+    test('evalDashExpr interrupts a runaway expression (timeout, not hang)', function () {
+        // D1: a runaway expression must terminate, not hang dash --check / the host.
+        this.timeout(DASH_EXPR_TIMEOUT_MS + 10000);
+        const table = plotFileDataToExprTable('/tmp/t.csv', {
+            headers: ['Temp'],
+            rowData: [{ Temp: 1 }],
+            columnTypes: { Temp: 'number' }
+        });
+        const ctx = buildDashExprCtx({ primary: table, tablesByAbs: new Map([[table.file, table]]) });
+        const started = Date.now();
+        assert.throws(() => evalDashExpr('(function(){ while (true) {} })()', ctx));
+        const elapsed = Date.now() - started;
+        assert.ok(
+            elapsed < DASH_EXPR_TIMEOUT_MS + 5000,
+            `expected timeout near ${DASH_EXPR_TIMEOUT_MS}ms, took ${elapsed}ms`
+        );
+        // A normal expression still evaluates after the timeout path.
+        assert.strictEqual(evalDashExpr('max(col("Temp"))', ctx), 1);
+    });
+
     test('evalDashExpr src() does not false-match path suffixes', () => {
         const good = plotFileDataToExprTable('/data/run_001.csv', {
             headers: ['Temp'],
@@ -1188,6 +1208,22 @@ suite('VSPlotter CLI', () => {
         assert.ok(fs.existsSync(path.join(outDir, 'plot-info.json')));
     });
 
+    test('emitPlot rejects a nonexistent --y column (no silent exit 0)', async function () {
+        // C2: a bad column must fail, not write a broken empty-series plot and exit 0.
+        this.timeout(20000);
+        await assert.rejects(
+            emitPlot({
+                extensionRoot: root,
+                files: [path.join(root, 'media/data/sampledata.csv')],
+                x: 'X',
+                y: ['NoSuchColumn'],
+                outDir: path.join(tmpRoot, 'plot-badcol'),
+                quiet: true
+            }),
+            /No valid plot data|--x \/ --y/
+        );
+    });
+
     test('emitPlot copies plot-decor.js and embeds decor bundle', async function () {
         this.timeout(20000);
         const outDir = path.join(tmpRoot, 'plot-decor');
@@ -1287,7 +1323,7 @@ suite('VSPlotter CLI', () => {
         // silently would run the very load the user asked to bound.
         assert.throws(
             () => parseCountFlag(parseArgs(['grid', 'a.csv', '--max-rows', '-5']).flags, 'max-rows'),
-            /Missing value for --max-rows/
+            /Missing or negative value for --max-rows/
         );
     });
 
@@ -1477,6 +1513,226 @@ suite('VSPlotter CLI', () => {
                 prev === undefined ? undefined : prev,
                 vscode.ConfigurationTarget.Global
             );
+        }
+    });
+
+    test('emitPlot writes a plot-series envelope and serve viewport keeps a spike', async function () {
+        this.timeout(30000);
+        const cfg = vscode.workspace.getConfiguration('vsplotter');
+        const prevThreshold = cfg.inspect('largeFiles.lazyGridThresholdMb')?.globalValue;
+        const prevPoints = cfg.inspect('plot.maxRenderPoints')?.globalValue;
+        await cfg.update('largeFiles.lazyGridThresholdMb', 0, vscode.ConfigurationTarget.Global);
+        await cfg.update('plot.maxRenderPoints', 20, vscode.ConfigurationTarget.Global);
+        let handle: Awaited<ReturnType<typeof startServeFolder>> | undefined;
+        try {
+            const csv = path.join(tmpRoot, 'lazy-plot.csv');
+            const lines = ['x,y'];
+            for (let i = 0; i < 120; i++) {
+                lines.push(`${i},${i === 70 ? 12345 : Math.sin(i / 8)}`);
+            }
+            fs.writeFileSync(csv, lines.join('\n') + '\n');
+            const outDir = path.join(tmpRoot, 'lazy-plot-out');
+            await emitPlot({
+                extensionRoot: root,
+                files: [csv],
+                x: 'x',
+                y: ['y'],
+                outDir,
+                quiet: true
+            });
+            const manifest = JSON.parse(
+                fs.readFileSync(path.join(outDir, 'plot-series', 'manifest.json'), 'utf8')
+            );
+            assert.strictEqual(manifest.rowCount, 120);
+            assert.ok(fs.existsSync(path.join(outDir, 'plot-series', '0000.json')));
+            const html = fs.readFileSync(path.join(outDir, 'index.html'), 'utf8');
+            assert.ok(html.includes('"hostViewportDecimate":true') || html.includes('"hostViewportDecimate": true'));
+            handle = await startServeFolder({ dir: outDir, port: 0 });
+            const res = await fetch(handle.url + 'vsp/viewport', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ xmin: 60, xmax: 80 })
+            });
+            const body = await res.json() as { data?: number[][]; error?: string };
+            assert.strictEqual(res.ok, true, body.error || 'viewport failed');
+            assert.ok(body.data && body.data[1].includes(12345), 'zoomed window keeps the spike');
+        } finally {
+            if (handle) {
+                await handle.close();
+            }
+            await cfg.update(
+                'largeFiles.lazyGridThresholdMb',
+                prevThreshold === undefined ? undefined : prevThreshold,
+                vscode.ConfigurationTarget.Global
+            );
+            await cfg.update(
+                'plot.maxRenderPoints',
+                prevPoints === undefined ? undefined : prevPoints,
+                vscode.ConfigurationTarget.Global
+            );
+        }
+    });
+
+    /** Run `body` with `largeFiles.lazyGridThresholdMb` forced (0 = every CSV is lazy). */
+    async function withLazyThreshold<T>(mb: number, body: () => Promise<T>): Promise<T> {
+        const cfg = vscode.workspace.getConfiguration('vsplotter');
+        const prev = cfg.inspect('largeFiles.lazyGridThresholdMb')?.globalValue;
+        await cfg.update('largeFiles.lazyGridThresholdMb', mb, vscode.ConfigurationTarget.Global);
+        try {
+            return await body();
+        } finally {
+            await cfg.update('largeFiles.lazyGridThresholdMb', prev, vscode.ConfigurationTarget.Global);
+        }
+    }
+
+    test('dash --check on a small CSV keeps full-parse semantics (blank cells are not 0)', async function () {
+        this.timeout(30000);
+        const dir = path.join(tmpRoot, 'small-blank-gate');
+        fs.mkdirSync(dir, { recursive: true });
+        const csv = path.join(dir, 'small.csv');
+        fs.writeFileSync(csv, 't,v\n1,10\n2,\n3,12\n4,11\n');
+        const shell = path.join(dir, 'gate.json');
+        fs.writeFileSync(shell, JSON.stringify({
+            title: 'small', mode: 'per-file', x: 't', files: [csv],
+            widgets: [
+                { type: 'check', label: 'min', value: "min(col('v')) >= 10" },
+                { type: 'check', label: 'mean', value: "mean(col('v')) >= 10.5", detail: "mean(col('v'))" }
+            ]
+        }));
+        for (const mb of [25, 0]) {
+            const result = await withLazyThreshold(mb, () => checkDashboard({
+                extensionRoot: root,
+                resolved: resolveCliDashboard({ extensionRoot: root, ref: shell })
+            }));
+            assert.strictEqual(result.verdict, 'PASS', `threshold ${mb}: ${JSON.stringify(result.checks)}`);
+            assert.strictEqual(result.checks.find(c => c.label === 'mean')!.detail, '11');
+        }
+    });
+
+    test('dash --check resolves src() peers when the CSVs are lazy', async function () {
+        this.timeout(30000);
+        const resolved = resolveCliDashboard({
+            extensionRoot: root,
+            ref: path.join(root, 'examples/cli/ci-gate-when.json')
+        });
+        const eager = await checkDashboard({ extensionRoot: root, resolved });
+        const lazy = await withLazyThreshold(0, () => checkDashboard({
+            extensionRoot: root,
+            resolved: resolveCliDashboard({ extensionRoot: root, ref: path.join(root, 'examples/cli/ci-gate-when.json') })
+        }));
+        assert.strictEqual(eager.verdict, 'PASS');
+        assert.strictEqual(lazy.verdict, eager.verdict, JSON.stringify(lazy.checks));
+        assert.deepStrictEqual(lazy.checks.map(c => c.status), eager.checks.map(c => c.status));
+    });
+
+    test('lazy dash gives each plot column set and each source file its own sidecar dir', async function () {
+        this.timeout(60000);
+        const dir = path.join(tmpRoot, 'lazy-dash-dirs');
+        fs.rmSync(dir, { recursive: true, force: true });
+        fs.mkdirSync(path.join(dir, 'a'), { recursive: true });
+        fs.mkdirSync(path.join(dir, 'b'), { recursive: true });
+        const sig = path.join(dir, 'sig.csv');
+        const sigLines = ['t,v,w'];
+        for (let i = 0; i < 3000; i++) {
+            sigLines.push(`${i},${Math.sin(i / 50).toFixed(4)},${1000 + i}`);
+        }
+        fs.writeFileSync(sig, sigLines.join('\n') + '\n');
+        for (const [sub, base] of [['a', 0], ['b', 1000]] as const) {
+            const rows = ['t,v'];
+            for (let i = 0; i < 50; i++) {
+                rows.push(`${i},${base + i}`);
+            }
+            fs.writeFileSync(path.join(dir, sub, 'data.csv'), rows.join('\n') + '\n');
+        }
+        const shell = path.join(dir, 'dash.json');
+        fs.writeFileSync(shell, JSON.stringify({
+            title: 'dirs', mode: 'per-file', x: 't',
+            files: [sig, path.join(dir, 'a', 'data.csv'), path.join(dir, 'b', 'data.csv')],
+            widgets: [
+                { type: 'plot', title: 'V', x: 't', y: ['v'] },
+                { type: 'plot', title: 'W', x: 't', y: ['w'] },
+                { type: 'grid', title: 'rows' }
+            ]
+        }));
+        const outDir = path.join(dir, 'out');
+        await withLazyThreshold(0, () => emitDashboard({
+            extensionRoot: root,
+            resolved: resolveCliDashboard({ extensionRoot: root, ref: shell }),
+            outDir,
+            maxTableRows: 10,
+            maxPlotPoints: 200,
+            quiet: true
+        }));
+        const seriesRoot = path.join(outDir, 'plot-series');
+        const ys = fs.readdirSync(seriesRoot)
+            .map(d => JSON.parse(fs.readFileSync(path.join(seriesRoot, d, 'manifest.json'), 'utf8')).y.join(','))
+            .sort();
+        assert.deepStrictEqual(ys, ['v', 'w'], 'one series dir per column set');
+        const grids = fs.readdirSync(path.join(outDir, 'dash-grids')).filter(d => d.startsWith('data.csv-'));
+        const firstValues = grids
+            .map(d => JSON.parse(fs.readFileSync(path.join(outDir, 'dash-grids', d, '0000.json'), 'utf8'))[0].v)
+            .sort((x, y) => x - y);
+        assert.deepStrictEqual(firstValues, [0, 1000], 'a/data.csv and b/data.csv keep separate chunks');
+        // The page-side provider must hand lazyGrid through to the grid widget.
+        const vm = await import('vm');
+        const html = fs.readFileSync(path.join(outDir, 'index.html'), 'utf8');
+        const tablesJson = html.match(/__VSPLOTTER_CLI_TABLES__ = ([\s\S]*?);\nwindow\.__VSPLOTTER_CLI_PAYLOAD__/);
+        assert.ok(tablesJson, 'embedded tables bundle');
+        const sandbox: Record<string, unknown> = { location: { protocol: 'http:' } };
+        sandbox.window = sandbox;
+        vm.createContext(sandbox);
+        vm.runInContext('window.__VSPLOTTER_CLI_TABLES__ = ' + tablesJson![1], sandbox);
+        vm.runInContext(fs.readFileSync(path.join(root, 'media/cli-dashboard-provider.js'), 'utf8'), sandbox);
+        const provider = sandbox.__vsplotterDashProvider as (msg: unknown) => Promise<{ lazyGrid?: { totalRows: number } }>;
+        const grid = await provider({ kind: 'grid', file: path.join(dir, 'a', 'data.csv'), widget: {} });
+        assert.strictEqual(grid.lazyGrid?.totalRows, 50);
+    });
+
+    test('serve zooms an epoch-ms plot in seconds and ignores a rewritten source', async function () {
+        this.timeout(60000);
+        const cfg = vscode.workspace.getConfiguration('vsplotter');
+        const prevPoints = cfg.inspect('plot.maxRenderPoints')?.globalValue;
+        await cfg.update('plot.maxRenderPoints', 100, vscode.ConfigurationTarget.Global);
+        let handle: Awaited<ReturnType<typeof startServeFolder>> | undefined;
+        try {
+            const csv = path.join(tmpRoot, 'lazy-ms.csv');
+            const lines = ['timestamp_ms,v'];
+            for (let i = 0; i < 5000; i++) {
+                lines.push(`${1700000000000 + i * 1000},${i % 13}`);
+            }
+            fs.writeFileSync(csv, lines.join('\n') + '\n');
+            const outDir = path.join(tmpRoot, 'lazy-ms-out');
+            await withLazyThreshold(0, () => emitPlot({
+                extensionRoot: root, files: [csv], x: 'timestamp_ms', y: ['v'], outDir, quiet: true
+            }));
+            const ask = async () => {
+                const res = await fetch(handle!.url + 'vsp/viewport', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ xmin: 1700001000, xmax: 1700001100 })
+                });
+                const body = await res.json() as { data: (number | null)[][] };
+                const xs = body.data[0].filter((x): x is number => x !== null);
+                return { n: xs.length, inside: xs.filter(x => x >= 1700001000 && x <= 1700001100).length };
+            };
+            handle = await startServeFolder({ dir: outDir, port: 0 });
+            const live = await ask();
+            assert.ok(live.inside >= live.n - 2 && live.inside > 50, JSON.stringify(live));
+            await handle.close();
+            // Rewrite the source with a different x spacing: zoom must keep the folder's own data.
+            const shifted = ['timestamp_ms,v'];
+            for (let i = 0; i < 5000; i++) {
+                shifted.push(`${1700000000000 + i * 2000},${i % 13}`);
+            }
+            fs.writeFileSync(csv, shifted.join('\n') + '\n');
+            handle = await startServeFolder({ dir: outDir, port: 0 });
+            const stale = await ask();
+            assert.ok(stale.inside >= stale.n - 2 && stale.inside > 50, JSON.stringify(stale));
+        } finally {
+            if (handle) {
+                await handle.close();
+            }
+            await cfg.update('plot.maxRenderPoints', prevPoints, vscode.ConfigurationTarget.Global);
         }
     });
 

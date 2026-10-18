@@ -3575,7 +3575,10 @@ crossings(col("Sin(x)"), 0).concat(transitions(col("EnumTest")))
             if (info.downsampled && total != null && drawn != null && drawn < total) {
                 const el = document.getElementById('row-count-text');
                 if (el && el.parentElement) {
-                    el.parentElement.title = 'Decimated for display. Zoom in to restore detail.';
+                    // Only an offline CLI folder (chunkBase set) needs `vsplotter serve` to refine zoom.
+                    el.parentElement.title = info.lazyPlot && info.lazyPlot.chunkBase
+                        ? 'Decimated for display. Zoom detail is loaded when this folder is opened with vsplotter serve.'
+                        : 'Decimated for display. Zoom in to restore detail.';
                 }
                 return total.toLocaleString() + ' (drawn ' + drawn.toLocaleString() + ')';
             }

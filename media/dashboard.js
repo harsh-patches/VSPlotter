@@ -192,6 +192,7 @@
     let currentFile = null;
     /** Rolling accumulation of check states for the verdict banner. */
     let checkRollup = [];
+    let previewEvalActions = [];
     /** Current dashboard parameter values (name → number|string). */
     let paramValues = {};
     /** Whether live refresh is enabled for this panel (mirrors the toolbar toggle). */
@@ -548,6 +549,7 @@
             syncLiveButton();
             syncEditorChrome();
             checkRollup = [];
+            previewEvalActions = [];
             // Immediate chrome feedback — do not wait for the first parse RPC.
             if (titleEl) {
                 titleEl.textContent = (payload && (payload.title || payload.name)) || 'Dashboard';
@@ -1115,6 +1117,7 @@
         if (
             table &&
             table.truncated &&
+            isTrusted() &&
             typeof request === 'function' &&
             !isCliOfflineMode()
         ) {
@@ -1126,6 +1129,40 @@
             });
         }
         return evalExpr(expr, ctx);
+    }
+
+    function previewValueOf(raw) {
+        if (raw && typeof raw === 'object' && raw.__vsplotterPreview) {
+            return raw;
+        }
+        return null;
+    }
+
+    /** Same identity as `lazyCheckKey` in src/lazyDashChecks.ts. */
+    function lazyCheckKey(widget) {
+        return JSON.stringify({
+            label: widget.label || '',
+            value: widget.value || '',
+            limits: widget.limits || null,
+            timing: widget.timing || null,
+            when: widget.when || null,
+            severity: widget.severity || '',
+            format: widget.format || ''
+        });
+    }
+
+    function lookupPrecomputedCheck(file, widget) {
+        const map = payload && payload.checkResults;
+        if (!map || !file || !widget) {
+            return null;
+        }
+        return map[file + '\0' + lazyCheckKey(widget)] || null;
+    }
+
+    function previewNoteText(previewRows, totalRows) {
+        const n = Number(previewRows || 0).toLocaleString();
+        const m = Number(totalRows || previewRows || 0).toLocaleString();
+        return 'Preview of the first ' + n + ' of ' + m + ' rows.';
     }
 
     function isCliOfflineMode() {
@@ -1195,16 +1232,48 @@
      * Strip scripts / inline handlers when the workspace is untrusted.
      * Mirrors host sanitizeHtmlForUntrusted.
      */
+    // Behavior-compatible mirror of sanitizeHtmlForUntrusted in src/dashboard.ts.
+    // Best-effort regex scrubber (not a parser): closes <img/onerror>, </script >,
+    // nested <scr<script></script>ipt>, entity-encoded javascript:, <meta refresh>,
+    // <iframe>/<object>/<embed>. Keep in sync with the host.
     function sanitizeHtmlForUntrustedLocal(html) {
         if (!html) {
             return html;
         }
-        let out = String(html).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
-        out = out.replace(/<script\b[^>]*\/>/gi, '');
-        out = out.replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+        let out = String(html);
+        let prev;
+        do {
+            prev = out;
+            out = out.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '');
+            out = out.replace(/<script\b[^>]*\/?>/gi, '');
+            out = out.replace(/<\/script\s*>/gi, '');
+        } while (out !== prev);
+        do {
+            prev = out;
+            out = out.replace(
+                /<(iframe|object|embed|noscript|template|frame|frameset)\b[\s\S]*?<\/\1\s*>/gi,
+                ''
+            );
+            out = out.replace(
+                /<\/?(iframe|object|embed|noscript|template|frame|frameset|meta|base|link|form)\b[^>]*>/gi,
+                ''
+            );
+        } while (out !== prev);
+        out = out.replace(/[\s/"']on[a-z0-9_-]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, ' ');
         out = out.replace(
-            /\s(href|src|xlink:href)\s*=\s*(["'])\s*javascript:[\s\S]*?\2/gi,
-            ' $1=$2#$2'
+            /\s(href|src|xlink:href|action|formaction|data|poster)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+            function (match, attr, _q, dq, sq, uq) {
+                const raw = dq !== undefined ? dq : sq !== undefined ? sq : uq || '';
+                const decoded = raw
+                    .replace(/&#x([0-9a-f]+);?/gi, function (_m, h) {
+                        return String.fromCharCode(parseInt(h, 16));
+                    })
+                    .replace(/&#(\d+);?/g, function (_m, d) {
+                        return String.fromCharCode(parseInt(d, 10));
+                    });
+                const scheme = decoded.replace(/[\s\u0000-\u001f]/g, '').toLowerCase();
+                return /^(?:javascript|vbscript|data):/.test(scheme) ? ' ' + attr + '="#"' : match;
+            }
         );
         return out;
     }
@@ -1483,12 +1552,18 @@
         card.appendChild(el('div', 'stat-label', widget.label));
         let valEl;
         try {
-            const v = await evalExprMaybeHost(widget.value, ctx, table);
+            const raw = await evalExprMaybeHost(widget.value, ctx, table);
+            const preview = previewValueOf(raw);
+            const v = preview ? preview.value : raw;
             valEl = el('div', 'stat-value', formatValue(v, widget.format));
+            card.appendChild(valEl);
+            if (preview) {
+                card.appendChild(el('div', 'check-preview-note', previewNoteText(preview.previewRows, preview.totalRows)));
+            }
         } catch (e) {
             valEl = el('div', 'stat-value error', 'err: ' + e.message);
+            card.appendChild(valEl);
         }
-        card.appendChild(valEl);
         w.appendChild(card);
         return w;
     }
@@ -2083,7 +2158,7 @@
         };
     }
 
-    async function evalCheck(widget, ctx) {
+    async function evalCheckLocal(widget, ctx) {
         const out = { state: 'fail', detail: null };
         // Resolve `{{params.name}}` string bounds against the current parameter values.
         const resolvedLimits = widget.limits && !Array.isArray(widget.limits)
@@ -2131,7 +2206,14 @@
                     }
                 }
             } else {
-                const v = await evalExprMaybeHost(widget.value, ctx, ctx && ctx._table);
+                const raw = await evalExprMaybeHost(widget.value, ctx, ctx && ctx._table);
+                const preview = previewValueOf(raw);
+                const v = preview ? preview.value : raw;
+                if (preview) {
+                    out.preview = true;
+                    out.previewRows = preview.previewRows;
+                    out.totalRows = preview.totalRows;
+                }
                 if (v === 'pass' || v === 'warn' || v === 'fail') {
                     out.state = v;
                 } else if (v) {
@@ -2163,6 +2245,82 @@
             }
         }
         return out;
+    }
+
+    async function evalCheck(widget, ctx, opts) {
+        opts = opts || {};
+        const table = ctx && ctx._table;
+        const file = (ctx && ctx.file && ctx.file.path) || (table && table.file);
+        const pre = !opts.full && lookupPrecomputedCheck(file, widget);
+        if (pre && pre.fullFile) {
+            return { state: pre.state, detail: pre.detail, fullFile: true };
+        }
+        if (
+            table &&
+            table.truncated &&
+            typeof request === 'function' &&
+            !isCliOfflineMode()
+        ) {
+            try {
+                const host = await request('evalCheck', {
+                    file: file,
+                    widget: {
+                        type: widget.type,
+                        label: widget.label,
+                        value: widget.value,
+                        limits: widget.limits,
+                        timing: widget.timing,
+                        when: widget.when,
+                        severity: widget.severity,
+                        format: widget.format,
+                        source: widget.source
+                    },
+                    dashboardX: payload.x,
+                    params: paramValues,
+                    full: !!opts.full
+                });
+                if (host && host.fullFile) {
+                    return { state: host.state, detail: host.detail, fullFile: true };
+                }
+                if (opts.full) {
+                    const local = await evalCheckLocal(widget, ctx);
+                    return Object.assign(local, {
+                        preview: true,
+                        previewRows: table.rowCount,
+                        totalRows: table.totalRows,
+                        fullError: 'Full-file evaluation did not finish'
+                    });
+                }
+                if (host && host.preview) {
+                    const local = await evalCheckLocal(widget, ctx);
+                    return Object.assign(local, {
+                        preview: true,
+                        previewRows: host.previewRows != null ? host.previewRows : table.rowCount,
+                        totalRows: host.totalRows != null ? host.totalRows : table.totalRows
+                    });
+                }
+            } catch (e) {
+                if (opts.full) {
+                    const local = await evalCheckLocal(widget, ctx);
+                    return Object.assign(local, {
+                        preview: true,
+                        previewRows: table.rowCount,
+                        totalRows: table.totalRows,
+                        fullError: e.message
+                    });
+                }
+            }
+        }
+        const local = await evalCheckLocal(widget, ctx);
+        if (table && table.truncated && table.totalRows > table.rowCount && !local.fullFile) {
+            return Object.assign(local, {
+                preview: local.preview !== false,
+                previewRows: local.previewRows != null ? local.previewRows : table.rowCount,
+                totalRows: local.totalRows != null ? local.totalRows : table.totalRows,
+                cliStatic: isCliOfflineMode()
+            });
+        }
+        return local;
     }
 
     function attrNum(node, name) {
@@ -2357,17 +2515,36 @@
         return 'FAIL';
     }
 
+    function paintCheckCard(w, card, badge, detailEl, rollupEntry, res) {
+        w.classList.remove('check-pass', 'check-warn', 'check-fail', 'check-err');
+        w.classList.add('check-' + res.state);
+        badge.className = 'check-badge badge-' + res.state;
+        badge.textContent = checkBadgeLabel(res.state);
+        if (detailEl) {
+            if (res.detail != null) {
+                detailEl.textContent = res.detail;
+                detailEl.style.display = '';
+            } else {
+                detailEl.style.display = 'none';
+            }
+        }
+        if (rollupEntry) {
+            rollupEntry.state = res.state;
+        }
+    }
+
     async function renderCheck(widget, ctx, table, nested, owner) {
         const w = widgetShell(widget, null, { nested: !!nested });
         const res = await evalCheck(widget, ctx);
         const scope = (owner && owner.includeScope) || widget.includeScope || null;
-        checkRollup.push({
+        const rollupEntry = {
             label: widget.label,
             state: res.state,
             ownerId: (owner && owner.id) || widget.id || '',
             includeOrigin: scope && scope.origin ? scope.origin : '',
             includeAncestors: scope && Array.isArray(scope.ancestors) ? scope.ancestors : []
-        });
+        };
+        checkRollup.push(rollupEntry);
         w.classList.add('check-' + res.state);
 
         // Optional link to a related plot: explicit widget.link, else auto-detect a plot
@@ -2396,10 +2573,66 @@
         const card = el('div', 'check-card');
         const head = el('div', 'check-head');
         head.appendChild(el('div', 'check-label', widget.label));
-        head.appendChild(el('span', 'check-badge badge-' + res.state, checkBadgeLabel(res.state)));
+        const badge = el('span', 'check-badge badge-' + res.state, checkBadgeLabel(res.state));
+        head.appendChild(badge);
         card.appendChild(head);
-        if (res.detail != null) {
-            card.appendChild(el('div', 'check-detail', res.detail));
+        const detailEl = el('div', 'check-detail', res.detail != null ? res.detail : '');
+        if (res.detail == null) {
+            detailEl.style.display = 'none';
+        }
+        card.appendChild(detailEl);
+        if (res.preview) {
+            const note = el('div', 'check-preview-note');
+            note.appendChild(document.createTextNode(previewNoteText(res.previewRows, res.totalRows) + ' '));
+            if (res.cliStatic || isCliOfflineMode()) {
+                note.appendChild(document.createTextNode('Full evaluation is available in VS Code.'));
+            } else {
+                let done = false;
+                const runFull = async () => {
+                    if (done) {
+                        return;
+                    }
+                    const next = await evalCheck(widget, ctx, { full: true });
+                    if (!next.fullFile) {
+                        let err = note.querySelector('.dash-error');
+                        if (!err) {
+                            err = el('div', 'dash-error');
+                            note.appendChild(err);
+                        }
+                        err.textContent = next.fullError || 'Full-file evaluation failed. The preview result is unchanged.';
+                        return;
+                    }
+                    done = true;
+                    paintCheckCard(w, card, badge, detailEl, rollupEntry, next);
+                    if (note.parentNode) {
+                        note.parentNode.removeChild(note);
+                    }
+                    updateVerdictBanner();
+                };
+                previewEvalActions.push(runFull);
+                const btn = el('button', 'link-btn', 'Evaluate on full file');
+                btn.type = 'button';
+                btn.addEventListener('click', () => {
+                    const label = widget.label || 'this check';
+                    const ok = window.confirm(
+                        'Evaluate “' + label + '” on the full file? This can exhaust memory in the extension host.'
+                    );
+                    if (!ok) {
+                        return;
+                    }
+                    btn.disabled = true;
+                    runFull().then(() => {
+                        if (!done) {
+                            btn.disabled = false;
+                        }
+                    });
+                });
+                note.appendChild(btn);
+            }
+            if (res.fullError) {
+                note.appendChild(el('div', 'dash-error', res.fullError));
+            }
+            card.appendChild(note);
         }
         w.appendChild(card);
         return w;
@@ -2466,7 +2699,12 @@
     async function renderEvents(widget, ctx, table) {
         const w = widgetShell(widget, widget.title);
         try {
-            const evs = (await evalExprMaybeHost(widget.value, ctx, table)) || [];
+            const rawEvents = await evalExprMaybeHost(widget.value, ctx, table);
+            const eventPreview = previewValueOf(rawEvents);
+            const evs = (eventPreview ? eventPreview.value : rawEvents) || [];
+            if (eventPreview) {
+                w.appendChild(el('div', 'check-preview-note', previewNoteText(eventPreview.previewRows, eventPreview.totalRows)));
+            }
             if (!Array.isArray(evs)) {
                 w.appendChild(el('div', 'dash-error', 'events expression did not return an array'));
             } else if (evs.length === 0) {
@@ -2849,9 +3087,82 @@
                     opts.hooks = Object.assign({}, prevHooks, { setScale: prevSetScale });
                 }
             }
+            if (resolvedLike && resolvedLike.hostViewportDecimate && resolvedLike.lazyFile && !resolvedLike._lazyVp) {
+                resolvedLike._lazyVp = true;
+                resolvedLike._lazyCharts = [];
+                const prevHooks = opts.hooks || {};
+                const hooks = prevHooks.setScale
+                    ? (Array.isArray(prevHooks.setScale) ? prevHooks.setScale.slice() : [prevHooks.setScale])
+                    : [];
+                hooks.push(function (u, key) {
+                    if (key !== 'x') {
+                        return;
+                    }
+                    const xmin = u.scales.x.min;
+                    const xmax = u.scales.x.max;
+                    if (!Number.isFinite(xmin) || !Number.isFinite(xmax)) {
+                        return;
+                    }
+                    if (resolvedLike._lazyTimer) {
+                        clearTimeout(resolvedLike._lazyTimer);
+                    }
+                    resolvedLike._lazyTimer = setTimeout(function () {
+                        const seq = (resolvedLike._lazySeq = (resolvedLike._lazySeq || 0) + 1);
+                        request('plotViewport', {
+                            file: resolvedLike.lazyFile,
+                            widget: resolvedLike.lazyWidget,
+                            xmin: xmin,
+                            xmax: xmax,
+                            seriesDir: resolvedLike.seriesDir
+                        }).then(function (res) {
+                            const charts = resolvedLike._lazyCharts || [];
+                            // A slower answer for an older zoom must not overwrite a newer one.
+                            if (!res || seq !== resolvedLike._lazySeq) {
+                                return;
+                            }
+                            let parts = res.subplots;
+                            if ((!parts || !parts.length) && charts.length > 1 && res.data
+                                && Array.isArray(resolvedLike.subplots) && resolvedLike.lazyWidget) {
+                                // `vsplotter serve` answers [x, ...y]; split it into the panels here.
+                                const lw = resolvedLike.lazyWidget;
+                                const ys = [].concat(lw.y || []).filter(function (y) { return y && y !== lw.x; });
+                                const split = resolvedLike.subplots.map(function (sp) {
+                                    const cols = (sp && sp.yColumns) || [];
+                                    const series = cols.map(function (n) {
+                                        const i = ys.indexOf(n);
+                                        return i >= 0 ? res.data[i + 1] : undefined;
+                                    });
+                                    return series.every(Boolean) && cols.length ? { data: [res.data[0]].concat(series) } : null;
+                                });
+                                parts = split.every(Boolean) ? split : null;
+                            }
+                            if (parts && parts.length && charts.length === parts.length) {
+                                res = Object.assign({}, res, { subplots: parts });
+                                for (let i = 0; i < charts.length; i++) {
+                                    if (charts[i] && res.subplots[i] && res.subplots[i].data) {
+                                        charts[i].setData(res.subplots[i].data, false);
+                                        if (typeof charts[i].redraw === 'function') {
+                                            charts[i].redraw();
+                                        }
+                                    }
+                                }
+                            } else if (charts.length === 1 && res.data) {
+                                charts[0].setData(res.data, false);
+                                if (typeof charts[0].redraw === 'function') {
+                                    charts[0].redraw();
+                                }
+                            }
+                        }).catch(function () { /* static page keeps the envelope */ });
+                    }, 150);
+                });
+                opts.hooks = Object.assign({}, prevHooks, { setScale: hooks });
+            }
             try {
                 // eslint-disable-next-line no-undef
                 chart = new uPlot(opts, data, host);
+                if (resolvedLike && resolvedLike.hostViewportDecimate && resolvedLike._lazyCharts) {
+                    resolvedLike._lazyCharts.push(chart);
+                }
                 entry.chart = chart;
                 try {
                     host._vsUPlot = chart;
@@ -3013,6 +3324,9 @@
                 plotWidget.subplots !== 'none'
             ) {
                 resolved.subplotLayout = plotWidget.subplots;
+            }
+            if (resolved && resolved.hostViewportDecimate) {
+                resolved.lazyWidget = plotWidget;
             }
             let annotations = [];
             let annotationError = null;
@@ -3481,15 +3795,68 @@
         suppressRowVirtualisation: false
     };
 
+    function fetchDashGridChunks(lazy, startRow, endRow) {
+        const chunkSize = lazy.chunkSize || lazy.blockSize || 5000;
+        const base = lazy.chunkBase;
+        if (!lazy._cache) {
+            lazy._cache = new Map();
+        }
+        const first = Math.floor(startRow / chunkSize);
+        const last = Math.floor(Math.max(startRow, endRow - 1) / chunkSize);
+        const jobs = [];
+        for (let c = first; c <= last; c++) {
+            if (lazy._cache.has(c)) {
+                jobs.push(Promise.resolve(lazy._cache.get(c)));
+            } else {
+                const name = String(c).padStart(4, '0') + '.json';
+                jobs.push(
+                    fetch(base + name).then(function (res) {
+                        if (!res.ok) {
+                            throw new Error('chunk ' + name);
+                        }
+                        return res.json();
+                    }).then(function (rows) {
+                        lazy._cache.set(c, rows);
+                        return rows;
+                    })
+                );
+            }
+        }
+        return Promise.all(jobs).then(function (parts) {
+            const out = [];
+            for (let c = first; c <= last; c++) {
+                const rows = parts[c - first] || [];
+                const baseRow = c * chunkSize;
+                for (let i = 0; i < rows.length; i++) {
+                    const abs = baseRow + i;
+                    if (abs >= startRow && abs < endRow) {
+                        out.push(rows[i]);
+                    }
+                }
+            }
+            return out;
+        });
+    }
+
     function renderGrid(widget, gridInfo) {
         const title = widget.title || null;
         const w = widgetShell(widget, title);
-        if (gridInfo && gridInfo.truncated && gridInfo.totalRows != null) {
+        if (gridInfo && gridInfo.lazyGrid && gridInfo.lazyGrid.enabled && gridInfo.lazyGrid.totalRows != null) {
+            const note = el('div', 'dash-truncate-note');
+            note.textContent = Number(gridInfo.lazyGrid.totalRows).toLocaleString() +
+                ' rows · scrolling loads blocks from the file';
+            note.style.cssText =
+                'font-size:12px;opacity:0.85;padding:4px 8px;margin:0 0 4px;' +
+                'border-left:3px solid var(--vscode-editorInfo-foreground,#3794ff);';
+            w.appendChild(note);
+        } else if (gridInfo && gridInfo.truncated && gridInfo.totalRows != null) {
             const note = el('div', 'dash-truncate-note');
             note.textContent =
                 `Showing first ${(gridInfo.rowCount != null ? gridInfo.rowCount : (gridInfo.data && gridInfo.data.rowData ? gridInfo.data.rowData.length : 0)).toLocaleString()} ` +
                 `of ${Number(gridInfo.totalRows).toLocaleString()} rows ` +
-                `(vsplotter.dashboard.maxTableRows)`;
+                (gridInfo.staticChunksHint
+                    ? '(open this folder with vsplotter serve to scroll every row)'
+                    : '(vsplotter.dashboard.maxTableRows)');
             note.style.cssText =
                 'font-size:12px;opacity:0.85;padding:4px 8px;margin:0 0 4px;' +
                 'border-left:3px solid var(--vscode-editorWarning-foreground,#cca700);';
@@ -3531,9 +3898,10 @@
             defaultColDef.filter = true;
         }
         const prevOnGridReady = fromHost.onGridReady;
+        const lazyGrid = gridInfo.lazyGrid && gridInfo.lazyGrid.enabled ? gridInfo.lazyGrid : null;
         const options = Object.assign({}, DASH_GRID_DEFAULTS, fromHost, {
             columnDefs: compileColumnDefs(gridInfo),
-            rowData: rowData,
+            rowData: lazyGrid ? undefined : rowData,
             defaultColDef: defaultColDef,
             onGridReady: function (params) {
                 if (typeof prevOnGridReady === 'function') {
@@ -3550,6 +3918,50 @@
                 }
             }
         });
+        if (lazyGrid) {
+            const blockSize = Math.max(10, lazyGrid.blockSize || lazyGrid.chunkSize || 100);
+            options.rowModelType = 'infinite';
+            options.cacheBlockSize = blockSize;
+            options.datasource = {
+                getRows: function (params) {
+                    const start = params.startRow || 0;
+                    const end = params.endRow || start;
+                    const done = function (rows) {
+                        try {
+                            params.successCallback(rows || [], lazyGrid.totalRows);
+                        } catch (e) {
+                            params.failCallback();
+                        }
+                    };
+                    if (lazyGrid.chunkBase) {
+                        fetchDashGridChunks(lazyGrid, start, end).then(done).catch(function () {
+                            params.failCallback();
+                        });
+                        return;
+                    }
+                    request('gridRows', {
+                        file: lazyGrid.file || gridInfo.filename,
+                        startRow: start,
+                        endRow: end
+                    }).then(function (res) {
+                        done(res && res.rows);
+                    }).catch(function () {
+                        params.failCallback();
+                    });
+                }
+            };
+            // The block datasource reads file order; it cannot sort or filter.
+            if (options.defaultColDef) {
+                options.defaultColDef.filter = false;
+                options.defaultColDef.sortable = false;
+            }
+            (options.columnDefs || []).forEach(function (cd) {
+                if (cd && typeof cd === 'object') {
+                    cd.sortable = false;
+                    cd.filter = false;
+                }
+            });
+        }
         const tracked = { host: host, api: null, timer: null, options: options };
         gridInstances.push(tracked);
         scheduleGridInit(tracked);
@@ -4056,7 +4468,12 @@
             for (const s of statWidgets) {
                 let cell;
                 try {
-                    cell = formatValue(await evalExprMaybeHost(s.value, ctx, tables[f]), s.format);
+                    const rawStat = await evalExprMaybeHost(s.value, ctx, tables[f]);
+                    const statPreview = previewValueOf(rawStat);
+                    cell = formatValue(statPreview ? statPreview.value : rawStat, s.format);
+                    if (statPreview) {
+                        cell = cell + ' (preview)';
+                    }
                 } catch (e) {
                     cell = 'err';
                 }
@@ -4066,6 +4483,9 @@
             for (const c of checkWidgets) {
                 const res = await evalCheck(c, ctx);
                 const td = el('td');
+                if (res.preview) {
+                    td.title = previewNoteText(res.previewRows, res.totalRows);
+                }
                 td.appendChild(el('span', 'check-cell badge-' + res.state, checkBadgeLabel(res.state)));
                 tr.appendChild(td);
                 const st = res.state === 'err' ? 'fail' : res.state;
@@ -4929,6 +5349,7 @@
         }
         // Verdict reflects the currently displayed file only.
         checkRollup = [];
+        previewEvalActions = [];
         const section = el('div', 'dash-section');
         section.appendChild(sectionHeading(disambiguatedLabelFor(file), { title: file }));
         if (payload.hook) {
@@ -5608,7 +6029,49 @@
     function finishRender() {
         hideDashStatus();
         restoreInfoText();
+        const oldPreviewBar = document.getElementById('dash-preview-eval');
+        if (oldPreviewBar && oldPreviewBar.parentNode) {
+            oldPreviewBar.parentNode.removeChild(oldPreviewBar);
+        }
         updateVerdictBanner();
+        if (previewEvalActions.length >= 2 && !isCliOfflineMode()) {
+            const bar = el('div', 'dash-preview-eval');
+            bar.id = 'dash-preview-eval';
+            const btn = el('button', 'link-btn', 'Evaluate all on the full file');
+            btn.type = 'button';
+            const actions = previewEvalActions.slice();
+            btn.addEventListener('click', () => {
+                const ok = window.confirm(
+                    'Evaluate ' + actions.length +
+                    ' preview checks on the full file? This can exhaust memory in the extension host.'
+                );
+                if (!ok) {
+                    return;
+                }
+                btn.disabled = true;
+                let chain = Promise.resolve();
+                for (let i = 0; i < actions.length; i++) {
+                    // One failed check must not skip the rest.
+                    chain = chain.then(actions[i]).catch(function (e) {
+                        console.error('Full-file evaluation failed:', e);
+                    });
+                }
+                chain.catch(function (e) {
+                    console.error('Evaluate all on the full file:', e);
+                }).then(() => {
+                    btn.disabled = false;
+                    updateVerdictBanner();
+                });
+            });
+            bar.appendChild(el('span', null, 'Some checks are using a preview of the file. '));
+            bar.appendChild(btn);
+            const verdict = document.getElementById('dash-verdict');
+            if (verdict && verdict.parentNode) {
+                verdict.parentNode.insertBefore(bar, verdict.nextSibling);
+            } else {
+                rootEl.insertBefore(bar, rootEl.firstChild);
+            }
+        }
         refreshVerdictCards();
         decorateEditorWidgets();
         rememberEditSnapshots();
@@ -9471,6 +9934,7 @@
             }
         }
         checkRollup = [];
+        previewEvalActions = [];
         titleEl.textContent = payload.title || payload.name || 'Dashboard';
         const nFiles = payload.files ? payload.files.length : 0;
         // Cold start: paint into the live root so KPIs / section chrome appear as they

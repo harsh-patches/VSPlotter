@@ -1257,7 +1257,7 @@ suite('VSPlotter Test Suite', () => {
 		function compileGridValueGetterFn(expr: string) {
 			const inner = new Function('params', 'return ' + expr) as (params: unknown) => unknown;
 			return function safeGridValueGetter(params: { data?: Record<string, unknown> } | null) {
-				if (!params || params.data == null) {
+				if (!params || params.data === null || params.data === undefined) {
 					return null;
 				}
 				return inner(params);

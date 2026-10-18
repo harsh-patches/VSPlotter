@@ -62,7 +62,8 @@
             rows: raw.rows || null,
             rowCount: rowCount,
             totalRows: raw.totalRows != null ? raw.totalRows : rowCount,
-            truncated: !!raw.truncated
+            truncated: !!raw.truncated,
+            lazyGrid: raw.lazyGrid && raw.lazyGrid.enabled ? raw.lazyGrid : null
         };
     }
 
@@ -409,13 +410,34 @@
             throw new Error('No embedded table for ' + file);
         }
         var fileData = toPlotFileData(table);
-        return {
+        var grid = {
             data: fileData,
             gridOptions: (widget && widget.gridOptions) || {},
             userOptions: (widget && widget.userOptions) || {},
             filename: file,
-            rowCount: fileData.rowCount
+            rowCount: fileData.rowCount,
+            totalRows: table.totalRows != null ? table.totalRows : fileData.rowCount,
+            truncated: !!table.truncated
         };
+        // Chunk sidecars load with fetch(), which browsers refuse on file://.
+        // A static open keeps the embedded preview (and its "first N of M" note).
+        var canFetch = typeof location === 'undefined' || location.protocol !== 'file:';
+        if (table.lazyGrid && canFetch) {
+            grid.lazyGrid = table.lazyGrid;
+            grid.data = {
+                headers: fileData.headers,
+                rowData: [],
+                columnTypes: fileData.columnTypes
+            };
+            grid.rowCount = 0;
+            grid.totalRows = table.lazyGrid.totalRows;
+            grid.truncated = false;
+        } else if (table.lazyGrid) {
+            grid.truncated = true;
+            grid.totalRows = table.lazyGrid.totalRows;
+            grid.staticChunksHint = true;
+        }
+        return grid;
     }
 
     function buildOverlay(files, widget) {
@@ -478,6 +500,27 @@
         }
         if (kind === 'grid') {
             return Promise.resolve(buildGrid(msg.file, msg.widget));
+        }
+        if (kind === 'gridRows') {
+            return Promise.reject(new Error('gridRows is served from chunk files in the page'));
+        }
+        if (kind === 'plotViewport') {
+            return fetch('/vsp/viewport', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    xmin: msg.xmin,
+                    xmax: msg.xmax,
+                    seriesDir: msg.seriesDir || 'plot-series'
+                })
+            }).then(function (res) {
+                return res.json().then(function (body) {
+                    if (!res.ok || (body && body.error)) {
+                        throw new Error((body && body.error) || ('viewport ' + res.status));
+                    }
+                    return body;
+                });
+            });
         }
         if (kind === 'overlayPlot') {
             return Promise.resolve(resolvePlot('overlayPlot', msg.files || [], msg.widget));

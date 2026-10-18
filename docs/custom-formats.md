@@ -382,4 +382,4 @@ node out/cli.js plot media/data/format-demo/run.parquet --x time --y temp --out 
 - CLI: [cli.md](cli.md)
 - JSON schema: [`schemas/vsplotter.json`](../schemas/vsplotter.json) (`FormatHandler`)
 - Format demo config: [`media/data/format-demo/vsplotter.formats.example.json`](../media/data/format-demo/vsplotter.formats.example.json)
-- README overview: [Custom file formats](../README.md#custom-file-formats)
+- Usage overview: [Custom file formats](usage.md#custom-file-formats)

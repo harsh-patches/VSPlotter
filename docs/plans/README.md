@@ -1,6 +1,12 @@
 # Implementation plans
 
-Handoff specs that shipped in **1.10.8** / **1.10.9** (kept for diagnosis notes; do not re-implement).
+Handoff specs. Shipped plans are kept for diagnosis notes; do not re-implement them.
+
+## Shipped in 1.11.0
+
+| Plan | Status | Outcome |
+|---|---|---|
+| [plan-lazy-plots-dashboards.md](plan-lazy-plots-dashboards.md) | **done** (1.11.0) | Lazy CSV plots and dashboards on the same offset index as grids, in the IDE and the CLI (`plot-series/`, `dash-grids/`, `vsplotter serve` `/vsp/viewport`). |
 
 ## Shipped in 1.10.9
 
