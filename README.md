@@ -6,9 +6,9 @@ VSPlotter turns CSV, TSV, JSON, and Parquet into interactive charts, spreadsheet
 
 ## Dashboards
 
-Pass, warn, and fail sit next to the series they judge.
+Acceptance checks sit next to the series they judge — pass, warn, or fail at a glance.
 
-![Gate cards: a thermal limit, a pressure limit, and the traces beside them](docs/images/readme/dashboard-gates.png)
+![Gate cards: a passing temperature limit and pressure limit, with the traces beside them](docs/images/readme/dashboard-gates.png)
 
 A run becomes a report: headline numbers, acceptance checks, and the trace.
 
@@ -19,6 +19,12 @@ A run becomes a report: headline numbers, acceptance checks, and the trace.
 Drag to zoom. Double-click to reset. Spec bands and reference lines come from chart settings or saved JSON.
 
 ![Sin and Cos with a full-scale band and a mean line](docs/images/readme/plot-decor.png)
+
+## Grids
+
+Open any file as a sortable, filterable table with per-column statistics — then select columns and plot them in a click.
+
+![Grid table with controls and summary statistics](docs/images/readme/grid.png)
 
 ## What you can do
 
@@ -51,7 +57,7 @@ Visual Studio Code 1.60 or newer. The CLI needs Node.js 18 or newer.
 
 | Topic | Guide |
 |---|---|
-| Commands, shortcuts, and examples | [Usage](docs/usage.md) |
+| Feature walkthrough, commands & settings | [User guide](docs/usage.md) |
 | Dashboards | [Dashboard hub](docs/html-dashboards.md) |
 | CLI | [CLI](docs/cli.md) |
 | Large files | [Large files](docs/large-files.md) |
