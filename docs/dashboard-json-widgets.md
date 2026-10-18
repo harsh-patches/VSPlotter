@@ -4,6 +4,8 @@ Use `widgets: […]` for fast grid layouts without writing HTML. The same [expre
 
 Hub: [Dashboards](html-dashboards.md) · Cookbook: [dashboard-cookbook.md](dashboard-cookbook.md)
 
+**On this page:** [Widget types](#widget-types) · [Axis window](#axis-window) · [Edit layout](#edit-layout-json) · [Includes](#includes) · [`compare`](#compare--baseline-delta-table) · [HTML ↔ JSON mapping](#html--json-mapping) · [Aggregate](#aggregate-friendly-json) · [Composite](#composite-one-run-multiple-csvs-no-join) · [JSON vs HTML](#when-to-prefer-json-over-html)
+
 ```json
 {
   "__dashboards__": {

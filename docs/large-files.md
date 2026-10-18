@@ -199,6 +199,10 @@ stop doing, not from the grid drawing fewer rows.
 
 ---
 
+---
+
+> **The rest of this page is design background.** The sections above cover everything you need as a user — behaviour and settings. Below is the measured baseline, why the limits exist, the AG Grid row-model spike, and the options considered, kept for reference.
+
 ## Measured baseline
 
 These numbers were recorded **before** the 1.10.8 mitigations. A 150 MB CSV

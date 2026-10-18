@@ -4,6 +4,12 @@ Self-contained recipes for producing VSPlotter dashboards. Create the file(s), r
 
 Hub: [Dashboards](html-dashboards.md) · Configuration: [dashboard-configuration.md](dashboard-configuration.md) · Expressions: [dashboard-expressions.md](dashboard-expressions.md)
 
+**Recipes:** [A — Per-file HTML report](#recipe-a--per-file-html-run-report) · [B — Gate card](#recipe-b--gate--recipe-card-check--plot) · [C — Composite HTML](#recipe-c--composite-html-two-csvs-no-join) · [D — JSON aggregate](#recipe-d--json-aggregate-overlay--summary-table) · [E — JSON sections](#recipe-e--json-sections-all-files-on-one-pane) · [F — Finance HTML](#recipe-f--finance-html-date--adj-close) · [G — JS hook](#recipe-g--js-hook-multi-file-cards) · [H — Market Comparison](#recipe-h--market-comparison-aggregate) · [I — JSON `both`](#recipe-i--json-both-aggregate--per-file) · [J — Include composition](#recipe-j--include-composition) · [K — HTML shell + include](#recipe-k--html-shell--vsp-include)
+
+Also: [Decision tree](#decision-tree) · [Bundled sample data](#bundled-sample-data-schemas) · [Feature Showcase map](#feature-showcase-map).
+
+---
+
 ### Decision tree
 
 | Goal | Layer | `mode` | Start from |
