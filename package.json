@@ -1230,7 +1230,8 @@
     "test-compile": "tsc -p ./",
     "test": "vscode-test",
     "cli": "node out/cli.js",
-    "test:cli": "npm run compile && node out/cli.js dash gate-card --check; test $? -eq 1 && xvfb-run -a npx vscode-test --run out/test/cli.test.js --timeout 30000"
+    "test:cli": "npm run compile && node out/cli.js dash gate-card --check; test $? -eq 1 && xvfb-run -a npx vscode-test --run out/test/cli.test.js --timeout 30000",
+    "test:untrusted": "npm run compile && xvfb-run -a node scripts/run-untrusted-tests.mjs"
   },
   "devDependencies": {
     "@types/mocha": "^10.0.7",

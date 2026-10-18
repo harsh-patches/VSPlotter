@@ -22,6 +22,7 @@ import {
     type SigmaBounds
 } from './dashboard';
 import { buildDashExprCtx, evalDashExpr, type ExprTable } from './cli/evalDashExpr';
+import { expressionsAllowed } from './exprTrust';
 
 /** Declarative chart decorations. Same vocabulary as the dashboard plot widget. */
 export type PlotDecorConfig = {
@@ -378,6 +379,12 @@ function evaluateAnnotationExpr(
 ): Array<{ x: number; xEnd?: number; kind?: string; color?: string; series?: string }> {
     const trimmed = expr.trim();
     if (!trimmed) {
+        return [];
+    }
+    // Restricted Mode: annotation expressions are arbitrary JS run in the host.
+    // Skip them (decorative) rather than failing the whole plot.
+    if (!expressionsAllowed()) {
+        warnings.push('Workspace is untrusted — annotation expressions are restricted');
         return [];
     }
     try {

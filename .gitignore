@@ -32,6 +32,8 @@ src/test/*
 !src/test/plotDecor.test.ts
 !src/test/plotDecor.mirror.test.ts
 !src/test/plotAxisFormat.test.ts
+!src/test/exprTrust.test.ts
+!src/test/untrusted/
 !src/test/fixtures/
 !media/data
 docs/reports/

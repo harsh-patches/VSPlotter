@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import uPlot from '../media/lib/uPlot';
+import { assertExpressionsAllowed } from './exprTrust';
 import {
     type DatetimeTimezone,
     type ResolvedXColumnMode,
@@ -1193,6 +1194,9 @@ export function evaluateAndMergePlotComputedColumns(
         const def = comp[id];
         const ex = def.expr?.trim();
         if (ex) {
+            // Restricted Mode: an `expr` is arbitrary JS run in the host. `source`/
+            // `transform` columns are declarative and still work untrusted.
+            assertExpressionsAllowed('plot computed column expressions');
             try {
                 fns.set(id, getCompiledPlotComputed(ex));
             } catch (e) {

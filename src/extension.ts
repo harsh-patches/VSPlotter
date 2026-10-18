@@ -139,6 +139,7 @@ import {
     resolveMatchedSource,
     type WindowMeasureSpec,
 } from './dashboard';
+import { setExpressionTrustGate } from './exprTrust';
 import {
     DashboardParseCache,
     AsyncPool,
@@ -1127,6 +1128,10 @@ export function applySavedPlotSettingsUpdate(
 }
 
 export async function activate(context: vscode.ExtensionContext) {
+    // Restricted Mode: refuse host-side plot computed-column / annotation expression
+    // evaluation (arbitrary JS) in untrusted workspaces. Mirrors the dashboard gating.
+    setExpressionTrustGate(() => vscode.workspace.isTrusted);
+
     let activeGridPanel: vscode.WebviewPanel | undefined;
     const panelRegistry = new OpenPanelRegistry();
     const chartReloadPending = new WeakSet<vscode.WebviewPanel>();
