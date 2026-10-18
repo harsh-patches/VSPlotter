@@ -20,6 +20,12 @@ Drag to zoom. Double-click to reset. Spec bands and reference lines come from ch
 
 ![Sin and Cos with a full-scale band and a mean line](docs/images/readme/plot-decor.png)
 
+## Grids
+
+Open any file as a sortable, filterable table with per-column statistics — then select columns and plot them in a click.
+
+![Grid table with controls and summary statistics](docs/images/readme/grid.png)
+
 ## What you can do
 
 - Create plots and AG Grid tables from a file, and overlay several files on one chart
@@ -51,7 +57,7 @@ Visual Studio Code 1.60 or newer. The CLI needs Node.js 18 or newer.
 
 | Topic | Guide |
 |---|---|
-| Commands, shortcuts, and examples | [Usage](docs/usage.md) |
+| Feature walkthrough, commands & settings | [User guide](docs/usage.md) |
 | Dashboards | [Dashboard hub](docs/html-dashboards.md) |
 | CLI | [CLI](docs/cli.md) |
 | Large files | [Large files](docs/large-files.md) |

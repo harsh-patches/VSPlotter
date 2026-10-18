@@ -28,6 +28,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **README**: The root README is a short overview with dashboard and chart screenshots. Commands, shortcuts, and examples moved to [`docs/usage.md`](docs/usage.md).
 - **CLI errors**: `--config` / `--settings` now report a missing file or invalid JSON with a clear message instead of a raw stack, and the `--max-points` / `--max-rows` error notes that a leading `-` is read as the next flag.
 - **Docs**: `docs/cli.md` no longer calls the Node expression evaluator a "sandbox" (it is trusted-code evaluation); `docs/usage.md` gains a settings reference table; the README quick-start no longer uses a repo-relative sample path.
+- **Front-door docs**: the README adds a Grids screenshot, the documentation index (`docs/README.md`) is reorganized into user vs. contributor sections, and the dashboard hub (`docs/html-dashboards.md`) leads with a screenshot, condenses its intro/troubleshooting, and drops the stale "Moved to…" redirect stubs.
 
 ## [1.10.9] - 2026-09-30
 
